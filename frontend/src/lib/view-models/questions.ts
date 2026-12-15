@@ -28,6 +28,7 @@ export interface QuestionSourceView {
   providerLabel: string
   examYear: number | null
   region: string | null
+  school: string | null
   grade: string | null
   semester: string | null
   examType: string | null
@@ -67,6 +68,7 @@ export function toQuestionView(dto: QuestionDto): QuestionView {
       providerLabel: librarySourceLabel(source.source_provider),
       examYear: source.exam_year ?? null,
       region: source.region ?? null,
+      school: source.school ?? null,
       grade: source.grade ?? null,
       semester: source.semester ?? null,
       examType: source.exam_type ?? null,

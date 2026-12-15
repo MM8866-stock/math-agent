@@ -19,6 +19,7 @@ export interface PaperView {
   gradeLabel: string | null
   yearLabel: string | null
   regionLabel: string | null
+  schoolLabel: string | null
   examTypeLabel: string | null
   createdAtLabel: string
   createdDateLabel: string
@@ -32,8 +33,9 @@ export function toPaperView(dto: PaperDto): PaperView {
   const yearLabel = dto.exam_year == null ? null : `${dto.exam_year}年`
   const gradeLabel = dto.grade ? `${dto.grade}${dto.semester || ''}` : null
   const regionLabel = dto.region || null
+  const schoolLabel = dto.school || null
   const examTypeLabel = dto.exam_type || null
-  const sourceParts = [yearLabel, regionLabel, examTypeLabel].filter((part): part is string => Boolean(part))
+  const sourceParts = [yearLabel, regionLabel, schoolLabel, examTypeLabel].filter((part): part is string => Boolean(part))
 
   const originalFilename = dto.original_filename?.trim() || dto.source_info?.original_filename?.trim()
   const sourceTitle = dto.source_title?.trim() || dto.source_info?.source_title?.trim()
@@ -54,6 +56,7 @@ export function toPaperView(dto: PaperDto): PaperView {
     gradeLabel,
     yearLabel,
     regionLabel,
+    schoolLabel,
     examTypeLabel,
     createdAtLabel,
     createdDateLabel: createdAtLabel.slice(0, 10),

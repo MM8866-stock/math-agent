@@ -11,6 +11,7 @@ export interface PaperFilters {
   semester?: string
   yearFilter?: string
   region?: string
+  school?: string
   examType?: string
   createdFrom: string
   createdTo: string
@@ -23,6 +24,7 @@ export const EMPTY_PAPER_FILTERS: PaperFilters = {
   semester: '',
   yearFilter: '',
   region: '',
+  school: '',
   examType: '',
   createdFrom: '',
   createdTo: '',
@@ -64,6 +66,7 @@ export function buildPaperFilters(filters: PaperFilters): PaperFilterResult {
   if (parsedYear !== undefined) params.exam_year = parsedYear
   if (examYearMax !== undefined) params.exam_year_max = examYearMax
   if (filters.region) params.region = filters.region
+  if (filters.school?.trim()) params.school = filters.school.trim()
   if (filters.examType) params.exam_type = filters.examType
 
   return { params, error: null }
@@ -77,6 +80,7 @@ export function describePaperFilters(params: PaperListParams): string {
   if (params.exam_year !== undefined) parts.push(`${params.exam_year}年`)
   else if (params.exam_year_max !== undefined) parts.push(`${params.exam_year_max}年及以前`)
   if (params.region) parts.push(params.region)
+  if (params.school) parts.push(`学校“${params.school}”`)
   if (params.q) parts.push(`关键词“${params.q}”`)
   if (params.source) parts.push(librarySourceLabel(params.source))
   const from = params.created_from ? formatLibraryDate(params.created_from).slice(0, 10) : ''

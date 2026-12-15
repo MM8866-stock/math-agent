@@ -9,7 +9,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Pagination } from '@/components/Pagination'
 import { TableSkeleton } from '@/components/Skeleton'
-import { ZujuanFilterRow, ZujuanStandardFilterRows } from '@/components/ZujuanFilterPills'
+import { ZujuanFilterRow, ZujuanSchoolRow, ZujuanStandardFilterRows } from '@/components/ZujuanFilterPills'
 import type { ProcessingStatus, QuestionDto, QuestionListParams, QuestionMetadataState, QuestionTextStatus } from '@/lib/api'
 import { deleteQuestion, listQuestions } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
@@ -27,7 +27,7 @@ import { GenerationBatchActions } from './GenerationBatchActions'
 import { MetadataBatchActions } from './MetadataBatchActions'
 
 const DRAFT_FILTER_KEYS = [
-  'q', 'question_type', 'grade', 'semester', 'exam_year', 'exam_year_max', 'region', 'exam_type',
+  'q', 'question_type', 'grade', 'semester', 'exam_year', 'exam_year_max', 'region', 'school', 'exam_type',
   'quality_status', 'processing_status', 'search_mode', 'source_title',
   'answer_text_status', 'solution_text_status', 'knowledge_state', 'difficulty_state',
 ] as const
@@ -101,6 +101,8 @@ function parseQuestionLibraryInitial(): { filters: QuestionListParams; params: Q
   if (rawYearMax && /^\d{4}$/.test(rawYearMax)) filters.exam_year_max = Number(rawYearMax)
   const region = sp.get('region')
   if (region) filters.region = region
+  const school = sp.get('school')?.trim()
+  if (school) filters.school = school
   const examType = sp.get('exam_type')
   if (examType) filters.exam_type = examType
   const qualityStatus = sp.get('quality_status')
@@ -144,6 +146,7 @@ function syncQuestionLibraryUrl(params: QuestionListParams) {
     exam_year: params.exam_year !== undefined ? String(params.exam_year) : undefined,
     exam_year_max: params.exam_year_max !== undefined ? String(params.exam_year_max) : undefined,
     region: params.region,
+    school: params.school?.trim(),
     exam_type: params.exam_type,
     quality_status: params.quality_status,
     processing_status: params.processing_status,
@@ -241,6 +244,7 @@ export function QuestionLibrary() {
     setOutcome(null)
     void load({
       ...nextFilters,
+      school: nextFilters.school?.trim() || undefined,
       source_title: nextFilters.source_title?.trim() || undefined,
       ...toLibrarySort(appliedFiltersRef.current),
       page: 1,
@@ -252,6 +256,7 @@ export function QuestionLibrary() {
     setOutcome(null)
     await load({
       ...filters,
+      school: filters.school?.trim() || undefined,
       source_title: filters.source_title?.trim() || undefined,
       ...toLibrarySort(appliedFiltersRef.current),
       page: 1,
@@ -394,6 +399,14 @@ export function QuestionLibrary() {
             })
           }
           onRegionChange={(nextRegion) => applyImmediate({ region: nextRegion || undefined })}
+        />
+
+        <ZujuanSchoolRow
+          inputId="question-school-filter"
+          value={filters.school || ''}
+          disabled={busy}
+          onChange={(school) => setFilters({ ...filters, school })}
+          onClear={() => applyImmediate({ school: undefined })}
         />
 
         <div className="grid min-w-0 gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,2fr)_8rem_8.5rem_8rem]">

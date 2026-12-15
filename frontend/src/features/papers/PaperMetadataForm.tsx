@@ -84,6 +84,18 @@ export function PaperMetadataForm({ value, saving, onChange, onSave }: PaperMeta
           </select>
         </label>
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
+          学校
+          <input
+            type="text"
+            maxLength={128}
+            value={value.school ?? ''}
+            disabled={saving}
+            placeholder="例如：复旦大学附属中学"
+            onChange={(event) => onChange({ ...value, school: event.target.value || null })}
+            className="rounded-lg border border-slate-300 px-3 py-2 font-normal text-slate-950 placeholder:text-slate-400"
+          />
+        </label>
+        <label className="grid gap-1.5 text-sm font-medium text-slate-700">
           考试类型
           <select
             value={value.exam_type || ''}

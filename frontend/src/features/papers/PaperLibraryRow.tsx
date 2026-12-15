@@ -21,6 +21,7 @@ export function PaperLibraryRow({ paper, selecting, selected, disabled, onToggle
     view.gradeLabel,
     view.yearLabel,
     view.regionLabel,
+    view.schoolLabel,
     view.examTypeLabel,
   ].filter((item): item is string => Boolean(item))
 

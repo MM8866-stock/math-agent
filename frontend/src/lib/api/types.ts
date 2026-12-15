@@ -300,6 +300,7 @@ export interface PaperDto {
   semester: string | null
   exam_year: number | null
   region: string | null
+  school?: string | null
   exam_type: string | null
   source_citation: string | null
   question_count: number
@@ -353,6 +354,7 @@ export interface PaperListParams extends LibrarySortParams {
   exam_year?: number
   exam_year_max?: number
   region?: string
+  school?: string
   exam_type?: string
   source?: string
   /** 包含下界、不包含上界；必须携带时区的 ISO 时间。 */
@@ -372,6 +374,7 @@ export interface PaperPatchDto {
   semester?: string | null
   exam_year?: number | null
   region?: string | null
+  school?: string | null
   exam_type?: string | null
 }
 
@@ -739,6 +742,7 @@ export interface QuestionSourceDto {
   source_provider: string
   exam_year?: number | null
   region?: string | null
+  school?: string | null
   grade?: string | null
   semester?: string | null
   exam_type?: string | null
@@ -844,6 +848,7 @@ export interface QuestionListParams extends LibrarySortParams {
   exam_year?: number
   exam_year_max?: number
   region?: string
+  school?: string
   exam_type?: string
   quality_status?: QuestionQuality | string
   source_title?: string
@@ -886,6 +891,7 @@ export interface QuestionPaperDto {
   source_citation: string | null
   exam_year: number | null
   region: string | null
+  school?: string | null
   exam_type: string | null
 }
 

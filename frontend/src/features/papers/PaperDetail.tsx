@@ -314,9 +314,9 @@ function QuestionRelations({ items, paperId }: { items: PaperQuestionDto[]; pape
           </div>
           <Link href={questionLink(paperId, item)} className="mt-2 block text-sm leading-7 text-slate-900 hover:underline">
             {item.pilot_solution ? (
-              <QuestionContent text={item.stem_text} className="text-base leading-8 print:max-h-28 print:overflow-hidden" />
+              <QuestionContent text={item.stem_text} legacySourceArcs legacySourceSqrtFraction className="text-base leading-8 print:max-h-28 print:overflow-hidden" />
             ) : (
-              <QuestionContent text={questionPreview(item.stem_text)} className="max-h-28 overflow-hidden" />
+              <QuestionContent text={questionPreview(item.stem_text)} legacySourceArcs legacySourceSqrtFraction className="max-h-28 overflow-hidden" />
             )}
           </Link>
           {item.has_zjw_annotated_source ? (
@@ -400,6 +400,7 @@ function toPatch(paper: PaperDto): PaperPatchDto {
     semester: paper.semester,
     exam_year: paper.exam_year,
     region: paper.region,
+    school: paper.school ?? null,
     exam_type: paper.exam_type,
   }
 }

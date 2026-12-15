@@ -10,7 +10,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { FloatingBatchBar } from '@/components/FloatingBatchBar'
 import { Pagination } from '@/components/Pagination'
 import { TableSkeleton } from '@/components/Skeleton'
-import { ZujuanStandardFilterRows } from '@/components/ZujuanFilterPills'
+import { ZujuanSchoolRow, ZujuanStandardFilterRows } from '@/components/ZujuanFilterPills'
 import type { PaperDeletionResultDto, PaperDto, PaperListParams } from '@/lib/api'
 import { deletePapers, listPapers } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
@@ -60,6 +60,7 @@ function parsePaperLibraryInitial(): { filters: PaperFilters; params: PaperListP
     semester: sp.get('semester') ?? '',
     yearFilter,
     region: sp.get('region') ?? '',
+    school: sp.get('school') ?? '',
     examType: sp.get('exam_type') ?? '',
     createdFrom: sp.get('created_from') ?? '',
     createdTo: sp.get('created_to') ?? '',
@@ -87,6 +88,7 @@ function syncPaperLibraryUrl(params: PaperListParams) {
     exam_year: params.exam_year !== undefined ? String(params.exam_year) : undefined,
     exam_year_max: params.exam_year_max !== undefined ? String(params.exam_year_max) : undefined,
     region: params.region,
+    school: params.school?.trim(),
     exam_type: params.exam_type,
     created_from: params.created_from,
     created_to: params.created_to,
@@ -167,10 +169,10 @@ export function PaperLibrary() {
   const applied = appliedFilters
   const hasDraftChanges =
     draft.error !== null
-    || (['q', 'source', 'created_from', 'created_to'] as const).some((key) => draft.params?.[key] !== applied[key])
+    || (['q', 'school', 'source', 'created_from', 'created_to'] as const).some((key) => draft.params?.[key] !== applied[key])
   const hasAppliedFilters = Boolean(
     applied.q || applied.source || applied.grade || applied.semester || applied.exam_year !== undefined
-    || applied.exam_year_max !== undefined || applied.region || applied.exam_type || applied.created_from || applied.created_to,
+    || applied.exam_year_max !== undefined || applied.region || applied.school || applied.exam_type || applied.created_from || applied.created_to,
   )
 
   const applyImmediate = (patch: Partial<PaperFilters>) => {
@@ -380,6 +382,14 @@ export function PaperLibrary() {
               onGradeChange={({ grade, semester }) => applyImmediate({ grade, semester })}
               onYearChange={(yearFilter) => applyImmediate({ yearFilter })}
               onRegionChange={(region) => applyImmediate({ region })}
+            />
+
+            <ZujuanSchoolRow
+              inputId="paper-school-filter"
+              value={filters.school ?? ''}
+              disabled={busy}
+              onChange={(school) => updateFilter('school', school)}
+              onClear={() => applyImmediate({ school: '' })}
             />
 
             <div className="grid gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.5fr)_8rem_9.5rem_9.5rem_auto]">

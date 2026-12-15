@@ -15,6 +15,7 @@ describe('zujuan library filters and cards', () => {
       semester: '下学期',
       yearFilter: '2026',
       region: '上海杨浦区',
+      school: '控江中学',
       examType: '期中',
     })
     expect(built.error).toBeNull()
@@ -23,11 +24,13 @@ describe('zujuan library filters and cards', () => {
       semester: '下学期',
       exam_year: 2026,
       region: '上海杨浦区',
+      school: '控江中学',
       exam_type: '期中',
     })
     expect(built.params?.exam_year_max).toBeUndefined()
     expect(describePaperFilters(built.params!)).toContain('2026年')
     expect(describePaperFilters(built.params!)).toContain('上海杨浦区')
+    expect(describePaperFilters(built.params!)).toContain('控江中学')
 
     const earlier = buildPaperFilters({ ...EMPTY_PAPER_FILTERS, yearFilter: 'earlier' })
     expect(earlier.params?.exam_year).toBeUndefined()
@@ -47,6 +50,7 @@ describe('zujuan library filters and cards', () => {
       semester: '下学期',
       exam_year: 2026,
       region: '上海杨浦区',
+      school: '控江中学',
       exam_type: '期中',
       source_citation: '2026年上海杨浦区期中',
       question_count: 21,
@@ -56,12 +60,14 @@ describe('zujuan library filters and cards', () => {
       updated_at: '2026-12-16T02:00:00+08:00',
     }
     expect(toPaperView(paperDto).regionLabel).toBe('上海杨浦区')
+    expect(toPaperView(paperDto).schoolLabel).toBe('控江中学')
 
     render(
       <PaperLibraryRow paper={paperDto} selecting={false} selected={false} disabled={false} onToggle={() => {}} />,
     )
     expect(screen.getByText('2026年')).toBeInTheDocument()
     expect(screen.getByText('上海杨浦区')).toBeInTheDocument()
+    expect(screen.getByText('控江中学')).toBeInTheDocument()
     expect(screen.getByText('高二下学期')).toBeInTheDocument()
 
     const questionDto = {
@@ -83,6 +89,7 @@ describe('zujuan library filters and cards', () => {
           source_provider: 'zjw',
           exam_year: 2026,
           region: '上海杨浦区',
+          school: '控江中学',
           grade: '高二',
           semester: '下学期',
           exam_type: '期中',
@@ -93,11 +100,13 @@ describe('zujuan library filters and cards', () => {
       updated_at: '2026-12-16T02:00:00+08:00',
     }
     expect(toQuestionView(questionDto).sources[0].region).toBe('上海杨浦区')
+    expect(toQuestionView(questionDto).sources[0].school).toBe('控江中学')
 
     render(
       <QuestionLibraryCard question={questionDto} selecting={false} selected={false} disabled={false} onToggle={() => {}} />,
     )
     expect(screen.getAllByText('2026年').length).toBeGreaterThanOrEqual(2)
     expect(screen.getAllByText('上海杨浦区').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getAllByText('控江中学').length).toBeGreaterThanOrEqual(2)
   })
 })

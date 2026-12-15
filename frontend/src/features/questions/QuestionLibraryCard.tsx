@@ -65,6 +65,7 @@ export function QuestionLibraryCard({
   const metaTags = [
     primarySource?.examYear != null ? `${primarySource.examYear}年` : null,
     primarySource?.region ?? null,
+    primarySource?.school ?? null,
     primarySource?.grade ? `${primarySource.grade}${primarySource.semester || ''}` : question.grade,
     primarySource?.examType ?? null,
   ].filter((item): item is string => Boolean(item))
@@ -222,6 +223,7 @@ function SourceSummary({ source }: { source: QuestionSourceView }) {
   const details = [
     source.examYear != null ? `${source.examYear}年` : null,
     source.region,
+    source.school,
     source.examType,
   ].filter((part): part is string => Boolean(part))
 
