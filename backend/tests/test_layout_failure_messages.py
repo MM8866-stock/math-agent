@@ -14,12 +14,31 @@ import json
 import httpx
 import pytest
 
-from app.clients.provider_gateway import ProviderHttpStatusError
 from app.services.imports.stages.layout import _safe_error
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from tests.test_region_layout_labels import _label_gateway, _locate_env, v4_sample
 
 _SECRET = "sk-secret-should-not-leak"
+
+
+class _SyntheticProviderStatusError(httpx.HTTPStatusError):
+    """网关合成 HTTP 状态异常的本地替身，保留与真实异常一致的状态码与脱敏字段。"""
+
+    def __init__(
+        self,
+        status_code: int,
+        *,
+        method: str,
+        retry_after_seconds: float | None,
+    ) -> None:
+        safe_request = httpx.Request(method, "https://model-provider.invalid/")
+        safe_response = httpx.Response(status_code, request=safe_request)
+        super().__init__(
+            f"Model provider HTTP {status_code}",
+            request=safe_request,
+            response=safe_response,
+        )
+        self.retry_after_seconds = retry_after_seconds
 
 
 def _raw_status_error(status: int) -> httpx.HTTPStatusError:
@@ -99,12 +118,18 @@ def test_three_503_calls_end_with_the_real_status_not_a_budget(monkeypatch):
     blocks, _payload = v4_sample()
     gateway = _FailingGateway(_raw_status_error(503))
     layout, attempt = _locate_env(monkeypatch, blocks, gateway, label_attempts=3)
+    sleeps: list[float] = []
+    monkeypatch.setattr(layout, "_sleep", sleeps.append)
 
     with pytest.raises(ImportStageError) as caught:
         layout._locate_mineru(None, attempt, b"pdf")
 
     assert gateway.calls == 3
     assert attempt["external_calls"] == 3
+    assert len(sleeps) == 2
+    assert 3.0 <= sleeps[0] <= 3.75
+    assert 6.0 <= sleeps[1] <= 7.5
+    assert sleeps[1] > sleeps[0]
     assert caught.value.code == "REGION_LAYOUT_FAILED"
     assert "HTTP 503" in caught.value.safe_message
     assert "预算" not in caught.value.safe_message
@@ -154,11 +179,15 @@ def test_last_real_failure_wins_over_an_earlier_transport_error(monkeypatch):
     blocks, _payload = v4_sample()
     gateway = _FailingGateway(_raw_status_error(503), _response("not-json " + _SECRET))
     layout, attempt = _locate_env(monkeypatch, blocks, gateway, label_attempts=2)
+    sleeps: list[float] = []
+    monkeypatch.setattr(layout, "_sleep", sleeps.append)
 
     with pytest.raises(ImportStageError) as caught:
         layout._locate_mineru(None, attempt, b"pdf")
 
     assert gateway.calls == 2
+    assert len(sleeps) == 1
+    assert 3.0 <= sleeps[0] <= 3.75
     assert caught.value.code == "REGION_LAYOUT_INVALID"
     assert "无法解析" in caught.value.safe_message
     assert "HTTP 503" not in caught.value.safe_message
@@ -187,7 +216,7 @@ def test_no_call_and_no_saved_error_reports_a_neutral_stop_without_inventing_a_c
 def test_provider_status_error_keeps_status_and_hides_endpoint():
     """网关合成异常只保留状态码；即便异常文本含端点，也不会进入状态。"""
 
-    error = ProviderHttpStatusError(503, method="POST", retry_after_seconds=None)
+    error = _SyntheticProviderStatusError(503, method="POST", retry_after_seconds=None)
 
     text = _safe_error(error)
 

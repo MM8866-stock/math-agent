@@ -1633,13 +1633,45 @@ def test_technical_retry_syncs_only_its_manifest_item_on_failure(sessions, tmp_p
     with sessions() as session:
         data = _build(session, tmp_path, monkeypatch, codes=(CALL_FAILED,))
         item_id = _attach_manifest_item(session, data["job_id"], status=ImportBatchItemStatus.failed)
+        other = ImportBatchItem(
+            batch_id=session.get(ImportJob, data["job_id"]).batch_id,
+            paper_id=data["paper_id"],
+            job_id=None,
+            source_order=2,
+            source_url="https://example.invalid/2",
+            status=ImportBatchItemStatus.failed,
+            error_code="OTHER_ITEM_FAILED",
+        )
+        session.add(other)
+        session.commit()
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", lambda seconds: sleeps.append(seconds))
     asyncio.run(_submit(data["job_id"], uuid.uuid4()))
     asyncio.run(_execute(data["job_id"], lambda request: (_ for _ in ()).throw(OSError("transport down"))))
+
+    _job, candidates = _read(data["job_id"])
+    filled = next(row for row in candidates if row.id == data["filled_id"])
+    assert sleeps and 0 < sleeps[0] <= 10
+    assert len(sleeps) == 4 * len(candidates)
+    assert all(0 < delay <= 10 for delay in sleeps)
+    assert _record(filled)["_effective_request_parameters"]["max_attempts"] == 5
+    assert _record(filled)["model_calls"] == 5
 
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
     try:
         with sessionmaker(bind=engine, expire_on_commit=False)() as session:
             job = session.get(ImportJob, data["job_id"], populate_existing=True)
+            other_items_before = [
+                (row.id, row.status, row.error_code, row.error_detail)
+                for row in session.scalars(
+                    select(ImportBatchItem)
+                    .where(ImportBatchItem.batch_id == job.batch_id, ImportBatchItem.id != item_id)
+                    .order_by(ImportBatchItem.source_order)
+                    .execution_options(populate_existing=True)
+                )
+            ]
+            assert other_items_before
             job.status = ImportJobStatus.failed
             job.error_code = CALL_FAILED
             job.error_detail = {"message": "模型调用失败", "retryable": True}
@@ -1650,6 +1682,16 @@ def test_technical_retry_syncs_only_its_manifest_item_on_failure(sessions, tmp_p
             item = session.get(ImportBatchItem, item_id, populate_existing=True)
             assert item.status is ImportBatchItemStatus.failed
             assert item.error_code == CALL_FAILED
+            other_items_after = [
+                (row.id, row.status, row.error_code, row.error_detail)
+                for row in session.scalars(
+                    select(ImportBatchItem)
+                    .where(ImportBatchItem.batch_id == job.batch_id, ImportBatchItem.id != item_id)
+                    .order_by(ImportBatchItem.source_order)
+                    .execution_options(populate_existing=True)
+                )
+            ]
+            assert other_items_after == other_items_before
     finally:
         engine.dispose()
 
