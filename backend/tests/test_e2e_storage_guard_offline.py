@@ -790,10 +790,10 @@ report(result)
 
     def test_dup2_cannot_overwrite_a_held_uploads_directory_fd(self):
         body = r'''
-import fcntl
 backend._storage_guard(GRANT)
 fd = prod._open_staging_file(STAGING)
 prod._write_chunk(fd, b'%PDF-1.7\n%%EOF\n')
+uploads_info = os.stat(UPLOADS, follow_symlinks=False)
 candidates = []
 for name in os.listdir('/dev/fd'):
     try:
@@ -801,13 +801,7 @@ for name in os.listdir('/dev/fd'):
         info = os.fstat(value)
     except (ValueError, OSError):
         continue
-    if not stat.S_ISDIR(info.st_mode):
-        continue
-    try:
-        path = fcntl.fcntl(value, 50, bytes(1024)).split(b'\0', 1)[0]
-    except OSError:
-        continue
-    if Path(os.fsdecode(path)) == UPLOADS:
+    if stat.S_ISDIR(info.st_mode) and os.path.samestat(info, uploads_info):
         candidates.append(value)
 result = {'candidates': len(candidates), 'attempts': []}
 for value in candidates:
@@ -819,9 +813,7 @@ for value in candidates:
         attempt['error'] = str(exc)
     else:
         attempt['ok'] = True
-    attempt['still_uploads'] = (
-        fcntl.fcntl(value, 50, bytes(1024)).split(b'\0', 1)[0] == os.fsencode(UPLOADS)
-    )
+    attempt['still_uploads'] = os.path.samestat(os.fstat(value), uploads_info)
     result['attempts'].append(attempt)
 os.close(fd)
 result['promote'] = promote()

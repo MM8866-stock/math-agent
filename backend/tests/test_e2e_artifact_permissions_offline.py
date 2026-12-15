@@ -923,6 +923,9 @@ import asyncio
 
 from app.services.imports import artifacts as artifact_store
 
+# 与 API 一样复用同一个事件循环，避免 Linux 在每次清理前重新探测 pidfd。
+runner = asyncio.Runner()
+runner.get_loop()
 fd = prod._open_staging_file(STAGING)
 prod._write_chunk(fd, PDF_BYTES)
 prod._sync_and_close(fd)
@@ -965,8 +968,11 @@ for content, suffix, filename, mime in CASES:
     created.append(upload)
 
 before_cleanup = sorted(path.name for path in UPLOADS.iterdir())
-for upload in created:
-    asyncio.run(prod.remove_stored_upload(upload))
+try:
+    for upload in created:
+        runner.run(prod.remove_stored_upload(upload))
+finally:
+    runner.close()
 report = {
     "ok": True,
     "case": GRANT["fake_cases"],
@@ -1936,10 +1942,11 @@ b_ok = False
 b_final = None
 b_sha = None
 stored_b = None
+runner = asyncio.Runner()
 try:
     upload = UploadFile(file=io.BytesIO(PDF), filename="b.pdf",
                         headers=Headers({"content-type": "application/pdf"}))
-    stored_b = asyncio.run(files.save_pdf_upload(upload))
+    stored_b = runner.run(files.save_pdf_upload(upload))
 except BaseException as error:
     b_error = type(error).__name__
 finally:
@@ -1948,13 +1955,14 @@ finally:
 
 if b_error is None and stored_b is not None:
     try:
-        asyncio.run(files.promote_stored_upload(stored_b))
+        runner.run(files.promote_stored_upload(stored_b))
         b_ok = True
         b_final = stored_b.final_name
         b_sha = stored_b.sha256
     except BaseException as error:
         b_error = type(error).__name__
 
+runner.close()
 final_path = UPLOADS / b_final if b_final else None
 uploads = sorted(path.name for path in UPLOADS.iterdir()) if UPLOADS.exists() else []
 report = {
