@@ -46,6 +46,7 @@ jobs:
           git archive --format=tar.gz -o "$RUNNER_TEMP/context.tar.gz" "$COMMIT" -- \
             .dockerignore backend frontend scripts/zjw \
             ':(exclude,glob)**/.env*' ':(exclude)backend/tests' ':(exclude)frontend/tests' \
+            ':(exclude)frontend/playwright.config.ts' \
             ':(exclude)backend/storage' ':(exclude,glob)**/.npmrc'
 
       - name: Send only the current main revision
