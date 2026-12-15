@@ -273,7 +273,7 @@ def test_explicit_reparse_request_id_outbox_and_new_pending_candidate(sessions, 
 def test_legacy_reuse_freeze_needs_only_layout_binding_and_block_fields_version(sessions, tmp_path, monkeypatch):
     """历史复用路线（reuse_strategy=True）只冻结定位绑定与块角色组装版本，不冻结文本绑定。
 
-    这是保留的兼容构造能力：新默认单路视觉已不再走这条路线（见 test_single_vision_defaults.py）。
+    这是保留的兼容构造能力：新默认自动 AI 审核已不再走这条路线（见 test_ai_review_config.py）。
     """
     with sessions() as session:
         job, _, _, _ = ready(session, tmp_path, monkeypatch)
