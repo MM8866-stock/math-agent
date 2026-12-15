@@ -34,6 +34,7 @@ from app.tasks.discovery_tasks import (
     ZjwDiscoveryDispatcher,
     get_zjw_discovery_dispatcher,
 )
+from app.services.zjw import source_gate
 from app.services.zjw.url_rules import contains_sensitive_query
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.control import cancel_job, retry_job
@@ -222,6 +223,39 @@ async def list_import_batches(
     """分页列出组卷网采集批次；非管理员只看自己创建的批次。"""
 
     return await list_batches(db, identity=identity, page=page, page_size=page_size)
+
+
+class ZjwGateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    revision: str = Field(min_length=1, max_length=128)
+
+
+def _zjw_gate_status(*, change: ZjwGateRequest | None = None, desired: bool = False) -> source_gate.GateStatus:
+    try:
+        if change is None:
+            return source_gate.status()
+        return source_gate.set_paused(desired=desired, revision=change.revision)
+    except source_gate.GateConflict as exc:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, str(exc)) from exc
+    except (OSError, ValueError) as exc:
+        raise BusinessError(ErrorCode.INTERNAL_ERROR, "无法访问组卷网采集状态，请联系管理员") from exc
+
+
+@router.get("/zjw-source-gate", dependencies=[Depends(get_current_identity)])
+def get_zjw_source_gate(response: Response) -> source_gate.GateStatus:
+    response.headers["Cache-Control"] = "no-store"
+    return _zjw_gate_status()
+
+
+@router.post("/zjw-source-gate/pause", dependencies=[Depends(require_admin)])
+def pause_zjw_source_gate(body: ZjwGateRequest) -> source_gate.GateStatus:
+    return _zjw_gate_status(change=body, desired=True)
+
+
+@router.post("/zjw-source-gate/resume", dependencies=[Depends(require_admin)])
+def resume_zjw_source_gate(body: ZjwGateRequest) -> source_gate.GateStatus:
+    return _zjw_gate_status(change=body, desired=False)
 
 
 @router.get("/{job_id}")

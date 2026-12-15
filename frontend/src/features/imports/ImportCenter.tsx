@@ -52,6 +52,7 @@ import {
   type ImportSubmissionResult,
 } from './NewImportDialog'
 import { ReprocessDialog } from './ReprocessDialog'
+import { ZjwSourceGate } from './ZjwSourceGate'
 
 
 interface SingleConfirmation {
@@ -1140,6 +1141,8 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       </header>
 
       <ImportSections source={source} completion={completion} disabled={controlsDisabled || loading} onChange={switchSection} />
+
+      {source === 'zjw' ? <ZjwSourceGate isAdmin={isAdmin} /> : null}
 
       {recognitionOptions && (source === 'zjw' ? !zjwQuestionAvailable(recognitionOptions.zjw_question) : !mineruRegionAvailable(recognitionOptions.mineru_region)) ? (
         <section

@@ -15,6 +15,7 @@ vi.mock('@/lib/hooks/usePolling', () => ({ usePolling: vi.fn() }))
 
 
 const BASE = 'http://localhost:3000/api/v1'
+const zjwSourceGate = { paused: false, reason: null, retry_after_seconds: 0, revision: 'import-center-gate' }
 const runningJob = {
   id: 'import-1',
   batch_id: 'batch-1',
@@ -65,7 +66,8 @@ beforeEach(() => {
       }
       return HttpResponse.json({ items: [runningJob], total: 1, page: 1, page_size: 20 })
     }),
-    http.get(`${BASE}/imports/:jobId`, async () => {
+    http.get(`${BASE}/imports/:jobId`, async ({ params }) => {
+      if (params.jobId === 'zjw-source-gate') return HttpResponse.json(zjwSourceGate)
       if (slowRefresh) await delay(120)
       if (failDetailRefresh) {
         return HttpResponse.json(
@@ -139,6 +141,7 @@ describe('ImportCenter', () => {
         HttpResponse.json({ items: [runningJob, secondJob], total: 2, page: 1, page_size: 20 }),
       ),
       http.get(`${BASE}/imports/:jobId`, async ({ params }) => {
+        if (params.jobId === 'zjw-source-gate') return HttpResponse.json(zjwSourceGate)
         if (params.jobId === 'import-1') await delay(150)
         if (params.jobId === 'import-2') await delay(80)
         return HttpResponse.json(params.jobId === 'import-1' ? runningJob : secondJob)
@@ -191,7 +194,11 @@ describe('ImportCenter', () => {
         return HttpResponse.json({ items: [item], total: 21, page, page_size: 20 })
       }),
       http.get(`${BASE}/imports/:jobId`, ({ params }) =>
-        HttpResponse.json(params.jobId === 'import-1' ? runningJob : secondJob),
+        HttpResponse.json(
+          params.jobId === 'zjw-source-gate'
+            ? zjwSourceGate
+            : params.jobId === 'import-1' ? runningJob : secondJob,
+        ),
       ),
     )
     const user = userEvent.setup()
@@ -212,7 +219,9 @@ describe('ImportCenter', () => {
     server.use(
       http.get(`${BASE}/imports/:jobId`, ({ params }) =>
         HttpResponse.json(
-          params.jobId === 'import-9'
+          params.jobId === 'zjw-source-gate'
+            ? zjwSourceGate
+            : params.jobId === 'import-9'
             ? {
                 ...runningJob,
                 id: 'import-9',

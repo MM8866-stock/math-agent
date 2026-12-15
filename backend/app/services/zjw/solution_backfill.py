@@ -76,6 +76,7 @@ from app.services.questions.source_review import (
 from app.services.questions.visual_reparse import validate_math_structure
 from app.services.settings.model_providers import get_model_http_gateway
 from app.services.settings.usage_accounting import ModelCallContext
+from app.services.zjw import source_gate
 from app.services.zjw.cookie_session import get_cookie_session
 from app.services.zjw.question_cookie import (
     PAGE_HOST,
@@ -1040,6 +1041,11 @@ def run_backfill_tick(
         db.commit()
         return {"executed": False, "status": "skipped", "reason": "disabled"}
 
+    # 新一轮补解析一定要访问来源。暂停期间不占用额度，也不改变独立熔断状态。
+    if source_gate.paused():
+        db.commit()
+        return {"executed": False, "status": "skipped", "reason": "ZJW_SOURCE_PAUSED"}
+
     if cfg.circuit_state == "open_auth_required" and not force_once:
         db.commit()
         return {"executed": False, "status": "skipped", "reason": "open_auth_required"}
@@ -1114,6 +1120,12 @@ def run_backfill_tick(
 
         try:
             detail_url = _resolve_question_detail_url(db, job_obj, cand_obj, fetcher=active_fetcher)
+        except source_gate.SourcePaused:
+            # 领取后、原卷页面排队期间才暂停，归还额度并保留候选。
+            return _finalize_run_failure(
+                db, run_id, status="skipped", error_code="ZJW_SOURCE_PAUSED",
+                error_message="组卷网采集已全局暂停，恢复后再补解析", counted_against_quota=False,
+            )
         except ZjwQuestionFetchError as exc:
             if exc.code == "source_restricted":
                 return _finalize_run_failure(

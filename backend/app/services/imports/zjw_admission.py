@@ -3,8 +3,9 @@
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import ImportJob, ImportJobStatus
+from app.models import ImportJob, ImportJobStage, ImportJobStatus
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
+from app.services.zjw import source_gate
 
 ZJW_IMPORT_MAX_CONCURRENCY = 3
 _ZJW_ADMISSION_LOCK = int.from_bytes(b"ZJW-ADM3", "big")
@@ -26,6 +27,12 @@ def admit_zjw_import(
     """
     if inputs.get("pipeline_version") != PIPELINE_ZJW_QUESTION:
         return True
+    # 未建单的批次和等待首个页面的直提任务不消耗名额或重试。已封存页面仍可本地处理。
+    if source_gate.paused() and (job is None or (
+        job.current_stage == ImportJobStage.extracting_questions
+        and not ((job.stage_states or {}).get("extracting_questions") or {}).get("source_html_artifact_id")
+    )):
+        return False
     max_concurrency = max(1, int(limit))
     zjw_predicate = ImportJob.stage_inputs["pipeline_version"].astext == PIPELINE_ZJW_QUESTION
 

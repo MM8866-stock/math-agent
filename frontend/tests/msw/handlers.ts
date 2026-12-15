@@ -94,4 +94,7 @@ export const handlers: RequestHandler[] = [
   http.get('http://localhost:3000/api/v1/imports/recognition-options', () =>
     HttpResponse.json(recognitionOptions),
   ),
+  http.get('http://localhost:3000/api/v1/imports/zjw-source-gate', () =>
+    HttpResponse.json({ paused: false, reason: null, retry_after_seconds: 0, revision: 'zjw-source-gate-fixture' }),
+  ),
 ]

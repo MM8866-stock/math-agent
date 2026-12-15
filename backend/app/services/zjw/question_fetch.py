@@ -8,6 +8,7 @@ import asyncio
 from collections.abc import Callable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
+import fcntl
 import hashlib
 from http.cookies import SimpleCookie
 import json
@@ -27,6 +28,7 @@ import httpx
 
 from app.config import settings
 from app.services.imports.limits import MAX_ASSET_BYTES
+from app.services.zjw import source_gate
 from app.services.safe_http import PinnedAsyncHTTPTransport, SystemPublicResolver, resolve_public_https_target
 from app.services.zjw.collector import (
     CHALLENGE_CLEANUP_RESERVE_SECONDS,
@@ -68,7 +70,8 @@ _MAX_ANSWER_CACHE_BYTES = 48 * 1024 * 1024
 _DEFAULT_ANSWER_PREFETCH_CONCURRENCY = 6
 _MAX_ANSWER_PREFETCH_CONCURRENCY = 12
 _FORMULA_CACHE_DIRNAME = "zjw_formula_cache"
-_FORMULA_CACHE_MAX_ENTRIES = 2000
+_FORMULA_CACHE_MAX_ENTRIES = 20_000
+_FORMULA_CACHE_MAX_BYTES = 512 * 1024 * 1024
 _FORMULA_MAX_PIXELS = 8_000_000
 _FETCH_TIMEOUT_SECONDS = 50.0
 _CHALLENGE_RETRY_INTERVAL_SECONDS = MIN_CHALLENGE_RETRY_INTERVAL_SECONDS
@@ -285,23 +288,38 @@ def _unlink_quietly(path: Path) -> None:
         pass
 
 
-def _prune_formula_cache(root: Path) -> None:
-    """按 mtime 淘汰最旧条目，避免磁盘缓存无界增长。"""
+def _make_formula_room(root: Path, size: int) -> tuple[int, int]:
+    """在发布锁内预留容量。只在首次写入、异常中断或触顶时扫描目录。"""
+    usage = root / ".usage"
     try:
-        entries = []
-        for path in root.rglob("*.bin"):
-            try:
-                entries.append((path.stat().st_mtime, path))
-            except OSError:
-                continue
-    except OSError:
-        return
-    excess = len(entries) - _FORMULA_CACHE_MAX_ENTRIES
-    if excess <= 0:
-        return
-    entries.sort(key=lambda item: item[0])
-    for _, path in entries[:excess]:
-        _unlink_quietly(path)
+        count, used = map(int, usage.read_text(encoding="ascii").split())
+    except (FileNotFoundError, ValueError):
+        count, used = -1, -1
+    if 0 <= count < _FORMULA_CACHE_MAX_ENTRIES and 0 <= used <= _FORMULA_CACHE_MAX_BYTES - size:
+        return count, used
+
+    entries = []
+    for path in root.glob("??/*.bin"):
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            continue
+        entries.append((stat.st_mtime_ns, path, stat.st_size))
+    count, used = len(entries), sum(item[2] for item in entries)
+    # 触顶时批量腾出 5%，避免接下来每次写入都遍历两万张图。
+    max_count = _FORMULA_CACHE_MAX_ENTRIES - 1
+    max_bytes = _FORMULA_CACHE_MAX_BYTES - size
+    if count > max_count:
+        max_count -= max_count // 20
+    if used > max_bytes:
+        max_bytes -= max_bytes // 20
+    for _, path, length in sorted(entries):
+        if count <= max_count and used <= max_bytes:
+            break
+        path.unlink(missing_ok=True)
+        count -= 1
+        used -= length
+    return count, used
 
 
 def _read_formula_cache(url: str) -> bytes | None:
@@ -313,44 +331,47 @@ def _read_formula_cache(url: str) -> bytes | None:
     except OSError:
         return None
     if not target.is_file() or not 0 < stat.st_size <= MAX_ASSET_BYTES:
-        _unlink_quietly(target)
         return None
     try:
         data = target.read_bytes()
     except OSError:
         return None
     if len(data) != stat.st_size or not _decodes_within_pixel_budget(data):
-        _unlink_quietly(target)
         return None
     return data
 
 
 def _write_formula_cache(url: str, data: bytes) -> None:
     target = _formula_cache_path(url)
-    if target is None:
+    if (target is None or len(data) > _FORMULA_CACHE_MAX_BYTES or _FORMULA_CACHE_MAX_ENTRIES < 1
+            or not _decodes_within_pixel_budget(data)):
         return
-    if not _decodes_within_pixel_budget(data):
-        return
-    try:
-        if target.is_file():
-            existing = target.read_bytes()
-            if existing == data or _decodes_within_pixel_budget(existing):
-                return
-    except OSError:
-        pass
     tmp_path: str | None = None
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
+        root = _formula_cache_root()
         with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".zjw-formula-", delete=False) as handle:
             tmp_path = handle.name
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_path, target)
-        tmp_path = None
-        _prune_formula_cache(_formula_cache_root())
+        with (root / ".publish.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if target.exists():
+                if _read_formula_cache(url) is not None:
+                    return
+                target.unlink(missing_ok=True)
+            count, used = _make_formula_room(root, len(data))
+            # 先失效账本。若进程在替换和记账之间退出，下次写入自动重建。
+            usage = root / ".usage"
+            usage.unlink(missing_ok=True)
+            os.replace(tmp_path, target)
+            tmp_path = None
+            pending = root / ".usage.tmp"
+            pending.write_text(f"{count + 1} {used + len(data)}", encoding="ascii")
+            os.replace(pending, usage)
     except OSError:
-        logger.debug("ZJW formula disk cache write skipped")
+        logger.warning("ZJW formula disk cache write skipped")
     finally:
         if tmp_path is not None:
             _unlink_quietly(Path(tmp_path))
@@ -561,7 +582,10 @@ class _AuthorizedHtmlFetcher(SafeHtmlFetcher):
 
 class QuestionFetcher:
     """Job-local session; no cookie or URL is stored in a job or model prompt."""
-    def __init__(self, *, transport=None, resolver=None, challenge_runner=None, enable_disk_cache: bool | None = None):
+    def __init__(self, *, transport=None, resolver=None, challenge_runner=None, enable_disk_cache: bool | None = None,
+                 page_interval=None, check_page=None):
+        self.page_interval = page_interval or (lambda: random.randint(10, 20))
+        self.check_page = check_page
         self.transport = transport
         self.resolver = resolver or SystemPublicResolver()
         self.challenge_runner = challenge_runner
@@ -715,9 +739,9 @@ class QuestionFetcher:
 
     def fetch_html(self, url, header):
         """抓取题目页 HTML。"""
-        return run_fetch(self._html(url, header))
+        return run_fetch(self._html(url, header, paper=True))
 
-    async def _html(self, url, header):
+    async def _html(self, url, header, *, paper=False):
         self.page_cookie = _merge_cookies(header, self.page_cookie)
         total_attempts = len(_RETRY_DELAYS) + 1
         host = _safe_host(url)
@@ -730,7 +754,19 @@ class QuestionFetcher:
             # existing challenge flow after explicit host/public-IP validation.
             loop = asyncio.get_running_loop()
             try:
-                response = await asyncio.wait_for(fetcher._fetch_with_client(url, deadline=loop.time() + 50), timeout=50)
+                if paper:
+                    # 排队不占 HTTP 超时预算。瞬时故障重试也必须重新排队。
+                    async with source_gate.page_slot(self.page_interval(), check=self.check_page):
+                        response = await asyncio.wait_for(
+                            fetcher._fetch_with_client(url, deadline=loop.time() + 50), timeout=50,
+                        )
+                        text = BeautifulSoup(response.html, "html.parser").get_text(" ", strip=True)
+                        if restriction_reason_from_html(text, response.html):
+                            source_gate.pause()
+                            raise ZjwQuestionFetchError("source_restricted", request_kind="page",
+                                                        http_status=response.status_code)
+                else:
+                    response = await asyncio.wait_for(fetcher._fetch_with_client(url, deadline=loop.time() + 50), timeout=50)
                 self.page_cookie = fetcher.cookie_header
                 return response.html
             except ZjwQuestionFetchError as exc:
@@ -780,16 +816,50 @@ class QuestionFetcher:
         cached = self._lookup_cached_image(url)
         if cached is not None:
             return cached
-        data = run_fetch(fetch_image(
-            url,
-            cookie_header=(_merge_cookies(header, self.page_cookie) or None) if urlsplit(url).hostname == PAGE_HOST else None,
-            transport=self.transport,
-            resolver=self.resolver,
-        ))
+
+        async def download():
+            return await fetch_image(
+                url, transport=self.transport, resolver=self.resolver,
+                cookie_header=(_merge_cookies(header, self.page_cookie) or None) if urlsplit(url).hostname == PAGE_HOST else None,
+            )
+
+        data = run_fetch(self._load_image(url, download))
         self._remember_image(url, data)
-        if self._disk_cache_enabled:
-            _write_formula_cache(url, data)
         return data
+
+    async def _load_image(self, url, download, *, deadline=None, cancel_requested=None, receipt=None):
+        """同一公式只允许一个下载者，等候方拿锁后重新验证磁盘原图。"""
+        target = _formula_cache_path(url) if self._disk_cache_enabled else None
+        if target is None:
+            return await download()
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # 固定数量的锁文件，避免每个 URL 留下永久锁文件。冲突只会排队，不会共用缓存键。
+            lock = (target.parent / ".fill.lock").open("a")
+        except OSError:
+            logger.warning("ZJW formula cache unavailable, using original image")
+            return await download()
+        with lock:
+            while True:
+                if cancel_requested is not None and cancel_requested():
+                    raise ZjwQuestionFetchError("cancelled")
+                remaining = _remaining_seconds(deadline)
+                if remaining is not None and remaining <= 0:
+                    raise _TransientFetchError("deadline_exceeded")
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    await _interruptible_sleep(0.05, deadline=deadline, cancel_requested=cancel_requested)
+                    continue
+                break
+            cached = _read_formula_cache(url)
+            if cached is not None:
+                if receipt is not None:
+                    receipt["cache_hit"] = True
+                return cached
+            data = await download()
+            _write_formula_cache(url, data)
+            return data
 
     def _memory_budget_exhausted(self) -> bool:
         return (
@@ -885,8 +955,6 @@ class QuestionFetcher:
                         for url, data in results:
                             if data is not None:
                                 self._remember_image(url, data)
-                                if self._disk_cache_enabled:
-                                    _write_formula_cache(url, data)
                         if self._memory_budget_exhausted():
                             return
         except _TransientFetchError:
@@ -1008,6 +1076,19 @@ class QuestionFetcher:
         deadline: float | None = None,
         cancel_requested: Callable[[], bool] | None,
         receipt=None,
+    ) -> bytes:
+        async def download():
+            return await self._download_image_on_client(
+                client, url, target=target, cookie_header=cookie_header, deadline=deadline,
+                cancel_requested=cancel_requested, receipt=receipt,
+            )
+
+        return await self._load_image(
+            url, download, deadline=deadline, cancel_requested=cancel_requested, receipt=receipt,
+        )
+
+    async def _download_image_on_client(
+        self, client, url, *, target, cookie_header, deadline, cancel_requested, receipt,
     ) -> bytes:
         host = _safe_host(url)
         total_attempts = len(_RETRY_DELAYS) + 1
@@ -1317,6 +1398,7 @@ class QuestionFetcher:
             cookie_header=None, cancel_requested=cancel_requested, receipt=receipt,
         )
         if is_rate_limited_answer_image(image):
+            source_gate.pause()
             logger.warning("ZJW answer fetch rate limited: host=%s", PAGE_HOST)
             raise ZjwQuestionFetchError(
                 "rate_limited", request_kind="image", http_status=(receipt or {}).get("http_status", 200),
@@ -1432,6 +1514,7 @@ class QuestionFetcher:
             signed_url, cookie_header=None, transport=self.transport, resolver=self.resolver,
         )
         if is_rate_limited_answer_image(image):
+            source_gate.pause()
             logger.warning("ZJW answer fetch rate limited: host=%s", PAGE_HOST)
             raise ZjwQuestionFetchError("rate_limited", request_kind="image", http_status=200, response_bytes=len(image))
         self._remember_answer(detail_url, image)
@@ -1440,7 +1523,7 @@ class QuestionFetcher:
 
 async def fetch_html(url, *, cookie_header=None, transport=None, resolver=None):
     """新建抓取器并抓取题目页 HTML。"""
-    return await QuestionFetcher(transport=transport, resolver=resolver)._html(url, cookie_header)
+    return await QuestionFetcher(transport=transport, resolver=resolver)._html(url, cookie_header, paper=True)
 
 
 async def fetch_image(url, *, cookie_header=None, transport=None, resolver=None,
@@ -1536,6 +1619,9 @@ async def _stream_on_client_with_cookies(client, url, *, target, cookie_header, 
         raise ZjwQuestionFetchError("unapproved_target")
 
     async def _consume() -> _HttpResponse:
+        # 人工暂停在页面准入时生效，已开始的试卷仅在来源受限时中止素材请求。
+        if source_gate.restricted():
+            raise ZjwQuestionFetchError("source_restricted", request_kind=kind)
         headers = {"Accept-Encoding": "identity", "User-Agent": DEFAULT_USER_AGENT}
         if cookie_header and target.hostname == PAGE_HOST:
             headers["Cookie"] = cookie_header
@@ -1547,6 +1633,7 @@ async def _stream_on_client_with_cookies(client, url, *, target, cookie_header, 
             if response.is_redirect:
                 raise ZjwQuestionFetchError("unsafe_redirect", request_kind=kind, http_status=response.status_code, content_type=content_type)
             if response.status_code in {401, 403, 429}:
+                source_gate.pause(response.headers.get("retry-after"))
                 raise ZjwQuestionFetchError("source_restricted", request_kind=kind, http_status=response.status_code, content_type=content_type)
             if response.status_code in _RETRYABLE_HTTP_STATUS:
                 raise _TransientFetchError(
@@ -1570,6 +1657,7 @@ async def _stream_on_client_with_cookies(client, url, *, target, cookie_header, 
             if kind == "image" and (content_type == "text/html" or b"<html" in body[:160].lower()):
                 preview = body[:65536].decode("utf-8", errors="replace")
                 if restriction_reason_from_html(preview, preview):
+                    source_gate.pause(response.headers.get("retry-after"))
                     raise ZjwQuestionFetchError(
                         "source_restricted", request_kind=kind, http_status=response.status_code,
                         content_type=content_type, response_bytes=len(body),

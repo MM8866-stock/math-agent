@@ -144,6 +144,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="app.cli", description="共享题库后端运维命令。"
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers.add_parser("zjw-source-resume", help="确认来源可用后恢复组卷网采集，遵守 Retry-After。")
     subparsers.add_parser(
         "model-provider-presets",
         help="只读列出公网预设及已登记目标 ID，不连接网络或数据库。",
@@ -211,6 +212,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.sensitive_errors = True
     args = parser.parse_args(arguments)
     try:
+        if args.command == "zjw-source-resume":
+            from app.services.zjw.source_gate import resume
+
+            if not resume():
+                print("来源要求的等待时间尚未结束，采集仍暂停", file=sys.stderr)
+                return 2
+            print("组卷网采集已开放，排队任务由对账继续派发。失败条目仍需单独确认重试。")
+            return 0
         if args.command in {"account-create", "account-password", "account-disable", "account-role"}:
             try:
                 password = _read_new_password() if args.command in {"account-create", "account-password"} else None

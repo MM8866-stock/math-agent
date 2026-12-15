@@ -849,6 +849,28 @@ def test_integration_run_backfill_tick_guards_and_circuit_states(db):
     assert run_backfill_tick(db)["reason"] == "daily_limit_reached"
 
 
+def test_backfill_waits_for_source_without_spending_quota(db):
+    from app.services.zjw import source_gate
+
+    _, _, candidate, _ = _seed_zjw_candidate(db, cache_html=False)
+
+    class PauseBeforePage:
+        def fetch_html(self, url, header):
+            source_gate.set_paused(desired=True, revision=source_gate.status().revision)
+            raise source_gate.SourcePaused
+
+    outcome = run_backfill_tick(db, force_once=True, fetcher=PauseBeforePage())
+    assert outcome["status"] == "skipped"
+    assert outcome["reason"] == "ZJW_SOURCE_PAUSED"
+    run = db.get(ZjwSolutionBackfillRun, uuid.UUID(outcome["run_id"]))
+    assert run.counted_against_quota is False
+    assert run.status == "skipped"
+    assert run_backfill_tick(db, force_once=True, fetcher=PauseBeforePage())["reason"] == "ZJW_SOURCE_PAUSED"
+    assert list(db.scalars(select(ZjwSolutionBackfillRun.id))) == [run.id]
+    assert source_gate.resume()
+    assert find_next_backfill_candidate(db)[0].id == candidate.id
+
+
 def test_integration_lazy_html_fetch_and_detail_url_not_found_skip(db):
     """缺少本地试卷 HTML 时自动拉取并缓存；页面无单题链接时标 skipped 且不重选。"""
     job, _paper, cand, _pub = _seed_zjw_candidate(db, cache_html=False, bank="11", qid="456")
@@ -856,7 +878,11 @@ def test_integration_lazy_html_fetch_and_detail_url_not_found_skip(db):
     class _MissingQuestionFetcher:
         def fetch_html(self, url, header):
             del url, header
-            return _zjw_paper_html("11", "999999", "不含目标题")
+            # 详情链接也可由 bankid 和 questionid 生成，两种信息都应缺失。
+            return (
+                _zjw_paper_html("11", "456").replace(' questionid="456"', "")
+                .replace('<a data-btn-type="quesDetail" href="/11q456.html">查看解析</a>', "")
+            )
 
         def fetch_answer(self, *_a):
             raise AssertionError("缺失 detail_url 时绝不应调用答案接口")
@@ -869,7 +895,7 @@ def test_integration_lazy_html_fetch_and_detail_url_not_found_skip(db):
     db.expire_all()
     job_db = db.get(ImportJob, job.id)
     assert job_db is not None
-    assert (job_db.stage_inputs or {}).get("zjw_source_html_artifact_id") is not None
+    assert pipeline._source_html_pointer(job_db) is not None
     assert find_next_backfill_candidate(db) is None
     assert db.scalar(select(ZjwSolutionBackfillRun).where(ZjwSolutionBackfillRun.candidate_id == cand.id)).counted_against_quota is False
 

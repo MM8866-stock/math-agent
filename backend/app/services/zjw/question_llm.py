@@ -60,6 +60,7 @@ from app.services.imports.stages.extract import (
     validate_visual_result,
 )
 from app.services.imports.stages.layout import _run_async
+from app.services.zjw import source_gate
 from app.services.zjw.question_notes import NOTES_PROMPT, notes_source_refs, uses_notes
 from app.services.zjw.question_response import parse_question_response
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
@@ -485,16 +486,35 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
         from app.services.zjw.solution_batches import check_locator_receipts
 
         check_locator_receipts(job, frozen_inputs["mineru_config"])
-    fetcher = fetcher or QuestionFetcher()
     policy = _policy(job)
+
+    async def check_page():
+        # 等待期间定期核对取消、租约和冻结输入，网络调用或休眠期间不占行锁。
+        current = _locked(db, job_id, token)
+        if current.stage_inputs != frozen_inputs:
+            raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本次识别输入快照已变化", retryable=False)
+        db.rollback()
+
+    fetcher = fetcher or QuestionFetcher(
+        page_interval=lambda: _interval(policy), check_page=check_page,
+    )
     cached_html = _load_cached_paper_html(db, job, source_url, edition)
     # 只剩远端定位的任务消费封存材料，不依赖原站登录仍然有效。
     jar = _cookie_for(db, job) if edition == "annotated" and (not use_mineru or cached_html is None) else None
     if cached_html is None:
         _set_substage(db, job, token, "collecting")
         db.commit()
-        _pause(policy, sleeper, first=True)
-        paper_html = _fetch_page(fetcher, source_url, jar)
+        try:
+            paper_html = _fetch_page(fetcher, source_url, jar)
+        except source_gate.SourcePaused:
+            # 排队期间其他批次触发暂停，未发出页面请求。归还尝试，保留题目、预算和重试代数。
+            job = _locked(db, job_id, token)
+            state = dict(job.stage_states["extracting_questions"])
+            state.update(status="pending", attempt_token=None, attempt_owner=None, attempt_expires_at=None)
+            job.stage_states = {**job.stage_states, "extracting_questions": state}
+            job.status = ImportJobStatus.queued
+            db.commit()
+            return
         _ensure_not_restricted(paper_html)
         questions = _questions(paper_html, source_url)
         _persist_paper_html(db, job_id, token, source_url, paper_html, frozen_inputs)
@@ -611,7 +631,7 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
                 raise ImportStageError("ZJW_SOURCE_CHANGED", "来源发生变化；已有人工内容保持不变，请新建导入", retryable=False)
             db.rollback()
             if _should_pause_between_questions(edition, question["question_key"], page_host_keys):
-                _pause(policy, sleeper, first=False)
+                sleeper(_interval(policy))
             prepared = _prepare_question(
                 question,
                 edition=edition,
@@ -1414,9 +1434,7 @@ def _run_concurrent_pipeline(
         retry_queue = still_waiting
 
     def _pause_while_harvesting(pool: ThreadPoolExecutor) -> None:
-        low = int(policy["min_seconds"])
-        high = int(policy["max_seconds"])
-        delay = random.randint(min(low, high), max(low, high))
+        delay = _interval(policy)
         if delay <= 0:
             return
         if sleeper is not time_sleep or not in_flight:
@@ -2483,12 +2501,10 @@ def _policy(job) -> dict:
     return {"min_seconds": int(policy["min_seconds"]), "max_seconds": int(policy["max_seconds"])}
 
 
-def _pause(policy, sleeper, *, first: bool) -> None:
-    if first:
-        return
+def _interval(policy) -> int:
     low = int(policy["min_seconds"])
     high = int(policy["max_seconds"])
-    sleeper(random.randint(min(low, high), max(low, high)))
+    return random.randint(min(low, high), max(low, high))
 
 
 def time_sleep(seconds: int) -> None:

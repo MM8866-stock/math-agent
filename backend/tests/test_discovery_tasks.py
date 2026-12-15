@@ -21,6 +21,7 @@ from app.models import (
     Paper,
 )
 from app.models.model_purpose_control import ModelPurposeControl
+from app.services.zjw import source_gate
 from app.services.zjw.collector import FetchedHtml
 from app.tasks.discovery_tasks import (
     claim_discovery_batch,
@@ -273,11 +274,42 @@ async def test_worker_maps_http_status_to_paused_restriction(
 
 
 @pytest.mark.asyncio
-async def test_worker_sleeps_before_second_independent_list_entry(setup_database):
+async def test_shared_pause_requeues_next_list_page_without_losing_progress(setup_database):
+    batch_id = await _create_batch([LIST_1])
+    fetcher = FakeFetcher({LIST_1: _page(DETAIL_1, LIST_2), LIST_2: _page(DETAIL_2)})
+
+    async def other_batch_restricted(_seconds):
+        source_gate.pause()
+
+    await run_zjw_discovery_worker(
+        batch_id, fetch=fetcher, session_factory=TestSessionLocal,
+        sleeper=other_batch_restricted, random_wait=lambda: 10,
+    )
+    async with TestSessionLocal() as session:
+        batch = await session.get(ImportBatch, batch_id)
+        assert batch.discovery_status == ImportBatchDiscoveryStatus.pending
+        assert batch.discovery_run_token is None
+        assert batch.error_summary["checkpoint"]["next_url"] == LIST_2
+        assert batch.pages_scanned == 1 and batch.restricted_count == 0
+    assert fetcher.calls == [LIST_1]
+    assert source_gate.resume()
+    await run_zjw_discovery_worker(
+        batch_id, fetch=fetcher, session_factory=TestSessionLocal, random_wait=lambda: 0,
+    )
+    async with TestSessionLocal() as session:
+        batch = await session.get(ImportBatch, batch_id)
+        assert batch.discovery_status == ImportBatchDiscoveryStatus.completed
+        assert batch.pages_scanned == batch.discovered_count == 2
+    assert fetcher.calls == [LIST_1, LIST_2]
+
+
+@pytest.mark.asyncio
+async def test_worker_sleeps_before_second_independent_list_entry(setup_database, monkeypatch):
     """校验两次独立列表抓取之间按策略休眠。"""
     batch_id = await _create_batch([LIST_1, LIST_2])
     fetcher = FakeFetcher({LIST_1: _page(DETAIL_1), LIST_2: _page(DETAIL_2)})
     sleeps: list[float] = []
+    monkeypatch.setattr(source_gate, "_now", lambda: 1000 + sum(sleeps))
 
     await run_zjw_discovery_worker(
         batch_id,
@@ -288,7 +320,7 @@ async def test_worker_sleeps_before_second_independent_list_entry(setup_database
     )
 
     assert fetcher.calls == [LIST_1, LIST_2]
-    assert sleeps == [8]
+    assert sum(sleeps) == 8
 
 
 @pytest.mark.asyncio
@@ -302,6 +334,7 @@ async def test_worker_default_wait_uses_frozen_batch_policy(
     batch_id = await _create_batch([LIST_1, LIST_2])
     fetcher = FakeFetcher({LIST_1: _page(DETAIL_1), LIST_2: _page(DETAIL_2)})
     sleeps: list[float] = []
+    monkeypatch.setattr(source_gate, "_now", lambda: 1000 + sum(sleeps))
     bounds: list[tuple[float, float]] = []
 
     def frozen_uniform(lower: float, upper: float) -> float:
@@ -317,7 +350,7 @@ async def test_worker_default_wait_uses_frozen_batch_policy(
     )
 
     assert bounds == [(10.0, 20.0)]
-    assert sleeps == [13.0]
+    assert sum(sleeps) == 13.0
 
 
 @pytest.mark.asyncio
@@ -342,6 +375,8 @@ async def test_paused_worker_resume_is_idempotent_and_uses_normalized_subject(se
         sleeper=lambda _: None,
         random_wait=lambda: 0,
     )
+    assert source_gate.paused()
+    assert source_gate.resume()
     async with TestSessionLocal() as session:
         batch = await session.get(ImportBatch, batch_id)
         batch.discovery_status = ImportBatchDiscoveryStatus.pending
@@ -611,6 +646,12 @@ async def test_worker_recollects_failed_paper_instead_of_skipping_duplicate(
     paper_id, history_ids = await _seed_zjw_dedup_history(*statuses)
     batch_id = await _create_batch([LIST_1])
     async with TestSessionLocal() as session:
+        # 旧失败单须有实际清单引用，否则新单准入时会清理无引用的失败记录。
+        previous = await session.get(ImportJob, history_ids[0])
+        session.add(ImportBatchItem(
+            batch_id=previous.batch_id, source_order=1, source_url=DETAIL_1, paper_id=paper_id,
+            job_id=previous.id, status=ImportBatchItemStatus.failed, error_code=previous.error_code,
+        ))
         batch = await session.get(ImportBatch, batch_id)
         batch.input_payload = {
             **batch.input_payload,
@@ -618,7 +659,11 @@ async def test_worker_recollects_failed_paper_instead_of_skipping_duplicate(
             "recognition_mode": "vision_llm",
             "review_mode": "manual",
             "source_edition": "student",
-            "extract_binding": {"id": "current-batch-vision-binding"},
+            "extract_binding": {
+                "id": "current-batch-vision-binding",
+                "purpose": "question_extract_vision", "requested_purpose": "question_extract_vision",
+                "request_parameters": {}, "provider_version": 1, "process_policy_version": 1,
+            },
         }
         await session.commit()
 

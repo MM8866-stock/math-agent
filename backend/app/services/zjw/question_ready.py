@@ -16,7 +16,7 @@ from app.services.zjw.question_cookie import ANSWER_IMAGE_HOST, PAGE_HOST
 from app.services.zjw.question_figures import source_image_kind
 from app.services.zjw.question_fetch import (
     QuestionFetcher, ZjwQuestionFetchError, _FETCH_TIMEOUT_SECONDS, _IMAGE_POOL_CONCURRENCY, _TransientFetchError,
-    _parse_image_url, _write_formula_cache,
+    _parse_image_url,
 )
 from app.services.safe_http import PinnedAsyncHTTPTransport
 
@@ -161,8 +161,6 @@ class ReadySourceWindow:
                 cookie_header=(self.fetcher.page_cookie or self.header) if target.hostname == PAGE_HOST else None,
             )
             self.fetcher._remember_image(url, data)
-            if self.fetcher._disk_cache_enabled:
-                _write_formula_cache(url, data)
             return data
         if url in self.fetcher._answer_cache:
             receipt["cache_hit"] = True

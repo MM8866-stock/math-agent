@@ -177,6 +177,14 @@ def _truncate_business_tables() -> None:
 
 
 @pytest.fixture(autouse=True)
+def isolate_zjw_source_gate(monkeypatch, tmp_path):
+    """模拟受限响应不能暂停宿主的队列，宿主暂停也不得干扰离线测试。"""
+    from app.services.zjw import source_gate
+
+    monkeypatch.setattr(source_gate, "_root", lambda: tmp_path / "zjw_source_gate")
+
+
+@pytest.fixture(autouse=True)
 def isolate_model_call_history(request, monkeypatch):
     """模拟上游请求只能写隔离测试库；纯单测无需连接 PostgreSQL。"""
     from app.services.settings import provider_gateway, usage_accounting

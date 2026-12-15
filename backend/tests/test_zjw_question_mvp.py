@@ -111,6 +111,37 @@ def make_job(db):
     return job, paper
 
 
+def test_student_paused_after_admission_returns_to_queue_without_retry(db):
+    from app.services.zjw import source_gate
+    from app.services.imports.zjw_admission import admit_zjw_import
+
+    job, _ = make_job(db)
+    job.stage_states = {"extracting_questions": {"questions": {"q0001": {"status": "succeeded"}}}}
+    job.status = ImportJobStatus.running
+    db.commit()
+    source_gate.pause()
+    pipeline.run_zjw_question_extract(db, job.id)
+    db.refresh(job)
+    assert job.status == ImportJobStatus.queued and job.retry_count == 0
+    assert job.error_code is None
+    state = job.stage_states["extracting_questions"]
+    assert state["status"] == "pending" and state["attempt_token"] is None
+    assert state["questions"]["q0001"]["status"] == "succeeded"
+    assert not admit_zjw_import(db, job.stage_inputs, job=job)
+    assert not admit_zjw_import(db, job.stage_inputs)
+    assert source_gate.resume()
+    assert admit_zjw_import(db, job.stage_inputs, job=job)
+    assert job.status == ImportJobStatus.running and job.retry_count == 0
+
+
+def _requeue_failed(db, job):
+    assert job.status == ImportJobStatus.failed
+    job.retry_count += 1
+    job.status = ImportJobStatus.queued
+    job.finished_at = job.error_code = job.error_detail = None
+    db.commit()
+
+
 def test_student_retry_cache_candidates_and_image_review(db, monkeypatch):
     """验证学生版抽取的缓存重试、候选落库、图片来源校验与人工修改保留的完整闭环。"""
     job, paper = make_job(db)
@@ -146,6 +177,7 @@ def test_student_retry_cache_candidates_and_image_review(db, monkeypatch):
     assert job.status == ImportJobStatus.failed, job.error_detail
     assert list(job.stage_outputs["zjw_questions"]["questions"]) == ["q0001"]
     assert not list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)))
+    _requeue_failed(db, job)
     pipeline.run_zjw_question_extract(db, job.id, **kwargs)
     db.refresh(job)
     assert job.current_stage == ImportJobStage.embedding, job.error_detail
@@ -385,6 +417,7 @@ def test_student_retry_reuses_persisted_paper_html_deduplicates_images_and_skips
     assert sleeps == []  # 学生版不睡题间间隔
 
     # 第二次重试：直接读落盘的 zjw_source_html 产物，对主站零请求！
+    _requeue_failed(db, job)
     pipeline.run_zjw_question_extract(db, job.id, **kwargs)
     db.refresh(job)
     assert job.current_stage == ImportJobStage.embedding, job.error_detail

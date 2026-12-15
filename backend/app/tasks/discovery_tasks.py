@@ -45,6 +45,7 @@ from app.services.zjw.collector import (
     UnsafeRedirect,
     parse_list_page,
 )
+from app.services.zjw import source_gate
 from app.services.zjw.restrictions import RESTRICTED_STATUS_REASONS
 from app.services.zjw.url_rules import extract_source_external_id
 from app.services.imports.worker_leases import restore_import_trace
@@ -64,6 +65,10 @@ TERMINAL_STATUSES = (
     ImportBatchDiscoveryStatus.cancelled,
 )
 LEASE_SECONDS = 120
+
+
+class _DiscoveryStopped(Exception):
+    """等待期间取消或已被其他执行者接管。"""
 
 
 @dataclass(frozen=True)
@@ -322,15 +327,19 @@ async def run_zjw_discovery_worker(
                     float(policy.request_interval_max_seconds),
                 )
             )
+
+            async def check_discovery():
+                if not await _continue_or_cancel(batch_id, session_factory, claimed.run_token):
+                    raise _DiscoveryStopped
+
+            async def wait_for_page(seconds):
+                wait = sleeper(seconds)
+                if isinstance(wait, Awaitable):
+                    await wait
+
             while checkpoint.get("next_url"):
                 if not await _continue_or_cancel(batch_id, session_factory, claimed.run_token):
                     return
-                if checkpoint.get("has_fetched"):
-                    wait = sleeper(wait_seconds())
-                    if isinstance(wait, Awaitable):
-                        await wait
-                    if not await _continue_or_cancel(batch_id, session_factory, claimed.run_token):
-                        return
 
                 current_url = str(checkpoint["next_url"])
                 if current_url in checkpoint["visited_page_urls"]:
@@ -360,7 +369,31 @@ async def run_zjw_discovery_worker(
                     return
 
                 try:
-                    fetched = await fetch(current_url)
+                    async with source_gate.page_slot(wait_seconds, sleep=wait_for_page, check=check_discovery):
+                        try:
+                            fetched = await fetch(current_url)
+                        except httpx.HTTPStatusError as exc:
+                            if exc.response.status_code in RESTRICTED_STATUS_REASONS:
+                                source_gate.pause(exc.response.headers.get("retry-after"))
+                            raise
+                        parsed = parse_list_page(fetched.html, fetched.url)
+                        if parsed.restriction_reason:
+                            source_gate.pause(fetched.headers.get("retry-after"))
+                except _DiscoveryStopped:
+                    return
+                except source_gate.SourcePaused:
+                    if await _continue_or_cancel(batch_id, session_factory, claimed.run_token):
+                        await _mark_terminal(
+                            batch_id, ImportBatchDiscoveryStatus.pending, "source_paused", session_factory,
+                            run_token=claimed.run_token, checkpoint=checkpoint,
+                        )
+                    return
+                except UnsafeRedirect:
+                    await _mark_terminal(
+                        batch_id, ImportBatchDiscoveryStatus.failed, "unsafe_redirect_or_next_link", session_factory,
+                        run_token=claimed.run_token, checkpoint=checkpoint, audit_action="import.zjw_discovery_failed",
+                    )
+                    return
                 except (CollectorFetchError, httpx.HTTPError) as exc:
                     reason = (
                         RESTRICTED_STATUS_REASONS.get(exc.response.status_code)
@@ -386,20 +419,6 @@ async def run_zjw_discovery_worker(
                             checkpoint=checkpoint,
                             audit_action="import.zjw_discovery_failed",
                         )
-                    return
-
-                try:
-                    parsed = parse_list_page(fetched.html, fetched.url)
-                except UnsafeRedirect:
-                    await _mark_terminal(
-                        batch_id,
-                        ImportBatchDiscoveryStatus.failed,
-                        "unsafe_redirect_or_next_link",
-                        session_factory,
-                        run_token=claimed.run_token,
-                        checkpoint=checkpoint,
-                        audit_action="import.zjw_discovery_failed",
-                    )
                     return
 
                 outcome, next_checkpoint, _page_item_ids = await _persist_page(

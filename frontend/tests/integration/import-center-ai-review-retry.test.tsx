@@ -59,7 +59,10 @@ beforeEach(() => {
       calls.push('GET /imports')
       return HttpResponse.json({ items: [listJob], total: 1, page: 1, page_size: 20 })
     }),
-    http.get(`${BASE}/imports/:jobId`, () => {
+    http.get(`${BASE}/imports/:jobId`, ({ params }) => {
+      if (params.jobId === 'zjw-source-gate') {
+        return HttpResponse.json({ paused: false, reason: null, retry_after_seconds: 0, revision: 'ai-review-gate' })
+      }
       calls.push('GET /imports/:jobId')
       return HttpResponse.json(detailJob)
     }),
