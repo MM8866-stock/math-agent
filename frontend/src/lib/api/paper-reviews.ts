@@ -75,7 +75,7 @@ export interface ReparsePreviewDto {
   available: boolean
   reason: string | null
   configuration_hash: string | null
-  purpose: 'question_extract_vision'
+  purpose: 'question_secondary_review'
   model_name: string | null
   process_policy_version: number | null
   parameters: {

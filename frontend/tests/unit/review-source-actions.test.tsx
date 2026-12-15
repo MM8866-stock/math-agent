@@ -18,7 +18,7 @@ const BUNDLE = 'a'.repeat(64)
 const CONTENT = 'b'.repeat(64)
 const NEXT = 'c'.repeat(64)
 const CONFIG = 'd'.repeat(64)
-const visualPreview = (hash = CONFIG) => ({ available: true, reason: null, configuration_hash: hash, purpose: 'question_extract_vision', model_name: 'vision-model', process_policy_version: 3, parameters: { max_input_chars: 24000, max_output_tokens: 32768, timeout_seconds: 120, max_attempts: 1 } })
+const visualPreview = (hash = CONFIG) => ({ available: true, reason: null, configuration_hash: hash, purpose: 'question_secondary_review', model_name: 'vision-model', process_policy_version: 3, parameters: { max_input_chars: 24000, max_output_tokens: 32768, timeout_seconds: 120, max_attempts: 1 } })
 /** 确认材料里的裁剪任务 id：后端给的是规范 UUID，不是示例串。 */
 const JOB = '3f1a6c2e-5b47-4c9d-9f0a-1c2d3e4f5a6b'
 const OTHER_JOB = '9c8b7a65-4d3e-42f1-8a09-7b6c5d4e3f21'

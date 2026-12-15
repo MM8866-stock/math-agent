@@ -67,7 +67,7 @@ export function SingleQuestionReparseDialog({ candidateId, isZjw = false, busy, 
   }, [blocked, onCancel])
 
   const parameters = preview?.parameters
-  const valid = preview?.available && preview.purpose === 'question_extract_vision'
+  const valid = preview?.available && preview.purpose === 'question_secondary_review'
     && /^[0-9a-f]{64}$/.test(preview.configuration_hash ?? '') && !!preview.model_name
     && Number.isInteger(preview.process_policy_version) && Number(preview.process_policy_version) > 0
     && parameters && [parameters.max_input_chars, parameters.max_output_tokens, parameters.timeout_seconds].every(value => Number.isFinite(value) && value > 0)
@@ -100,8 +100,8 @@ export function SingleQuestionReparseDialog({ candidateId, isZjw = false, busy, 
       <h2 id={titleId} className="text-lg font-semibold text-slate-950">仅重解析本题</h2>
       <p className="mt-3 text-sm leading-6 text-slate-600">
         {isZjw
-          ? '复用现有视觉模型，直接读取本题已采集的原图材料。最多一次视觉 LLM 调用，可能产生费用；不重新抓取网页、不失败回退或自动重试。整卷不变，完成后仍需人工审核。'
-          : '复用现有视觉模型，直接读取本题全部已确认裁片。最多一次视觉 LLM 调用，可能产生费用；不调用 MinerU、不追加文本结构化、不失败回退或自动重试。整卷不变，完成后仍需人工审核。'}
+          ? '使用已启用的二次审核模型，直接读取本题已采集的原图材料。最多一次视觉 LLM 调用，可能产生费用；不重新抓取网页、不失败回退或自动重试。整卷不变，完成后仍需人工审核。'
+          : '使用已启用的二次审核模型，直接读取本题全部已确认裁片。最多一次视觉 LLM 调用，可能产生费用；不调用 MinerU、不追加文本结构化、不失败回退或自动重试。整卷不变，完成后仍需人工审核。'}
       </p>
       <p className="mt-2 text-sm text-slate-600">
         {isZjw
@@ -110,12 +110,12 @@ export function SingleQuestionReparseDialog({ candidateId, isZjw = false, busy, 
       </p>
       {loading ? <p role="status" className="mt-4 text-sm">正在读取本次视觉配置…</p> : valid && parameters ? <dl aria-label="本次视觉配置" className="mt-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 rounded-lg bg-slate-50 p-3 text-sm">
         <dt>实际模型</dt><dd className="break-all">{preview.model_name}</dd>
-        <dt>流程策略</dt><dd>question_extract_vision · v{preview.process_policy_version}</dd>
+        <dt>流程策略</dt><dd>二次审核模型（question_secondary_review）· v{preview.process_policy_version}</dd>
         <dt>输入预算</dt><dd>{parameters.max_input_chars} 字符（不含图片编码）</dd>
         <dt>输出上限</dt><dd>{parameters.max_output_tokens} tokens</dd>
         <dt>超时</dt><dd>{parameters.timeout_seconds} 秒</dd>
         <dt>调用上限</dt><dd>1 次；失败不自动重试</dd>
-      </dl> : !error ? <p role="alert" className="mt-4 text-sm text-red-700">{preview?.reason || '视觉配置不完整或不可用，不能提交。'}</p> : null}
+      </dl> : !error ? <p role="alert" className="mt-4 text-sm text-red-700">{preview?.reason || '二次审核模型配置不完整或不可用，不能提交。'}</p> : null}
       {error ? <p role="alert" className="mt-4 text-sm text-red-700">{error}</p> : null}
       <div className="mt-6 flex flex-wrap justify-end gap-2">
         <button type="button" disabled={blocked} onClick={onCancel} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">返回</button>

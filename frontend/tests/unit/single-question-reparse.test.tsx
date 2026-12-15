@@ -8,7 +8,7 @@ import { getReparsePreview, type ReparsePreviewDto } from '@/lib/api/paper-revie
 
 vi.mock('@/lib/api/paper-reviews', () => ({ getReparsePreview: vi.fn() }))
 const hash = 'a'.repeat(64)
-const preview: ReparsePreviewDto = { available: true, reason: null, purpose: 'question_extract_vision', configuration_hash: hash, model_name: 'vision-model', process_policy_version: 1, parameters: { max_input_chars: 24000, max_output_tokens: 32768, timeout_seconds: 120, max_attempts: 1 } }
+const preview: ReparsePreviewDto = { available: true, reason: null, purpose: 'question_secondary_review', configuration_hash: hash, model_name: 'vision-model', process_policy_version: 1, parameters: { max_input_chars: 24000, max_output_tokens: 32768, timeout_seconds: 120, max_attempts: 1 } }
 const getPreview = vi.mocked(getReparsePreview)
 const confirmButton = () => screen.getByRole('button', { name: '确认仅重解析本题' })
 function deferred<T>() {

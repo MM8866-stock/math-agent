@@ -145,7 +145,7 @@ describe('图像选项身份全链路', () => {
       http.get(`${BASE}/reviews`, () => HttpResponse.json({ items: [reviewItem()], total: 1, page: 1, page_size: 20 })),
       http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext(savedCandidate, q2Presentation))),
       http.get(`${BASE}/question-candidates/:id/reparse-preview`, () => HttpResponse.json({
-        available: true, reason: null, configuration_hash: '9'.repeat(64), purpose: 'question_extract_vision',
+        available: true, reason: null, configuration_hash: '9'.repeat(64), purpose: 'question_secondary_review',
         model_name: 'vision-model', process_policy_version: 3,
         parameters: { max_input_chars: 24000, max_output_tokens: 32768, timeout_seconds: 120, max_attempts: 1 },
       })),
