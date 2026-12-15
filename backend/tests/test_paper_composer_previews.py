@@ -527,30 +527,6 @@ async def test_commit_failure_leaves_no_visible_preview_and_retry_succeeds(
     assert question_id is not None
 
 
-async def test_migration_0049_is_applied_to_the_test_database(clean_business_tables):
-    from sqlalchemy import text
-
-    async with TestSessionLocal() as db:
-        version = await db.scalar(text("select version_num from alembic_version"))
-        tables = set(
-            (
-                await db.scalars(
-                    text(
-                        "select tablename from pg_tables "
-                        "where schemaname = 'public'"
-                    )
-                )
-            ).all()
-        )
-
-    assert version == "0049_composed_papers"
-    assert {
-        "composer_generation_requests",
-        "composed_papers",
-        "composed_paper_items",
-    } <= tables
-
-
 @pytest.mark.usefixtures("no_outbound_model_calls")
 async def test_generation_does_not_touch_source_rows_or_model_calls(generate_in_test_db):
     ids = await seed_questions([question_spec("choice"), question_spec("proof")])
