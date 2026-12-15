@@ -36,6 +36,7 @@ def test_embedding_consumers_follow_the_canonical_constants():
             QuestionEmbeddingDraftCreate,
             QuestionEmbeddingParameters,
         )
+        from app.clients.split_constants import MODEL_SERVICE_ROLES
         from app.services.settings.model_bindings import list_model_bindings
 
         parameters = QuestionEmbeddingParameters(dimension=7)
@@ -136,7 +137,9 @@ def test_embedding_consumers_follow_the_canonical_constants():
 
         session = RecordingSession()
         response = asyncio.run(list_model_bindings(session))
-        assert response[0].purpose == "test_embedding_purpose"
+        purposes = [item.purpose for item in response]
+        assert purposes == list(MODEL_SERVICE_ROLES)
+        assert "test_embedding_purpose" in purposes
         query = str(
             session.statement.compile(
                 dialect=postgresql.dialect(),

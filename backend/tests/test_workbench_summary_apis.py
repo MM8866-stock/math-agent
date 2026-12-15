@@ -161,6 +161,7 @@ async def test_paper_candidates_returns_paper_summary_even_when_pending_empty(cl
         "total_count": 2,
         "pending_count": 0,
         "approved_count": 1,
+        "manual_approved_count": 0,
         "rejected_count": 1,
         "regenerating_count": 0,
         "regeneration_failed_count": 0,

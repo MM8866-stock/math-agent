@@ -312,6 +312,8 @@ async def test_paper_questions_preserve_original_number_and_candidate_state(
             "question_number": question.question_number,
             "source_order": 3,
             "question_no": "三、2",
+            "has_zjw_annotated_source": False,
+            "solution_source_id": None,
             "question_type": "subjective",
             "stem_text": question.stem_text,
             "quality_status": "active",

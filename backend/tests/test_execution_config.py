@@ -246,6 +246,7 @@ async def test_upload_then_explicit_reprocess_preserves_full_config(
 
     await seed_chat(db_session)
     await db_session.commit()
+    monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
     monkeypatch.setattr(settings, "MINERU_TOKEN", "local-placeholder")
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
     monkeypatch.setattr(
@@ -435,6 +436,7 @@ async def test_preview_rejects_nested_missing_config_and_unavailable_ocr(
     active_embedding_binding, db_session, monkeypatch
 ):
     await seed_chat(db_session)
+    monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
     monkeypatch.setattr(settings, "MINERU_TOKEN", "local-placeholder")
     original = await freeze_region_selection(db_session, None)
     assert execution_summary(original)["complete"] is True

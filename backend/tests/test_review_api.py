@@ -170,7 +170,11 @@ async def test_required_review_queue_returns_required_candidate(client, db_sessi
             "quality_status": None,
             "question_version": None,
             "version": 1,
+            "content_provenance": {},
+            "ai_review": None,
             "recognition_review": None,
+            "source_type": None,
+            "manual_content_required": False,
         }
     ]
 
@@ -200,7 +204,11 @@ async def test_provisional_review_queue_uses_linked_formal_question(
         "quality_status": "provisional",
         "question_version": question.version,
         "version": 1,
+        "content_provenance": {},
+        "ai_review": None,
         "recognition_review": None,
+        "source_type": None,
+        "manual_content_required": False,
     }
 
 

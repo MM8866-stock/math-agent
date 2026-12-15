@@ -813,6 +813,7 @@ def test_candidate_and_question_provenance_are_read_only_projections(db, monkeyp
     assert set(payload["ai_review"]) <= {
         "schema", "status", "bundle_hash", "input_content_hash", "content_hash",
         "reviewed_at", "candidate_version", "result_version", "issues", "model", "checks",
+        "display",
     }
     assert "_validated_response" not in dumped and "_image_manifest" not in dumped
 
