@@ -61,7 +61,24 @@ def test_duplicate_atoms_and_declared_shared_material():
 
 
 def test_historical_snapshots_are_not_upgraded_and_reuse_closes_automatic():
-    legacy = {"pipeline_version": "mineru-region-v1", "recognition_mode": "vision_llm", "review_policy": "two-human-gates-v1", **{k: {} for k in ("layout_binding", "extract_binding", "mineru_config", "layout_config")}}
+    def _binding(requested_purpose: str) -> dict:
+        return {
+            "purpose": "question_extract_vision",
+            "requested_purpose": requested_purpose,
+            "provider_version": 1,
+            "process_policy_version": 1,
+            "request_parameters": {},
+        }
+
+    legacy = {
+        "pipeline_version": "mineru-region-v1",
+        "recognition_mode": "vision_llm",
+        "review_policy": "two-human-gates-v1",
+        "layout_binding": _binding("question_layout"),
+        "extract_binding": _binding("question_extract_vision"),
+        "mineru_config": {},
+        "layout_config": {},
+    }
     original = deepcopy(legacy)
     fields = recognition_fields(legacy)
     assert "reuse_policy" not in fields
@@ -70,7 +87,14 @@ def test_historical_snapshots_are_not_upgraded_and_reuse_closes_automatic():
     # 不再用已移除的 copy_parent_snapshot 标记推断可继承性。
     assert reprocess_plan(legacy, None, "reparse") == {"pipeline_version": "mineru-region-v1"}
     assert legacy == original
-    current = {**legacy, "recognition_mode": "mineru_llm", "reuse_policy": REUSE_POLICY, "reuse_extraction_version": REUSE_VERSION, "review_mode": "automatic"}
+    current = {
+        **legacy,
+        "recognition_mode": "mineru_llm",
+        "extract_binding": _binding("question_extract_text"),
+        "reuse_policy": REUSE_POLICY,
+        "reuse_extraction_version": REUSE_VERSION,
+        "review_mode": "automatic",
+    }
     assert recognition_fields(current)["review_mode"] == "manual"
     assert not automatic_review_enabled(SimpleNamespace(stage_inputs=current))
 

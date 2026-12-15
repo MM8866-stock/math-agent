@@ -264,8 +264,20 @@ def test_batch_copy_preserves_independent_algorithm_snapshot():
         "recognition_mode": "vision_llm",
         "review_policy": "two-human-gates-v1",
         "layout_config": config,
-        "layout_binding": {},
-        "extract_binding": {},
+        "layout_binding": {
+            "purpose": "question_extract_vision",
+            "requested_purpose": "question_layout",
+            "provider_version": 1,
+            "process_policy_version": 1,
+            "request_parameters": {},
+        },
+        "extract_binding": {
+            "purpose": "question_extract_vision",
+            "requested_purpose": "question_extract_vision",
+            "provider_version": 1,
+            "process_policy_version": 1,
+            "request_parameters": {},
+        },
         "mineru_config": {},
     })
     assert copied["layout_config"]["crop_profile"] == CROP_PROFILE

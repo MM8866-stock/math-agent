@@ -275,7 +275,7 @@ def test_p1_ai_review_retry_queue_caps_prepared_requests_and_rolls_back_before_w
         peak_prepared = max(peak_prepared, active_prepared)
         return {"candidate_id": str(claim.candidate_id), "bundle": {"problems": []}, "messages": []}, SimpleNamespace()
 
-    def fake_save(db, r, claim, request, decision, attempts):
+    def fake_save(db, r, claim, request, decision, attempts, *, post_repair_verification=None):
         nonlocal active_prepared
         active_prepared -= 1
 
@@ -383,7 +383,7 @@ def test_p2_relocate_does_not_require_mineru_token_in_recognition_guard(monkeypa
 
     monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
     monkeypatch.setattr(settings, "MINERU_TOKEN", "")
-    assert _require_mineru_region(require_token=False) is None or True
+    assert _require_mineru_region(require_token=False) is None
     with pytest.raises(BusinessError):
         _require_mineru_region(require_token=True)
 

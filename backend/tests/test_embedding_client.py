@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import uuid
 from unittest import mock
 
 import httpcore
@@ -667,6 +668,7 @@ async def test_probe_with_target_keeps_models_probe_inside_frontend_budget():
         api_url="https://api.siliconflow.cn/v1",
         api_key="test-key",
         target=ProviderProbeTarget(),
+        provider_id=uuid.uuid4(),
     )
 
     assert probe.status == "success"

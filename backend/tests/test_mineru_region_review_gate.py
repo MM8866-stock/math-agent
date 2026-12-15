@@ -461,7 +461,10 @@ def test_reopen_revokes_live_downstream_attempt_tokens(world):
         "routing": route_stage._Attempt(job.id, "route-token", "v1", None),
         "embedding": embed_stage._Attempt(job.id, "embed-token", (), None),
     }
+    job.status = ImportJobStatus.running
+    job.current_stage = ImportJobStage.routing
     route_stage._assert_current(job, attempts["routing"])
+    job.current_stage = ImportJobStage.embedding
     embed_stage._assert_current(job, attempts["embedding"])
 
     opened = region_review.reopen_regions(db, job.id, detail["revision"], ADMIN)
@@ -747,7 +750,16 @@ def _ready_job(db, *, shared=True):
         "pipeline_version": PIPELINE_MINERU_REGION,
         "recognition_mode": "vision_llm",
         "layout_config": mineru_layout_config_v4(),
-        "extract_binding": {"binding_id": str(uuid.uuid4()), "config_version": 1, "supports_images": True},
+        "extract_binding": {
+            "binding_id": str(uuid.uuid4()),
+            "config_version": 1,
+            "purpose": "question_extract_vision",
+            "requested_purpose": "question_extract_vision",
+            "provider_version": 1,
+            "process_policy_version": 1,
+            "request_parameters": {},
+            "supports_images": True,
+        },
     }
     job.stage_outputs = {
         "preparing_pdf": {"artifact_id": str(source.id), "checksum": source.checksum},

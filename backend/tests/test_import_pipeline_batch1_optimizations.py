@@ -321,16 +321,7 @@ def test_targeted_patch_repairs_single_broken_question_without_reemitting_docume
         ],
         "shared_materials": [], "excluded": [], "unresolved": [],
     }
-    patch_reply = {
-        "patches": [
-            {
-                "collection": "questions",
-                "index": 1,
-                "blocks": {"question_start": ["p1b5"]},
-                "text_bindings": first_payload["questions"][1]["text_bindings"],
-            }
-        ]
-    }
+    patch_reply = {"p1b5": {"keep_role": "question_start"}}
     chat_calls = []
 
     async def fake_chat(model, instruction, content, *, reject_duplicate_keys=False, label_call=False):
@@ -397,7 +388,7 @@ def test_ai_review_concurrency_runs_in_parallel_and_aborts_on_superseded(monkeyp
         assert threading.current_thread() is main_thread
         return 1, uuid.uuid4()
 
-    def save_on_main(db, r, claim, req, decision, attempts):
+    def save_on_main(db, r, claim, req, decision, attempts, *, post_repair_verification=None):
         assert threading.current_thread() is main_thread
 
     def note_on_main(db, r, claim, attempt, *, retry):
