@@ -69,13 +69,14 @@ check_http
 
 # 归档只交给 Docker 构建，不能解包覆盖主机上的 source、配置或持久卷。
 echo "Building release $sha"
-"${docker_cmd[@]}" build -t "$backend" -f backend/Dockerfile \
+# Phoenix 未启用 IPv4 转发，构建阶段通过宿主网络获取依赖。
+"${docker_cmd[@]}" build --network host -t "$backend" -f backend/Dockerfile \
     --build-arg PIP_INDEX_URL=https://pypi.org/simple \
     --build-arg NPM_REGISTRY=https://registry.npmjs.org \
     --build-arg DEBIAN_MIRROR=https://deb.debian.org/debian \
     --build-arg DEBIAN_SECURITY_MIRROR=https://deb.debian.org/debian-security \
     - < "$archive"
-"${docker_cmd[@]}" build -t "$frontend" -f frontend/Dockerfile --target runner \
+"${docker_cmd[@]}" build --network host -t "$frontend" -f frontend/Dockerfile --target runner \
     --build-arg NPM_REGISTRY=https://registry.npmjs.org \
     --build-arg BACKEND_INTERNAL_URL=http://127.0.0.1:8001 - < "$archive"
 "${compose[@]}" -f "$candidate" config --quiet
