@@ -353,6 +353,9 @@ function resourceInUseText(details: unknown): string | null {
   if (record.reason === 'zjw_renew_in_progress') {
     return '组卷网登录态正在自动续登，请稍后再试。'
   }
+  if (record.reason === 'import_reprocess_running') {
+    return '该导入仍有进行中的重处理任务，请待其完成后再删除或等待系统自动清理。'
+  }
   return null
 }
 

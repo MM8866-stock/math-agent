@@ -227,6 +227,20 @@ describe('observed business envelopes', () => {
     expect(inUse.conflict).toBe(false)
     expect(inUse.message).toBe('该服务商仍关联用途配置（视觉识别模型、一次审核模型），请先删除对应绑定后再删除服务商。')
 
+    const reprocessInUse = toErrorView({
+      response: {
+        status: 409,
+        data: {
+          error: {
+            code: 'RESOURCE_IN_USE',
+            message: 'A reprocess of this import is still running',
+            details: { reason: 'import_reprocess_running' },
+          },
+        },
+      },
+    })
+    expect(reprocessInUse.message).toBe('该导入仍有进行中的重处理任务，请待其完成后再删除或等待系统自动清理。')
+
     const providerDisabledModel = toErrorView({
       response: { data: { error: { code: 'MODEL_NOT_CONFIGURED', message: '模型服务商已停用' } } },
     })

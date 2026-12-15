@@ -1,6 +1,6 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/import-center.test.tsx）。
 
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
@@ -245,5 +245,46 @@ describe('ImportCenter', () => {
     })
     expect(expandedRow).toHaveAttribute('aria-expanded', 'true')
     expect(expandedRow).toHaveTextContent('历史任务')
+  })
+
+  it('closes the confirmation dialog and surfaces actionable error text when single import deletion fails with 409', async () => {
+    const failedJob = {
+      ...runningJob,
+      id: 'failed-job-1',
+      status: 'failed',
+      stage: 'extracting_questions',
+      progress: 0,
+      error_code: 'ZJW_QUESTION_FAILED',
+      retry_action: 'none',
+    }
+    server.use(
+      http.get(`${BASE}/imports`, () => HttpResponse.json({ items: [failedJob], total: 1, page: 1, page_size: 20 })),
+      http.get(`${BASE}/imports/failed-job-1`, () => HttpResponse.json(failedJob)),
+      http.delete(`${BASE}/imports/failed-job-1`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'RESOURCE_IN_USE',
+              message: 'A reprocess of this import is still running',
+              details: { reason: 'import_reprocess_running' },
+            },
+          },
+          { status: 409 },
+        ),
+      ),
+    )
+
+    const user = userEvent.setup()
+    render(<ImportCenter />)
+
+    await user.click(await screen.findByRole('button', { name: '展开试卷 2026年徐汇期末 的任务详情' }))
+    await user.click(await screen.findByRole('button', { name: '删除导入' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: '确认删除导入' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '该导入仍有进行中的重处理任务，请待其完成后再删除或等待系统自动清理。',
+    )
   })
 })

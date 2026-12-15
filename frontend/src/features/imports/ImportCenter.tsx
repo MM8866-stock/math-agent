@@ -746,6 +746,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
           ? batchItemRetryError(actionError)
           : toErrorView(actionError).message,
       )
+      setConfirmation(null)
     } finally {
       singleActionInFlight.current = false
       setBusyAction(null)
@@ -795,6 +796,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       setConfirmation(null)
     } catch (batchError) {
       setError(toErrorView(batchError).message)
+      setConfirmation(null)
     } finally {
       setBatchProgress(null)
     }
@@ -929,6 +931,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       setConfirmation(null)
     } catch (batchError) {
       setError(toErrorView(batchError).message)
+      setConfirmation(null)
     } finally {
       setBatchProgress(null)
     }
@@ -949,6 +952,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       setConfirmation(null)
     } catch (deleteError) {
       setError(toErrorView(deleteError).message)
+      setConfirmation(null)
     } finally {
       setZjwBatchDeleting(false)
     }
