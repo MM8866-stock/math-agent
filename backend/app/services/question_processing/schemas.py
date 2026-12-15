@@ -2,13 +2,47 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.services.metadata.catalog import REQUIRED_DIMENSION_MAX_SCORES
 from app.services.metadata.schemas import _check_step_graph
 from app.services.metadata.snapshot import MetadataRunFailure
 
 Text = Annotated[str, Field(min_length=1, max_length=2000, pattern=r"\S")]
+_MAX_REF_PREVIEW_CHARS = 64
+_MAX_ALLOWED_DISPLAY = 12
+
+
+def _difficulty_json_schema(schema: dict) -> None:
+    rating_ref = schema.get("additionalProperties", {"$ref": "#/$defs/DifficultyRating"})
+    schema["properties"] = {key: rating_ref for key in REQUIRED_DIMENSION_MAX_SCORES}
+    schema["required"] = list(REQUIRED_DIMENSION_MAX_SCORES)
+    schema["additionalProperties"] = False
+
+
+def allowed_source_refs(snapshot: dict) -> list[str]:
+    """按冻结快照确定性计算本题合法原始来源引用列表（单一事实源）。"""
+    refs = ["stem"]
+    for field, ref in (("options_json", "options"), ("answer_text", "answer"), ("solution_text", "solution")):
+        if snapshot.get(field):
+            refs.append(ref)
+    for entry in snapshot.get("figures") or []:
+        ref = f"figure:{entry['position']}"
+        if ref not in refs:
+            refs.append(ref)
+    return refs
+
+
+def _preview_ref(value: str) -> str:
+    if len(value) <= _MAX_REF_PREVIEW_CHARS:
+        return value
+    return f"{value[:_MAX_REF_PREVIEW_CHARS]}..."
+
+
+def _format_allowed_refs(allowed_list: list[str]) -> str:
+    if len(allowed_list) <= _MAX_ALLOWED_DISPLAY:
+        return ", ".join(allowed_list)
+    return f"{', '.join(allowed_list[:_MAX_ALLOWED_DISPLAY])} 等 {len(allowed_list)} 项"
 
 
 class Strict(BaseModel):
@@ -76,11 +110,21 @@ class FinalAnswer(Strict):
 
 
 class DifficultyRating(Strict):
-    level: Literal["L0", "L1", "L2", "L3", "L4"] | None
-    uncertain: bool
-    evidence_type: Literal["source", "derived"]
-    evidence_ref: str
-    note: Annotated[str, Field(max_length=1000)]
+    level: Literal["L0", "L1", "L2", "L3", "L4"] | None = Field(
+        description="难度等级（L0-L4）；必须与 uncertain 互斥：uncertain=false 时填 L0-L4，uncertain=true 时必须为 null",
+    )
+    uncertain: bool = Field(
+        description="是否因证据不足而无法确定等级；为 true 时 level 必须为 null，为 false 时 level 必须为 L0-L4",
+    )
+    evidence_type: Literal["source", "derived"] = Field(
+        description='证据类型："source" 仅限引用 allowed_source_refs 中的原始输入；引用 step:id 时必须为 "derived"',
+    )
+    evidence_ref: str = Field(
+        min_length=1,
+        max_length=128,
+        description="单个非空引用 ID，不得留空或用逗号等拼接多个；只能取自 allowed_source_refs 或本轮 steps[].id（附图格式为 figure:<position>，position 为 0-based 实际值）",
+    )
+    note: str = Field(max_length=1000, description="该维度评分依据说明")
 
 
 class FeatureCard(Strict):
@@ -90,7 +134,10 @@ class FeatureCard(Strict):
     turning_points: list[TurningPoint] = Field(max_length=32)
     final_answer: FinalAnswer | None
     assessment_scope: Literal["hs_required", "hs_required_plus_selective"]
-    difficulty: dict[str, DifficultyRating]
+    difficulty: dict[str, DifficultyRating] = Field(
+        description="八个必填难度维度逐项评分；键集合必须与 rubric 维度完全一致",
+        json_schema_extra=_difficulty_json_schema,
+    )
     knowledge: list[Knowledge] = Field(max_length=64)
     methods: list[Method] = Field(max_length=64)
     unmapped_concepts: list[Unmapped] = Field(max_length=64)
@@ -99,15 +146,33 @@ class FeatureCard(Strict):
     retrieval_summary: Annotated[str, Field(min_length=1, max_length=4000, pattern=r"\S")]
 
 
-def invalid(message):
-    return MetadataRunFailure("processing_output_invalid", message)
+def invalid(message: str, **details: object) -> MetadataRunFailure:
+    return MetadataRunFailure("processing_output_invalid", message, details=details or None)
 
 
 def validate_card(raw, *, catalog: dict, snapshot: dict) -> dict:
     try:
         card = FeatureCard.model_validate_json(raw) if isinstance(raw, str) else FeatureCard.model_validate(raw)
+    except ValidationError as exc:
+        issues = [
+            {
+                "loc": ".".join(str(part) for part in item.get("loc", ())),
+                "type": item.get("type"),
+                "msg": str(item.get("msg", ""))[:120],
+            }
+            for item in exc.errors(include_url=False)[:8]
+        ]
+        raise invalid(
+            "模型输出不符合题意、解法、答案和教学属性结构要求",
+            reason="schema_validation_failed",
+            error_count=exc.error_count(),
+            issues=issues,
+        ) from exc
     except ValueError as exc:
-        raise invalid("模型输出不符合题意、解法、答案和教学属性结构要求") from exc
+        raise invalid(
+            "模型输出不符合题意、解法、答案和教学属性结构要求",
+            reason="schema_validation_failed",
+        ) from exc
     ids = _check_step_graph(card.steps)
     if card.final_answer is None:
         if card.completeness.status == "analyzable" or not card.uncertainties:
@@ -116,19 +181,51 @@ def validate_card(raw, *, catalog: dict, snapshot: dict) -> dict:
         raise invalid("最终答案引用了不存在的解题步骤")
     if not card.course_scope.uncertain and card.assessment_scope not in card.course_scope.applicable:
         raise invalid("评分范围与课程适用范围不一致")
-    source_refs = {"stem"}
-    for field, ref in (("options_json", "options"), ("answer_text", "answer"), ("solution_text", "solution")):
-        if snapshot.get(field):
-            source_refs.add(ref)
-    source_refs.update(f"figure:{entry['position']}" for entry in snapshot.get("figures", []))
-    allowed = {*source_refs, *ids}
+    source_list = allowed_source_refs(snapshot)
+    source_refs = set(source_list)
+    allowed_list = [*source_list, *ids]
+    allowed = set(allowed_list)
     if card.difficulty.keys() != REQUIRED_DIMENSION_MAX_SCORES.keys():
-        raise invalid("必须逐项评估完整的八个难度维度")
-    for rating in card.difficulty.values():
-        if rating.uncertain != (rating.level is None) or rating.evidence_ref not in allowed:
-            raise invalid("难度等级、确定性或证据引用无效")
+        missing_dims = [key for key in REQUIRED_DIMENSION_MAX_SCORES if key not in card.difficulty]
+        extra_dims = sorted(set(card.difficulty) - set(REQUIRED_DIMENSION_MAX_SCORES))
+        raise invalid(
+            "必须逐项评估完整的八个难度维度",
+            reason="difficulty_dimensions_mismatch",
+            missing_dimensions=missing_dims,
+            extra_dimensions=extra_dims,
+        )
+    for dimension, rating in card.difficulty.items():
+        if rating.uncertain != (rating.level is None):
+            uncertain_text = "true" if rating.uncertain else "false"
+            level_text = "null" if rating.level is None else rating.level
+            raise invalid(
+                f"难度维度 {dimension} 的等级与确定性不匹配（uncertain={uncertain_text}，level={level_text}）",
+                reason="difficulty_level_uncertainty_mismatch",
+                dimension=dimension,
+                uncertain=rating.uncertain,
+                level=rating.level,
+            )
+        if rating.evidence_ref not in allowed:
+            offending = _preview_ref(rating.evidence_ref)
+            allowed_text = _format_allowed_refs(allowed_list)
+            raise invalid(
+                f"难度维度 {dimension} 的证据引用不在允许范围（实际：{offending}；允许：{allowed_text}）",
+                reason="difficulty_evidence_ref_invalid",
+                dimension=dimension,
+                evidence_ref=offending,
+                evidence_type=rating.evidence_type,
+                allowed_source_refs=source_list,
+                allowed_step_ids=list(ids),
+            )
         if rating.evidence_type == "source" and rating.evidence_ref not in source_refs:
-            raise invalid("原文难度证据必须引用原始输入")
+            offending = _preview_ref(rating.evidence_ref)
+            raise invalid(
+                "原文难度证据必须引用原始输入",
+                reason="difficulty_source_evidence_not_from_source",
+                dimension=dimension,
+                evidence_ref=offending,
+                allowed_source_refs=source_list,
+            )
     for entry in [*card.steps, *card.turning_points, *card.knowledge, *card.methods, *card.unmapped_concepts]:
         if set(entry.evidence_refs) - allowed:
             raise invalid("证据引用不存在或对应输入缺失")

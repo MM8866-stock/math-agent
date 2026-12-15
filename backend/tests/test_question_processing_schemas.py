@@ -11,7 +11,12 @@ import pytest
 
 from app.services.metadata.catalog import REQUIRED_DIMENSION_MAX_SCORES
 from app.services.metadata.snapshot import MetadataRunFailure
-from app.services.question_processing.schemas import needs_review, validate_card
+from app.services.question_processing.schemas import (
+    FeatureCard,
+    allowed_source_refs,
+    needs_review,
+    validate_card,
+)
 
 CATALOG = {
     "kp:set": {"category": "knowledge", "name": "集合", "course_scope": "hs_required"},
@@ -633,8 +638,17 @@ def test_difficulty_uncertainty_must_match_null_level():
     error2 = _rejected(_card(difficulty=level_without_uncertain))
 
     assert error.error_code == "processing_output_invalid"
-    assert error.message == "难度等级、确定性或证据引用无效"
+    assert "reasoning_depth" in error.message
+    assert "等级与确定性不匹配" in error.message
+    assert "uncertain=true" in error.message
+    assert "level=L2" in error.message
+    assert error.details["reason"] == "difficulty_level_uncertainty_mismatch"
+    assert error.details["dimension"] == "reasoning_depth"
     assert error2.error_code == "processing_output_invalid"
+    assert "reasoning_depth" in error2.message
+    assert "等级与确定性不匹配" in error2.message
+    assert "uncertain=false" in error2.message
+    assert "level=null" in error2.message
 
 
 def test_difficulty_source_evidence_must_come_from_original_input():
@@ -650,6 +664,8 @@ def test_difficulty_source_evidence_must_come_from_original_input():
 
     assert error.error_code == "processing_output_invalid"
     assert error.message == "原文难度证据必须引用原始输入"
+    assert error.details["dimension"] == "reasoning_depth"
+    assert error.details["evidence_ref"] == "step:1"
 
 
 def test_difficulty_evidence_ref_must_exist():
@@ -664,7 +680,12 @@ def test_difficulty_evidence_ref_must_exist():
     error = _rejected(_card(difficulty=bad))
 
     assert error.error_code == "processing_output_invalid"
-    assert error.message == "难度等级、确定性或证据引用无效"
+    assert "reasoning_depth" in error.message
+    assert "证据引用不在允许范围" in error.message
+    assert "step:9" in error.message
+    assert error.details["reason"] == "difficulty_evidence_ref_invalid"
+    assert error.details["dimension"] == "reasoning_depth"
+    assert error.details["evidence_ref"] == "step:9"
 
 
 def test_uncertain_difficulty_surfaces_as_needs_review():
@@ -694,3 +715,184 @@ def test_difficulty_evidence_type_must_be_source_or_derived():
     error = _rejected(_card(difficulty=bad))
 
     assert error.error_code == "processing_output_invalid"
+
+
+def test_allowed_source_refs_tracks_snapshot_fields_and_zero_based_figures():
+    assert allowed_source_refs(SNAPSHOT) == ["stem", "options", "answer", "solution", "figure:1"]
+    minimal_zero_based = {
+        "stem_text": "如图，求角的大小。",
+        "options_json": None,
+        "answer_text": None,
+        "solution_text": None,
+        "figures": [{"position": 0}],
+    }
+    assert allowed_source_refs(minimal_zero_based) == ["stem", "figure:0"]
+    assert allowed_source_refs({"stem_text": "纯题干", "figures": []}) == ["stem"]
+
+
+def test_feature_card_json_schema_declares_difficulty_dimensions_and_field_rules():
+    schema = FeatureCard.model_json_schema()
+    difficulty_schema = schema["properties"]["difficulty"]
+    assert difficulty_schema["required"] == list(REQUIRED_DIMENSION_MAX_SCORES)
+    assert set(difficulty_schema["properties"]) == set(REQUIRED_DIMENSION_MAX_SCORES)
+    assert difficulty_schema["additionalProperties"] is False
+
+    rating_props = schema["$defs"]["DifficultyRating"]["properties"]
+    assert rating_props["evidence_ref"]["minLength"] == 1
+    assert "单个" in rating_props["evidence_ref"]["description"]
+    assert "互斥" in rating_props["level"]["description"]
+    assert "null" in rating_props["uncertain"]["description"]
+    assert "source" in rating_props["evidence_type"]["description"]
+
+
+def test_zero_based_figure_ref_accepted_and_fabricated_figure_one_rejected():
+    zero_based_snapshot = {
+        "stem_text": "如图，已知直线与圆相切，求半径。",
+        "options_json": None,
+        "answer_text": None,
+        "solution_text": None,
+        "figures": [{"position": 0}],
+    }
+    base_steps = [
+        {
+            "id": "step:1",
+            "action": "读图并建立几何关系",
+            "depends_on": [],
+            "prerequisites": [],
+            "evidence_type": "derived",
+            "evidence_refs": ["stem", "figure:0"],
+        }
+    ]
+    valid_difficulty = dict(_card()["difficulty"])
+    valid_difficulty["representation_switch"] = {
+        "level": "L2",
+        "uncertain": False,
+        "evidence_type": "source",
+        "evidence_ref": "figure:0",
+        "note": "需结合附图转换表征",
+    }
+    accepted = _validate(
+        _card(
+            steps=base_steps,
+            methods=[{"stable_id": "mth:enum", "evidence_refs": ["step:1"]}],
+            difficulty=valid_difficulty,
+        ),
+        snapshot=zero_based_snapshot,
+    )
+    assert accepted["difficulty"]["representation_switch"]["evidence_ref"] == "figure:0"
+
+    bad_difficulty = dict(valid_difficulty)
+    bad_difficulty["representation_switch"] = {
+        "level": "L2",
+        "uncertain": False,
+        "evidence_type": "source",
+        "evidence_ref": "figure:1",
+        "note": "误写 1-based 附图引用",
+    }
+    error = _rejected(
+        _card(
+            steps=base_steps,
+            methods=[{"stable_id": "mth:enum", "evidence_refs": ["step:1"]}],
+            difficulty=bad_difficulty,
+        ),
+        snapshot=zero_based_snapshot,
+    )
+    assert error.error_code == "processing_output_invalid"
+    assert "representation_switch" in error.message
+    assert "figure:1" in error.message
+    assert "figure:0" in error.message
+    assert error.details["allowed_source_refs"] == ["stem", "figure:0"]
+
+
+def test_difficulty_evidence_ref_rejects_empty_comma_joined_and_absent_fields():
+    empty_diff = dict(_card()["difficulty"])
+    empty_diff["computation_load"] = {
+        "level": "L1",
+        "uncertain": False,
+        "evidence_type": "source",
+        "evidence_ref": "",
+        "note": "空引用",
+    }
+    empty_err = _rejected(_card(difficulty=empty_diff))
+    assert empty_err.error_code == "processing_output_invalid"
+    assert empty_err.details["reason"] == "schema_validation_failed"
+    assert any(
+        issue["loc"] == "difficulty.computation_load.evidence_ref"
+        for issue in empty_err.details["issues"]
+    )
+
+    joined_diff = dict(_card()["difficulty"])
+    joined_diff["condition_transform"] = {
+        "level": "L2",
+        "uncertain": False,
+        "evidence_type": "source",
+        "evidence_ref": "stem,figure:1",
+        "note": "逗号拼接多个引用",
+    }
+    joined_err = _rejected(_card(difficulty=joined_diff))
+    assert joined_err.error_code == "processing_output_invalid"
+    assert "condition_transform" in joined_err.message
+    assert "stem,figure:1" in joined_err.message
+    assert joined_err.details["reason"] == "difficulty_evidence_ref_invalid"
+
+    no_solution_snapshot = {**SNAPSHOT, "answer_text": None, "solution_text": None}
+    derived_steps = [
+        {
+            "id": "step:1",
+            "action": "由题干推导",
+            "depends_on": [],
+            "prerequisites": [],
+            "evidence_type": "derived",
+            "evidence_refs": ["stem"],
+        }
+    ]
+    for absent_ref in ("solution", "answer"):
+        absent_diff = dict(_card()["difficulty"])
+        absent_diff["method_entry"] = {
+            "level": "L2",
+            "uncertain": False,
+            "evidence_type": "source",
+            "evidence_ref": absent_ref,
+            "note": "引用不存在字段",
+        }
+        absent_err = _rejected(
+            _card(
+                steps=derived_steps,
+                methods=[{"stable_id": "mth:enum", "evidence_refs": ["stem"]}],
+                difficulty=absent_diff,
+            ),
+            snapshot=no_solution_snapshot,
+        )
+        assert absent_err.error_code == "processing_output_invalid"
+        assert "method_entry" in absent_err.message
+        assert absent_ref in absent_err.message
+        assert absent_err.details["reason"] == "difficulty_evidence_ref_invalid"
+
+
+def test_difficulty_mismatch_and_invalid_ref_errors_are_distinguishable():
+    mismatch_diff = dict(_card()["difficulty"])
+    mismatch_diff["case_analysis"] = {
+        "level": "L1",
+        "uncertain": True,
+        "evidence_type": "source",
+        "evidence_ref": "stem",
+        "note": "不匹配",
+    }
+    ref_diff = dict(_card()["difficulty"])
+    ref_diff["pitfall_density"] = {
+        "level": "L1",
+        "uncertain": False,
+        "evidence_type": "source",
+        "evidence_ref": "figure:99",
+        "note": "不存在的图",
+    }
+
+    mismatch_err = _rejected(_card(difficulty=mismatch_diff))
+    ref_err = _rejected(_card(difficulty=ref_diff))
+
+    assert mismatch_err.message != ref_err.message
+    assert mismatch_err.details["reason"] != ref_err.details["reason"]
+    assert "case_analysis" in mismatch_err.message
+    assert "等级与确定性不匹配" in mismatch_err.message
+    assert "pitfall_density" in ref_err.message
+    assert "证据引用不在允许范围" in ref_err.message

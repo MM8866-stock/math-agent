@@ -8,6 +8,7 @@
 
 import hashlib
 import json
+import logging
 import uuid
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from app.models.question_metadata import MetadataTaxonomyEntry, MetadataTaxonomy
 from app.services.metadata.catalog import REQUIRED_DIMENSION_MAX_SCORES
 from app.services.metadata.publishing import publish_rubric_seed
 from app.services.question_processing import jobs
-from app.services.question_processing.pipeline import execute_run
+from app.services.question_processing.pipeline import SYSTEM, execute_run, model_request
 from app.services.secrets import encrypt_secret
 from app.utils.errors import BusinessError
 
@@ -280,7 +281,15 @@ async def prepare(
     return chat, embedding
 
 
-async def seed_figure(db, question, *, storage_key="figures/figure.png", write_file=True, content=b"\x89PNG\r\n\x1a\nfixture"):
+async def seed_figure(
+    db,
+    question,
+    *,
+    position=1,
+    storage_key="figures/figure.png",
+    write_file=True,
+    content=b"\x89PNG\r\n\x1a\nfixture",
+):
     """落一条真实附图引用（含文件与产物行），可选是否真正写入磁盘。"""
 
     from app.models import (
@@ -329,7 +338,7 @@ async def seed_figure(db, question, *, storage_key="figures/figure.png", write_f
     db.add(
         QuestionFigureReference(
             question_id=question.id,
-            position=1,
+            position=position,
             artifact_id=artifact.id,
             path=storage_key,
             role="stem",
@@ -1289,3 +1298,104 @@ async def test_prior_course_scope_conflict_fails_without_metadata_write(db_sessi
     assert question.knowledge_points is None
     assert question.difficulty_score is None
     assert question.current_knowledge_assessment_id is None
+
+
+def test_system_prompt_specifies_difficulty_and_source_ref_rules():
+    assert "allowed_source_refs" in SYSTEM
+    assert "uncertain=false" in SYSTEM
+    assert "uncertain=true" in SYSTEM
+    assert "level=null" in SYSTEM
+    assert "单个非空引用 ID" in SYSTEM
+    assert "逗号" in SYSTEM
+    assert 'evidence_type="source"' in SYSTEM
+    assert '"derived"' in SYSTEM
+    assert "figure:<position>" in SYSTEM
+    assert "0-based" in SYSTEM
+    assert "figure:0" in SYSTEM
+    assert "figure:1" in SYSTEM
+
+
+async def test_model_request_injects_allowed_source_refs_matching_snapshot(db_session):
+    """model_request 注入的合法来源白名单随题面字段与 0-based 附图动态变化。"""
+
+    await prepare(db_session, supports_images=True)
+
+    full_question = await make_question(db_session)
+    await seed_figure(db_session, full_question, position=1, storage_key="figures/full_pos1.png")
+    full_run = await enqueue(db_session, full_question)
+    full_payload = json.loads(model_request(full_run))
+    assert full_payload["allowed_source_refs"] == ["stem", "options", "answer", "solution", "figure:1"]
+
+    minimal_question = await make_question(db_session)
+    minimal_question.options_json = None
+    minimal_question.answer_text = None
+    minimal_question.solution_text = None
+    await db_session.flush()
+    await seed_figure(db_session, minimal_question, position=0, storage_key="figures/minimal_pos0.png")
+    minimal_run = await enqueue(db_session, minimal_question)
+    minimal_payload = json.loads(model_request(minimal_run))
+    assert minimal_payload["allowed_source_refs"] == ["stem", "figure:0"]
+
+    card = json.loads(json.dumps(VALID_CARD))
+    card["steps"][0]["evidence_type"] = "derived"
+    card["steps"][0]["evidence_refs"] = ["stem", "figure:0"]
+    card["methods"][0]["evidence_refs"] = ["step:1"]
+    card["difficulty"]["representation_switch"]["evidence_ref"] = "figure:0"
+    gateway = FakeGateway(chat=[card], embed=[vector()])
+
+    status = await run(db_session, minimal_run.id, gateway)
+
+    assert status == "ready"
+    sent = json.loads(gateway.chat_calls[0]["messages"][1]["content"][0]["text"])
+    assert sent["allowed_source_refs"] == ["stem", "figure:0"]
+    assert set(sent["output_schema"]["properties"]["difficulty"]["required"]) == set(REQUIRED_DIMENSION_MAX_SCORES)
+
+
+async def test_invalid_difficulty_logs_structured_diagnostics_and_fails_run(db_session, caplog, monkeypatch):
+    """难度证据引用非法时记录结构化诊断日志，不改变对外错误码语义。"""
+
+    await prepare(db_session, supports_images=True)
+    question = await make_question(db_session)
+    question.options_json = None
+    question.answer_text = None
+    question.solution_text = None
+    await db_session.flush()
+    await seed_figure(db_session, question, position=0, storage_key="figures/diag_pos0.png")
+    queued = await enqueue(db_session, question)
+
+    bad_card = json.loads(json.dumps(VALID_CARD))
+    bad_card["steps"][0]["evidence_type"] = "derived"
+    bad_card["steps"][0]["evidence_refs"] = ["stem", "figure:0"]
+    bad_card["methods"][0]["evidence_refs"] = ["step:1"]
+    bad_card["difficulty"]["representation_switch"]["evidence_ref"] = "figure:1"
+    gateway = FakeGateway(chat=[bad_card], embed=[vector()])
+
+    # conftest 迁移测试库时 alembic/env.py 的 fileConfig 会默认禁用已加载的模块 logger。
+    pipeline_logger = logging.getLogger("app.services.question_processing.pipeline")
+    monkeypatch.setattr(pipeline_logger, "disabled", False)
+    with caplog.at_level(logging.WARNING, logger=pipeline_logger.name):
+        status = await run(db_session, queued.id, gateway)
+
+    assert status == "failed"
+    refreshed = await db_session.get(QuestionProcessingRun, queued.id)
+    assert refreshed.error_code == "processing_output_invalid"
+    assert "representation_switch" in refreshed.error_message
+    assert "figure:1" in refreshed.error_message
+    assert "figure:0" in refreshed.error_message
+    assert gateway.embed_calls == []
+
+    records = [
+        record for record in caplog.records
+        if getattr(record, "error_code", None) == "processing_output_invalid"
+    ]
+    assert len(records) == 1
+    record = records[0]
+    assert record.run_id == str(queued.id)
+    assert record.question_id == str(question.id)
+    assert record.details["reason"] == "difficulty_evidence_ref_invalid"
+    assert record.details["dimension"] == "representation_switch"
+    assert record.details["evidence_ref"] == "figure:1"
+    assert record.details["allowed_source_refs"] == ["stem", "figure:0"]
+    assert str(queued.id) in record.getMessage()
+    assert str(question.id) in record.getMessage()
+    assert "representation_switch" in record.getMessage()
