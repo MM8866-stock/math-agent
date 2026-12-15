@@ -110,9 +110,11 @@ describe('business assignment slots', () => {
     await openAssignments()
 
     const assignments = slot('业务模型分配')
-    expect(assignments.getAllByRole('region')).toHaveLength(4)
+    expect(assignments.getAllByRole('region')).toHaveLength(5)
     expect(slot('二次审核模型').getByText('未启用（可选）')).toBeVisible()
     expect(slot('二次审核模型').getByRole('button', { name: '配置模型' })).toBeEnabled()
+    expect(slot('答案与解析生成模型').getByText('未启用（可选）')).toBeVisible()
+    expect(slot('答案与解析生成模型').getByRole('button', { name: '配置模型' })).toBeEnabled()
     const vision = slot('视觉识别模型')
     expect(vision.getByText('vision-chat')).toBeVisible()
     expect(vision.getByRole('button', { name: '更换模型' })).toBeEnabled()

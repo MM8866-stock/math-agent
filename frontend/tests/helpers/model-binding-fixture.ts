@@ -4,6 +4,7 @@ export const MODEL_ROLES = [
   'question_extract_vision',
   'question_review',
   'question_secondary_review',
+  'question_solution_generation',
   'question_embedding',
 ] as const
 

@@ -1545,7 +1545,11 @@ export interface ModelBindingFallbackDto {
   approved_at: ISODateTime
 }
 
-export type ChatBindingPurpose = 'question_extract_vision' | 'question_review' | 'question_secondary_review'
+export type ChatBindingPurpose =
+  | 'question_extract_vision'
+  | 'question_review'
+  | 'question_secondary_review'
+  | 'question_solution_generation'
 export type ModelBindingRole = ChatBindingPurpose | 'question_embedding'
 
 /** 按用途聚合的绑定视图：生效/就绪/草稿版本与向量重建进度。 */

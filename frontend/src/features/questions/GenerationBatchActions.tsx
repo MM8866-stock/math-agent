@@ -151,7 +151,7 @@ export function GenerationBatchActions({ questions, disabled, onClearSelection, 
         {children}
       </FloatingBatchBar>
       <ConfirmDialog open={confirmation.length > 0} title="确认批量 AI 生成答案与解析"
-        description={`本次选择 ${questions.length} 道题目，其中 ${confirmation.length} 道缺少 AI 答案或解析，将只提交这些题目${skipped ? `（已跳过 ${skipped} 道已有 AI 答案与解析的题目）` : ''}。将调用二次复核模型，先梳理题意与解法，再生成答案、解析、知识点与难度，可能产生模型和索引费用。不会覆盖原文或人工编辑。已有当前 AI 答案的题目自动跳过，旧版结果缺少答案时会重新生成。进行中的任务只跟进进度。提交期间请勿离开题库。`}
+        description={`本次选择 ${questions.length} 道题目，其中 ${confirmation.length} 道缺少 AI 答案或解析，将只提交这些题目${skipped ? `（已跳过 ${skipped} 道已有 AI 答案与解析的题目）` : ''}。将调用答案与解析生成模型，先梳理题意与解法，再生成答案、解析、知识点与难度，可能产生模型和索引费用。不会覆盖原文或人工编辑。已有当前 AI 答案的题目自动跳过，旧版结果缺少答案时会重新生成。进行中的任务只跟进进度。提交期间请勿离开题库。`}
         confirmLabel="确认批量生成" confirmDisabled={blocked || selectionChanged} onCancel={() => setConfirmation([])} onConfirm={submit}>
         {selectionChanged && <p role="alert" className="mt-2 text-sm text-amber-800">所选题目已变化，请返回后重新确认。</p>}
       </ConfirmDialog>

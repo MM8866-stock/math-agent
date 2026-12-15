@@ -176,8 +176,9 @@ describe('administrator settings', () => {
     render(<ModelServiceSettings />)
 
     const status = within(await screen.findByRole('region', { name: '模型服务状态' }))
-    expect(status.getAllByRole('button')).toHaveLength(5)
+    expect(status.getAllByRole('button')).toHaveLength(6)
     expect(status.getByRole('button', { name: '二次审核模型 · 未启用（可选）' })).toBeVisible()
+    expect(status.getByRole('button', { name: '答案与解析生成模型 · 未启用（可选）' })).toBeVisible()
     expect(status.getByRole('button', { name: '视觉识别模型 · 就绪' })).toBeVisible()
     expect(status.getByRole('button', { name: '向量模型 · 就绪' })).toBeVisible()
     await user.click(status.getByRole('button', { name: '一次审核模型 · 未配置' }))

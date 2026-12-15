@@ -19,6 +19,7 @@ function levelLabel(value: string): string {
 
 const VISION_FIELDS = [{ key: 'thinking_level', label: '思考强度' }]
 const SECONDARY_REVIEW_FIELDS = [{ key: 'thinking_level', label: '二次审核思考强度' }]
+const SOLUTION_GENERATION_FIELDS = [{ key: 'thinking_level', label: '答案与解析生成思考强度' }]
 const REVIEW_FIELDS = [
   { key: 'pdf_thinking_level', label: 'PDF 审核思考强度', hint: '用于 PDF 导入的逐题审核。' },
   { key: 'zjw_thinking_level', label: '组卷网审核思考强度', hint: '用于组卷网逐题视觉导入的审核。' },
@@ -68,7 +69,8 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
   }, [purpose, reload])
 
   const fields = purpose === 'question_review' ? REVIEW_FIELDS
-    : purpose === 'question_secondary_review' ? SECONDARY_REVIEW_FIELDS : VISION_FIELDS
+    : purpose === 'question_secondary_review' ? SECONDARY_REVIEW_FIELDS
+      : purpose === 'question_solution_generation' ? SOLUTION_GENERATION_FIELDS : VISION_FIELDS
   const editable = policy ? fields.filter(({ key }) => policy.editable_fields.includes(key)
     && !(key in policy.fixed_parameters) && key in policy.parameters) : []
   const changed = editable.filter(({ key }) => key in draft && draft[key] !== String(policy?.parameters[key]))
@@ -151,7 +153,7 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
           : `最高支持 ${THINKING_LEVEL_LABELS[ceiling as ThinkingLevel]}（向下兼容：${supportedLevels?.join(' / ')}）`}
       </p>
     ) : model === null ? (
-      <p className={`rounded-lg px-3 py-2 text-xs ${purpose === 'question_secondary_review' && !modelName
+      <p className={`rounded-lg px-3 py-2 text-xs ${(purpose === 'question_secondary_review' || purpose === 'question_solution_generation') && !modelName
         ? 'bg-slate-100 text-slate-700' : 'bg-amber-50 text-amber-900'}`}>
         {modelName ? `当前绑定的模型「${modelName}」未在服务商配置中，` : '当前尚未绑定生效模型，'}暂按全部思考强度展示。
       </p>

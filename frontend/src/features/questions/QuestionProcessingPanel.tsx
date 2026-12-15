@@ -179,7 +179,7 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
     </details>}
     </section>
     <ConfirmDialog open={confirm} title={run ? '确认重新生成答案与解析' : '确认生成答案与解析'}
-      description="将调用二次复核模型生成答案与解析，保留原文与人工编辑。不会生成难度与知识点。向量模型可用时还会更新检索索引，可能产生模型费用。已有历史保留，旧索引在排队时失效。"
+      description="将调用答案与解析生成模型生成答案与解析，保留原文与人工编辑。不会生成难度与知识点。向量模型可用时还会更新检索索引，可能产生模型费用。已有历史保留，旧索引在排队时失效。"
       confirmLabel="确认生成" busy={busy} confirmDisabled={metadataActive || Boolean(active)} onCancel={() => { setConfirm(false); setMedium(false) }} onConfirm={() => void submit()}>
       <label className="mt-4 flex items-start gap-2 text-sm text-slate-800">
         <input className="mt-1" type="checkbox" checked={medium} disabled={busy} onChange={(event) => setMedium(event.target.checked)} />

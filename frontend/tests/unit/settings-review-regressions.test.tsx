@@ -225,4 +225,27 @@ describe('模型设置复审回归用例', () => {
     expect(screen.getByText(/删除前需先清理备用模型引用：视觉识别模型/)).toBeVisible()
     expect(screen.queryByText(/均为未生效配置/)).not.toBeInTheDocument()
   })
+
+  it('服务商列表使用横向多列等高卡片网格排版并展示端点与凭证面板', () => {
+    const p1 = makeProvider('provider-1', '本地硅基流动')
+    const p2 = makeProvider('provider-2', '网关代理服务', { api_url: 'http://localhost:52540/v1' })
+
+    render(
+      <ProviderTab
+        providers={[p1, p2]}
+        boundProviderIds={new Set()}
+        protectedProviderIds={new Set()}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+      />,
+    )
+
+    const grid = screen.getByTestId('provider-card-grid')
+    expect(grid.className).toContain('grid')
+    expect(grid.className).toContain('md:grid-cols-2')
+    expect(grid.querySelectorAll('article')).toHaveLength(2)
+    expect(screen.getByText('本地硅基流动')).toBeVisible()
+    expect(screen.getByText('网关代理服务')).toBeVisible()
+    expect(screen.getByText('http://localhost:52540/v1')).toBeVisible()
+  })
 })
+

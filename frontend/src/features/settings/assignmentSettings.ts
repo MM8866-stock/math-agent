@@ -37,10 +37,18 @@ export const ASSIGNMENTS: readonly AssignmentSpec[] = [
   {
     purpose: 'question_secondary_review', title: toPurposeLabel('question_secondary_review'),
     optional: true, requiresImages: true,
-    description: '用于单题和批量生成答案、解析、知识点与难度，也用于导入交叉复核和元数据条件复核。',
+    description: '用于导入交叉复核、单题重解析和元数据条件复核。',
     activateImpact: '启用后，后续新任务会在需要时独立调用此模型，可能产生模型费用。',
-    deactivateImpact: '题库 AI 自动生成将不可用。基础导入和一次审核仍可使用，不确定题项将直接进入人工复核，元数据条件复核将跳过。',
-    deleteImpact: '题库 AI 自动生成将不可用。基础导入和一次审核仍可使用，不确定题项将直接进入人工复核，元数据条件复核将跳过。',
+    deactivateImpact: '基础导入和一次审核仍可使用，不确定题项将直接进入人工复核，单题重解析与元数据条件复核将不可用或跳过。',
+    deleteImpact: '删除此配置后，基础导入和一次审核仍可使用，不确定题项将直接进入人工复核，单题重解析与元数据条件复核将不可用或跳过。',
+  },
+  {
+    purpose: 'question_solution_generation', title: toPurposeLabel('question_solution_generation'),
+    optional: true, requiresImages: true,
+    description: '用于题库单题和批量生成答案、解析、知识点与难度。',
+    activateImpact: '启用后，题库单题和批量 AI 生成答案与解析将独立调用此模型，可能产生模型费用。',
+    deactivateImpact: '停用后，题库单题和批量 AI 生成答案与解析将不可用；基础导入、审核与向量检索不受影响。',
+    deleteImpact: '删除此配置后，题库单题和批量 AI 生成答案与解析须重新配置模型；基础导入、审核与向量检索不受影响。',
   },
   {
     purpose: 'question_embedding', title: toPurposeLabel('question_embedding'),
