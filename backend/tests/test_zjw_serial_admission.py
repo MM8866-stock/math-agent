@@ -507,3 +507,207 @@ async def test_succeeded_single_item_batch_immediately_wakes_next_pending_batch(
     # 已同步终态的重复投递必须严格幂等无操作。
     parse_tasks.dispatch_import_job(str(jobs[0]))
     assert dispatched_batches == [str(batches[0]), str(batches[3])]
+
+
+@pytest_asyncio.fixture
+async def settings_http_client(monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+    from app.database import get_async_session
+    from app.main import app
+
+    monkeypatch.setitem(settings.__dict__, "AUTH_BYPASS_FOR_TEST", "0")
+    monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
+    monkeypatch.setattr(
+        settings,
+        "JWT_SECRET",
+        "test-jwt-secret-at-least-64-bytes-long-for-all-hmac-algorithms-1234",
+    )
+
+    async def independent_session():
+        async with TestSessionLocal() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    saved = app.dependency_overrides.get(get_async_session)
+    app.dependency_overrides[get_async_session] = independent_session
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            yield client
+    finally:
+        if saved is None:
+            app.dependency_overrides.pop(get_async_session, None)
+        else:
+            app.dependency_overrides[get_async_session] = saved
+
+
+def _bearer(user_id: uuid.UUID, role: str) -> dict[str, str]:
+    from app.utils.security import create_jwt_token
+
+    return {"Authorization": f"Bearer {create_jwt_token(str(user_id), role)}"}
+
+
+@pytest.mark.asyncio
+async def test_zjw_concurrency_settings_auth_and_validation(settings_http_client):
+    admin_headers = _bearer(USER_ID, "admin")
+    member_id = uuid.UUID("00000000-0000-0000-0000-000000000099")
+    member_headers = _bearer(member_id, "user")
+
+    forbidden = await settings_http_client.get(
+        "/api/v1/settings/zjw-import-concurrency", headers=member_headers
+    )
+    assert forbidden.status_code == 403
+
+    res = await settings_http_client.get(
+        "/api/v1/settings/zjw-import-concurrency", headers=admin_headers
+    )
+    assert res.status_code == 200
+    assert res.json() == {
+        "max_concurrency": 3,
+        "min_concurrency": 1,
+        "max_allowed_concurrency": 4,
+        "default_concurrency": 3,
+        "active_running_count": 0,
+        "active_queued_count": 0,
+        "updated_at": None,
+    }
+
+    for invalid_value in (0, 5, True):
+        bad = await settings_http_client.put(
+            "/api/v1/settings/zjw-import-concurrency",
+            headers=admin_headers,
+            json={"max_concurrency": invalid_value},
+        )
+        assert bad.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_runtime_zjw_concurrency_switch_caps_wakes_and_audits(
+    settings_http_client, zjw_snapshots, sync_factory, monkeypatch
+):
+    from app.api import settings as settings_api
+    from app.models import AuditEvent
+
+    admin_headers = _bearer(USER_ID, "admin")
+    woken_batches: list[tuple[uuid.UUID, str | None]] = []
+    woken_jobs: list[tuple[uuid.UUID, str | None]] = []
+    monkeypatch.setattr(
+        settings_api,
+        "try_advance_batch",
+        lambda batch_id, *, trace_id=None: woken_batches.append((batch_id, trace_id)) or True,
+    )
+    monkeypatch.setattr(
+        settings_api,
+        "try_dispatch_import_job",
+        lambda job_id, *, trace_id=None: woken_jobs.append((job_id, trace_id)) or True,
+    )
+
+    # 调低为 2 后，新建批次立刻受限于 2 个并发名额，且不唤醒等待批次。
+    down = await settings_http_client.put(
+        "/api/v1/settings/zjw-import-concurrency",
+        headers=admin_headers,
+        json={"max_concurrency": 2},
+    )
+    assert down.status_code == 200
+    assert down.json()["max_concurrency"] == 2
+    assert woken_batches == []
+    assert woken_jobs == []
+
+    batches = [
+        (await _create_zjw_batch(zjw_snapshots, source_edition="annotated", order_offset=800 + i))[0]
+        for i in range(5)
+    ]
+    for bid in batches:
+        await _start(bid)
+
+    admitted_first = [_advance(sync_factory, bid) for bid in batches]
+    assert sum(1 for jid in admitted_first if jid is not None) == 2
+    assert all(jid is None for jid in admitted_first[2:])
+
+    # 运行中状态也能被统计接口准确观测到。
+    with sync_factory() as db:
+        first_job = db.get(ImportJob, admitted_first[0])
+        assert first_job is not None
+        first_job.status = ImportJobStatus.running
+        db.commit()
+
+    status_res = await settings_http_client.get(
+        "/api/v1/settings/zjw-import-concurrency", headers=admin_headers
+    )
+    assert status_res.status_code == 200
+    assert status_res.json()["active_running_count"] == 1
+    assert status_res.json()["active_queued_count"] == 1
+
+    # 调高 2 -> 4 时即时按新增名额（2）唤醒等待中的批次，并开放第 3、4 个名额。
+    up = await settings_http_client.put(
+        "/api/v1/settings/zjw-import-concurrency",
+        headers=admin_headers,
+        json={"max_concurrency": 4},
+    )
+    assert up.status_code == 200
+    up_body = up.json()
+    assert up_body["max_concurrency"] == 4
+    assert up_body["updated_at"] is not None
+    assert [bid for bid, _ in woken_batches] == batches[2:4]
+    assert woken_jobs == []
+
+    admitted_second = [_advance(sync_factory, bid) for bid in batches[2:]]
+    assert sum(1 for jid in admitted_second if jid is not None) == 2
+    assert admitted_second[2] is None
+
+    with sync_factory() as db:
+        audits = list(
+            db.scalars(
+                select(AuditEvent)
+                .where(AuditEvent.action == "settings.zjw_import_concurrency_updated")
+                .order_by(AuditEvent.created_at)
+            )
+        )
+        assert len(audits) == 2
+        assert audits[0].actor_user_id == USER_ID
+        assert audits[0].changes == {"max_concurrency": {"old": 3, "new": 2}}
+        assert audits[1].changes == {"max_concurrency": {"old": 2, "new": 4}}
+
+
+@pytest.mark.asyncio
+async def test_raising_zjw_concurrency_while_source_gate_paused_does_not_wake(
+    settings_http_client, zjw_snapshots, sync_factory, monkeypatch
+):
+    from app.api import settings as settings_api
+    from app.services.zjw import source_gate
+
+    admin_headers = _bearer(USER_ID, "admin")
+    woken_batches: list[tuple[uuid.UUID, str | None]] = []
+    monkeypatch.setattr(
+        settings_api,
+        "try_advance_batch",
+        lambda batch_id, *, trace_id=None: woken_batches.append((batch_id, trace_id)) or True,
+    )
+
+    batches = [
+        (await _create_zjw_batch(zjw_snapshots, source_edition="student", order_offset=900 + i))[0]
+        for i in range(4)
+    ]
+    for bid in batches:
+        await _start(bid)
+    assert all(_advance(sync_factory, bid) for bid in batches[:3])
+    assert _advance(sync_factory, batches[3]) is None
+
+    source_gate.pause()
+    try:
+        res = await settings_http_client.put(
+            "/api/v1/settings/zjw-import-concurrency",
+            headers=admin_headers,
+            json={"max_concurrency": 4},
+        )
+        assert res.status_code == 200
+        assert res.json()["max_concurrency"] == 4
+        assert woken_batches == []
+    finally:
+        assert source_gate.resume()
+

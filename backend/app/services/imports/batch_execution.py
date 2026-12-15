@@ -39,7 +39,10 @@ from app.services.settings.binding_references import lock_owner_configuration
 from app.services.zjw.url_rules import extract_source_external_id, require_detail_url
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.worker_leases import restore_import_trace
-from app.services.imports.zjw_admission import ZJW_IMPORT_MAX_CONCURRENCY, admit_zjw_import
+from app.services.imports.zjw_admission import (
+    admit_zjw_import,
+    get_zjw_import_max_concurrency,
+)
 from app.utils.tracing import ensure_entity_trace, trace_context
 
 def _now():
@@ -131,6 +134,7 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
         session.commit()
         return None
     base = select(ImportBatchItem).where(ImportBatchItem.batch_id == batch_id)
+    max_concurrency = get_zjw_import_max_concurrency(session)
     running_count = int(
         session.scalar(
             select(func.count(ImportBatchItem.id)).where(
@@ -140,7 +144,7 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
         )
         or 0
     )
-    if running_count >= ZJW_IMPORT_MAX_CONCURRENCY:
+    if running_count >= max_concurrency:
         session.commit()
         return None
     queued = (
@@ -203,7 +207,7 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
         )
         resolved = pipeline_version(payload)
         if not admit_zjw_import(session, stage_inputs):
-            # 与同批或全库已有运行项共享 3 并发上限，超限保持 queued 交给对账或终态唤醒推进。
+            # 与同批或全库已有运行项共享全局并发上限，超限保持 queued 交给对账或终态唤醒推进。
             session.commit()
             return None
         if item.job_id is not None:

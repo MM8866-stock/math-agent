@@ -270,6 +270,7 @@ def test_advance_locked_batch_reuses_job_or_prunes_old_on_create(monkeypatch, re
     monkeypatch.setattr("app.services.settings.binding_references.lock_snapshot_scopes", lambda *_a, **_kw: None)
     monkeypatch.setattr(batch_execution, "_batch_execution_error", lambda _p: None)
     monkeypatch.setattr(batch_execution, "build_zjw_stage_inputs", lambda *_a, **_kw: _stage_inputs())
+    monkeypatch.setattr(batch_execution, "get_zjw_import_max_concurrency", lambda _db: 3)
     monkeypatch.setattr(batch_execution, "admit_zjw_import", lambda *_a, **_kw: True)
     monkeypatch.setattr(batch_execution, "require_zjw_solution_locator", lambda _inputs: None)
     monkeypatch.setattr(batch_execution, "ensure_entity_trace", lambda *_a, **_kw: None)

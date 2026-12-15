@@ -15,6 +15,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainSerializer,
+    StrictInt,
     field_validator,
     model_validator,
 )
@@ -1036,3 +1037,17 @@ class ZjwSolutionBackfillStatusResponse(BaseModel):
 class ZjwSolutionBackfillRunOnceResponse(BaseModel):
     result: dict[str, Any]
     status: ZjwSolutionBackfillStatusResponse
+
+
+class ZjwImportConcurrencyUpdateRequest(BaseModel):
+    max_concurrency: StrictInt = Field(..., ge=1, le=4)
+
+
+class ZjwImportConcurrencyResponse(BaseModel):
+    max_concurrency: int
+    min_concurrency: int
+    max_allowed_concurrency: int
+    default_concurrency: int
+    active_running_count: int
+    active_queued_count: int
+    updated_at: str | None = None

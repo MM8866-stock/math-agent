@@ -49,6 +49,8 @@ from app.schemas.settings import (
     ReviewPolicyRestore,
     ReviewPolicyUpdate,
     ZjwCredentialsUpsert,
+    ZjwImportConcurrencyResponse,
+    ZjwImportConcurrencyUpdateRequest,
     ZjwLoginInputBatch,
     ZjwSolutionBackfillConfigPatch,
     ZjwSolutionBackfillRunOnceResponse,
@@ -94,6 +96,13 @@ from app.services.settings.embedding_rebuilds import (
     retry_embedding_rebuild,
     serialize_rebuild,
 )
+from app.services.imports.zjw_admission import (
+    find_dispatchable_queued_zjw_jobs,
+    find_waiting_zjw_batches,
+    get_zjw_import_concurrency_status,
+    update_zjw_import_max_concurrency,
+)
+from app.services.zjw import source_gate
 from app.services.zjw.solution_backfill import (
     get_backfill_status,
     reset_backfill_circuit,
@@ -113,7 +122,9 @@ from app.services.zjw.cookie_session import (
     wait_interactive_login_frame,
 )
 from app.services.zjw.question_cookie import configured_cookie_owner
+from app.tasks.batch_tasks import try_advance_batch
 from app.tasks.embedding_rebuild_tasks import dispatch_embedding_rebuild
+from app.tasks.parse_tasks import try_dispatch_import_job
 from app.utils.errors import BusinessError, ErrorCode, error_response
 from app.utils.tracing import normalize_trace_id, trace_context
 
@@ -1125,3 +1136,51 @@ async def post_zjw_solution_backfill_run_once(
             return {"result": outcome, "status": snapshot}
 
     return await asyncio.to_thread(_execute_once)
+
+
+@router.get("/zjw-import-concurrency", response_model=ZjwImportConcurrencyResponse)
+async def get_zjw_import_concurrency(
+    response: Response,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """查看当前生效的组卷网整卷导入并发上限及实时运行、排队统计。"""
+    response.headers["Cache-Control"] = "no-store"
+    return await db.run_sync(get_zjw_import_concurrency_status)
+
+
+@router.put("/zjw-import-concurrency", response_model=ZjwImportConcurrencyResponse)
+async def put_zjw_import_concurrency(
+    response: Response,
+    body: ZjwImportConcurrencyUpdateRequest,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """更新组卷网整卷导入并发上限（1..4）并立即生效；调大时即时唤醒等待批次。"""
+    response.headers["Cache-Control"] = "no-store"
+
+    def _apply(sync_db: Session):
+        previous, current = update_zjw_import_max_concurrency(
+            sync_db, max_concurrency=body.max_concurrency, actor=actor
+        )
+        delta = max(0, current - previous)
+        should_wake = delta > 0 and not source_gate.paused()
+        waiting_batches = (
+            find_waiting_zjw_batches(sync_db, limit=delta) if should_wake else []
+        )
+        remaining = max(0, delta - len(waiting_batches))
+        queued_jobs = (
+            find_dispatchable_queued_zjw_jobs(sync_db, limit=remaining)
+            if should_wake and remaining > 0
+            else []
+        )
+        status_payload = get_zjw_import_concurrency_status(sync_db)
+        return status_payload, waiting_batches, queued_jobs
+
+    status_payload, waiting_batches, queued_jobs = await db.run_sync(_apply)
+    await db.commit()
+    for batch_id, trace_id in waiting_batches:
+        try_advance_batch(batch_id, trace_id=trace_id)
+    for job_id, trace_id in queued_jobs:
+        try_dispatch_import_job(job_id, trace_id=trace_id)
+    return status_payload

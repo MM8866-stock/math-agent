@@ -1,14 +1,206 @@
-"""组卷网导入全库有界并发（上限 3 份）。只在短事务内争用准入锁，跨阶段由任务状态占位。"""
+"""组卷网导入全库有界并发（默认 3 份，可在 1..4 内配置）。只在短事务内争用准入锁，跨阶段由任务状态占位。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import uuid
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app.models import ImportJob, ImportJobStage, ImportJobStatus
+from app.models import (
+    AuditEvent,
+    ImportBatch,
+    ImportBatchExecutionStatus,
+    ImportBatchItem,
+    ImportBatchItemStatus,
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    ZjwImportConcurrencyConfig,
+)
+from app.services.audit import build_changes
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 from app.services.zjw import source_gate
 
-ZJW_IMPORT_MAX_CONCURRENCY = 3
+ZJW_IMPORT_MIN_CONCURRENCY = 1
+ZJW_IMPORT_DEFAULT_CONCURRENCY = 3
+ZJW_IMPORT_MAX_ALLOWED_CONCURRENCY = 4
+ZJW_IMPORT_MAX_CONCURRENCY = ZJW_IMPORT_DEFAULT_CONCURRENCY
 _ZJW_ADMISSION_LOCK = int.from_bytes(b"ZJW-ADM3", "big")
+_CONCURRENCY_CONFIG_AUDIT_ID = uuid.uuid5(
+    uuid.NAMESPACE_DNS, "zjw_import_concurrency_config:1"
+)
+
+
+def _zjw_job_predicate():
+    return ImportJob.stage_inputs["pipeline_version"].astext == PIPELINE_ZJW_QUESTION
+
+
+def _get_config(db: Session, *, for_update: bool = False) -> ZjwImportConcurrencyConfig:
+    """读取全局唯一的并发行，缺失时幂等初始化为默认值。"""
+    stmt = select(ZjwImportConcurrencyConfig).where(ZjwImportConcurrencyConfig.id == 1)
+    if for_update:
+        stmt = stmt.with_for_update()
+    existing = db.scalar(stmt)
+    if existing is not None:
+        return existing
+    db.execute(
+        pg_insert(ZjwImportConcurrencyConfig)
+        .values(id=1, max_concurrency=ZJW_IMPORT_DEFAULT_CONCURRENCY)
+        .on_conflict_do_nothing(index_elements=[ZjwImportConcurrencyConfig.id])
+    )
+    config = db.scalar(stmt)
+    assert config is not None
+    return config
+
+
+def get_zjw_import_max_concurrency(db: Session) -> int:
+    """读取当前生效的组卷网导入全局并发上限；无配置行时使用默认值。"""
+    value = db.scalar(
+        select(ZjwImportConcurrencyConfig.max_concurrency).where(
+            ZjwImportConcurrencyConfig.id == 1
+        )
+    )
+    return ZJW_IMPORT_DEFAULT_CONCURRENCY if value is None else int(value)
+
+
+def get_zjw_import_concurrency_status(db: Session) -> dict:
+    """当前生效上限、允许范围与实时占用统计。"""
+    config = db.scalar(
+        select(ZjwImportConcurrencyConfig).where(ZjwImportConcurrencyConfig.id == 1)
+    )
+    predicate = _zjw_job_predicate()
+    running = int(
+        db.scalar(
+            select(func.count(ImportJob.id)).where(
+                ImportJob.status == ImportJobStatus.running, predicate
+            )
+        )
+        or 0
+    )
+    queued = int(
+        db.scalar(
+            select(func.count(ImportJob.id)).where(
+                ImportJob.status == ImportJobStatus.queued, predicate
+            )
+        )
+        or 0
+    )
+    updated_at = config.updated_at if config is not None else None
+    return {
+        "max_concurrency": (
+            ZJW_IMPORT_DEFAULT_CONCURRENCY if config is None else int(config.max_concurrency)
+        ),
+        "min_concurrency": ZJW_IMPORT_MIN_CONCURRENCY,
+        "max_allowed_concurrency": ZJW_IMPORT_MAX_ALLOWED_CONCURRENCY,
+        "default_concurrency": ZJW_IMPORT_DEFAULT_CONCURRENCY,
+        "active_running_count": running,
+        "active_queued_count": queued,
+        "updated_at": updated_at.isoformat() if updated_at is not None else None,
+    }
+
+
+def update_zjw_import_max_concurrency(
+    db: Session, *, max_concurrency: int, actor=None
+) -> tuple[int, int]:
+    """写入新的全局并发上限并记录审计，返回（更新前, 更新后）；调用方据此唤醒等待名额。"""
+    value = int(max_concurrency)
+    if not ZJW_IMPORT_MIN_CONCURRENCY <= value <= ZJW_IMPORT_MAX_ALLOWED_CONCURRENCY:
+        raise ValueError(
+            f"组卷网导入并发上限必须在 {ZJW_IMPORT_MIN_CONCURRENCY} 到 "
+            f"{ZJW_IMPORT_MAX_ALLOWED_CONCURRENCY} 之间"
+        )
+    config = _get_config(db, for_update=True)
+    previous = int(config.max_concurrency)
+    if value != previous:
+        config.max_concurrency = value
+        config.updated_at = datetime.now(timezone.utc)
+        db.add(
+            AuditEvent(
+                entity_type="zjw_import_concurrency",
+                entity_id=_CONCURRENCY_CONFIG_AUDIT_ID,
+                action="settings.zjw_import_concurrency_updated",
+                actor_user_id=None if actor is None else actor.user_id,
+                actor_role="system" if actor is None else actor.role.value,
+                changes=build_changes(
+                    {"max_concurrency": previous},
+                    {"max_concurrency": value},
+                ),
+            )
+        )
+        db.flush()
+    return previous, value
+
+
+def find_waiting_zjw_batches(db: Session, *, limit: int) -> list[tuple[uuid.UUID, str]]:
+    """因并发已满而停在 queued 条目上的运行中批次，按最近推进时间排序。"""
+    from app.services.imports.worker_leases import restore_import_trace
+
+    if limit <= 0:
+        return []
+    max_concurrency = get_zjw_import_max_concurrency(db)
+    pending = (
+        select(ImportBatchItem.batch_id)
+        .where(
+            ImportBatchItem.status.in_(
+                (ImportBatchItemStatus.queued, ImportBatchItemStatus.discovered)
+            )
+        )
+        .group_by(ImportBatchItem.batch_id)
+        .subquery()
+    )
+    running_counts = (
+        select(
+            ImportBatchItem.batch_id.label("batch_id"),
+            func.count(ImportBatchItem.id).label("running_count"),
+        )
+        .where(ImportBatchItem.status == ImportBatchItemStatus.running)
+        .group_by(ImportBatchItem.batch_id)
+        .subquery()
+    )
+    batches = list(
+        db.scalars(
+            select(ImportBatch)
+            .join(pending, pending.c.batch_id == ImportBatch.id)
+            .outerjoin(
+                running_counts, running_counts.c.batch_id == ImportBatch.id
+            )
+            .where(
+                ImportBatch.source == "zjw",
+                ImportBatch.execution_status == ImportBatchExecutionStatus.running,
+                func.coalesce(running_counts.c.running_count, 0) < max_concurrency,
+            )
+            .order_by(ImportBatch.updated_at, ImportBatch.id)
+            .limit(limit)
+        )
+    )
+    return [(batch.id, restore_import_trace(db, batch)) for batch in batches]
+
+
+def find_dispatchable_queued_zjw_jobs(
+    db: Session, *, limit: int
+) -> list[tuple[uuid.UUID, str]]:
+    """等待名额的组卷网直提任务；批次条目任务由批次推进唤醒。"""
+    from app.services.imports.worker_leases import restore_import_trace
+
+    if limit <= 0:
+        return []
+    batch_job_ids = select(ImportBatchItem.job_id).where(ImportBatchItem.job_id.is_not(None))
+    jobs = list(
+        db.scalars(
+            select(ImportJob)
+            .where(
+                ImportJob.status == ImportJobStatus.queued,
+                _zjw_job_predicate(),
+                ImportJob.id.not_in(batch_job_ids),
+            )
+            .order_by(ImportJob.created_at, ImportJob.id)
+            .limit(limit)
+        )
+    )
+    return [(job.id, restore_import_trace(db, job)) for job in jobs]
 
 
 def admit_zjw_import(
@@ -16,11 +208,11 @@ def admit_zjw_import(
     inputs: dict,
     *,
     job: ImportJob | None = None,
-    limit: int = ZJW_IMPORT_MAX_CONCURRENCY,
+    limit: int | None = None,
 ) -> bool:
     """调用者已锁本批次或本任务，直到建单或 queued → running 提交才释放准入锁。
 
-    解析版与普通版组卷网导入统一共享全库 3 并发上限：
+    解析版与普通版组卷网导入统一共享全库并发上限（默认 3，可在 1..4 内配置）：
     - 批次推进新建/续跑或直提任务在 Worker 抢不到名额时保持 queued，不创建任务或消耗重试；
     - 已进入 running 的任务推进下一阶段时，仅允许按创建时间与主键排序最靠前的 limit 个运行中任务继续；
     - 任一已占用名额的任务终态释放后，由批次完结递补或对账自动补位。
@@ -33,8 +225,11 @@ def admit_zjw_import(
         and not ((job.stage_states or {}).get("extracting_questions") or {}).get("source_html_artifact_id")
     )):
         return False
-    max_concurrency = max(1, int(limit))
-    zjw_predicate = ImportJob.stage_inputs["pipeline_version"].astext == PIPELINE_ZJW_QUESTION
+    max_concurrency = max(
+        ZJW_IMPORT_MIN_CONCURRENCY,
+        int(limit) if limit is not None else get_zjw_import_max_concurrency(db),
+    )
+    zjw_predicate = _zjw_job_predicate()
 
     resuming = job is not None and job.status == ImportJobStatus.running
     if resuming:

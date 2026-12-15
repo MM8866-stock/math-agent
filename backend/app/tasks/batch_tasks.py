@@ -21,7 +21,10 @@ from app.services.imports.batch_execution import (
     sync_item_from_job,
     _pause,
 )
-from app.services.imports.zjw_admission import ZJW_IMPORT_MAX_CONCURRENCY
+from app.services.imports.zjw_admission import (
+    ZJW_IMPORT_MAX_ALLOWED_CONCURRENCY,
+    get_zjw_import_max_concurrency,
+)
 from app.services.imports.worker_leases import restore_import_trace
 from app.utils.tracing import normalize_trace_id, trace_context
 from app.tasks.celery_app import celery_app
@@ -43,7 +46,7 @@ def try_advance_batch(batch_id, *, dispatcher=None, trace_id: str | None = None)
 @celery_app.task(name="app.tasks.advance_import_batch")
 def advance_import_batch_task(batch_id: str) -> None:
     parsed_id = uuid.UUID(batch_id)
-    for _ in range(ZJW_IMPORT_MAX_CONCURRENCY):
+    for _ in range(ZJW_IMPORT_MAX_ALLOWED_CONCURRENCY):
         with SyncSessionLocal() as session:
             # A read before advance does not take the batch lock ahead of config locks.
             batch = session.get(ImportBatch, parsed_id)
@@ -60,6 +63,7 @@ def advance_import_batch_task(batch_id: str) -> None:
 
 
 def reconcile_import_batch_executions(session, *, dispatcher=None) -> dict[str, int]:
+    max_concurrency = get_zjw_import_max_concurrency(session)
     batches = list(
         session.scalars(
             select(ImportBatch)
@@ -126,7 +130,7 @@ def reconcile_import_batch_executions(session, *, dispatcher=None) -> dict[str, 
                 is not None
             )
             if (active_running == 0 and not has_pending) or (
-                active_running < ZJW_IMPORT_MAX_CONCURRENCY and has_pending
+                active_running < max_concurrency and has_pending
             ):
                 ready.append((batch.id, trace_id))
     session.commit()

@@ -59,6 +59,7 @@ from app.models.question_metadata import (
 from app.models.review_policy import ReviewPolicy
 from app.models.model_call_attempt import ModelCallAttempt
 from app.models.process_policy import ProcessPolicy
+from app.models.zjw_import_concurrency import ZjwImportConcurrencyConfig
 from app.models.zjw_solution_backfill import ZjwSolutionBackfillConfig, ZjwSolutionBackfillRun
 
 __all__ = [
@@ -131,6 +132,7 @@ __all__ = [
     "ReviewPolicy",
     "ModelCallAttempt",
     "ProcessPolicy",
+    "ZjwImportConcurrencyConfig",
     "ZjwSolutionBackfillConfig",
     "ZjwSolutionBackfillRun",
 ]
