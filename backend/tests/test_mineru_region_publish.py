@@ -70,11 +70,8 @@ class Database:
 
     def add(self, obj):
         """为缺少 id 的对象补 uuid 并收集新增对象。"""
-        if getattr(obj, "id", None) is None:
-            try:
-                obj.id = uuid.uuid4()
-            except Exception:
-                pass
+        if hasattr(obj, "id") and obj.id is None:
+            obj.id = uuid.uuid4()
         self.added.append(obj)
 
     def add_all(self, objects):
@@ -109,7 +106,9 @@ def _candidate():
         stem_text="题干",
         options_json=None,
         answer_text=None,
+        analysis_text=None,
         solution_text=None,
+        key_point_text=None,
         notes_text=None,
         formulas=None,
         figures=None,
@@ -379,6 +378,8 @@ class PublishedDatabase(Database):
             id=uuid.uuid4(), paper_id=self.paper.id, question_id=self.question.id,
             candidate_id=candidate.id, source_order=candidate.source_order,
         )
+        self.new = ()
+        self.dirty = ()
         self.deleted = []
         self.commits = 0
         self.rollbacks = 0
@@ -394,6 +395,10 @@ class PublishedDatabase(Database):
         """按语句主体返回候选或试卷关联行。"""
         rows = [self.candidate] if statement.column_descriptions[0]["entity"] is QuestionCandidate else [self.relation]
         return SimpleNamespace(all=lambda: rows)
+
+    def execute(self, *_args, **_kwargs):
+        """兼容终审待办快速计数查询，无未落库待审时交由完整候选逻辑校验。"""
+        return SimpleNamespace(one=lambda: (0, 0))
 
     def get(self, model, ident, **_kwargs):
         """按模型返回预置的任务、试卷或题目对象。"""
@@ -561,7 +566,10 @@ def test_old_candidate_role_projection_publishes_and_finalizes_without_approval_
                         lambda _db, **_kwargs: None)
     # This offline DB has no stored image bytes; the existing source-asset gate is
     # exercised separately, never relaxed in production.
-    monkeypatch.setattr("app.services.questions.publishing._require_mineru_source", lambda *_args: None)
+    monkeypatch.setattr(
+        "app.services.questions.publishing._require_mineru_source",
+        lambda *_args, **_kwargs: None,
+    )
     publication = publish_candidate(
         db, candidate=candidate, paper_id=uuid.uuid4(), job_id=candidate.import_job_id,
         kind="active", embedding_version=None, copy_embedding=False, human_approval=_approval(candidate),

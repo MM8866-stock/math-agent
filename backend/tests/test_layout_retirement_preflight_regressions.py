@@ -65,15 +65,20 @@ class BatchControlSession:
         self.audit_calls = []
 
     async def scalar(self, statement):
-        if statement.column_descriptions[0]["entity"] is ImportBatch:
-            return self.batch
+        assert statement.column_descriptions[0]["entity"] is ImportBatch
+        return self.batch
+
+    async def scalars(self, statement):
         values = statement.compile().params.values()
         assert any(
             isinstance(value, (list, tuple))
             and set(value) == {batch_execution.ItemStatus.discovered, batch_execution.ItemStatus.queued}
             for value in values
         )
-        return uuid.uuid4() if self.pending else None
+        return [uuid.uuid4()] if self.pending else []
+
+    async def run_sync(self, fn):
+        return fn(self)
 
     async def execute(self, statement):
         self.writes.append(statement)
@@ -90,6 +95,7 @@ async def test_retired_batch_with_pending_new_jobs_rejects_before_writes(monkeyp
         id=uuid.uuid4(), source="zjw", created_by=uuid.uuid4(), input_payload=inputs,
         discovery_status=batch_execution.ImportBatchDiscoveryStatus.completed,
         execution_status=batch_execution.Execution.idle if operation == "start" else batch_execution.Execution.paused,
+        trace_id=uuid.uuid4().hex,
     )
     db = BatchControlSession(batch, pending=True)
     identity = Identity(user_id=batch.created_by, role=UserRole.admin)
@@ -115,6 +121,7 @@ async def test_retired_batch_without_new_jobs_can_continue_existing_downstream(m
         input_payload={"pipeline_version": PIPELINE_REGION},
         discovery_status=batch_execution.ImportBatchDiscoveryStatus.completed,
         execution_status=batch_execution.Execution.idle if operation == "start" else batch_execution.Execution.paused,
+        trace_id=uuid.uuid4().hex,
     )
     db = BatchControlSession(batch, pending=False)
     identity = Identity(user_id=batch.created_by, role=UserRole.admin)

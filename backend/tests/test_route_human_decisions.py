@@ -15,6 +15,7 @@ from app.models import (
     ImportJobStage,
     ImportJobStatus,
     ImportJobType,
+    Paper,
     QuestionCandidate,
     QuestionEmbedding,
     QuestionType,
@@ -48,6 +49,11 @@ class RoutingSession:
         assert model is ImportJob
         assert ident == self.job.id
         return self.job
+
+    def scalar(self, statement):
+        """允许分流成功后尝试清理同卷历史纯失败任务，无试卷行时直接跳过。"""
+        assert statement.column_descriptions[0]["entity"] is Paper
+        return None
 
     def scalars(self, statement):
         """按查询实体返回候选或嵌入替身，命中刷新查询时先应用待刷新的审核结论。"""

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.config import settings
-from app.models import ImportJobStage
+from app.models import ImportJobStage, Paper
 from app.services.imports.mineru_snapshot import (
     frozen_mineru_limits,
     mineru_config_snapshot,
@@ -92,8 +92,9 @@ def test_embedding_reads_the_new_pipeline_from_extraction_not_splitting():
     assert candidates_ready(split_only) is False
 
 
-def test_mineru_snapshot_has_no_secret_and_fingerprint_tracks_source_and_config():
+def test_mineru_snapshot_has_no_secret_and_fingerprint_tracks_source_and_config(monkeypatch):
     """确认 MinerU 配置快照不含密钥，指纹随来源与配置变化，配置漂移时拒绝复用。"""
+    monkeypatch.setattr(settings, "MINERU_TOKEN", "secret-mineru-token")
     snapshot = mineru_config_snapshot()
     encoded = json.dumps(snapshot)
     assert settings.MINERU_TOKEN not in encoded
@@ -416,6 +417,10 @@ def test_question_review_completion_sets_progress_and_keeps_reviewed_state():
 
         def get(self, *_args, **_kwargs):
             raise AssertionError("must not load paper")
+
+        def scalar(self, statement):
+            assert statement.column_descriptions[0]["entity"] is Paper
+            return None
 
         def execute(self, *_args, **_kwargs):
             raise AssertionError("must not change paper questions")

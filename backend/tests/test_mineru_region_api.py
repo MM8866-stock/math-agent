@@ -76,7 +76,18 @@ async def test_create_routes_forward_optional_pipeline_version(monkeypatch):
     """确认创建与重跑路由把可选的 pipeline_version 透传下去。"""
     captured = {}
 
-    async def fake_submit(db, *, file, metadata, identity, recognition_mode=None, pipeline_version=None, review_mode="manual", source_edition=None):
+    async def fake_submit(
+        db,
+        *,
+        file,
+        metadata,
+        identity,
+        recognition_mode=None,
+        pipeline_version=None,
+        review_mode="manual",
+        source_edition=None,
+        metadata_course_scope=None,
+    ):
         captured["file"] = pipeline_version
         captured["file_edition"] = source_edition
         return _response()
@@ -86,6 +97,7 @@ async def test_create_routes_forward_optional_pipeline_version(monkeypatch):
         captured["zjw_edition"] = kwargs["source_edition"]
         return type("Batch", (), {
             "id": uuid.uuid4(),
+            "trace_id": uuid.uuid4().hex,
             "execution_status": type("Execution", (), {"value": "idle"})(),
             "started_at": None,
             "paused_at": None,
@@ -247,6 +259,8 @@ def _import_records(pipeline_version, job_type, owner_id):
 def _batch_session(batch):
     return SimpleNamespace(
         get=lambda model, ident: batch if model is ImportBatch and ident == batch.id else None,
+        scalar=lambda *_args, **_kwargs: None,
+        scalars=lambda *_args, **_kwargs: SimpleNamespace(all=lambda: []),
     )
 
 
@@ -268,6 +282,7 @@ async def test_import_job_detail_visibility(
         "none": None, "other": uuid.uuid4(), "current": job.id,
     }[current_result]
     db = SimpleNamespace(
+        get=AsyncMock(side_effect=lambda model, ident: batch if model is ImportBatch and ident == batch.id else None),
         execute=AsyncMock(return_value=SimpleNamespace(one_or_none=lambda: (job, paper))),
         scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [batch])),
         run_sync=AsyncMock(side_effect=lambda callback: callback(_batch_session(batch))),
@@ -303,9 +318,21 @@ async def test_import_list_visibility_is_applied_to_count_and_page(role):
     from app.services.questions.source_review import mineru_review_visibility
 
     identity = Identity(user_id=uuid.uuid4(), role=role)
+    empty_summary = {
+        "active_count": 0,
+        "awaiting_crop_count": 0,
+        "review_pending_count": 0,
+        "failed_count": 0,
+        "completed_count": 0,
+    }
     db = SimpleNamespace(
         scalar=AsyncMock(return_value=0),
-        execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])),
+        execute=AsyncMock(
+            side_effect=[
+                SimpleNamespace(mappings=lambda: SimpleNamespace(one=lambda: empty_summary)),
+                SimpleNamespace(all=lambda: []),
+            ]
+        ),
     )
     result = await list_jobs(
         status=None, source=None, title=None, page=2, page_size=1, identity=identity, db=db,
@@ -316,13 +343,16 @@ async def test_import_list_visibility_is_applied_to_count_and_page(role):
 
     visibility = sql(or_(Paper.current_result_job_id == ImportJob.id, mineru_review_visibility(identity)))
     count_sql = sql(db.scalar.await_args.args[0])
-    page_sql = sql(db.execute.await_args.args[0])
-    for statement in (count_sql, page_sql):
+    summary_sql = sql(db.execute.await_args_list[0].args[0])
+    page_sql = sql(db.execute.await_args_list[1].args[0])
+    expected_where = f"WHERE {visibility} AND" if role is UserRole.admin else f"WHERE ({visibility}) AND"
+    for statement in (count_sql, summary_sql, page_sql):
         assert "LEFT OUTER JOIN import_batches ON import_batches.id = import_jobs.batch_id" in statement
-        assert f"WHERE {visibility}" in statement
+        assert expected_where in statement
     assert "LIMIT" not in count_sql
+    assert "LIMIT" not in summary_sql
     assert "LIMIT 1 OFFSET 1" in page_sql
-    assert result == {"items": [], "total": 0, "page": 2, "page_size": 1}
+    assert result == {"items": [], "total": 0, "summary": empty_summary, "page": 2, "page_size": 1}
 
 
 @pytest.mark.parametrize("actor", ["owner", "other", "admin"])
@@ -348,6 +378,11 @@ async def test_candidate_vector_refresh_visibility(monkeypatch, actor, job_type)
         scalar=AsyncMock(side_effect=[candidate, job, paper, job.id, candidate]),
         get=AsyncMock(return_value=job),
         run_sync=AsyncMock(side_effect=lambda callback: callback(_batch_session(batch))),
+        sync_session=SimpleNamespace(
+            info={},
+            get_transaction=lambda: None,
+            get_nested_transaction=lambda: None,
+        ),
     )
     dispatch = Mock(return_value=True)
     monkeypatch.setattr(reviews_api, "try_dispatch_embedding_refresh", dispatch)
