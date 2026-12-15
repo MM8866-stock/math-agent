@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, true
 
 from app.models import (
     CandidateStatus,
@@ -94,8 +94,45 @@ def candidates_statement(identity, paper_id, *, history=False):
     return statement.where(~active_candidate_clause() if history else active_candidate_clause())
 
 
-async def list_papers(db, identity, status, page, page_size):
+def _review_list_jobs(identity, status):
+    # 先确定每卷当前可见任务，再按候选题状态筛选，避免旧任务重新出现在列表中。
     jobs = current_jobs(identity)
+    candidates = select(QuestionCandidate.import_job_id).where(active_candidate_clause())
+    eligible = (
+        select(jobs.c.job_id, jobs.c.paper_id, ImportJob.created_at)
+        .join(ImportJob, ImportJob.id == jobs.c.job_id)
+        .where(jobs.c.rank == 1)
+    )
+    if status != "actionable":
+        eligible = eligible.where(jobs.c.job_id.in_(candidates))
+    if status in ("actionable", "completed"):
+        # 普通待审和拒绝题无需关联正式库。仅从临时正式题反查已批准的候选题。
+        direct = candidates.where(
+            QuestionCandidate.status.in_((CandidateStatus.review_required, CandidateStatus.rejected))
+        )
+        provisional = (
+            candidates.join(PaperQuestion, PaperQuestion.candidate_id == QuestionCandidate.id)
+            .join(Question, Question.id == PaperQuestion.question_id)
+            .where(
+                QuestionCandidate.status == CandidateStatus.approved,
+                Question.quality_status == QuestionQuality.provisional,
+            )
+        )
+        has_work = jobs.c.job_id.in_(direct.union_all(provisional))
+        eligible = eligible.where(has_work if status == "actionable" else ~has_work)
+    return eligible
+
+
+async def list_papers(db, identity, status, page, page_size):
+    # 总数和分页共用一次筛选。只对当前页读取体积较大的 split_evidence。
+    eligible = _review_list_jobs(identity, status).cte("eligible")
+    page_jobs = (
+        select(eligible.c.job_id)
+        .order_by(eligible.c.created_at.desc(), eligible.c.paper_id)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .subquery()
+    )
     regen = QuestionCandidate.split_evidence["regeneration"]["status"].astext
     pending = pending_clause()
 
@@ -130,7 +167,7 @@ async def list_papers(db, identity, status, page, page_size):
         )
         .select_from(Paper)
         .join(ImportJob, ImportJob.paper_id == Paper.id)
-        .join(jobs, and_(jobs.c.job_id == ImportJob.id, jobs.c.rank == 1))
+        .join(page_jobs, page_jobs.c.job_id == ImportJob.id)
         .join(QuestionCandidate, QuestionCandidate.import_job_id == ImportJob.id)
         .outerjoin(PaperQuestion, PaperQuestion.candidate_id == QuestionCandidate.id)
         .outerjoin(Question, Question.id == PaperQuestion.question_id)
@@ -138,29 +175,21 @@ async def list_papers(db, identity, status, page, page_size):
         .group_by(Paper.id, ImportJob.id)
         .subquery()
     )
-    actionable = or_(aggregated.c.pending_count > 0, aggregated.c.rejected_count > 0)
-    statement = select(aggregated)
-    if status == "actionable":
-        statement = statement.where(actionable)
-    elif status == "completed":
-        statement = statement.where(~actionable)
-    total = await db.scalar(select(func.count()).select_from(statement.subquery()))
-    rows = (
-        (
-            await db.execute(
-                statement.order_by(
-                    aggregated.c.imported_at.desc(), aggregated.c.paper_id
-                )
-                .offset((page - 1) * page_size)
-                .limit(page_size)
-            )
-        )
-        .mappings()
-        .all()
+    # 空列表或越界页也要返回正确总数。
+    totals = select(func.count().label("total")).select_from(eligible).subquery()
+    statement = (
+        select(totals.c.total, aggregated)
+        .select_from(totals.outerjoin(aggregated, true()))
+        .order_by(aggregated.c.imported_at.desc(), aggregated.c.paper_id)
     )
+    rows = (await db.execute(statement)).mappings().all()
+    total = rows[0]["total"]
     items = []
     for row in rows:
+        if row["paper_id"] is None:
+            continue
         item = dict(row)
+        item.pop("total")
         item.pop("imported_at")
         repairs = item["rejected_count"] or item["regenerated_pending_count"]
         item["status"] = (
@@ -233,31 +262,8 @@ async def _paper_summary(db, identity, paper_id):
 
 async def count_actionable_review_papers(db, identity) -> int:
     """统计当前可见的待处理（含待审或已拒绝题）试卷份数，供侧边栏角标使用。"""
-    jobs = current_jobs(identity)
-    pending = pending_clause()
-    aggregated = (
-        select(
-            Paper.id.label("paper_id"),
-            func.count(QuestionCandidate.id).filter(pending).label("pending_count"),
-            func.count(QuestionCandidate.id)
-            .filter(QuestionCandidate.status == CandidateStatus.rejected)
-            .label("rejected_count"),
-        )
-        .select_from(Paper)
-        .join(ImportJob, ImportJob.paper_id == Paper.id)
-        .join(jobs, and_(jobs.c.job_id == ImportJob.id, jobs.c.rank == 1))
-        .join(QuestionCandidate, QuestionCandidate.import_job_id == ImportJob.id)
-        .outerjoin(PaperQuestion, PaperQuestion.candidate_id == QuestionCandidate.id)
-        .outerjoin(Question, Question.id == PaperQuestion.question_id)
-        .where(active_candidate_clause())
-        .group_by(Paper.id, ImportJob.id)
-        .subquery()
-    )
-    total = await db.scalar(
-        select(func.count())
-        .select_from(aggregated)
-        .where(or_(aggregated.c.pending_count > 0, aggregated.c.rejected_count > 0))
-    )
+    eligible = _review_list_jobs(identity, "actionable").subquery()
+    total = await db.scalar(select(func.count()).select_from(eligible))
     return int(total or 0)
 
 

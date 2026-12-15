@@ -14,7 +14,7 @@ async function renderAll(ui: ReactElement) {
   await waitFor(() => expect(select).toBeEnabled())
   return result
 }
-import { PaperReviewCenter } from '@/features/reviews/PaperReviewCenter'
+import { PaperReviewCenter, ReviewListProvider } from '@/features/reviews/PaperReviewCenter'
 import type { ReviewContextDto } from '@/lib/api'
 import type { PaperCandidateDto } from '@/lib/api/paper-reviews'
 import { server } from '../msw/server'
@@ -774,5 +774,71 @@ describe('按卷进入指定候选，不把未在第一页误判为已处理', (
     expect(state.contexts).not.toContain('candidate-1')
     expect(state.writes).toHaveLength(0)
     expect(state.paperWrites).toHaveLength(0)
+  })
+})
+
+describe('试卷列表返回缓存与后台刷新', () => {
+  it('从列表进入详情再返回列表时，立即展示上次列表并在后台响应后更新', async () => {
+    serve([row(1)])
+    const makePaper = (patch: Partial<{ paper_title: string; pending_count: number; approved_count: number }> = {}) => ({
+      paper_id: PAPER,
+      paper_title: '2026 高一数学期中卷',
+      source_type: 'zjw',
+      import_job_id: 'job-1',
+      total_count: 5,
+      pending_count: 3,
+      approved_count: 2,
+      manual_approved_count: 0,
+      rejected_count: 0,
+      regenerating_count: 0,
+      regeneration_failed_count: 0,
+      regenerated_pending_count: 0,
+      status: 'pending' as const,
+      updated_at: '2026-12-16T00:00:00Z',
+      ...patch,
+    })
+
+    let requestCount = 0
+    let resolveBackgroundRefresh!: () => void
+    const backgroundRefreshGate = new Promise<void>((resolve) => {
+      resolveBackgroundRefresh = resolve
+    })
+
+    server.use(
+      http.get(`${BASE}/reviews/papers`, async () => {
+        requestCount += 1
+        if (requestCount === 1) {
+          return HttpResponse.json({ items: [makePaper()], total: 1, page: 1, page_size: 20 })
+        }
+        await backgroundRefreshGate
+        return HttpResponse.json({
+          items: [makePaper({ pending_count: 2, approved_count: 3 })],
+          total: 1,
+          page: 1,
+          page_size: 20,
+        })
+      }),
+    )
+
+    const { rerender } = render(<ReviewListProvider><PaperReviewCenter /></ReviewListProvider>)
+    expect(await screen.findByRole('heading', { name: '2026 高一数学期中卷' })).toBeVisible()
+    expect(screen.getByText('待审 3')).toBeVisible()
+    expect(screen.getByText('已通过 2')).toBeVisible()
+
+    // 进入详情页
+    rerender(<ReviewListProvider><PaperReviewCenter key="detail" initialPaperId={PAPER} /></ReviewListProvider>)
+    expect(await screen.findByRole('link', { name: '← 返回试卷列表' })).toBeVisible()
+
+    // 返回列表页：应立即展示上次缓存的列表且不显示加载遮罩
+    rerender(<ReviewListProvider><PaperReviewCenter /></ReviewListProvider>)
+    expect(screen.getByRole('heading', { name: '2026 高一数学期中卷' })).toBeVisible()
+    expect(screen.getByText('待审 3')).toBeVisible()
+    expect(screen.queryByText('正在加载试卷…')).toBeNull()
+
+    // 后台刷新响应到达后更新列表数据
+    await waitFor(() => expect(requestCount).toBe(2))
+    resolveBackgroundRefresh()
+    expect(await screen.findByText('待审 2')).toBeVisible()
+    expect(screen.getByText('已通过 3')).toBeVisible()
   })
 })

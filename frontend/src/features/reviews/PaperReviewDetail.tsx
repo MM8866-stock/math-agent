@@ -37,7 +37,7 @@ function syncDetailUrl(filter: PaperCandidateFilter, page: number) {
   })
 }
 
-export function PaperReviewDetail({ paperId }: { paperId: string }) {
+export function PaperReviewDetail({ paperId, listHref = '/reviews' }: { paperId: string; listHref?: string }) {
   const [initialState] = useState(parseInitialDetailState)
   const [filter, setFilter] = useState<PaperCandidateFilter>(initialState.filter)
   const [page, setPage] = useState(initialState.page)
@@ -125,7 +125,7 @@ export function PaperReviewDetail({ paperId }: { paperId: string }) {
   return <main className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
     <header className="flex flex-wrap items-start justify-between gap-4">
       <div className="min-w-0 flex-1">
-        <Link href="/reviews" className="text-sm font-medium text-indigo-700 hover:underline">← 返回试卷列表</Link>
+        <Link href={listHref} className="text-sm font-medium text-indigo-700 hover:underline">← 返回试卷列表</Link>
         <h1 className="mt-2 text-2xl font-bold text-slate-950">{title}</h1>
         <p className="mt-1.5 text-sm text-slate-600">全部题目审核通过后会自动登记到试卷库，无需再次确认。</p>
         {paperSummary && approvalPercent !== null ? (

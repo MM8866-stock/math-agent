@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { createContext, type ReactNode, useContext, useCallback, useEffect, useRef, useState } from 'react'
 import { Pagination } from '@/components/Pagination'
 import { listReviewPapers, type PaperReviewFilter, type ReviewPaperDto } from '@/lib/api/paper-reviews'
 import { replaceQueryParams } from '@/lib/browser-url'
@@ -28,16 +28,42 @@ function syncReviewListUrl(status: PaperReviewFilter, page: number) {
   })
 }
 
-export function PaperReviewCenter({ initialPaperId }: { initialPaperId?: string | null }) {
-  return initialPaperId ? <PaperReviewDetail key={initialPaperId} paperId={initialPaperId} /> : <PaperReviewList />
+type ListSnapshot = {
+  status: PaperReviewFilter
+  page: number
+  data: { items: ReviewPaperDto[]; total: number; page_size: number }
 }
 
-function PaperReviewList() {
+const ReviewListContext = createContext<{
+  snapshot: ListSnapshot | null
+  setSnapshot: (value: ListSnapshot) => void
+} | null>(null)
+
+// 放在审核路由的共享布局中，切换查询参数时保留最近一页，退出审核或切换账号即释放。
+export function ReviewListProvider({ children }: { children: ReactNode }) {
+  const [snapshot, setSnapshot] = useState<ListSnapshot | null>(null)
+  return <ReviewListContext.Provider value={{ snapshot, setSnapshot }}>{children}</ReviewListContext.Provider>
+}
+
+export function PaperReviewCenter({ initialPaperId: paperId }: { initialPaperId?: string | null }) {
+  const session = useContext(ReviewListContext)
+  const snapshot = session?.snapshot ?? null
+  if (paperId) {
+    const query = new URLSearchParams()
+    if (snapshot && snapshot.status !== 'actionable') query.set('status', snapshot.status)
+    if (snapshot && snapshot.page > 1) query.set('page', String(snapshot.page))
+    return <PaperReviewDetail key={paperId} paperId={paperId} listHref={query.size ? `/reviews?${query}` : '/reviews'} />
+  }
+  return <PaperReviewList snapshot={snapshot} onLoaded={session?.setSnapshot} />
+}
+
+function PaperReviewList({ snapshot, onLoaded }: { snapshot: ListSnapshot | null; onLoaded?: (value: ListSnapshot) => void }) {
   const [initialState] = useState(parseInitialListState)
+  const [previous] = useState(() => snapshot?.status === initialState.status && snapshot.page === initialState.page ? snapshot : null)
   const [status, setStatus] = useState<PaperReviewFilter>(initialState.status)
   const [page, setPage] = useState(initialState.page)
-  const [data, setData] = useState<{ items: ReviewPaperDto[]; total: number; page_size: number }>({ items: [], total: 0, page_size: 20 })
-  const [loading, setLoading] = useState(true)
+  const [data, setData] = useState<ListSnapshot['data']>(previous?.data ?? { items: [], total: 0, page_size: 20 })
+  const [loading, setLoading] = useState(!previous)
   const [error, setError] = useState<string | null>(null)
   const controller = useRef<AbortController | null>(null)
 
@@ -53,6 +79,7 @@ function PaperReviewList() {
         setPage(Math.ceil(result.total / result.page_size))
         return true
       }
+      onLoaded?.({ status: filter, page: nextPage, data: result })
       setData(result)
       setError(null)
       return true
@@ -62,21 +89,24 @@ function PaperReviewList() {
     } finally {
       if (!active.signal.aborted) setLoading(false)
     }
-  }, [])
+  }, [onLoaded])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void load(status, page), 0)
+    const timer = window.setTimeout(() => void load(status, page, previous?.status === status && previous.page === page), 0)
     return () => { window.clearTimeout(timer); controller.current?.abort() }
-  }, [load, page, status])
+  }, [load, page, previous, status])
   usePolling(data.items.some((paper) => paper.regenerating_count > 0) && !loading, () => load(status, page, true), { intervalMs: 5000 })
 
   const updateStatus = (nextStatus: PaperReviewFilter) => {
+    setLoading(true)
     setStatus(nextStatus)
     setPage(1)
     syncReviewListUrl(nextStatus, 1)
   }
 
   const updatePage = (nextPage: number) => {
+    if (nextPage === page) return
+    setLoading(true)
     setPage(nextPage)
     syncReviewListUrl(status, nextPage)
   }
