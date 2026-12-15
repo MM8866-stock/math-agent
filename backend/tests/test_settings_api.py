@@ -24,6 +24,7 @@ from app.services.secrets import decrypt_secret, encrypt_secret
 from app.utils.errors import BusinessError
 from app.utils.security import create_jwt_token
 from tests.conftest import TestSessionLocal
+from tests.committed_support import committed_case as _committed_case, committed_module_baseline  # noqa: F401
 
 ADMIN_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000011")
@@ -97,12 +98,9 @@ def _policy_update(version: int, **overrides) -> dict:
     return {"version": version, **DEFAULT_POLICY, **overrides}
 
 
-@pytest_asyncio.fixture(autouse=True)
-async def clean_settings_tables(clean_business_tables):
-    """TRUNCATE safely, then restore the control row seeded by migration 0025."""
-    # The shared cleanup restores every purpose control, including metadata.
-    # Do not duplicate or delete those migration-seeded rows here.
-    pass
+@pytest.fixture(autouse=True)
+def clean_settings_tables(committed_case):
+    """本模块所有测试共用入口基线，每例真实提交后独占清理。"""
 
 
 @pytest_asyncio.fixture
@@ -138,15 +136,22 @@ async def http_client(monkeypatch) -> AsyncGenerator[AsyncClient, None]:
                 await session.rollback()
                 raise
 
-    app.dependency_overrides[get_async_session] = independent_session
-    app.dependency_overrides[get_model_http_gateway] = lambda: ModelProviderHttpGateway(
-        resolver=FakeProviderResolver(["93.184.216.34"]),
-        transport=httpx.MockTransport(_reject_unexpected_model_request),
-    )
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        yield client
-    app.dependency_overrides.clear()
+    saved = app.dependency_overrides.copy()
+    try:
+        app.dependency_overrides[get_async_session] = independent_session
+        app.dependency_overrides[get_model_http_gateway] = lambda: ModelProviderHttpGateway(
+            resolver=FakeProviderResolver(["93.184.216.34"]),
+            transport=httpx.MockTransport(_reject_unexpected_model_request),
+        )
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client
+    finally:
+        for dependency in (get_async_session, get_model_http_gateway):
+            if dependency in saved:
+                app.dependency_overrides[dependency] = saved[dependency]
+            else:
+                app.dependency_overrides.pop(dependency, None)
 
 
 @pytest.mark.asyncio

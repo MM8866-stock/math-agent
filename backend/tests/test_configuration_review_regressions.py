@@ -21,8 +21,6 @@ from tests.conftest import USER_ID
 from tests.test_crop_model_settings import CHAT_MODEL, _seed_provider
 from tests.test_execution_config import seed_chat
 
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
-
 
 def local_credentials(monkeypatch):
     monkeypatch.setattr(settings, "MINERU_TOKEN", "offline-test-placeholder")
@@ -152,6 +150,7 @@ async def test_layout_and_text_share_the_visual_role_output_limit(
         assert snapshot["request_parameters"]["max_output_tokens"] == 8192
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 @pytest.mark.asyncio
 async def test_retired_layout_draft_endpoint_rejects_writes(db_session, client):
     provider = await _seed_provider(db_session)

@@ -34,6 +34,7 @@ from app.services.imports.recognition import (
     PIPELINE_REGION,
     load_frozen_model,
     pipeline_version,
+    recognition_role,
     retired_recognition_error,
 )
 from app.services.imports.stages.layout import _json_content, _run_async
@@ -201,9 +202,9 @@ def _vision_prompt() -> str:
 
 
 def _model_context(model, purpose: str, *, task_id=None) -> ModelCallContext:
-    """按业务动作限流，按冻结的视觉角色校验备用服务商。"""
+    """按业务动作限流，按冻结用途归属校验备用服务商。"""
     return ModelCallContext(
-        role=VISION_PURPOSE, purpose=purpose,
+        role=recognition_role(purpose), purpose=purpose,
         **({"task_id": task_id} if isinstance(task_id, uuid.UUID) else {}),
         provider_id=getattr(model, "provider_id", None),
         binding_id=getattr(model, "binding_id", None),
@@ -772,12 +773,16 @@ def validate_visual_result(
     answer = _strict_text(raw, "answer")
     solution = _strict_text(raw, "solution")
     notes_text = _strict_text(raw, "notes_text")
+    analysis = _strict_text(raw, "analysis")
+    key_point = _strict_text(raw, "key_point")
     if not preserve_source_text and absent_source(bundle.get("answer_state")):
         answer = ""
     part_ids = [part["part_id"] for part in bundle["parts"]]
     source_refs = _strict_source_refs(raw.get("source_refs"), set(part_ids))
     if not preserve_source_text and absent_source(bundle.get("solution_state")) and not _solution_from_confirmed_answer(bundle, source_refs):
         solution = ""
+        analysis = ""
+        key_point = ""
     figure_refs, missing_asset = _strict_figure_refs(
         raw.get("figure_refs", []),
         bundle,
@@ -839,6 +844,8 @@ def validate_visual_result(
         "options": options,
         "answer": answer,
         "solution": solution,
+        **({"analysis": analysis} if "analysis" in raw else {}),
+        **({"key_point": key_point} if "key_point" in raw else {}),
         **({"notes_text": notes_text} if "notes_text" in raw else {}),
         "formulas": formulas,
         "figure_refs": figure_refs,
@@ -865,6 +872,8 @@ def safe_extract_error(exc: Exception) -> str:
     """把识别异常转成脱敏后的简短错误信息，供任务状态记录。"""
     if isinstance(exc, ImportStageError):
         message = exc.safe_message
+    elif isinstance(exc, BusinessError):
+        message = exc.message
     else:
         return f"{type(exc).__name__}: 逐题识别未完成"
     redacted = re.sub(r"https?://\S+", "[url]", message, flags=re.IGNORECASE)
@@ -1414,7 +1423,9 @@ def _insert_mineru_candidate(db, job, result: dict):
         stem_text=stem,
         options_json=options_json,
         answer_text=result["answer"] or None,
+        analysis_text=result.get("analysis") or None,
         solution_text=result["solution"] or None,
+        key_point_text=result.get("key_point") or None,
         notes_text=result.get("notes_text") or None,
         formulas=formulas,
         figures=None,
@@ -1441,7 +1452,9 @@ def _insert_mineru_candidate(db, job, result: dict):
         stem_text=candidate.stem_text,
         options_json=options_json,
         answer_text=candidate.answer_text,
+        analysis_text=candidate.analysis_text,
         solution_text=candidate.solution_text,
+        key_point_text=candidate.key_point_text,
         notes_text=candidate.notes_text,
         formulas=formulas,
         figures=figures,

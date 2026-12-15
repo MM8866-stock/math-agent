@@ -8,9 +8,9 @@ import pytest
 from sqlalchemy import select
 
 from app.api import reviews as api
-from app.models import CandidateStatus, ImportJob, ModelBinding, ModelProviderRevision, QuestionCandidate
+from app.models import CandidateStatus, ImportJob, ModelBinding, ModelProvider, ModelProviderRevision, QuestionCandidate
 from app.schemas.candidates import ReparseCandidate
-from app.services.imports.recognition import VISION_PURPOSE
+from app.services.imports.recognition import SECONDARY_REVIEW_PURPOSE, VISION_PURPOSE
 from app.services.imports.stages.extract import run_extracting_questions
 from app.services.imports.stages.embed import run_embedding
 from app.services.imports.stages.route import run_route
@@ -23,10 +23,46 @@ from tests.test_mineru_reuse_integration import sessions as _reuse_sessions, rea
 sessions = _reuse_sessions
 
 
+def seed_secondary_review(session, job=None, *, source_binding=None):
+    from app.models import ProcessPolicy
+    from app.schemas.process_policy import parameter_defaults
+    from tests.mineru_region_fixtures import ensure_provider_model
+
+    source = source_binding or session.get(ModelBinding, uuid.UUID(job.stage_inputs['extract_binding']['binding_id']))
+    assert source is not None
+    existing = session.scalar(select(ModelBinding).where(ModelBinding.purpose == SECONDARY_REVIEW_PURPOSE))
+    if existing is None:
+        provider = session.get(ModelProvider, source.provider_id)
+        revision = session.get(ModelProviderRevision, source.provider_revision_id)
+        model_name = f'test/{SECONDARY_REVIEW_PURPOSE}'
+        ensure_provider_model(session, provider, model_name, supports_images=True)
+        configs = list(revision.model_configs or [])
+        if not any(isinstance(item, dict) and item.get('id') == model_name for item in configs):
+            configs.append({
+                'id': model_name,
+                'supports_images': True,
+                'supports_chat': True,
+                'max_output_tokens': 32768,
+            })
+            revision.model_configs = configs
+        existing = _binding(provider, revision, SECONDARY_REVIEW_PURPOSE, 3400, images=True)
+        session.add(existing)
+    if session.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == SECONDARY_REVIEW_PURPOSE)) is None:
+        session.add(ProcessPolicy(
+            purpose=SECONDARY_REVIEW_PURPOSE,
+            version=1,
+            is_current=True,
+            parameters=parameter_defaults(SECONDARY_REVIEW_PURPOSE),
+            created_by=ADMIN.id,
+        ))
+    session.commit()
+    return existing
+
+
 def seed_vision(session, job):
     vision = session.get(ModelBinding, uuid.UUID(job.stage_inputs['extract_binding']['binding_id']))
     assert vision.purpose == VISION_PURPOSE
-    return vision
+    return seed_secondary_review(session, job, source_binding=vision)
 
 
 def prepared(session, tmp_path, monkeypatch):
@@ -62,7 +98,7 @@ def test_manual_vision_single_call_frozen_evidence_and_successor(sessions, tmp_p
         job, row, gateway, vision = prepared(db, tmp_path, monkeypatch)
         before = deepcopy(job.stage_inputs)
         p = preview(row.id)
-        assert p['available'] and p['purpose'] == VISION_PURPOSE
+        assert p['available'] and p['purpose'] == SECONDARY_REVIEW_PURPOSE
         assert p['model_name'] == vision.model_name and len(p['configuration_hash']) == 64
         assert p['parameters']['max_attempts'] == 1
         _, operation = queue(row)
@@ -83,7 +119,7 @@ def test_manual_vision_single_call_frozen_evidence_and_successor(sessions, tmp_p
         assert child.status == CandidateStatus.review_required
         assert child.split_evidence['reuse']['status'] == 'vision_reparse_completed'
         assert child.split_evidence['model']['binding_id'] == str(vision.id)
-        assert child.split_evidence['model']['purpose'] == VISION_PURPOSE
+        assert child.split_evidence['model']['purpose'] == SECONDARY_REVIEW_PURPOSE
         assert child.split_evidence['reuse']['configuration_hash'] == p['configuration_hash']
         assert child.split_evidence['reuse']['operation_snapshot'] == request['operation_snapshot']
         db.refresh(row)
@@ -159,7 +195,7 @@ def test_preview_http_authorization_unavailable_hash_conflict_and_replay(session
         body = dict(version=row.version, bundle_hash=row.split_evidence['bundle_hash'], content_hash=row.split_evidence['content_hash'], operation_id=str(uuid.uuid4()))
         assert http_request('POST', path + '/reparse', body).status_code == 400
         assert http_request('POST', path + '/reparse', {**body, 'configuration_hash': 'A'*64}).status_code == 422
-        policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE))
+        policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == SECONDARY_REVIEW_PURPOSE))
         policy.parameters = {'thinking_level': 'off'}
         policy.version += 1
         db.commit()
@@ -204,7 +240,7 @@ def test_preview_and_outbound_reject_unavailable_model_or_budget(sessions, tmp_p
             assert runtime is not None
             runtime.max_output_tokens = 0
         elif unavailable == 'missing-policy':
-            policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE))
+            policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == SECONDARY_REVIEW_PURPOSE))
             policy.parameters = {}
         else:
             vision.status = ModelBindingStatus.retired
@@ -356,12 +392,12 @@ def test_current_switch_does_not_change_frozen_model_or_process(sessions, tmp_pa
         job, row, _, vision = prepared(db, tmp_path, monkeypatch)
         p = preview(row.id)
         _, operation = queue(row)
-        policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE))
+        policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == SECONDARY_REVIEW_PURPOSE))
         policy.parameters = {'thinking_level': 'off'}
         policy.version += 1
         vision.status = ModelBindingStatus.retired
         db.flush()
-        new = _binding(db.get(ModelProvider, vision.provider_id), db.get(ModelProviderRevision, vision.provider_revision_id), VISION_PURPOSE, 3201, images=True)
+        new = _binding(db.get(ModelProvider, vision.provider_id), db.get(ModelProviderRevision, vision.provider_revision_id), SECONDARY_REVIEW_PURPOSE, 3201, images=True)
         new.model_name = 'test/new-vision'
         db.add(new)
         db.commit()
@@ -376,7 +412,7 @@ def test_current_switch_does_not_change_frozen_model_or_process(sessions, tmp_pa
         outcome = regeneration.run_regeneration(db, row.id, operation)
         assert outcome['status'] == 'completed', outcome
         model, purpose = calls[0]
-        assert len(calls) == 1 and purpose == VISION_PURPOSE
+        assert len(calls) == 1 and purpose == SECONDARY_REVIEW_PURPOSE
         assert model.binding_id == vision.id and model.model_name == vision.model_name
         assert model.timeout_seconds == p['parameters']['timeout_seconds']
         assert model.max_input_chars == p['parameters']['max_input_chars']
@@ -425,7 +461,7 @@ def test_input_integrity_and_budgets_fail_before_reservation(sessions, tmp_path,
     with sessions() as db:
         job, row, gateway, _ = prepared(db, tmp_path, monkeypatch)
         if broken == 'text_budget':
-            monkeypatch.setattr(visual_reparse, 'INSTRUCTION', '核' * 24001)
+            monkeypatch.setattr(visual_reparse, 'INSTRUCTION', '核' * 64001)
         _, operation = queue(row, reason='审核建议' * 300 if broken == 'text_budget' else '人工仅重解析本题')
         reader = question_source_bundle.read_bundle_materials
         def reading(*args):
@@ -626,12 +662,12 @@ def test_visual_figure_resource_failure_retains_original_candidate(sessions, tmp
         assert calls == ['vision'] and gateway.vision_calls == 0
 
 
-def _vision_snapshot(**overrides):
-    """按产品冻结顺序造一份视觉用途快照：流程参数 + api_path + 热读取的运行期容量。"""
+def _vision_snapshot(*, purpose=SECONDARY_REVIEW_PURPOSE, **overrides):
+    """按产品冻结顺序造一份重解析快照：流程参数 + api_path + 热读取的运行期容量。"""
     from app.schemas.process_policy import parameter_defaults
     from app.services.settings.model_capabilities import RUNTIME_FIELDS
 
-    policy = parameter_defaults(VISION_PURPOSE)
+    policy = parameter_defaults(purpose)
     parameters = {
         **policy,
         'api_path': '/chat/completions',
@@ -643,8 +679,8 @@ def _vision_snapshot(**overrides):
     }
     assert set(parameters) == set(policy) | {'api_path'} | set(RUNTIME_FIELDS)
     snapshot = {
-        'binding_id': str(uuid.uuid4()), 'config_version': 3, 'purpose': VISION_PURPOSE,
-        'requested_purpose': VISION_PURPOSE, 'model_name': 'test/question_extract_vision',
+        'binding_id': str(uuid.uuid4()), 'config_version': 3, 'purpose': purpose,
+        'requested_purpose': purpose, 'model_name': f'test/{purpose}',
         'supports_images': True, 'shared_from': None,
         'provider_id': str(uuid.uuid4()), 'provider_version': 1,
         'process_policy_version': 2, 'request_parameters': parameters,
@@ -682,7 +718,7 @@ def test_snapshot_with_hot_read_capacity_previews_and_keeps_runtime_fields_hashe
     ({'temperature': 0.5}, '存在未知字段或只读执行约束冲突'),
     ({'max_attempts': 2}, '存在未知字段或只读执行约束冲突'),
     ({'prompt_version': 'split-v3'}, '存在未知字段或只读执行约束冲突'),
-    ({'timeout_seconds': 1}, '流程参数超出允许范围'),
+    ({'timeout_seconds': 1}, '存在未知字段或只读执行约束冲突'),
     ({'max_input_chars': None}, '流程参数超出允许范围'),
 ])
 def test_snapshot_still_rejects_unknown_fields_and_readonly_constraints(broken, message):
@@ -701,13 +737,49 @@ def test_snapshot_still_rejects_incomplete_policy_or_model_boundary():
     from app.utils.errors import BusinessError
 
     parameters = dict(_vision_snapshot()['request_parameters'])
-    del parameters['timeout_seconds']
+    del parameters['max_input_chars']
     incomplete = _vision_snapshot(request_parameters=parameters)
-    with pytest.raises(BusinessError, match='视觉用途流程参数不完整'):
+    with pytest.raises(BusinessError, match='二次审核模型流程参数不完整'):
         check_snapshot(incomplete)
-    with pytest.raises(BusinessError, match='视觉用途必须明确支持图片'):
+    with pytest.raises(BusinessError, match='二次审核模型必须明确支持图片'):
         check_snapshot(_vision_snapshot(supports_images=False))
-    with pytest.raises(BusinessError, match='视觉用途流程快照不完整'):
+    with pytest.raises(BusinessError, match='二次审核模型流程快照不完整'):
         check_snapshot(_vision_snapshot(requested_purpose='question_extract_text'))
-    with pytest.raises(BusinessError, match='视觉用途流程快照不完整'):
+    with pytest.raises(BusinessError, match='二次审核模型流程快照不完整'):
         check_snapshot(_vision_snapshot(process_policy_version=None))
+
+
+def test_reparse_preview_requires_enabled_secondary_review_and_never_falls_back(sessions, tmp_path, monkeypatch):
+    """即使视觉识别模型已启用，二次审核模型未配置或停用时单题重解析也必须明确拒绝且不静默回退。"""
+    with sessions() as db:
+        job, row, _, secondary = prepared(db, tmp_path, monkeypatch)
+        secondary.is_enabled = False
+        db.commit()
+        disabled = preview(row.id)
+        assert disabled['available'] is False
+        assert disabled['purpose'] == SECONDARY_REVIEW_PURPOSE
+        assert '二次审核模型已停用' in disabled['reason']
+
+        db.delete(secondary)
+        db.commit()
+        missing = preview(row.id)
+        assert missing['available'] is False
+        assert missing['purpose'] == SECONDARY_REVIEW_PURPOSE
+        assert '配置并启用二次审核模型' in missing['reason']
+
+
+def test_model_context_and_historical_vision_snapshot_compatibility():
+    """二次审核模型调用携带对应角色用于流控/备选校验；已冻结的历史视觉快照仍可兼容执行。"""
+    from types import SimpleNamespace
+    from app.services.imports.stages.extract import _model_context
+    from app.services.questions.visual_reparse import apply_candidate_metadata
+
+    model = SimpleNamespace(provider_id=uuid.uuid4(), binding_id=uuid.uuid4(), revision_id=uuid.uuid4())
+    assert _model_context(model, SECONDARY_REVIEW_PURPOSE).role == SECONDARY_REVIEW_PURPOSE
+    assert _model_context(model, VISION_PURPOSE).role == VISION_PURPOSE
+
+    historical = _vision_snapshot(purpose=VISION_PURPOSE)
+    assert check_snapshot(historical) == VISION_PURPOSE
+    child = SimpleNamespace(split_evidence={}, splitting_metrics=None)
+    apply_candidate_metadata(child, {'reuse': {'operation_snapshot': historical}})
+    assert child.split_evidence['model']['purpose'] == VISION_PURPOSE

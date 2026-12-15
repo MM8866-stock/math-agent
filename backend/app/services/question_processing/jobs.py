@@ -11,7 +11,7 @@ from app.models import (DifficultyRubric, ModelBinding, ModelBindingStatus, Mode
 from app.models.question_metadata import MetadataTaxonomyVersion, MetadataTaxonomyEntry, QuestionMetadataRun
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult, QuestionProcessingIdempotencyKey
 from app.clients.split_constants import (QUESTION_ENRICHMENT_PURPOSE, QUESTION_ENRICHMENT_VERSION,
-                                         QUESTION_RETRIEVAL_EMBEDDING_PURPOSE, SECONDARY_REVIEW_PURPOSE)
+                                         QUESTION_RETRIEVAL_EMBEDDING_PURPOSE, SOLUTION_GENERATION_PURPOSE)
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.config import settings
 from app.schemas.process_policy import fixed_parameters
@@ -50,7 +50,7 @@ def snapshot_sync(db, question):
 
 
 def model_role(purpose):
-    return {QUESTION_ENRICHMENT_PURPOSE: SECONDARY_REVIEW_PURPOSE,
+    return {QUESTION_ENRICHMENT_PURPOSE: SOLUTION_GENERATION_PURPOSE,
             QUESTION_RETRIEVAL_EMBEDDING_PURPOSE: QUESTION_EMBEDDING_PURPOSE}[purpose]
 
 
@@ -135,8 +135,8 @@ def freeze_config_sync(db, question, *, mode="full", solution_thinking_level=Non
         config["solution_thinking_level"] = solution_thinking_level
         if config["model"] is not None:
             parameters = config["model"]["parameters"]
-            # 旧版二审角色未声明超时，解答任务独立使用 180 秒预算。
-            parameters["timeout_seconds"] = fixed_parameters(SECONDARY_REVIEW_PURPOSE).get("timeout_seconds", 180)
+            # 解答任务独立使用 180 秒预算。
+            parameters["timeout_seconds"] = fixed_parameters(SOLUTION_GENERATION_PURPOSE).get("timeout_seconds", 180)
             if solution_thinking_level is not None:
                 parameters["thinking_level"] = solution_thinking_level
         return config

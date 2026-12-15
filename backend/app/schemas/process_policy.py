@@ -20,6 +20,7 @@ from app.clients.split_constants import (
     REVIEW_PURPOSE,
     SECONDARY_REVIEW_PROMPT_VERSION,
     SECONDARY_REVIEW_PURPOSE,
+    SOLUTION_GENERATION_PURPOSE,
     QUESTION_ENRICHMENT_PURPOSE,
     QUESTION_ENRICHMENT_VERSION,
 )
@@ -63,14 +64,16 @@ def fixed_parameters(purpose: str) -> dict:
         else "pipeline-defined"
         if purpose in REGION_PURPOSES
         else QUESTION_ENRICHMENT_VERSION
-        if purpose == QUESTION_ENRICHMENT_PURPOSE
+        if purpose in (QUESTION_ENRICHMENT_PURPOSE, SOLUTION_GENERATION_PURPOSE)
         else "split-v3"
     )
     result = {"response_format": "json_object", "prompt_version": prompt}
-    if purpose in (*REGION_PURPOSES, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE):
+    if purpose in (*REGION_PURPOSES, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE):
         result.update(temperature=0.0, top_p=1.0)
-    if purpose in (*REGION_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE):
+    if purpose in (*REGION_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE):
         result["max_attempts"] = 1
+    if purpose in (SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE):
+        result["timeout_seconds"] = 180
     return result
 
 
@@ -81,7 +84,7 @@ def parameter_defaults(purpose: str) -> dict:
         QuestionReviewParameters
         if purpose == REVIEW_PURPOSE
         else MetadataChatParameters
-        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE)
+        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE)
         else QuestionLayoutParameters
         if purpose == LAYOUT_PURPOSE
         else QuestionSplitParameters
@@ -110,7 +113,7 @@ def validate_parameters(purpose: str, values: dict) -> dict:
         QuestionReviewParameters
         if purpose == REVIEW_PURPOSE
         else MetadataChatParameters
-        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE)
+        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE)
         else QuestionSplitParameters
     )
     try:

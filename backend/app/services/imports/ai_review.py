@@ -31,7 +31,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from app.clients.retry_policy import TRANSIENT_STREAM_ERROR_CODES, compute_backoff_seconds, extract_retry_after_seconds
 from app.models import (
     AuditEvent, CandidateStatus, ImportJob, ImportJobStage, ImportJobStatus, ModelBinding,
-    PaperQuestion, QuestionCandidate, QuestionEmbedding,
+    ModelBindingStatus, PaperQuestion, QuestionCandidate, QuestionEmbedding,
 )
 from app.clients.split_constants import SECONDARY_REVIEW_PURPOSE
 from app.services.imports.ai_review_config import (
@@ -520,7 +520,7 @@ def _stored_request(record: dict) -> dict:
     if "response_schema" in record:
         request["response_schema"] = record["response_schema"]
     # 历史已批准回执仍按当时的动作语义核验；任何新修正或待恢复的二审都使用整栏契约。
-    if record.get("status") == "passed" and "_whole_text_actions" not in record and reference_policy(request):
+    if record.get("status") == "passed" and "_whole_text_actions" not in record:
         request["_legacy_text_actions"] = True
     return request
 
@@ -1038,15 +1038,40 @@ def _claim_candidate(db, run: _Run, candidate_id) -> _Claim | None:
         _set_state(job, state)
         db.commit()
         return None
+    calls = int(previous.get("model_calls", 0)) if reused else 0
+    secondary_calls = int(previous.get("secondary_review_calls", 0)) if reused else 0
+    attempts_history = deepcopy(previous.get("_attempts", [])) if reused else []
+    if (reused and previous.get("attempt_token") != run.token
+            and not run.pdf_guarded and job.stage_inputs.get("zjw_review_policy") == ZJW_REVIEW_POLICY
+            and calls == len(attempts_history) + 1
+            and sum(1 for a in attempts_history if isinstance(a, dict) and a.get("reclaimed")) < 2
+            and not any(isinstance(a, dict) and a.get("retry_action") == "stop" for a in attempts_history)):
+        verify_recorded = sum(1 for a in attempts_history if isinstance(a, dict) and a.get("phase") == "verify")
+        open_secondary = verify_recorded < secondary_calls
+        has_primary_received = any(
+            isinstance(a, dict) and not a.get("phase") and a.get("status") == "received"
+            for a in attempts_history
+        )
+        if open_secondary and resume:
+            attempts_history.append({
+                "number": calls, "phase": "verify", "status": "failed", "code": "ai_review_interrupted",
+                "reason": ReviewReason.UNKNOWN_RECEIPT.value, "retry_action": "backoff", "reclaimed": True,
+            })
+        elif (not open_secondary and not has_primary_received
+              and not any(isinstance(a, dict) and a.get("retry_action") == "correct" for a in attempts_history)):
+            attempts_history.append({
+                "number": calls, "status": "failed", "code": "ai_review_interrupted",
+                "reason": ReviewReason.UNKNOWN_RECEIPT.value, "retry_action": "backoff", "reclaimed": True,
+            })
     entry = {
         "candidate_version": int(candidate.version), "input_content_hash": content_hash,
         "bundle_hash": evidence.get("bundle_hash"), "config_fingerprint": run.config_fingerprint,
         "input_fingerprint": fingerprint, "status": "running", "attempt_token": run.token,
-        "model_calls": int(previous.get("model_calls", 0)) if reused else 0,
-        "secondary_review_calls": int(previous.get("secondary_review_calls", 0)) if reused else 0,
+        "model_calls": calls,
+        "secondary_review_calls": secondary_calls,
         "logical_call_id": previous.get("logical_call_id") if reused else str(uuid.uuid4()),
         "started_at": previous.get("started_at", _now().isoformat()) if reused else _now().isoformat(),
-        "_attempts": deepcopy(previous.get("_attempts", [])) if reused else [],
+        "_attempts": attempts_history,
         "retry_not_before": previous.get("retry_not_before") if reused else None,
     }
     if target:
@@ -1109,23 +1134,38 @@ def _prepare(db, run: _Run, claim: _Claim, *, injected: bool):
         request["manual_content_required"] = True
         db.commit()
         return request, None
-    binding = db.get(ModelBinding, uuid.UUID(str(run.binding["binding_id"])), populate_existing=True)
-    if binding is None or not binding.is_enabled:
-        raise ReviewFailure("ai_review_model_unavailable", "冻结的独立审核模型已不存在或停用")
-    if (binding.purpose != REVIEW_PURPOSE or binding.config_version != run.binding["config_version"]
-            or str(binding.provider_id) != str(run.binding["provider_id"])
-            or binding.model_name != run.binding["model_name"]):
-        raise ReviewFailure("ai_review_model_mismatch", "冻结快照与真实独立审核用途不一致，未使用替代模型")
-    # retired 但未停用的绑定仍是合法历史快照，不要求当前 active。
     model = None
     if not injected:
         try:
-            model = load_frozen_model(db, run.binding, purpose=REVIEW_PURPOSE, images=True)
+            model = load_frozen_model(
+                db,
+                run.binding,
+                purpose=REVIEW_PURPOSE,
+                images=True,
+                review_pipeline=(job.stage_inputs or {}).get("pipeline_version"),
+            )
         except BusinessError as exc:
-            raise ReviewFailure("ai_review_model_unavailable", "冻结的审核模型或凭证不可用，请检查配置后显式重新处理") from exc
-        if (str(model.binding_id) != run.binding["binding_id"] or model.config_version != run.binding["config_version"]
-                or str(model.provider_id) != run.binding["provider_id"] or model.model_name != run.binding["model_name"]):
-            raise ReviewFailure("ai_review_model_mismatch", "冻结的审核模型标识不一致，未使用替代模型")
+            raise ReviewFailure("ai_review_model_unavailable", exc.message) from exc
+        request["model"] = {
+            **(_mapping(request.get("model")) or {}),
+            "purpose": REVIEW_PURPOSE,
+            "binding_id": str(model.binding_id),
+            "config_version": model.config_version,
+            "provider_id": str(model.provider_id),
+            "model_name": model.model_name,
+        }
+    else:
+        active = db.scalar(
+            select(ModelBinding).where(
+                ModelBinding.purpose == REVIEW_PURPOSE,
+                ModelBinding.status == ModelBindingStatus.active,
+            )
+        )
+        binding = active if active is not None else db.get(
+            ModelBinding, uuid.UUID(str(run.binding["binding_id"])), populate_existing=True
+        )
+        if binding is None or not binding.is_enabled:
+            raise ReviewFailure("ai_review_model_unavailable", "独立审核模型未配置或已停用")
     db.commit()
     return request, model
 
@@ -1242,21 +1282,43 @@ def _secondary_binding(run, claim):
 
 def _prepare_secondary_review(db, run: _Run, claim: _Claim, request, decision, reasons, *, injected=False):
     binding = _secondary_binding(run, claim)
-    if binding is None:
-        raise ReviewFailure(run.secondary_review_skip_reason or "secondary_review_unconfigured", "二次审核未启用，已转人工核对")
     model = None
     if not injected:
+        snapshot = binding if isinstance(binding, dict) else {
+            "purpose": SECONDARY_REVIEW_PURPOSE,
+            "requested_purpose": SECONDARY_REVIEW_PURPOSE,
+            "request_parameters": {},
+            "provider_version": 1,
+            "process_policy_version": 1,
+        }
         try:
-            model = load_frozen_model(db, binding, purpose=SECONDARY_REVIEW_PURPOSE, images=True)
+            model = load_frozen_model(db, snapshot, purpose=SECONDARY_REVIEW_PURPOSE, images=True)
         except (BusinessError, SplitModelError) as exc:
-            raise ReviewFailure("secondary_review_unavailable", "冻结的二次审核配置不可用，已转人工核对") from exc
-    params = binding["request_parameters"]
+            if binding is None:
+                raise ReviewFailure(run.secondary_review_skip_reason or "secondary_review_unconfigured", "二次审核未启用，已转人工核对") from exc
+            raise ReviewFailure("secondary_review_unavailable", str(getattr(exc, "message", None) or "二次审核配置不可用，已转人工核对")) from exc
+    elif binding is None:
+        raise ReviewFailure(run.secondary_review_skip_reason or "secondary_review_unconfigured", "二次审核未启用，已转人工核对")
+    max_input_chars = (
+        int(model.max_input_chars)
+        if model is not None
+        else int(_mapping(_mapping(binding).get("request_parameters")).get("max_input_chars") or 24000)
+    )
     verify_request = build_verification_request(
-        {**request, "_max_input_chars": params["max_input_chars"]},
+        {**request, "_max_input_chars": max_input_chars},
         original=claim.original, corrections=decision.corrections, reasons=reasons,
         primary_issues=decision.issues, primary_fields=(decision.response or {}).get("fields"),
     )
-    verify_request["model"] = {**public_model(binding), "purpose": SECONDARY_REVIEW_PURPOSE}
+    if model is not None:
+        verify_request["model"] = {
+            "purpose": SECONDARY_REVIEW_PURPOSE,
+            "binding_id": str(model.binding_id),
+            "config_version": model.config_version,
+            "provider_id": str(model.provider_id),
+            "model_name": model.model_name,
+        }
+    else:
+        verify_request["model"] = {**public_model(binding), "purpose": SECONDARY_REVIEW_PURPOSE}
     level = getattr(model, "thinking_level", None) or getattr(model, "default_thinking_level", None)
     return verify_request, model, level
 
@@ -1347,6 +1409,55 @@ def _review_transport(run: _Run, model, request: dict) -> str:
     return "json_object"
 
 
+def _message_text(content: object) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = [
+            item.get("text", "")
+            for item in content
+            if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str)
+        ]
+        return "\n".join(part.strip() for part in parts if part.strip())
+    return ""
+
+
+def _transport_messages(messages: list[dict]) -> list[dict]:
+    """将 system/developer 审查规范折叠进首条 user 消息，避免代理降级替换 system 时丢失契约。"""
+    if not isinstance(messages, list) or not messages:
+        return messages
+    system_chunks: list[str] = []
+    other_messages: list[dict] = []
+    for msg in messages:
+        if isinstance(msg, dict) and msg.get("role") in {"system", "developer"}:
+            text = _message_text(msg.get("content"))
+            if text:
+                system_chunks.append(text)
+        else:
+            other_messages.append(msg)
+    if not system_chunks:
+        return messages
+    user_index = next(
+        (idx for idx, msg in enumerate(other_messages) if isinstance(msg, dict) and msg.get("role") == "user"),
+        None,
+    )
+    if user_index is None:
+        return messages
+    merged_system = "\n\n".join(system_chunks)
+    prefix = {"type": "text", "text": merged_system}
+    target = dict(other_messages[user_index])
+    content = target.get("content")
+    if isinstance(content, list):
+        target["content"] = [prefix, *content]
+    elif isinstance(content, str):
+        target["content"] = [prefix, {"type": "text", "text": content}] if content else [prefix]
+    else:
+        return messages
+    result = list(other_messages)
+    result[user_index] = target
+    return result
+
+
 def _network_review(
     run: _Run, model, request: dict, logical_call_id: uuid.UUID,
     *, thinking_level_override: str | None = None,
@@ -1370,7 +1481,8 @@ def _network_review(
                 ),
             )
         payload = await get_model_http_gateway().chat(
-            api_url=model.api_url, api_key=model.api_key, model=model.model_name, messages=request["messages"],
+            api_url=model.api_url, api_key=model.api_key, model=model.model_name,
+            messages=_transport_messages(request["messages"]),
             temperature=model.temperature, top_p=model.top_p, max_output_tokens=model.max_output_tokens,
             response_format=response_format, api_path=model.api_path,
             timeout_seconds=model.timeout_seconds if secondary else float(run.binding["request_parameters"]["timeout_seconds"]),
@@ -1686,7 +1798,7 @@ def _save(
     }
     if request is not None and request.get("response_schema") is not None:
         record["response_schema"] = request["response_schema"]
-    if request and reference_policy(request):
+    if request and request.get("response_schema") == TRANSCRIPTION_V7_SCHEMA:
         record["_whole_text_actions"] = True
     if decision.result is not None:
         record["result"] = deepcopy(decision.result)
@@ -1783,7 +1895,7 @@ def _correction_hint(attempt: dict) -> str | None:
 
 
 def _retry_plan(run, claim, request, model, error, attempt, feedback, thinking):
-    """串行与并发共用，历史快照保留升档；新策略一次纠错，未知受理不重发。"""
+    """串行与并发共用，历史快照保留升档；新策略一次纠错，未知回执在预算内有界重发。"""
     number = attempt["number"]
     remaining = number < _effective_parameters(run, claim.candidate_id)["max_attempts"]
     if request.get("zjw_review_policy") != ZJW_REVIEW_POLICY:
@@ -1822,7 +1934,9 @@ def _retry_plan(run, claim, request, model, error, attempt, feedback, thinking):
             if revised is not request and revised["messages"][-1]["content"].endswith(hint):
                 attempt.update(retry_action="correct")
                 return True, hint, None
-        elif number <= 2 and reason in (ReviewReason.NOT_SENT, ReviewReason.POOL, ReviewReason.RATE):
+        elif number <= 2 and reason in (
+            ReviewReason.NOT_SENT, ReviewReason.POOL, ReviewReason.RATE, ReviewReason.UNKNOWN_RECEIPT,
+        ):
             if (error.retry_after_seconds or 0) <= 30:
                 delay = max(_retry_delay(run, claim, error.code), compute_backoff_seconds(error, number - 1))
                 attempt.update(retry_action="backoff", retry_delay_seconds=delay)
@@ -2787,7 +2901,7 @@ def review_backfilled_candidate(
     }
     if request is not None and request.get("response_schema") is not None:
         record["response_schema"] = request["response_schema"]
-    if request and reference_policy(request):
+    if request and request.get("response_schema") == TRANSCRIPTION_V7_SCHEMA:
         record["_whole_text_actions"] = True
     if decision.result is not None:
         record["result"] = deepcopy(decision.result)

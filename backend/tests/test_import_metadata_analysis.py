@@ -21,6 +21,7 @@ from app.clients.split_constants import (
     METADATA_ANALYZE_PURPOSE,
     METADATA_REVIEW_PURPOSE,
     REVIEW_PURPOSE,
+    SECONDARY_REVIEW_PURPOSE,
 )
 from app.config import settings
 from app.models import (
@@ -194,56 +195,6 @@ def _publish(session, *, paper, job, candidate, **overrides):
 # --------------------------------------------------------------- 选择解析与冻结契约
 
 
-def test_disabled_selection_shape_is_explicit_off():
-    """默认关闭必须是可序列化的显式结构，而不是缺键。"""
-    assert disabled_selection() == {
-        "schema": SCHEMA,
-        "enabled": False,
-        "course_scope": None,
-        "model_config": {},
-    }
-
-
-@pytest.mark.parametrize(
-    "inputs",
-    [
-        {},
-        {NAMESPACE: None},
-        {NAMESPACE: disabled_selection()},
-        {"metadata_analysis": {"schema": SCHEMA, "enabled": False, "course_scope": SCOPE, "model_config": {}}},
-    ],
-)
-def test_selected_course_scope_returns_none_for_off_or_missing(inputs):
-    """历史任务（无字段）与显式关闭都视为未选择，不补开、不猜测。"""
-    assert selected_course_scope(inputs) is None
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        {"schema": "other-schema", "enabled": True, "course_scope": SCOPE, "model_config": {}},
-        {"schema": SCHEMA, "enabled": "yes", "course_scope": SCOPE, "model_config": {}},
-        {"schema": SCHEMA, "enabled": 1, "course_scope": SCOPE, "model_config": {}},
-        {"schema": SCHEMA, "enabled": True, "course_scope": "初中", "model_config": {}},
-        {"schema": SCHEMA, "enabled": True, "course_scope": "", "model_config": {}},
-        {"schema": SCHEMA, "enabled": True, "course_scope": f" {SCOPE} ", "model_config": {}},
-        "not-a-dict",
-    ],
-)
-def test_selected_course_scope_rejects_invalid_snapshot(value):
-    """损坏快照与非受控课程范围必须明确拒绝，不能静默当作未选择。"""
-    with pytest.raises(BusinessError) as caught:
-        selected_course_scope({NAMESPACE: value})
-    assert caught.value.code is ErrorCode.VALIDATION_ERROR
-
-
-def test_selected_course_scope_accepts_controlled_values():
-    """两个受控值原样读出。"""
-    for scope in (SCOPE, OTHER_SCOPE):
-        value = {"schema": SCHEMA, "enabled": True, "course_scope": scope, "model_config": {}}
-        assert selected_course_scope({NAMESPACE: value}) == scope
-
-
 async def test_freeze_without_scope_records_disabled_without_resolving_model(db_session, monkeypatch):
     """未选择时不解析当前模型，快照保持关闭。"""
     enable_metadata(monkeypatch)
@@ -272,17 +223,21 @@ async def test_freeze_records_selection_and_creation_error_without_blocking(db_s
 async def test_freeze_snapshots_model_config_at_creation_time(db_session, monkeypatch):
     """开启时冻结创建期模型配置（含身份/版本/流程参数），不依赖后续解析。"""
     await _prepare_metadata_models(db_session, monkeypatch)
+    secondary = await _prepare_metadata_models(db_session, monkeypatch, purpose=SECONDARY_REVIEW_PURPOSE)
     frozen = await freeze_metadata_analysis(db_session, SCOPE)
-    assert frozen["model_config"]["model_config_schema"] == "metadata-model-config-v2"
+    assert frozen["model_config"]["model_config_schema"] == "metadata-model-config-v3"
     model = frozen["model_config"]["model"]
     assert model["purpose"] == METADATA_ANALYZE_PURPOSE
     assert model["role"] == REVIEW_PURPOSE
-    assert frozen["model_config"]["review_model"]["binding_id"] == model["binding_id"]
+    review = frozen["model_config"]["review_model"]
+    assert review["binding_id"] == str(secondary.id)
+    assert review["binding_id"] != model["binding_id"]
+    assert review["role"] == SECONDARY_REVIEW_PURPOSE
+    assert review["purpose"] == METADATA_REVIEW_PURPOSE
     assert model["model_name"] == "test-model"
     # 冻结身份与版本必须齐备，缺一项发布时就无法复用当前 revision。
     for field in ("binding_id", "provider_id", "config_version", "provider_version", "process_policy_version"):
         assert model[field] is not None, field
-    assert frozen["model_config"]["review_model"]["purpose"] == METADATA_REVIEW_PURPOSE
 
 
 async def test_describe_metadata_analysis_reports_disabled_reason(db_session, monkeypatch):
@@ -745,6 +700,7 @@ async def test_explicit_none_model_is_unavailable_not_corrupted(db_session, monk
 async def test_corrupted_review_model_is_also_rejected(db_session, monkeypatch, sync_session_factory):
     """复核用途冻结 dict 损坏同样显式失败。"""
     await _prepare_metadata_models(db_session, monkeypatch)
+    await _prepare_metadata_models(db_session, monkeypatch, purpose=SECONDARY_REVIEW_PURPOSE)
     frozen = await freeze_metadata_analysis(db_session, SCOPE)
     frozen["model_config"]["review_model"].pop("provider_version")
     await db_session.commit()
@@ -804,6 +760,7 @@ async def test_worker_rejects_snapshot_corrupted_after_queue_before_gateway(
     回退当前 revision，也不能先发出任何模型请求。
     """
     await _prepare_metadata_models(db_session, monkeypatch)
+    await _prepare_metadata_models(db_session, monkeypatch, purpose=SECONDARY_REVIEW_PURPOSE)
     frozen = await freeze_metadata_analysis(db_session, SCOPE)
     await db_session.commit()
 

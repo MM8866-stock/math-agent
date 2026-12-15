@@ -171,9 +171,9 @@ async def queue_regeneration(
         try:
             snapshot = await freeze_configuration(db)
         except BusinessError as exc:
-            raise BusinessError(ErrorCode.VERSION_CONFLICT, "视觉用途配置已变化或不可用，请重新预览并确认") from exc
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "二次审核模型配置已变化或不可用，请重新预览并确认") from exc
         if digest(snapshot) != configuration_hash:
-            raise BusinessError(ErrorCode.VERSION_CONFLICT, "视觉用途配置已变化，请重新预览并确认")
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "二次审核模型配置已变化，请重新预览并确认")
     job = await db.get(ImportJob, candidate.import_job_id)
     paper = await db.get(Paper, job.paper_id)
     token = str(uuid.uuid4())
@@ -509,17 +509,19 @@ def persist_failure(db, candidate_id, generation_id, message, *, result_evidence
 
 def repair_instruction(candidate, advice):
     # Advice is data, not a new source or permission to invent an answer.
+    payload = {
+        "审核建议": advice,
+        "旧识别题干": candidate.stem_text,
+        "旧识别答案": candidate.answer_text,
+        "旧识别解析": candidate.solution_text,
+    }
+    if getattr(candidate, "analysis_text", None):
+        payload["旧识别分析"] = candidate.analysis_text
+    if getattr(candidate, "key_point_text", None):
+        payload["旧识别点睛"] = candidate.key_point_text
     return (
         "\n请按审核建议修正同一道原题的识别，不另编题；仍以材料为准，不补造答案或解析。\n"
-        + json.dumps(
-            {
-                "审核建议": advice,
-                "旧识别题干": candidate.stem_text,
-                "旧识别答案": candidate.answer_text,
-                "旧识别解析": candidate.solution_text,
-            },
-            ensure_ascii=False,
-        )
+        + json.dumps(payload, ensure_ascii=False)
     )
 
 
@@ -575,6 +577,7 @@ def recognize_repair(db, job, bundle, order, advice, candidate, *, extractor=Non
     if bundle.get("source_type") == "zjw_question":
         from app.services.zjw import question_llm as zjw
 
+        include_notes = zjw.uses_notes(job.stage_inputs)
         prepared = {
             "bundle": bundle,
             "images": [
@@ -601,7 +604,7 @@ def recognize_repair(db, job, bundle, order, advice, candidate, *, extractor=Non
                     {
                         "role": "user",
                         "content": vision_content(
-                            prepared, zjw._vision_prompt(bundle) + instruction
+                            prepared, zjw._vision_prompt(bundle, include_notes=include_notes) + instruction
                         ),
                     }
                 ]
@@ -615,6 +618,7 @@ def recognize_repair(db, job, bundle, order, advice, candidate, *, extractor=Non
             invoke,
             source_order=order,
             edition=(job.stage_inputs or {}).get("source_edition"),
+            include_notes=include_notes,
         )
 
     def invoke(bundle, images, messages):

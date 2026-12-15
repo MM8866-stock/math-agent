@@ -19,7 +19,10 @@ from alembic.script import ScriptDirectory
 import pytest
 from sqlalchemy import MetaData, Table, text
 
-from app.clients.split_constants import CHAT_CHANNEL_PURPOSES, REVIEW_PURPOSE
+from app.clients.split_constants import (
+    CHAT_CHANNEL_PURPOSES, METADATA_REVIEW_PURPOSE, REVIEW_PURPOSE,
+    SECONDARY_REVIEW_PURPOSE, VISION_PURPOSE,
+)
 from app.models import (
     ImportBatch,
     ImportJob,
@@ -31,7 +34,7 @@ from app.models import (
     Paper,
 )
 from app.schemas.process_policy import parameter_defaults, validate_parameters
-from app.services.settings.process_policies import to_dto
+from app.services.settings.process_policies import _effective_parameters, to_dto
 from app.utils.errors import BusinessError, ErrorCode
 from tests.conftest import USER_ID
 
@@ -167,6 +170,20 @@ def test_review_timeout_stays_editable_and_defaults_to_one_twenty():
     changed = validate_parameters(REVIEW_PURPOSE, {"timeout_seconds": 240})
     assert changed["timeout_seconds"] == 240
     assert changed["max_attempts"] == 5 and changed["retry_delay_seconds"] == 10
+
+
+def test_secondary_question_review_timeout_does_not_change_metadata_or_first_review():
+    row = SimpleNamespace(purpose=SECONDARY_REVIEW_PURPOSE, parameters={"thinking_level": "max"})
+    secondary = _effective_parameters(SECONDARY_REVIEW_PURPOSE, row)
+    metadata = _effective_parameters(METADATA_REVIEW_PURPOSE, row)
+    assert secondary["timeout_seconds"] == 180
+    assert validate_parameters(SECONDARY_REVIEW_PURPOSE, secondary)["timeout_seconds"] == 180
+    assert metadata["timeout_seconds"] == 120
+    assert metadata["prompt_version"] == parameter_defaults(METADATA_REVIEW_PURPOSE)["prompt_version"]
+    assert secondary["thinking_level"] == metadata["thinking_level"] == "max"
+    assert secondary["max_attempts"] == metadata["max_attempts"] == 1
+    assert parameter_defaults(REVIEW_PURPOSE)["timeout_seconds"] == 120
+    assert parameter_defaults(VISION_PURPOSE)["timeout_seconds"] == 120
 
 
 # ------------------------------------------------------------ 0044 静态契约

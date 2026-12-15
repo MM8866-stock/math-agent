@@ -6,8 +6,9 @@ from typing import Literal, Protocol
 
 from pydantic import Field, JsonValue, ValidationError, field_validator
 
+from app.services.imports.ai_review_text import check_problem, projected_check, structural_problem
 from app.services.imports.ai_review_contract import (
-    CHECK_NAMES, Decision, Digest, Identifier, ReviewFailure, _Strict, _nonblank,
+    Decision, Digest, Identifier, ReviewFailure, _Strict, _nonblank,
     generation_allowed,
 )
 
@@ -255,11 +256,7 @@ def _project_checks(response: CompactResponse) -> dict:
         dependencies["source_completeness"].append("uncertain")
         name = conflict.field.removeprefix("bundle.").removesuffix("_state")
         dependencies[f"{name}_presence"].append("uncertain")
-    return {name: {
-        "status": status(*dependencies[name]),
-        "evidence": "服务端 compact-v2 枚举投影（非模型逐项论证）：" + ", ".join(dependencies[name]),
-        "image_ids": [],
-    } for name in CHECK_NAMES}
+    return {name: projected_check(name, status(*states), states) for name, states in dependencies.items()}
 
 
 class _ReviewImageCoverage(Protocol):
@@ -299,9 +296,9 @@ def evaluate_compact_response(response: CompactResponse, request: dict, *, block
 
     for name, check in checks.items():
         if check["status"] != "passed":
-            problem(f"ai_review_{name}", f"AI 审核检查 {name} 尚未确认无误")
+            problem(f"ai_review_{name}", check_problem(name))
     for code in blockers:
-        problem("ai_review_structural_gate", f"题目仍有结构或素材问题：{code}")
+        problem("ai_review_structural_gate", structural_problem(code))
     if response.corrections:
         problem("ai_review_correction_pending", "原文修正仅为建议，尚未自动应用，请人工核对")
     if response.source_conflicts:

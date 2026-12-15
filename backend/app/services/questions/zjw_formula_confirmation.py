@@ -33,6 +33,8 @@ def _only_original_content(candidate, evidence: dict) -> dict | None:
     from app.services.questions.solution_figures import solution_crop_refs, solution_crop_refs_match
 
     snapshot = content_snapshot(candidate)
+    snapshot["analysis_text"] = getattr(candidate, "analysis_text", None)
+    snapshot["key_point_text"] = getattr(candidate, "key_point_text", None)
     snapshot["notes_text"] = getattr(candidate, "notes_text", None)
     figures = snapshot["figures"] or []
     if not isinstance(figures, list) or any(not isinstance(item, dict) for item in figures):
@@ -220,4 +222,7 @@ def _verify_original_images(db, job, bundle: dict, assets: list[dict]) -> None:
 
 
 def _candidate_text(candidate) -> dict:
-    return {key: getattr(candidate, key, None) for key in ("stem_text", "answer_text", "solution_text", "options_json", "formulas")}
+    return {
+        key: getattr(candidate, key, None)
+        for key in ("stem_text", "answer_text", "analysis_text", "solution_text", "key_point_text", "options_json", "formulas")
+    }

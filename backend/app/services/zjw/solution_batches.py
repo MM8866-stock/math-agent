@@ -1,4 +1,4 @@
-"""只在新解析版转写汇合后，按卷提交、恢复和归档 MinerU 配图定位。"""
+"""新解析版按卷提交、恢复和归档 MinerU 配图定位。"""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.models import ImportJob, ImportJobStage, ImportJobStatus
 from app.pipeline.mineru_client import MinerUClient, MinerUError
+from app.services.imports.ai_review_config import ZJW_PERFORMANCE_POLICIES
 from app.services.imports.limits import MAX_PDF_PAGES
 from app.services.imports.mineru_snapshot import canonical_hash
 from app.services.imports.recognition import ZJW_SOLUTION_LOCATOR, require_zjw_solution_locator
@@ -22,7 +23,7 @@ from app.services.imports.stages.layout import _run_async
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
 from app.services.zjw.question_llm import _locked, _set_substage, read_zjw_part_bytes, zjw_bundle_hash
 from app.services.zjw.solution_figure_detection import SOLUTION_FIGURE_FIELD
-from app.services.zjw.solution_mineru import SolutionDetection, SolutionPage, iter_batches, parse_batch
+from app.services.zjw.solution_mineru import SolutionDetection, SolutionPage, iter_batches, parse_batch, write_batch
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -132,7 +133,7 @@ class _Attempt:
         _store(job, fingerprint, record)
         self.db.commit()
 
-    def run_batch(self, pages: tuple[SolutionPage, ...], path: Path) -> dict[str, SolutionDetection]:
+    def run_batch(self, pages: tuple[SolutionPage, ...], path: Path | None) -> dict[str, SolutionDetection]:
         job = self.lock()
         snapshot = self.inputs["mineru_config"]
         fingerprint = _fingerprint(pages, snapshot)
@@ -163,6 +164,8 @@ class _Attempt:
         require_zjw_solution_locator(self.inputs)
         client = MinerUClient(model_version=snapshot["request_parameters"]["model_version"], request_attempts=1)
         if record is None or record.status == "confirmed_unsubmitted":
+            if path is None:
+                raise ImportStageError("ZJW_MINERU_BATCH_CHANGED", "已提交批次记录发生变化，未重新上传", retryable=False)
             used = record.submit_attempt_count if record else 0
             if used >= snapshot["max_submits"]:
                 raise ImportStageError("ZJW_MINERU_SUBMIT_BUDGET", "MinerU 上传次数已用尽，未重新上传", retryable=False)
@@ -209,6 +212,66 @@ class _Attempt:
         return detections
 
 
+def overlap_enabled(inputs: dict) -> bool:
+    field = "zjw_locator_overlap_policy"
+    return inputs.get(field) == ZJW_PERFORMANCE_POLICIES[field][0]
+
+
+def _solution_page(bundle: dict, key: str, order: int) -> SolutionPage:
+    answers = [part for part in bundle["parts"] if part["part_id"] == "answer"]
+    if (
+        bundle["question_key"] != key or bundle.get("source_type") != "zjw_question"
+        or zjw_bundle_hash(bundle) != bundle["bundle_hash"]
+        or len(answers) != 1 or answers[0]["role"] != "answer_solution"
+    ):
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "解析原图与转写题包不匹配", retryable=False)
+    return SolutionPage(key, order, bundle["bundle_hash"], answers[0]["image_sha256"])
+
+
+def check_locator_receipts(job: ImportJob, snapshot: dict) -> list[SolutionBatch]:
+    """末批恢复可能仍有未写完的转写；未知受理先拦截，避免再次派发付费请求。"""
+    previous = []
+    try:
+        stored = (job.stage_outputs or {}).get("zjw_questions", {}).get("solution_batches", {})
+        if not isinstance(stored, dict):
+            raise ValueError("批次记录格式无效")
+        for key, raw in stored.items():
+            record = SolutionBatch.model_validate(raw)
+            if (key != _fingerprint(record.pages, snapshot) or record.submit_attempt_count > snapshot["max_submits"]
+                    or record.poll_count > snapshot["max_polls"]):
+                raise ValueError("批次页表或预算无效")
+            if record.status == "reserved":
+                raise _unknown_submit(job.id, key, record.submit_attempt_count, snapshot["max_submits"])
+            previous.append(record)
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ImportStageError("ZJW_MINERU_BATCH_CHANGED", "历史定位页表或预算不符，未重新上传", retryable=False) from exc
+    return sorted(previous, key=lambda record: record.pages[0].source_order)
+
+
+def _resume_batches(job, pages, read_png, snapshot):
+    """先校验完整历史前缀。有回执不重打包；确证未提交才按原页表打包。"""
+    ordered = sorted(pages, key=lambda page: page.source_order)
+    previous = check_locator_receipts(job, snapshot)
+    offset = 0
+    for i, record in enumerate(previous):
+        end = offset + len(record.pages)
+        if ordered[offset:end] != record.pages or (i + 1 < len(previous) and record.status != "succeeded"):
+            raise ImportStageError("ZJW_MINERU_BATCH_CHANGED", "历史定位页表或预算不符，未重新上传", retryable=False)
+        offset = end
+    for record in previous:
+        batch = tuple(record.pages)
+        if record.status == "confirmed_unsubmitted":
+            with TemporaryDirectory(prefix="zjw-retry-") as directory:
+                path = Path(directory) / "solutions.pdf"
+                write_batch(batch, read_png, path)
+                yield batch, path
+        else:
+            for page in batch:
+                read_png(page)
+            yield batch, None
+    yield from iter_batches(ordered[offset:], read_png)
+
+
 def _prepare_pages(
     attempt: _Attempt, results: list[dict],
 ) -> tuple[ImportJob, list[SolutionPage], dict[str, dict]]:
@@ -222,15 +285,10 @@ def _prepare_pages(
         key = result["question_key"]
         entry = questions[key]
         bundle = entry["bundle"]
-        answers = [part for part in bundle["parts"] if part["part_id"] == "answer"]
-        if (
-            bundle["question_key"] != key or bundle.get("source_type") != "zjw_question"
-            or not zjw_bundle_hash(bundle) == bundle["bundle_hash"] == result["bundle_hash"]
-            or entry["result"]["input_fingerprint"] != result["input_fingerprint"]
-            or len(answers) != 1 or answers[0]["role"] != "answer_solution"
-        ):
+        page = _solution_page(bundle, key, result["source_order"])
+        if (page.bundle_hash != result["bundle_hash"]
+                or entry["result"]["input_fingerprint"] != result["input_fingerprint"]):
             raise ImportStageError("QUESTION_BUNDLE_INVALID", "解析原图与转写题包不匹配", retryable=False)
-        page = SolutionPage(key, result["source_order"], bundle["bundle_hash"], answers[0]["image_sha256"])
         pages.append(page)
         bundles[key] = bundle
         materials = dict(result["materials"])
@@ -266,7 +324,11 @@ def attach_solution_detections(
             return read_zjw_part_bytes(db, job, bundles[page.question_key], "answer")
 
         detections: dict[str, SolutionDetection] = {}
-        with closing(iter_batches(pages, read_png)) as batches:
+        batches = (
+            _resume_batches(job, pages, read_png, frozen_inputs["mineru_config"])
+            if overlap_enabled(frozen_inputs) else iter_batches(pages, read_png)
+        )
+        with closing(batches):
             for batch, path in batches:
                 detections.update(attempt.run_batch(batch, path))
         for result in attached:

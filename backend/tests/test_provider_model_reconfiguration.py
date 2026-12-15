@@ -33,9 +33,10 @@ from app.models import (
 )
 from app.services.secrets import decrypt_secret
 from app.utils.security import create_jwt_token
+from tests.committed_support import committed_case as _committed_case, committed_module_baseline  # noqa: F401
 from tests.conftest import TestSessionLocal
 
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
+pytestmark = pytest.mark.usefixtures("committed_case")
 
 ADMIN_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
 OLD_URL = "https://old-gateway.example/v1"
@@ -79,7 +80,7 @@ def _install_model_http_mock(handler) -> None:
 
 
 @pytest_asyncio.fixture
-async def http_client(monkeypatch) -> AsyncGenerator[AsyncClient, None]:
+async def http_client(committed_case, monkeypatch) -> AsyncGenerator[AsyncClient, None]:
     """关闭鉴权旁路、注入假上游的测试客户端，结束后清理依赖覆盖。"""
 
     from app.main import app
@@ -110,15 +111,22 @@ async def http_client(monkeypatch) -> AsyncGenerator[AsyncClient, None]:
                 await session.rollback()
                 raise
 
-    app.dependency_overrides[get_async_session] = independent_session
-    app.dependency_overrides[get_model_http_gateway] = lambda: ModelProviderHttpGateway(
-        resolver=FixedResolver(),
-        transport=httpx.MockTransport(_reject_unexpected_request),
-    )
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        yield client
-    app.dependency_overrides.clear()
+    saved = app.dependency_overrides.copy()
+    try:
+        app.dependency_overrides[get_async_session] = independent_session
+        app.dependency_overrides[get_model_http_gateway] = lambda: ModelProviderHttpGateway(
+            resolver=FixedResolver(),
+            transport=httpx.MockTransport(_reject_unexpected_request),
+        )
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client
+    finally:
+        for dependency in (get_async_session, get_model_http_gateway):
+            if dependency in saved:
+                app.dependency_overrides[dependency] = saved[dependency]
+            else:
+                app.dependency_overrides.pop(dependency, None)
 
 
 def _chat_response() -> httpx.Response:

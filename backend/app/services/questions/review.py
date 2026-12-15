@@ -27,7 +27,7 @@ from app.services.questions.content_provenance import (
 from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.embeddings import mark_embedding_content_changed
 from app.services.questions.figure_duplicates import (
-    effective_figures, has_relations, manual_relations, match_confirmed_sources, source_figures, validate_candidate_relations,
+    effective_figures, has_figure_dispositions, has_relations, manual_relations, match_confirmed_sources, source_figures, validate_candidate_relations,
 )
 from app.services.questions.figure_references import (
     replace_question_figure_references,
@@ -237,22 +237,22 @@ async def update_candidate(
         assert_option_identity(values["options_json"])
     if "figures" in values:
         patches = values["figures"]
-        editing_duplicates = has_relations(candidate.figures) or has_relations(patches)
-        if editing_duplicates:
+        editing_dispositions = has_figure_dispositions(candidate.figures) or has_figure_dispositions(patches)
+        if editing_dispositions:
             assert_review_tokens(candidate, bundle_hash, content_hash)
             from app.services.questions.source_review import content_hash_of
-            if not content_hash or content_hash != content_hash_of(candidate):
+            if (is_mineru_region_candidate(candidate) or content_hash is not None) and content_hash != content_hash_of(candidate):
                 raise BusinessError(ErrorCode.VERSION_CONFLICT, "配图或审核内容已变化，请重新加载")
         values["figures"] = await validate_question_figures(
             db, source_figures(patches), import_job_id=candidate.import_job_id,
         )
-        if editing_duplicates:
+        if editing_dispositions:
             try:
                 values["figures"] = manual_relations(candidate.figures, patches, values["figures"])
                 validate_candidate_relations(candidate, values)
             except ValueError as exc:
                 raise BusinessError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
-        # 改动图像选项关联（新旧任一端带 option_label）必须同时匹配材料与内容摘要，
+        # 改动图像选项关联或配图排除/移除决定必须同时匹配材料与内容摘要，
         # 常规旧文本编辑不带摘要保持兼容。
         option_association = any(
             isinstance(item, dict) and item.get("option_label")
@@ -261,11 +261,11 @@ async def update_candidate(
             isinstance(item, dict) and item.get("option_label")
             for item in (candidate.figures or [])
         )
-        if (editing_duplicates or option_association) and is_mineru_region_candidate(candidate):
+        if (editing_dispositions or option_association) and is_mineru_region_candidate(candidate):
             assert_review_tokens(candidate, bundle_hash, content_hash)
             from app.services.questions.figure_references import validate_candidate_figure_sources_sync
             await db.run_sync(lambda sync: validate_candidate_figure_sources_sync(sync, candidate, values["figures"]))
-    elif has_relations(candidate.figures):
+    elif has_figure_dispositions(candidate.figures):
         try:
             validate_candidate_relations(candidate, values)
         except ValueError as exc:
@@ -296,7 +296,7 @@ async def update_candidate(
         from app.services.questions.option_figures import assert_option_labels_referenced
 
         try:
-            assert_option_labels_referenced(candidate.options_json, candidate.figures)
+            assert_option_labels_referenced(candidate.options_json, effective_figures(candidate.figures))
         except BusinessError as exc:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, exc.message) from exc
     mark_human_content_provenance(candidate, changes, candidate=True)

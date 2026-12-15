@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import Field, JsonValue, ValidationError, field_validator
 
+from app.services.imports.ai_review_text import check_problem, field_label, projected_check, structural_problem
 from app.services.imports.ai_review_compact import (
     CompactIssue, Evidence, FieldState, SourceConflict, SourceState, _has_content, _issue_for, _public_value,
     _validate_evidence_images, _validate_review_images,
@@ -23,10 +24,14 @@ from app.utils.errors import BusinessError
 TRANSCRIPTION_V4_SCHEMA = "question-ai-review-transcription-v4"
 TRANSCRIPTION_V4_CHECK_NAMES = (*TRANSCRIPTION_CHECK_NAMES, "notes_presence")
 CORRECTION_FIELDS = frozenset({
-    "stem_text", "answer_text", "solution_text", "notes_text", "options_json", "formulas",
+    "stem_text", "answer_text", "analysis_text", "solution_text", "key_point_text",
+    "notes_text", "options_json", "formulas",
 })
-_TEXT_FIELDS = frozenset({"stem_text", "answer_text", "solution_text", "notes_text"})
-FieldName = Literal["stem_text", "options_json", "answer_text", "solution_text", "notes_text", "formulas", "figures"]
+_TEXT_FIELDS = frozenset({"stem_text", "answer_text", "analysis_text", "solution_text", "key_point_text", "notes_text"})
+FieldName = Literal[
+    "stem_text", "options_json", "answer_text", "analysis_text", "solution_text",
+    "key_point_text", "notes_text", "formulas", "figures",
+]
 
 
 class SourceContent(_Strict):
@@ -39,7 +44,9 @@ class FieldChecks(_Strict):
     stem_text: FieldState
     options_json: FieldState
     answer_text: FieldState
+    analysis_text: FieldState | None = Field(default=None, exclude_if=lambda v: v is None)
     solution_text: FieldState
+    key_point_text: FieldState | None = Field(default=None, exclude_if=lambda v: v is None)
     figures: FieldState
     notes_text: FieldState
     formulas: FieldState
@@ -80,7 +87,10 @@ class TranscriptionV4Response(TranscriptionV4Result):
 
 
 class AppliedCorrection(_Strict):
-    field: Literal["stem_text", "options_json", "answer_text", "solution_text", "notes_text", "formulas"]
+    field: Literal[
+        "stem_text", "options_json", "answer_text", "analysis_text", "solution_text",
+        "key_point_text", "notes_text", "formulas",
+    ]
     before: JsonValue
     after: JsonValue
     source: Literal["original"]
@@ -299,11 +309,15 @@ def _project_checks(response: TranscriptionV4Response, corrections: dict, remain
         "solution_presence": [response.source_content.solution, fields["solution_text"]],
         "notes_presence": [response.source_content.notes, fields["notes_text"]],
     }
-    return {name: {
-        "status": _transcription_status(dependencies[name]),
-        "evidence": "服务端 transcription-v4 修后图文枚举投影（不含数学审核）：" + ", ".join(dependencies[name]),
-        "image_ids": [],
-    } for name in TRANSCRIPTION_V4_CHECK_NAMES}
+    return {
+        name: projected_check(
+            name,
+            _transcription_status(states),
+            states,
+            field_names=list(fields) if name == "transcription" else None,
+        )
+        for name, states in dependencies.items()
+    }
 
 
 def evaluate_transcription_v4_response(response: TranscriptionV4Response, request: dict, *, blockers: list[str]) -> Decision:
@@ -335,17 +349,17 @@ def evaluate_transcription_v4_response(response: TranscriptionV4Response, reques
     resolved = resolved_problem_codes(result, final, corrections)
     for name, check in checks.items():
         if check["status"] != "passed":
-            problem(f"ai_review_{name}", f"AI 图文审核检查 {name} 尚未确认无误")
+            problem(f"ai_review_{name}", check_problem(name))
     for code in blockers:
         if code not in resolved:
-            problem("ai_review_structural_gate", f"题目仍有结构或素材问题：{code}")
+            problem("ai_review_structural_gate", structural_problem(code))
     if len(corrections) != len(response.corrections):
         problem("ai_review_correction_pending", "仍有未安全应用的原文修正建议，请人工核对")
     if not _nonblank(final.get("stem_text")) or final.get("stem_text") == "（题干未识别）":
         problem("ai_review_missing_stem", "题干字段缺失，不能自动通过")
     for field in ("options_json", "formulas"):
         if not _valid_value(field, final.get(field)):
-            problem("ai_review_structural_gate", f"题目仍有无效字段结构：{field}")
+            problem("ai_review_structural_gate", f"{field_label(field)}格式有误，请对照原图核对")
     if not _options_safe(final.get("options_json"), final):
         problem("ai_review_structural_gate", "选项结构或配图身份仍需人工核对")
     return Decision("needs_review" if issues else "passed", checks, issues, {}, dumped, result, corrections)

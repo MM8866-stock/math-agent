@@ -100,6 +100,9 @@ class PostRepairVerificationRecord(_FlexModel):
     verified: bool = False
     reasons: list[str] = Field(default_factory=list)
     thinking_level: str | None = None
+    failure_code: str | None = None
+    failure_kind: str | None = None
+    skip_reason: str | None = None
     issues: list[dict[str, str]] = Field(default_factory=list)
 
 
@@ -195,6 +198,9 @@ def parse_ai_review_record(record: object) -> AiReviewSummaryRecord | None:
             verified=bool(raw_verify.get("verified")),
             reasons=reasons,
             thinking_level=_opt_str(raw_verify.get("thinking_level")),
+            failure_code=_opt_str(raw_verify.get("failure_code")),
+            failure_kind=_opt_str(raw_verify.get("failure_kind")),
+            skip_reason=_opt_str(raw_verify.get("skip_reason")),
             issues=v_issues,
         )
 

@@ -360,23 +360,26 @@ async def test_capacities_update_live_while_credentials_and_image_capability_kee
     monkeypatch.setattr(
         "app.services.imports.recognition._decrypt_headers", lambda _: {}
     )
-    historical = await db_session.run_sync(
-        lambda db: load_frozen_model(db, first, purpose="question_extract_text", images=True)
+    with pytest.raises(BusinessError, match="未开启图片能力"):
+        await db_session.run_sync(
+            lambda db: load_frozen_model(db, first, purpose="question_extract_text", images=True)
+        )
+    latest_text = await db_session.run_sync(
+        lambda db: load_frozen_model(db, first, purpose="question_extract_text", images=False)
     )
-    assert historical.max_output_tokens == 1024
-    assert historical.context_window == 500000
-    assert historical.revision_id == binding.provider_revision_id
+    assert latest_text.max_output_tokens == 1024
+    assert latest_text.context_window == 500000
+    assert latest_text.revision_id == newer.id
     assert first["model_capabilities"]["supports_images"] is True
     binding.is_enabled = False
     await db_session.flush()
     with pytest.raises(BusinessError, match="停用"):
-        await db_session.run_sync(lambda db: load_frozen_model(db, first, purpose="question_extract_text", images=True))
+        await db_session.run_sync(lambda db: load_frozen_model(db, first, purpose="question_extract_text", images=False))
     binding.is_enabled = True
-    revision = await db_session.get(ModelProviderRevision, binding.provider_revision_id)
-    revision.revoked_at = datetime.now(timezone.utc)
+    newer.revoked_at = datetime.now(timezone.utc)
     await db_session.flush()
     with pytest.raises(BusinessError, match="凭证不可用"):
-        await db_session.run_sync(lambda db: load_frozen_model(db, first, purpose="question_extract_text", images=True))
+        await db_session.run_sync(lambda db: load_frozen_model(db, first, purpose="question_extract_text", images=False))
 
 
 @_uses_business_tables
@@ -495,7 +498,7 @@ def test_execution_whitelist_accepts_current_v6_and_frozen_v4_v5_templates():
 
     current = mineru_layout_config()
     assert current["label_schema_version"] == "question-block-labels-v6"
-    assert current["label_contract_version"] == "source-complete-v2"
+    assert current["label_contract_version"] == "source-complete-v3"
     assert current["budgets"]["max_blocks"] == MAX_LAYOUT_BLOCKS
     assert supported_mineru_layout_config(current) is True
     for frozen in (mineru_layout_config_v4(), mineru_layout_config_v5(), mineru_layout_config_v6()):
@@ -590,7 +593,7 @@ def test_historical_v3_snapshot_keeps_recorded_values_and_reports_retirement():
     summary_keys = {row["key"] for row in summary["values"]}
     assert "layout_config.label_contract_version" not in summary_keys
     current_values = {row["key"]: row["value"] for row in current["values"]}
-    assert current_values["layout_config.label_contract_version"] == "source-complete-v2"
+    assert current_values["layout_config.label_contract_version"] == "source-complete-v3"
     assert current_values["layout_config.label_schema_version"] == "question-block-labels-v6"
 
 

@@ -156,8 +156,10 @@ def test_unassigned_or_mixed_content_issue_is_not_deferred(scope):
 def test_solution_marker_cannot_clear_other_hard_gates(blocker):
     req = request()
     result = evaluate(deferred(req), req, [blocker])
+    from app.services.imports.ai_review_text import structural_problem
+
     assert result.status == "needs_review"
-    assert any(blocker in issue["message"] for issue in result.issues)
+    assert any(issue["code"] == "ai_review_structural_gate" and issue["message"] == structural_problem(blocker) for issue in result.issues)
 
 
 @pytest.mark.parametrize("material_blocker", [None, "source_crop_incomplete", "source_content_unavailable", "figure_asset_missing"])
@@ -175,9 +177,11 @@ def test_structure_conflict_allows_confirmed_typo_repair_but_never_overrides_mat
     result = evaluate(data, req, blockers)
 
     if material_blocker:
+        from app.services.imports.ai_review_text import structural_problem
+
         assert result.status == "needs_review" and result.corrections == {}
         assert result.result["repair_outcomes"][0]["code"] == "asset_unavailable"
-        assert any(material_blocker in item["message"] for item in result.issues)
+        assert any(item["message"] == structural_problem(material_blocker) for item in result.issues)
     else:
         assert result.status == "passed", result.issues
         assert result.corrections == {"stem_text": fixed}
@@ -199,8 +203,10 @@ def test_structure_conflict_requires_explicit_source_completeness_to_pass(comple
     if completeness == "complete":
         assert result.status == "passed", result.issues
     else:
+        from app.services.imports.ai_review_text import structural_problem
+
         assert result.status == "needs_review"
-        assert any("source_structure_conflict" in item["message"] for item in result.issues)
+        assert any(item["message"] == structural_problem("source_structure_conflict") for item in result.issues)
 
 
 @pytest.mark.parametrize("diagnostic", ["unresolved", "linked_issue"])

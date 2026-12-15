@@ -23,7 +23,7 @@ from app.services.questions.figure_references import (
     validate_question_figures_sync,
 )
 from app.services.questions.figure_duplicates import (
-    effective_figures, has_relations, source_figures, validate_candidate_relations,
+    effective_figures, has_figure_dispositions, has_relations, has_removed_figures, source_figures, validate_candidate_relations,
 )
 from app.services.questions.figure_roles import figures_with_source_roles
 from app.services.questions.option_figures import (
@@ -116,6 +116,8 @@ def publish_candidate(
             row.get("duplicate_of") and row.get("duplicate_origin") != "ai" for row in candidate.figures
         )):
             raise PublishingError("排除重复图须独立复审或人工确认")
+    if has_removed_figures(getattr(candidate, "figures", None)) and kind != "review_required" and system_approval is not None:
+        raise PublishingError("移除多余配图须人工确认")
     if ai_review and (candidate.import_job_id != job.id or paper_id != job.paper_id):
         raise PublishingError("system review candidate does not belong to this import")
     if recognition_requires_human(getattr(job, "stage_inputs", None)) and kind != "review_required":
@@ -132,11 +134,16 @@ def publish_candidate(
                 raise PublishingError("human approval cannot be bypassed by provisional publication")
             if not _mineru_evidence_present(candidate):
                 raise PublishingError("new pipeline candidate evidence is missing")
+            human_formula_ids = frozenset()
             if system_approval is not None:
                 _require_system_approval(job, candidate, kind, system_approval)
             else:
                 _require_mineru_approval(candidate, kind, human_approval)
-            _require_mineru_source(db, job, candidate, context=source_context)
+                human_formula_ids = _human_confirmed_formula_ids(human_approval)
+            _require_mineru_source(
+                db, job, candidate, context=source_context,
+                human_confirmed_formula_ids=human_formula_ids,
+            )
             link_relation = False
     elif is_mineru_region_candidate(candidate) and kind != "review_required":
         if kind == "provisional":
@@ -195,7 +202,9 @@ def publish_candidate(
         stem_text=candidate.stem_text,
         options_json=options_for_question(candidate, figures),
         answer_text=candidate.answer_text,
+        analysis_text=getattr(candidate, "analysis_text", None),
         solution_text=candidate.solution_text,
+        key_point_text=getattr(candidate, "key_point_text", None),
         notes_text=getattr(candidate, "notes_text", None),
         content_provenance=candidate_content_provenance(candidate),
         formulas=candidate.formulas,
@@ -403,8 +412,39 @@ def _zjw_review_formula_ids(candidate, evidence: dict, bundle: dict) -> set[str]
     return confirmed
 
 
-def unresolved_zjw_content_assets(bundle: dict, candidate, evidence: dict, *, job=None) -> list[str]:
-    """逐张核对组卷网 content_asset 去向；未合法绑图且未获双重公式确认的图片不得发布。"""
+def zjw_formula_content_asset_ids(bundle: dict, evidence: dict) -> set[str]:
+    """定位当前材料包内由识别结果明确分类为公式的内容图。"""
+    rows = evidence.get("asset_decisions")
+    if not isinstance(rows, list):
+        return set()
+    kinds = {
+        row["figure_id"]: row.get("kind")
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("figure_id"), str)
+    }
+    return {
+        asset["figure_id"]
+        for asset in bundle.get("figure_assets") or []
+        if isinstance(asset, dict) and asset.get("kind") == "content_asset"
+        and isinstance(asset.get("figure_id"), str) and kinds.get(asset["figure_id"]) == "formula"
+    }
+
+
+def _human_confirmed_formula_ids(approval: dict | None) -> frozenset[str]:
+    """从调用方已验证的人工通过凭证读取当时确认的公式图片。"""
+    if not isinstance(approval, dict) or approval.get("decision") != "approve":
+        return frozenset()
+    ids = approval.get("confirmed_formula_figure_ids")
+    if not isinstance(ids, list) or not all(isinstance(item, str) and item for item in ids):
+        return frozenset()
+    return frozenset(ids)
+
+
+def unresolved_zjw_content_assets(
+    bundle: dict, candidate, evidence: dict, *, job=None,
+    human_confirmed_formula_ids: frozenset[str] = frozenset(),
+) -> list[str]:
+    """逐张核对组卷网 content_asset 是否合法绑图或已获公式确认。"""
     assets = [
         item for item in bundle.get("figure_assets") or []
         if isinstance(item, dict) and item.get("kind") != "formula_asset" and item.get("figure_id")
@@ -417,11 +457,11 @@ def unresolved_zjw_content_assets(bundle: dict, candidate, evidence: dict, *, jo
         if isinstance(item, dict) and isinstance(item.get("figure_id"), str)
     }
     # 历史材料没有逐图声明契约，保持只读兼容，不新增拒绝。
-    if not decisions:
+    if not decisions and not human_confirmed_formula_ids:
         return []
     bound: set[str] = set()
     for ref in getattr(candidate, "figures", None) or []:
-        if not isinstance(ref, dict) or ref.get("role") not in {"stem", "solution"}:
+        if not isinstance(ref, dict) or (ref.get("role") not in {"stem", "solution"} and ref.get("excluded") is not True):
             continue
         figure_id = ref.get("figure_id")
         if isinstance(figure_id, str) and figure_id:
@@ -436,21 +476,26 @@ def unresolved_zjw_content_assets(bundle: dict, candidate, evidence: dict, *, jo
     disposed = bound | _zjw_review_formula_ids(candidate, evidence, bundle) | confirmed_stem_formula_ids(
         candidate, evidence, bundle=bundle, job=job,
     )
+    if human_confirmed_formula_ids:
+        disposed.update(human_confirmed_formula_ids & zjw_formula_content_asset_ids(bundle, evidence))
     return [asset["figure_id"] for asset in assets if asset["figure_id"] not in disposed]
 
 
-def _require_mineru_source(db, job, candidate, *, context=None) -> None:
+def _require_mineru_source(
+    db, job, candidate, *, context=None, human_confirmed_formula_ids: frozenset[str] = frozenset(),
+) -> None:
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
     has_option_figures = any(isinstance(item, dict) and item.get("option_label") for item in candidate.figures or [])
     duplicate_figures = has_relations(candidate.figures)
-    if duplicate_figures:
+    disposed_figures = has_figure_dispositions(candidate.figures)
+    if disposed_figures:
         if content_hash_of(candidate) != evidence.get("content_hash"):
-            raise PublishingError("重复图决定与当前内容不一致")
+            raise PublishingError("配图排除或移除决定与当前内容不一致")
         try:
             validate_candidate_relations(candidate)
         except ValueError as exc:
             raise PublishingError(str(exc)) from exc
-    if has_option_figures or duplicate_figures:
+    if has_option_figures or disposed_figures:
         from app.services.questions.figure_references import validate_candidate_figure_sources_sync
         # 选项图来源核验复用当前请求共享的材料 memo，避免重复读盘/渲染同一份来源图。
         previous_context = db.info.get("source_material_context") if hasattr(db, "info") else None
@@ -477,14 +522,14 @@ def _require_mineru_source(db, job, candidate, *, context=None) -> None:
                 raise ValueError("source changed")
             if candidate.status is not CandidateStatus.rejected and approval_blockers(candidate):
                 raise ValueError("incomplete candidate")
-            figures = validate_question_figures_sync(db, candidate.figures, import_job_id=job.id)
+            figures = validate_question_figures_sync(db, source_figures(candidate.figures), import_job_id=job.id)
             owned = {item["artifact_id"] for item in figures or []}
             for ref in evidence.get("figure_refs") or []:
                 if str(ref.get("artifact_id")) not in owned:
                     raise ValueError("figure missing")
                 _assert_source_asset(db, candidate, ref, evidence.get("bundle_hash"))
             if option_figure_gate_applies(candidate):
-                require_option_figure_binding(candidate.options_json, figures)
+                require_option_figure_binding(candidate.options_json, effective_figures(candidate.figures))
         except (BusinessError, KeyError, TypeError, ValueError, AttributeError) as exc:
             raise PublishingError("human approval does not match manual PDF source") from exc
         return
@@ -523,7 +568,7 @@ def _require_mineru_source(db, job, candidate, *, context=None) -> None:
                 read_zjw_part_bytes(db, job, bundle, part["part_id"])
             for asset in bundle.get("figure_assets") or []:
                 read_zjw_part_bytes(db, job, bundle, asset["figure_id"], figure=True)
-            figures = validate_question_figures_sync(db, candidate.figures, import_job_id=job.id)
+            figures = validate_question_figures_sync(db, source_figures(candidate.figures), import_job_id=job.id)
             if not has_option_figures:
                 try:
                     require_solution_figure_sources(db, job, candidate, bundle, figures or [])
@@ -537,8 +582,11 @@ def _require_mineru_source(db, job, candidate, *, context=None) -> None:
                 if str(ref.get("artifact_id")) not in owned & assets:
                     raise ValueError
                 _assert_source_asset(db, candidate, ref, evidence.get("bundle_hash"))
-            # 每张 content_asset 必须已合法绑图或获当前有效 AI 审核的双视觉公式确认，逐图处置不允许静默遗漏。
-            unresolved = unresolved_zjw_content_assets(bundle, candidate, evidence, job=job)
+            # 逐图核验出处与处置，人工凭证只覆盖批准时明确核对的公式图。
+            unresolved = unresolved_zjw_content_assets(
+                bundle, candidate, evidence, job=job,
+                human_confirmed_formula_ids=human_confirmed_formula_ids,
+            )
             if unresolved:
                 raise PublishingError("zjw content asset disposition incomplete: " + ", ".join(sorted(unresolved)))
         except ImportStageError as exc:
@@ -597,7 +645,7 @@ def _require_mineru_source(db, job, candidate, *, context=None) -> None:
         _assert_source_asset(db, candidate, ref, evidence.get("bundle_hash"))
     if option_figure_gate_applies(candidate):
         try:
-            require_option_figure_binding(candidate.options_json, effective_figures(candidate.figures) if duplicate_figures else figures)
+            require_option_figure_binding(candidate.options_json, effective_figures(candidate.figures) if disposed_figures else figures)
         except BusinessError as exc:
             raise PublishingError(exc.message) from exc
 

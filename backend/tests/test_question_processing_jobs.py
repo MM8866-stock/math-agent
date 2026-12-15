@@ -12,7 +12,12 @@ import uuid
 import pytest
 from sqlalchemy import select
 
-from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE
+from app.clients.split_constants import (
+    QUESTION_ENRICHMENT_PURPOSE,
+    REVIEW_PURPOSE,
+    SECONDARY_REVIEW_PURPOSE,
+    SOLUTION_GENERATION_PURPOSE,
+)
 from app.config import settings
 from app.models import (
     ModelBinding,
@@ -174,7 +179,7 @@ async def test_publishing_enqueues_one_run_per_question(db_session):
     assert total == first.id
 
 
-def seed_review_binding_sync(session, *, purpose=SECONDARY_REVIEW_PURPOSE):
+def seed_review_binding_sync(session, *, purpose=SOLUTION_GENERATION_PURPOSE):
     """在同步会话中写入生效的二次复核角色绑定。"""
 
     if not settings.MODEL_SECRET_ENCRYPTION_KEY.strip():
@@ -310,11 +315,11 @@ def test_publish_candidate_leaves_todo_only_when_enabled(
         assert run.input_snapshot["stem_text"] == candidate.stem_text
         assert run.input_hash
         assert run.config_snapshot["model"]["purpose"] == QUESTION_ENRICHMENT_PURPOSE
-        assert run.config_snapshot["model"]["role"] == SECONDARY_REVIEW_PURPOSE
+        assert run.config_snapshot["model"]["role"] == SOLUTION_GENERATION_PURPOSE
         assert run.config_snapshot["model"]["binding_id"] == str(binding.id)
 
 
-@pytest.mark.parametrize("purpose", [QUESTION_ENRICHMENT_PURPOSE, REVIEW_PURPOSE])
+@pytest.mark.parametrize("purpose", [QUESTION_ENRICHMENT_PURPOSE, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE])
 def test_publish_candidate_skips_todo_when_only_legacy_binding_exists(
     clean_business_tables, sync_session_factory, monkeypatch, purpose,
 ):
@@ -729,7 +734,7 @@ async def test_default_enqueue_keeps_full_mode_for_legacy_callers(db_session):
 async def test_solution_enqueue_freezes_180s_timeout_and_medium_thinking(db_session):
     """solution 冻结主模型超时 180 秒与指定思考强度，且不需要目录/量规。"""
 
-    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, SOLUTION_GENERATION_PURPOSE)
     question = await make_question(db_session)
 
     run = await enqueue(db_session, question, mode="solution", solution_thinking_level="medium")
@@ -750,7 +755,7 @@ async def test_solution_enqueue_freezes_180s_timeout_and_medium_thinking(db_sess
 async def test_solution_enqueue_omitted_thinking_uses_policy_default(db_session):
     """省略思考强度时冻结策略默认 inherit，run_view 如实返回。"""
 
-    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, SOLUTION_GENERATION_PURPOSE)
     question = await make_question(db_session)
 
     run = await enqueue(db_session, question, mode="solution")
@@ -758,7 +763,7 @@ async def test_solution_enqueue_omitted_thinking_uses_policy_default(db_session)
     parameters = run.config_snapshot["model"]["parameters"]
     assert run.config_snapshot["solution_thinking_level"] is None
     assert parameters["timeout_seconds"] == 180
-    assert parameters["thinking_level"] == parameter_defaults(SECONDARY_REVIEW_PURPOSE)["thinking_level"]
+    assert parameters["thinking_level"] == parameter_defaults(SOLUTION_GENERATION_PURPOSE)["thinking_level"]
     assert jobs.run_view(run)["model"]["thinking_level"] == parameters["thinking_level"]
 
 

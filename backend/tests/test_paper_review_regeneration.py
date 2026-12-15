@@ -14,6 +14,8 @@ from app.main import app
 from app.models import (
     CandidateStatus,
     ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
     PaperQuestion,
     Question,
     QuestionCandidate,
@@ -1917,3 +1919,60 @@ async def test_first_single_regeneration_requires_version_and_tokens_and_is_idem
     assert target.version == version
     assert len(materials[1]) == 1
     assert target.split_evidence["regeneration"]["status"] == "queued"
+
+
+@pytest.mark.asyncio
+async def test_ai_review_running_paper_hidden_until_routing_completes(
+    client, db_session, materials
+):
+    """启用 AI 审核的导入任务在 AI 审核与分流完成前，不得提前出现在审核中心与待审角标中。"""
+    from app.services.questions.paper_review import count_actionable_review_papers
+
+    admin = Identity(user_id=USER_ID, role=UserRole.admin)
+    paper, job, rows = await make_paper(db_session, materials, count=2, pipeline=PIPELINE_ZJW_QUESTION)
+    paper.current_result_job_id = None
+    job.status = ImportJobStatus.running
+    job.current_stage = ImportJobStage.embedding
+    job.stage_inputs = {**job.stage_inputs, "ai_review": {"schema": "question-ai-review-v1"}}
+    job.stage_states = {
+        "extracting_questions": {"status": "succeeded"},
+        "ai_review": {"status": "running"},
+    }
+    await db_session.commit()
+
+    async def assert_visible(*, expected: bool) -> None:
+        for filter_status in ("actionable", "all"):
+            papers_resp = await client.get("/api/v1/reviews/papers", params={"status": filter_status})
+            assert papers_resp.status_code == 200, papers_resp.text
+            ids = {item["paper_id"] for item in papers_resp.json()["items"]}
+            assert (str(paper.id) in ids) is expected
+        assert await count_actionable_review_papers(db_session, admin) == (1 if expected else 0)
+        cand_resp = await client.get(f"/api/v1/reviews/papers/{paper.id}/candidates")
+        assert cand_resp.status_code == 200, cand_resp.text
+        if expected:
+            assert cand_resp.json()["total"] == len(rows)
+        else:
+            assert cand_resp.json()["items"] == [] and cand_resp.json()["total"] == 0
+
+    await assert_visible(expected=False)
+
+    # AI 审核刚完成但向量/分流尚未结束时，依然不可见。
+    job.stage_states = {
+        "extracting_questions": {"status": "succeeded"},
+        "ai_review": {"status": "succeeded"},
+        "embedding": {"status": "running"},
+    }
+    await db_session.commit()
+    await assert_visible(expected=False)
+
+    # 分流完成后立即进入审核中心列表、待审角标与候选队列。
+    job.status = ImportJobStatus.succeeded
+    job.current_stage = ImportJobStage.routing
+    job.stage_states = {
+        "extracting_questions": {"status": "succeeded"},
+        "ai_review": {"status": "succeeded"},
+        "embedding": {"status": "succeeded"},
+        "routing": {"status": "succeeded"},
+    }
+    await db_session.commit()
+    await assert_visible(expected=True)

@@ -197,7 +197,10 @@ def apply_figure_exclusions(request: dict, decision: Decision, operations: list[
                            duplicate_reason=op.reason.strip(), duplicate_origin="ai")
         validate_duplicate_relations(
             figures, options_json=final.get("options_json"), figure_refs=request["bundle"]["figure_assets"],
-            text_fields=[final.get(key) for key in ("stem_text", "answer_text", "solution_text", "notes_text", "formulas")],
+            text_fields=[
+                final.get(key)
+                for key in ("stem_text", "answer_text", "analysis_text", "solution_text", "key_point_text", "notes_text", "formulas")
+            ],
         )
     except (KeyError, TypeError, ValueError):
         issue = {"code": "ai_review_figure_exclusion_unconfirmed", "message": "重印内容或配图排除未获完整证据，保留原图，请人工核对"}

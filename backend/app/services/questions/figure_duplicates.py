@@ -8,7 +8,8 @@ from app.services.questions.option_figures import unbound_option_labels
 
 
 RELATION_FIELDS = frozenset({"duplicate_of", "duplicate_reason", "duplicate_origin"})
-_TEXT_FIELDS = ("stem_text", "answer_text", "solution_text", "notes_text", "formulas")
+REMOVAL_FIELDS = frozenset({"excluded", "excluded_reason", "excluded_origin"})
+_TEXT_FIELDS = ("stem_text", "answer_text", "analysis_text", "solution_text", "key_point_text", "notes_text", "formulas")
 # 只检查显式的引用标识，不从“如图”、图号、页码或图片相似程度推断语义。
 _FIGURE_TOKEN = re.compile(r"""(?:(?<![A-Za-z0-9_])figure(?:_id)?\s*['"]?\s*[:=]\s*['"]?|/figures/)([A-Za-z0-9_-]+)""")
 
@@ -18,18 +19,32 @@ def has_relations(figures) -> bool:
                for row in figures or [])
 
 
+def has_removed_figures(figures) -> bool:
+    return any(isinstance(row, dict) and any(row.get(key) is not None for key in REMOVAL_FIELDS)
+               for row in figures or [])
+
+
+def has_figure_dispositions(figures) -> bool:
+    return has_relations(figures) or has_removed_figures(figures)
+
+
+def is_excluded_figure(row: object) -> bool:
+    return isinstance(row, dict) and (bool(row.get("duplicate_of")) or row.get("excluded") is True)
+
+
 def effective_figures(figures):
     """只用于正式展示或有效选项绑定；材料完整性校验和内容哈希仍读全量候选。"""
     if not isinstance(figures, list):
         return figures
-    return [row for row in figures if not isinstance(row, dict) or not row.get("duplicate_of")] or None
+    return [row for row in figures if not is_excluded_figure(row)] or None
 
 
 def source_figures(figures):
-    """摘掉仅候选审核使用的关系属性，不剔除任何资产。"""
+    """摘掉仅候选审核使用的排除/移除属性，不剔除任何资产。"""
     if not isinstance(figures, list):
         return figures
-    return [{k: v for k, v in row.items() if k not in RELATION_FIELDS}
+    stripped = RELATION_FIELDS | REMOVAL_FIELDS
+    return [{k: v for k, v in row.items() if k not in stripped}
             if isinstance(row, dict) else row for row in figures]
 
 
@@ -87,25 +102,39 @@ def _endpoints(figures):
 
 
 def validate_duplicate_relations(figures, *, options_json=None, text_fields=(), figure_refs=None) -> None:
-    """在同一张最终图表上校验全部边；所有目标必须是保留节点，因而也拒绝链和环。"""
-    if not has_relations(figures):
+    """在同一张最终图表上校验重复图排除与多余图移除；所有保留目标必须是有效节点。"""
+    if not has_figure_dispositions(figures):
         return
     if not isinstance(figures, list) or any(not isinstance(row, dict) or not row.get("artifact_id")
                                             for row in figures):
-        raise ValueError("重印关系中的配图身份无效")
+        raise ValueError("配图排除或移除关系中的配图身份无效")
     by_id = {str(row["artifact_id"]): row for row in figures}
     if len(by_id) != len(figures):
-        raise ValueError("重复图与保留图必须能唯一绑定")
+        raise ValueError("配图身份必须唯一")
     excluded = set()
     for source, row in by_id.items():
+        if any(row.get(key) is not None for key in REMOVAL_FIELDS):
+            if row.get("duplicate_of") is not None:
+                raise ValueError("已标记重复的配图不能同时标记为多余移除")
+            if row.get("excluded") is not True or row.get("excluded_origin") != "manual":
+                raise ValueError("移除多余配图须使用合法的人工移除标记")
+            if row.get("option_label") is not None:
+                raise ValueError("已绑定选项的配图请先解除选项关联再移除")
+            excluded_reason = row.get("excluded_reason")
+            if excluded_reason is not None and (
+                not isinstance(excluded_reason, str) or not excluded_reason.strip() or len(excluded_reason) > 1000
+            ):
+                raise ValueError("移除多余配图的理由格式无效")
+            excluded.add(source)
         target = row.get("duplicate_of")
         reason, origin = row.get("duplicate_reason"), row.get("duplicate_origin")
         if target is None and reason is None and origin is None:
             continue
         if (not isinstance(target, str) or target not in by_id or target == source
                 or by_id[target].get("duplicate_of") is not None
+                or by_id[target].get("excluded") is True
                 or by_id[target].get("role") not in ("stem", "solution")):
-            raise ValueError("保留图必须是本题另一张已分类的有效配图，不能串联或循环排除")
+            raise ValueError("保留图必须是本题另一张已分类的有效配图，不能串联、循环或指向已移除配图")
         if (not isinstance(reason, str) or not reason.strip() or len(reason) > 1000
                 or origin not in ("ai", "manual")):
             raise ValueError("排除重复图须记录有效来源和理由")
@@ -120,8 +149,11 @@ def validate_duplicate_relations(figures, *, options_json=None, text_fields=(), 
             raise ValueError("选项重复图须保留本选项的有效配图")
         excluded.add(source)
     if unbound_option_labels(options_json, effective_figures(figures)):
-        raise ValueError("排除后存在缺少有效配图的图片选项")
-    identities = _identities(figure_refs, _endpoints(figures)) if figure_refs is not None else {}
+        raise ValueError("排除或移除后存在缺少有效配图的图片选项")
+    endpoints = _endpoints(figures)
+    if figure_refs is not None and endpoints:
+        _identities(figure_refs, endpoints)
+    known_identities = verified_figure_identities(figure_refs) if figure_refs is not None else {}
     text = "\x00".join(_strings((text_fields, options_json)))
     tokens = explicit_figure_tokens(text)
     normalized_text = text.lower()
@@ -130,19 +162,22 @@ def validate_duplicate_relations(figures, *, options_json=None, text_fields=(), 
         path_used = (isinstance(path, str) and path.startswith("/")
                      and re.search(re.escape(path) + r"(?![A-Za-z0-9_/-])", text))
         if (source in tokens or (len(source) == 36 and source.lower() in normalized_text) or path_used
-                or (source in identities and identities[source][0] in tokens)):
-            raise ValueError("正文、解析或选项仍直接引用待排除的图，请先更正引用")
+                or (source in known_identities and known_identities[source][0] in tokens)):
+            raise ValueError("正文、解析或选项仍直接引用待移除或待排除的图，请先更正引用")
 
 
 def validate_candidate_relations(candidate, values: dict | None = None) -> None:
     """使用最终草稿校验，防止只改文字或选项绕开配图门禁。"""
     values = values or {}
     figures = values.get("figures", getattr(candidate, "figures", None))
-    if not has_relations(figures):
+    if not has_figure_dispositions(figures):
         return
     evidence = candidate.split_evidence or {}
-    if (evidence.get("pipeline_version") != "mineru-region-v1" or evidence.get("source_type") == "pdf_manual"
-            or "recognition_review" in evidence):
+    if has_relations(figures) and (
+        evidence.get("pipeline_version") != "mineru-region-v1"
+        or evidence.get("source_type") == "pdf_manual"
+        or "recognition_review" in evidence
+    ):
         raise ValueError("仅已确认原始配图的 MinerU 试卷支持排除重复图")
     validate_duplicate_relations(
         figures, options_json=values.get("options_json", getattr(candidate, "options_json", None)),
@@ -162,24 +197,34 @@ def match_confirmed_sources(figures, evidence, bundle) -> None:
 
 
 def manual_relations(previous, patches, normalized):
-    """PATCH 缺省关系字段沿用旧决定；只有显式 null 才恢复，操作者不能伪造 AI 身份。"""
+    """PATCH 缺省关系/移除字段沿用旧决定；只有显式 false/null 才恢复，操作者不能伪造服务端归因。"""
     old = {str(row["artifact_id"]): row for row in previous or []
            if isinstance(row, dict) and row.get("artifact_id")}
     rows = normalized or []
     if (len(old) != len(previous or []) or len(old) != len(rows) or len(rows) != len(patches or [])
             or {row["artifact_id"] for row in rows} != set(old)):
-        raise ValueError("标记或恢复重复图时须精确保留本题全部原始配图")
+        raise ValueError("标记排除或移除多余配图时须精确保留本题全部原始配图")
     result = []
     for patch, row in zip(patches or [], rows):
         before = old[row["artifact_id"]]
         if before.get("path") != row["path"]:
-            raise ValueError("标记或恢复重复图时不能替换原图路径")
-        # 归属与排除是独立决策；缺省不应顺手抹掉历史归属/选项标签。
+            raise ValueError("编辑配图处置时不能替换原图路径")
+        # 归属与排除/移除是独立决策；缺省不应顺手抹掉历史归属/选项标签。
         row = {**{key: before[key] for key in ("role", "option_label") if key in before}, **row}
         if row.get("option_label") is not None and row.get("role") != "stem":
             raise ValueError("仅题干配图可以绑定选项")
         target = patch.get("duplicate_of", before.get("duplicate_of"))
         reason = patch.get("duplicate_reason", before.get("duplicate_reason"))
+        if "excluded" in patch:
+            removed = patch.get("excluded") is True
+            if not removed and patch.get("excluded_reason") is not None:
+                raise ValueError("未标记移除的配图不能单独提交移除理由")
+        else:
+            removed = before.get("excluded") is True
+            if not removed and patch.get("excluded_reason") is not None:
+                raise ValueError("未标记移除的配图不能单独提交移除理由")
+        if target is not None and removed:
+            raise ValueError("已标记重复的配图不能同时标记为多余移除")
         if target is not None:
             target = str(target)
             same = target == before.get("duplicate_of") and reason == before.get("duplicate_reason")
@@ -189,31 +234,47 @@ def manual_relations(previous, patches, normalized):
                    "duplicate_origin": before.get("duplicate_origin") if same else "manual"}
         elif patch.get("duplicate_reason") is not None:
             raise ValueError("没有指定保留图，不能单独提交排除理由")
+        if removed:
+            raw_reason = patch.get("excluded_reason")
+            if isinstance(raw_reason, str) and raw_reason.strip():
+                excluded_reason = raw_reason.strip()
+            elif before.get("excluded") is True and isinstance(before.get("excluded_reason"), str) and before.get("excluded_reason").strip():
+                excluded_reason = before["excluded_reason"].strip()
+            else:
+                excluded_reason = "多余配图"
+            if row.get("option_label") is not None:
+                row["option_label"] = None
+            row = {**row, "excluded": True, "excluded_reason": excluded_reason, "excluded_origin": "manual"}
         result.append(row)
     return result or None
 
 
 def inherit_reparse_relations(previous, child) -> None:
-    """同题单次重解析仅沿用同一封存材料的已确认关系；冲突交调用事务回滚，不悄悄恢复。"""
-    if not has_relations(previous.figures):
+    """同题单次重解析仅沿用同一封存材料的已确认排除与移除；冲突交调用事务回滚，不悄悄恢复。"""
+    if not has_figure_dispositions(previous.figures):
         return
     from app.services.questions.source_review import content_hash_of
 
     validate_candidate_relations(previous)
     old, new = previous.split_evidence, child.split_evidence
     required = _endpoints(previous.figures)
-    if (not old.get("bundle_hash") or old["bundle_hash"] != new.get("bundle_hash")
-            or old.get("question_key") != new.get("question_key")
-            or _identities(old.get("figure_refs"), required) != _identities(new.get("figure_refs"), required)):
+    if required and (
+        not old.get("bundle_hash") or old["bundle_hash"] != new.get("bundle_hash")
+        or old.get("question_key") != new.get("question_key")
+        or _identities(old.get("figure_refs"), required) != _identities(new.get("figure_refs"), required)
+    ):
         raise ValueError("重解析原始配图已变化，不能直接沿用排除决定")
     previous_by_id = {str(row["artifact_id"]): row for row in previous.figures}
     rows = [dict(row) for row in child.figures or []]
-    if not required <= {str(row["artifact_id"]) for row in rows}:
+    if required and not required <= {str(row["artifact_id"]) for row in rows}:
         raise ValueError("重解析缺少已确认的重复图或保留图")
     for row in rows:
         original = previous_by_id.get(str(row["artifact_id"]))
         if original and original.get("duplicate_of"):
-            row.update({key: original[key] for key in RELATION_FIELDS})
+            row.update({key: original[key] for key in RELATION_FIELDS if key in original})
+        elif original and original.get("excluded") is True and old.get("bundle_hash") == new.get("bundle_hash"):
+            row.update({key: original[key] for key in REMOVAL_FIELDS if key in original})
+            row.pop("option_label", None)
     validate_candidate_relations(child, {"figures": rows})
     child.figures = rows
     child.split_evidence = {**new, "content_hash": content_hash_of(child),

@@ -21,11 +21,16 @@ from tests.test_zjw_ready_pipeline import INPUTS, _png, _questions, SHARED
     httpx.ReadTimeout("sensitive"), httpx.WriteTimeout("sensitive"), httpx.ReadError("sensitive"),
     TimeoutError(), ValueError("incomplete_sse_stream"),
 ])
-async def test_uncertain_paid_request_stops_without_second_submit(error):
+async def test_uncertain_paid_request_stops_without_second_submit(monkeypatch, error):
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    recovered = SimpleNamespace(chat=AsyncMock(side_effect=[error, {"ok": True}]))
+    assert await pipeline._chat_with_retry(recovered, cancelled=lambda: False) == {"ok": True}
+    assert recovered.chat.await_count == 2
+
     gateway = SimpleNamespace(chat=AsyncMock(side_effect=error))
     with pytest.raises(ImportStageError) as caught:
         await pipeline._chat_with_retry(gateway, cancelled=lambda: False)
-    assert gateway.chat.await_count == 1
+    assert gateway.chat.await_count == 3
     assert not caught.value.retryable and caught.value.code == "ZJW_VISION_RESULT_UNKNOWN"
     assert "sensitive" not in str(caught.value)
 
@@ -107,14 +112,19 @@ def test_no_unexplained_running_or_overwritten_result(cancelled):
 
 
 @pytest.mark.parametrize("status", [408, 500, 504])
-async def test_unconfirmed_proxy_error_does_not_reissue(status):
+async def test_unconfirmed_proxy_error_does_not_reissue(monkeypatch, status):
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
     request = httpx.Request("POST", "https://invalid.example")
-    gateway = SimpleNamespace(chat=AsyncMock(side_effect=httpx.HTTPStatusError(
-        "private", request=request, response=httpx.Response(status, request=request))))
+    err_resp = httpx.HTTPStatusError("private", request=request, response=httpx.Response(status, request=request))
+    recovered = SimpleNamespace(chat=AsyncMock(side_effect=[err_resp, {"ok": True}]))
+    assert await pipeline._chat_with_retry(recovered, cancelled=lambda: False) == {"ok": True}
+    assert recovered.chat.await_count == 2
+
+    gateway = SimpleNamespace(chat=AsyncMock(side_effect=err_resp))
     with pytest.raises(ImportStageError) as err:
         await pipeline._chat_with_retry(gateway, cancelled=lambda: False)
     assert err.value.code == "ZJW_VISION_RESULT_UNKNOWN" and not err.value.retryable
-    assert gateway.chat.await_count == 1 and str(status) in err.value.safe_message
+    assert gateway.chat.await_count == 3 and str(status) in err.value.safe_message
 
 
 @pytest.mark.parametrize("status", [502, 503])

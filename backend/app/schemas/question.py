@@ -16,7 +16,9 @@ class QuestionPatch(BaseModel):
     stem_text: str | None = None
     options_json: Any | None = None
     answer_text: str | None = None
+    analysis_text: str | None = None
     solution_text: str | None = None
+    key_point_text: str | None = None
     notes_text: str | None = None
     formulas: Any | None = None
     figures: list[QuestionFigure] | None = None

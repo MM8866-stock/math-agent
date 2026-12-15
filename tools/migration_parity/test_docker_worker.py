@@ -94,6 +94,13 @@ def verify_build(request, root):
     return dict(stored['identity'], build_context_sha256=expected['build_context_sha256'])
 
 
+@contextlib.contextmanager
+def _readback_cursor(connection):
+    """psycopg2 的事务退出不关闭会话；进入下一阶段前还要释放本次预检连接。"""
+    with contextlib.closing(connection), connection, connection.cursor() as cursor:
+        yield cursor
+
+
 def main():
     """读一次性请求、隔离环境后按 runner 执行预检/建库/测试/静态检查，失败返回 2。"""
     request = None
@@ -133,7 +140,7 @@ def main():
             raise ValueError
         names = (db['base'], db['python_test']) if request['slot'] == 'python' else (db['java_test'],)
         for name in names:
-            with connection(name) as conn, conn.cursor() as cursor:
+            with _readback_cursor(connection(name)) as cursor:
                 cursor.execute('SELECT current_database(),current_user')
                 identity = cursor.fetchone()
                 if identity != (name, credentials['username']):
@@ -196,7 +203,7 @@ def main():
                         command.check(config)
                     else:
                         command.heads(config)
-                with connection(name) as conn, conn.cursor() as cursor:
+                with _readback_cursor(connection(name)) as cursor:
                     cursor.execute('SELECT version_num FROM public.alembic_version')
                     if cursor.fetchall() != [(expected,)]:
                         raise ValueError

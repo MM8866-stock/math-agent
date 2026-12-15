@@ -82,7 +82,9 @@ class BlindQuestion(BaseModel):
     stem_text: StrictStr | None
     options: list[BlindOption]
     answer_text: StrictStr | None
+    analysis_text: StrictStr | None = None
     solution_text: StrictStr | None
+    key_point_text: StrictStr | None = None
     notes_text: StrictStr | None
     formulas: list[StrictStr]
     figures: list[BlindFigure]

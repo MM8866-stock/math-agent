@@ -1136,8 +1136,23 @@ def test_concurrent_cancel_commits_during_unlocked_final_catch_up(
         )
 
 
-def test_duplicate_worker_cannot_cross_commit_advisory_lock(sync_session_factory):
+def test_duplicate_worker_cannot_cross_commit_advisory_lock(sync_session_factory, setup_database):
     """校验重复 worker 无法跨过咨询锁提交。"""
+    def business_lock_states(session):
+        """双键、PID、数据库、角色、随机标签都匹配时才剔除基础设施的那一把锁。"""
+        rows = session.execute(text("""
+            SELECT activity.state, (
+                locks.pid = :owner AND activity.application_name = :tag
+                AND activity.usename = :expected AND locks.database = activity.datid
+                AND locks.mode = 'ExclusiveLock'
+                AND locks.classid = 1296127048 AND locks.objid = 1 AND locks.objsubid = 2
+            ) AS guard
+            FROM pg_locks AS locks JOIN pg_stat_activity AS activity ON activity.pid = locks.pid
+            WHERE locks.locktype = 'advisory' AND locks.granted AND activity.datname = current_database()
+        """), setup_database.info["test_slot"]).all()
+        assert sum(1 for row in rows if row.guard) == 1
+        return [row.state for row in rows if not row.guard]
+
     with sync_session_factory() as session:
         _old, new = _bindings(session)
         _questions(session, count=1)
@@ -1170,19 +1185,7 @@ def test_duplicate_worker_cannot_cross_commit_advisory_lock(sync_session_factory
     assert started.wait(timeout=5)
     try:
         with sync_session_factory() as session:
-            lock_states = set(
-                session.scalars(
-                    text(
-                        "SELECT activity.state "
-                        "FROM pg_locks AS locks "
-                        "JOIN pg_stat_activity AS activity "
-                        "ON activity.pid = locks.pid "
-                        "WHERE locks.locktype = 'advisory' "
-                        "AND locks.granted "
-                        "AND activity.datname = current_database()"
-                    )
-                ).all()
-            )
+            lock_states = set(business_lock_states(session))
             assert "idle" in lock_states
             assert "idle in transaction" not in lock_states
             duplicate_calls = 0
@@ -1209,16 +1212,7 @@ def test_duplicate_worker_cannot_cross_commit_advisory_lock(sync_session_factory
     with sync_session_factory() as session:
         completed = session.get(EmbeddingRebuildJob, rebuild_id)
         assert completed.status is EmbeddingRebuildStatus.completed
-        remaining_locks = session.scalar(
-            text(
-                "SELECT count(*) "
-                "FROM pg_locks AS locks "
-                "JOIN pg_stat_activity AS activity ON activity.pid = locks.pid "
-                "WHERE locks.locktype = 'advisory' "
-                "AND locks.granted "
-                "AND activity.datname = current_database()"
-            )
-        )
+        remaining_locks = len(business_lock_states(session))
         assert remaining_locks == 0
 
 

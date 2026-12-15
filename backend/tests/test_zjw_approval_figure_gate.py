@@ -188,3 +188,58 @@ def test_publish_gate_keeps_legacy_bundles_without_decisions_compatible():
     evidence = _evidence()
     candidate = _candidate()
     assert unresolved_zjw_content_assets(_bundle(), candidate, evidence) == []
+
+
+def test_human_formula_review_allows_zjw_formula_blocker_but_keeps_default_and_other_blockers_strict():
+    """方案 A：人工通过组卷网候选时放行未确认公式，但默认/AI路径、非组卷网来源及其他硬门禁均保持严格。"""
+    evidence = _evidence(
+        problems=["content_asset_formula_unconfirmed"],
+        figure_refs=[{"artifact_id": "art1", "role": "stem"}],
+    )
+    candidate = _candidate(figures=[{"artifact_id": "art1", "role": "stem"}], split_evidence=evidence)
+    assert "content_asset_formula_unconfirmed" in approval_blockers(candidate)
+    assert approval_blockers(candidate, human_formula_review=True) == []
+
+    # 非组卷网来源不受 human_formula_review 放行。
+    non_zjw = _candidate(
+        figures=[{"artifact_id": "art1", "role": "stem"}],
+        split_evidence={**evidence, "source_type": "mineru_region", "pipeline_version": "mineru-region-v2"},
+    )
+    assert "content_asset_formula_unconfirmed" in approval_blockers(non_zjw, human_formula_review=True)
+
+    # 其他硬门禁在人工通过路径下依然必须拦截。
+    blocked_other = _candidate(
+        stem_text="",
+        figures=[{"artifact_id": "art1", "role": None}],
+        split_evidence=_evidence(
+            problems=["content_asset_formula_unconfirmed", "missing_stem", "figure_asset_missing"],
+            figure_refs=[{"artifact_id": "art1", "role": None}],
+        ),
+    )
+    other_blockers = approval_blockers(blocked_other, human_formula_review=True)
+    assert "content_asset_formula_unconfirmed" not in other_blockers
+    assert "missing_stem" in other_blockers
+    assert "figure_asset_missing" in other_blockers
+    assert "figure_role_unresolved" in other_blockers
+
+
+def test_publish_gate_accepts_human_confirmed_formula_asset_only_for_formula_kind():
+    """发布门禁仅放行人工凭证中记录且当前识别分类仍为 formula 的内容图。"""
+    candidate = _candidate()
+    formula_evidence = _evidence(
+        asset_decisions=[{"figure_id": "f1", "kind": "formula", "transcription": "\\alpha"}],
+    )
+    # 默认/自动路径未携带人工确认集合，仍阻塞。
+    assert unresolved_zjw_content_assets(_bundle(), candidate, formula_evidence) == ["f1"]
+    # 携带人工确认的公式图 ID 后放行。
+    assert unresolved_zjw_content_assets(
+        _bundle(), candidate, formula_evidence, human_confirmed_formula_ids=frozenset({"f1"}),
+    ) == []
+    # 若该图当前并非 formula 分类（例如普通配图或不确定图），即使出现在人工集合里也不放行。
+    non_formula_evidence = _evidence(
+        asset_decisions=[{"figure_id": "f1", "kind": "figure"}],
+    )
+    assert unresolved_zjw_content_assets(
+        _bundle(), candidate, non_formula_evidence, human_confirmed_formula_ids=frozenset({"f1"}),
+    ) == ["f1"]
+

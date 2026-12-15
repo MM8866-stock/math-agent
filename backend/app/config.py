@@ -81,6 +81,18 @@ class Settings(BaseSettings):
     # 组卷网逐题解析版使用的服务器私有 Cookie。不提供配置 API，文件必须是 0600。
     ZJW_COOKIE_FILE: str = Field(default="", repr=False)
     ZJW_COOKIE_OWNER_ID: str = ""
+    # 后台定时自动巡检本机组卷网登录态；默认关闭，仅在管理员点击「立即检测」时按需探测。
+    ZJW_COOKIE_AUTO_CHECK_ENABLED: bool = False
+    # 失效/临期按需调用本机持久化浏览器与凭据半自动续登；默认关闭，遇验证码立即停止。
+    ZJW_COOKIE_AUTO_RENEW_ENABLED: bool = False
+    ZJW_CREDENTIALS_FILE: str = Field(default="", repr=False)
+    ZJW_BROWSER_PROFILE_DIR: str = Field(default="", repr=False)
+    ZJW_COOKIE_RENEW_LEAD_MINUTES: int = Field(default=60, ge=0, le=720)
+    # 仅在新建组卷网解析版时冻结，默认关闭供隔离对照。
+    ZJW_ENABLE_AUDIT_CONTRACT: bool = False
+    ZJW_ENABLE_READY_PIPELINE: bool = False
+    ZJW_ENABLE_LOCATOR_OVERLAP: bool = False
+    ZJW_ENABLE_NOTES_CONTRACT: bool = False
     MINERU_MAX_SUBMITS: int = 3  # 新建任务时冻结的上传预占上限，运行中不再动态改历史任务。
     MINERU_MAX_POLLS: int = 6  # 新建任务时冻结的 poll_result 启动次数，不是单次轮询内部的 HTTP 次数。
 

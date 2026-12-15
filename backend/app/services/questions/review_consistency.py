@@ -20,7 +20,10 @@ PDF_ISSUES = {
     "figure_duplicate_invalid": "重复图与保留图的来源、选项或引用不一致，请人工核对",
 }
 
-_CONTENT_FIELDS = ("stem_text", "options_json", "answer_text", "solution_text", "notes_text", "formulas")
+_CONTENT_FIELDS = (
+    "stem_text", "options_json", "answer_text", "analysis_text", "solution_text",
+    "key_point_text", "notes_text", "formulas",
+)
 
 
 def pdf_issue_text(code: str) -> str:

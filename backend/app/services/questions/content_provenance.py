@@ -12,7 +12,8 @@ if TYPE_CHECKING:
 
 
 _CONTENT_FIELDS = {
-    "answer_text": "answer", "solution_text": "solution", "notes_text": "notes",
+    "answer_text": "answer", "analysis_text": "analysis", "solution_text": "solution",
+    "key_point_text": "key_point", "notes_text": "notes",
     "stem_text": "stem", "options_json": "options", "formulas": "formulas", "figures": "figures",
 }
 _SOURCES = frozenset({"original", "ai_generated", "human"})
@@ -139,10 +140,87 @@ def mark_human_content_provenance(
         cast("Question", subject).content_provenance = provenance
 
 
+_PROPOSED_REPAIR_FIELDS = (
+    "stem_text", "options_json", "answer_text", "analysis_text", "solution_text",
+    "key_point_text", "figures", "notes_text", "formulas",
+)
+_TECHNICAL_VERIFY_CODES = frozenset({
+    "ai_review_timeout", "ai_review_call_failed", "ai_review_model_unavailable",
+    "secondary_review_unavailable", "secondary_review_unconfigured",
+    "ai_review_budget_exhausted", "ai_review_receipt_unknown",
+})
+
+
+def _proposed_repair_fields(value: dict) -> list[str]:
+    """仅从初审有效结构化响应提取字段名，不泄漏提示词或未核实修后正文。"""
+    validated = value.get("_validated_response")
+    if not isinstance(validated, dict):
+        return []
+    proposed: list[str] = []
+    fields = validated.get("fields")
+    if isinstance(fields, dict):
+        for name in _PROPOSED_REPAIR_FIELDS:
+            obs = fields.get(name)
+            if isinstance(obs, dict) and "value" in obs:
+                proposed.append(name)
+    raw_corrections = validated.get("corrections")
+    if isinstance(raw_corrections, list):
+        for item in raw_corrections:
+            if isinstance(item, dict) and isinstance(item.get("field"), str) and item["field"] in _PROPOSED_REPAIR_FIELDS:
+                if item["field"] not in proposed:
+                    proposed.append(item["field"])
+    return proposed
+
+
+def _public_verification(value: dict) -> tuple[dict | None, str | None, str | None]:
+    from app.services.imports.ai_review_text import verification_failure_code
+
+    raw_verify = value.get("post_repair_verification")
+    if not isinstance(raw_verify, dict):
+        return None, None, None
+    triggered = raw_verify.get("triggered") is True
+    verified = raw_verify.get("verified") is True
+    reasons = [item for item in (raw_verify.get("reasons") or []) if isinstance(item, str)]
+    v_issues = [
+        {key: item[key] for key in ("code", "field", "message") if isinstance(item.get(key), str)}
+        for item in (raw_verify.get("issues") or [])
+        if isinstance(item, dict) and isinstance(item.get("message"), str)
+    ]
+    failure_code = verification_failure_code(value) if triggered and not verified else None
+    failure_kind: str | None = None
+    if triggered and not verified:
+        if isinstance(raw_verify.get("failure_kind"), str):
+            failure_kind = raw_verify["failure_kind"]
+        elif v_issues:
+            failure_kind = "rejected"
+        elif failure_code in _TECHNICAL_VERIFY_CODES:
+            failure_kind = "technical"
+        elif failure_code is not None:
+            failure_kind = "invalid_response"
+        else:
+            failure_kind = "rejected"
+    public_verify: dict[str, object] = {
+        "triggered": triggered,
+        "verified": verified,
+        "reasons": reasons,
+        "issues": v_issues,
+    }
+    if failure_code is not None:
+        public_verify["failure_code"] = failure_code
+    if failure_kind is not None:
+        public_verify["failure_kind"] = failure_kind
+    if isinstance(raw_verify.get("model_name"), str):
+        public_verify["model_name"] = raw_verify["model_name"]
+    return public_verify, failure_code, failure_kind
+
+
 def serialize_ai_review(value: object) -> dict | None:
     """只公开约定审核元数据，不输出原始请求、响应、图片、prompt 或模型凭证。"""
     if not isinstance(value, dict):
         return None
+    from app.services.imports.ai_review_display import public_review_display
+    from app.services.imports.ai_review_text import field_label, public_check_evidence
+
     result = {}
     for key in ("schema", "response_schema", "status", "bundle_hash", "input_content_hash", "content_hash", "reviewed_at"):
         if isinstance(value.get(key), str):
@@ -183,15 +261,19 @@ def serialize_ai_review(value: object) -> dict | None:
         else:
             check_names = TRANSCRIPTION_CHECK_NAMES if wire == TRANSCRIPTION_SCHEMA else _REVIEW_CHECKS
         public_checks = {}
+        allowed_statuses = (
+            ("passed", "failed", "uncertain", "deferred")
+            if wire in (TRANSCRIPTION_V6_SCHEMA, TRANSCRIPTION_V7_SCHEMA)
+            else ("passed", "failed", "uncertain")
+        )
         for key in check_names:
             check = checks.get(key)
             if isinstance(check, dict):
                 public_check = {}
-                if check.get("status") in (("passed", "failed", "uncertain", "deferred") if wire == TRANSCRIPTION_V6_SCHEMA
-                                           else ("passed", "failed", "uncertain")):
+                if check.get("status") in allowed_statuses:
                     public_check["status"] = check["status"]
                 if isinstance(check.get("evidence"), str):
-                    public_check["evidence"] = check["evidence"]
+                    public_check["evidence"] = public_check_evidence(key, check["evidence"])
                 if isinstance(check.get("image_ids"), list):
                     public_check["image_ids"] = [item for item in check["image_ids"] if isinstance(item, str)]
                 public_checks[key] = public_check
@@ -221,5 +303,41 @@ def serialize_ai_review(value: object) -> dict | None:
         else:
             public_result = serialize_compact_result(nested)
         if public_result is not None:
+            # 仅审核恢复在裁决之后撤销写入，历史 result 仍可能带有模拟的应用审计。
+            if any(item.get("code") == "ai_review_correction_requires_human" for item in result.get("issues", [])):
+                if "applied_corrections" in public_result:
+                    public_result["applied_corrections"] = []
+                if "repair_outcomes" in public_result:
+                    public_result["repair_outcomes"] = [
+                        row for row in public_result["repair_outcomes"] if row["status"] != "applied"
+                    ]
             result["result"] = public_result
+    public_verify, failure_code, failure_kind = _public_verification(value)
+    if public_verify is not None:
+        result["post_repair_verification"] = public_verify
+        if value.get("result") is None and public_verify.get("triggered") and not public_verify.get("verified"):
+            proposed = _proposed_repair_fields(value)
+            if proposed:
+                result["primary_proposed_fields"] = proposed
+            field_text = "、".join(field_label(field) for field in proposed)
+            if failure_kind == "technical":
+                detail = (
+                    "独立二审模型不可用或未配置"
+                    if failure_code in {"secondary_review_unavailable", "secondary_review_unconfigured"}
+                    else "独立二审调用超时"
+                    if failure_code == "ai_review_timeout"
+                    else "独立二审技术调用失败"
+                )
+                result["pending_verification_summary"] = (
+                    f"初审已完成并建议修正{field_text}，因{detail}暂未应用修正；可通过重试失败审核恢复二审，或人工核对后处理。"
+                    if field_text
+                    else f"初审已完成，因{detail}未能完成复核；可通过重试失败审核恢复二审，或人工核对。"
+                )
+            else:
+                result["pending_verification_summary"] = (
+                    f"初审建议修正{field_text}，但独立二审未确认通过，修正未自动保存；请对照原图与以下复核意见人工确认。"
+                    if field_text
+                    else "初审结果经独立二审后未通过，请对照原图与以下复核意见人工确认。"
+                )
+    result["display"] = public_review_display(value, result)
     return result

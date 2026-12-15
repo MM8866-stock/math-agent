@@ -17,6 +17,7 @@ from app.clients.split_constants import (
     LAYOUT_PURPOSE,
     REVIEW_PURPOSE,
     SECONDARY_REVIEW_PURPOSE,
+    SOLUTION_GENERATION_PURPOSE,
     VISION_PURPOSE,
 )
 from app.config import settings
@@ -47,7 +48,7 @@ ADMIN_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
 ADMIN = Identity(user_id=ADMIN_ID, role=UserRole.admin)
 CHAT_MODEL = "crop-chat-model"
 EMBEDDING_MODEL = "crop-embedding-model"
-CHAT_ROLES = (VISION_PURPOSE, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE)
+CHAT_ROLES = (VISION_PURPOSE, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE)
 MODEL_BINDINGS_URL = "/api/v1/settings/model-bindings"
 DRAFT_URL = "/api/v1/settings/model-bindings/{purpose}/drafts"
 RETIRED_DRAFT_PURPOSES = (
@@ -242,7 +243,11 @@ async def test_list_model_bindings_reports_required_roles_and_optional_secondary
 
     assert response.status_code == 200
     assert {item["purpose"] for item in response.json()} == {
-        "question_embedding", "question_extract_vision", "question_review", "question_secondary_review",
+        "question_embedding",
+        "question_extract_vision",
+        "question_review",
+        "question_secondary_review",
+        "question_solution_generation",
     }
     assert all(item["versions"] == [] for item in response.json())
     await db_session.refresh(legacy)
@@ -475,7 +480,7 @@ class _RecordingGateway:
 @pytest.mark.parametrize(
     ("role", "thinking_field"),
     [(VISION_PURPOSE, "thinking_level"), (REVIEW_PURPOSE, "pdf_thinking_level"),
-     (SECONDARY_REVIEW_PURPOSE, "thinking_level")],
+     (SECONDARY_REVIEW_PURPOSE, "thinking_level"), (SOLUTION_GENERATION_PURPOSE, "thinking_level")],
 )
 async def test_chat_binding_test_uses_image_probe_and_role_thinking(
     db_session, provider, role, thinking_field

@@ -35,6 +35,10 @@ CHECKED = ["stem_text", "options_json", "answer_text", "solution_text", "figures
 
 @pytest_asyncio.fixture
 async def frozen(db, db_session, monkeypatch):
+    from app.services.imports.ai_review_config import ZJW_PERFORMANCE_POLICIES
+
+    for _, flag in ZJW_PERFORMANCE_POLICIES.values():
+        monkeypatch.setattr(settings, flag, False)
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
     _seed_embedding_binding(db)
     db.commit()

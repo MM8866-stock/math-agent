@@ -778,7 +778,13 @@ class ModelBindingFallbackResponse(_StrictSettingsModel):
 class ModelBindingResponse(_StrictSettingsModel):
     """绑定详情响应：用途、提供方、模型、参数、状态与时间戳。"""
     id: uuid.UUID
-    purpose: Literal["question_extract_vision", "question_review", "question_embedding", "question_secondary_review"]
+    purpose: Literal[
+        "question_extract_vision",
+        "question_review",
+        "question_embedding",
+        "question_secondary_review",
+        "question_solution_generation",
+    ]
     provider_id: uuid.UUID
     model_name: str
     parameters: QuestionEmbeddingParameters | QuestionSplitParameters

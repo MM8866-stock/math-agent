@@ -688,9 +688,11 @@ def test_q23_fixture_two_unassigned_notes_already_in_notes_text_still_blocked_by
         request,
         blockers=["block_role_unresolved"],
     )
+    from app.services.imports.ai_review_text import structural_problem
+
     assert decision.status == "needs_review"
     assert any(
-        item["code"] == "ai_review_structural_gate" and "block_role_unresolved" in item["message"]
+        item["code"] == "ai_review_structural_gate" and item["message"] == structural_problem("block_role_unresolved")
         for item in decision.issues
     )
 
@@ -710,9 +712,11 @@ def test_q24_negative_fixture_missing_unassigned_knowledge_tag_must_not_false_pa
         request,
         blockers=["block_role_unresolved"],
     )
+    from app.services.imports.ai_review_text import structural_problem
+
     assert decision.status == "needs_review"
     assert any(
-        item["code"] == "ai_review_structural_gate" and "block_role_unresolved" in item["message"]
+        item["code"] == "ai_review_structural_gate" and item["message"] == structural_problem("block_role_unresolved")
         for item in decision.issues
     )
 

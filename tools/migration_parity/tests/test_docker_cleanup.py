@@ -3,7 +3,7 @@ import copy
 from datetime import datetime, timedelta, timezone
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from tools.migration_parity import test_docker_environment as adapter
 from tools.migration_parity import test_docker_state as state
@@ -22,6 +22,30 @@ def expired(value):
 
 class CleanupTests(unittest.TestCase):
     """过期合同下清理与销毁路径的授权与读回回归。"""
+    def test_worker_releases_readback_connection_before_next_stage(self):
+        """事务正常或异常退出后都应物理关闭；不让预检连接占用独占测试槽。"""
+        from tools.migration_parity.test_docker_worker import _readback_cursor
+
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                conn = MagicMock()
+                events = []
+                conn.cursor.return_value.__exit__.side_effect = lambda *_: events.append('cursor')
+                conn.__exit__.side_effect = lambda kind, *_: events.append(kind)
+                conn.close.side_effect = lambda: events.append('closed')
+                try:
+                    with _readback_cursor(conn) as cursor:
+                        self.assertIs(cursor, conn.cursor.return_value.__enter__.return_value)
+                        conn.close.assert_not_called()
+                        if fail:
+                            raise ValueError('bad identity')
+                except ValueError as exc:
+                    self.assertTrue(fail)
+                    self.assertEqual(str(exc), 'bad identity')
+                else:
+                    self.assertFalse(fail)
+                self.assertEqual(events, ['cursor', ValueError if fail else None, 'closed'])
+
     def test_expired_ready_destroy_readbacks_without_renewal(self):
         """过期合同仍可销毁：只做 cleanup-preflight 读回，不续期也不跑执行。"""
         value, credentials = fixture()

@@ -63,7 +63,7 @@ from app.services.imports.layout_labels_v6 import V6_SOURCE_COMPLETE_INSTRUCTION
 layout_config = json.loads(fixture.layout_config_json)
 assert layout_config == mineru_layout_config()
 assert layout_config['label_schema_version'] == 'question-block-labels-v6'
-assert layout_config['label_contract_version'] == 'source-complete-v2'
+assert layout_config['label_contract_version'] == 'source-complete-v3'
 assert fixture.model_seed.current_layout_instruction_sha256 == sha(V6_SOURCE_COMPLETE_INSTRUCTION.encode())
 summary = {'pdf': sha(fixture.pdf_bytes), 'archive': sha(fixture.archive_bytes), 'page': sha(fixture.page_png),
            'questions': [sha(value) for value in fixture.question_pngs], 'parts': sha(fixture.question_parts_json),

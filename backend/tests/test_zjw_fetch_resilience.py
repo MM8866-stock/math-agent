@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
-from app.services.zjw import question_fetch, question_llm
+from app.services.zjw import collector, question_fetch, question_llm
+from app.services.zjw.javascript_challenge import ChallengeCookie, JavaScriptChallengeResult
 from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError, fetch_image
 from app.services.zjw.restrictions import restriction_reason_from_html
 
@@ -109,10 +112,9 @@ async def test_zjw_vision_model_429_is_retried_once(monkeypatch):
     """单题视觉识别遇到上游 HTTP 429 瞬时限流时补试一次并恢复。"""
     request = httpx.Request("POST", "https://model.example/chat?token=private")
     response = httpx.Response(429, request=request)
-    gateway = type("Gateway", (), {})()
-    gateway.chat = AsyncMock(
+    gateway = SimpleNamespace(chat=AsyncMock(
         side_effect=[httpx.HTTPStatusError("private", request=request, response=response), {"ok": True}]
-    )
+    ))
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
     assert await question_llm._chat_with_retry(gateway, cancelled=lambda: False) == {"ok": True}
     assert gateway.chat.await_count == 2
@@ -399,7 +401,7 @@ async def test_pinned_backend_rejects_port_mismatch():
         await backend.connect_tcp("img.xkw.com", 8443)
 
 
-def test_student_pause_keys_only_include_questions_with_page_host_images():
+def test_student_pause_keys_only_include_questions_with_page_host_images(monkeypatch):
     """学生版仅对仍含 zujuan.xkw.com 主站图片的题目限速，CDN 图片题目跳过题间休眠。"""
     questions = [
         {"question_key": "page", "content_html": '<img src="https://zujuan.xkw.com/a.png">'},
@@ -407,6 +409,8 @@ def test_student_pause_keys_only_include_questions_with_page_host_images():
         {"question_key": "missing", "content_html": '<img src="https://zujuan.xkw.com/c.png" data-zjw-missing-asset="1">'},
     ]
     assert question_llm._page_host_image_question_keys(questions) == {"page"}
+    assert question_llm._should_pause_between_questions("student", "page", {"page"}) is False
+    monkeypatch.setenv("ZJW_QUESTION_PAUSE_ENABLED", "1")
     assert question_llm._should_pause_between_questions("student", "page", {"page"}) is True
     assert question_llm._should_pause_between_questions("student", "cdn", {"page"}) is False
     assert question_llm._should_pause_between_questions("annotated", "cdn", set()) is True
@@ -486,3 +490,177 @@ def test_answer_prefetch_restricted_response_cancels_siblings(status):
         fetcher.prefetch_answers(urls, "user_token=secret; bankId=11")
     assert caught.value.code == "source_restricted"
     assert checks <= 6
+
+
+def _waf_challenge_html() -> str:
+    return (
+        '<textarea id="renderData" style="display:none">{"l1":"var arg1=\'abc\';"}</textarea>'
+        '<!doctype html><html><head><meta name="aliyun_waf_aa" content="1234"></head>'
+        '<script>function reload(e){document.cookie="acw_sc__v2="+e+";path=/";location.reload(true);}</script>'
+        "</html>"
+    )
+
+
+def test_fetch_answer_renews_waf_challenge_updates_acw_cookies_protects_auth_and_reuses_session(monkeypatch, caplog):
+    """单题 check_ques_parse 命中 WAF 挑战时离线续签、覆盖旧 acw Cookie、保护鉴权凭据，且后续题目直接复用。"""
+    monkeypatch.setattr(question_fetch, "_CHALLENGE_RETRY_INTERVAL_SECONDS", 0.0)
+    stale_header = "user_token=secret-auth; zujuan-core=core-auth; bankId=11; acw_sc__v2=stale-v2; acw_tc=stale-tc"
+    runner_calls: list[dict[str, str]] = []
+    check_requests: list[dict[str, str]] = []
+    base_cookies: list[str] = []
+    answer_cookies: list[str | None] = []
+
+    class FakeChallengeRunner:
+        def resolve(self, *, url: str, html: str, user_agent: str, cancel_requested=None):
+            del cancel_requested
+            runner_calls.append({"url": url, "html": html, "user_agent": user_agent})
+            return JavaScriptChallengeResult(
+                cookies=(
+                    ChallengeCookie("acw_sc__v2", "fresh-v2"),
+                    ChallengeCookie("user_token", "evil-token"),
+                    ChallengeCookie("zujuan-core", "evil-core"),
+                    ChallengeCookie("bankId", "99"),
+                )
+            )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/zujuan-api/check_ques_parse":
+            cookie = request.headers.get("cookie", "")
+            check_requests.append({"cookie": cookie, "ua": request.headers.get("user-agent", "")})
+            assert "user_token=secret-auth" in cookie
+            assert "zujuan-core=core-auth" in cookie
+            assert "bankId=11" in cookie
+            assert "evil-token" not in cookie
+            assert "evil-core" not in cookie
+            assert "bankId=99" not in cookie
+            assert "header-evil" not in cookie
+            assert "cross-domain" not in cookie
+            if "acw_sc__v2=fresh-v2" in cookie and "acw_tc=fresh-tc" in cookie:
+                assert "stale-v2" not in cookie
+                assert "stale-tc" not in cookie
+                question = request.content.decode().split("quesId=")[1].split("&", 1)[0]
+                return httpx.Response(200, json={"key": f"secret-key-{question}"}, request=request)
+            return httpx.Response(
+                200,
+                text=_waf_challenge_html(),
+                headers=[
+                    ("content-type", "text/html; charset=utf-8"),
+                    ("set-cookie", "acw_tc=fresh-tc; Path=/; HttpOnly"),
+                    ("set-cookie", "user_token=header-evil; Path=/"),
+                    ("set-cookie", "acw_sc__v3=cross-domain; Domain=evil.example; Path=/"),
+                ],
+                request=request,
+            )
+        if request.url.path == "/zujuan-api/base":
+            base_cookies.append(request.headers.get("cookie", ""))
+            return httpx.Response(
+                200,
+                text='window.answerAndParse="https://imzujuan.xkw.com/answer";',
+                headers={"content-type": "application/javascript"},
+                request=request,
+            )
+        answer_cookies.append(request.headers.get("cookie"))
+        return httpx.Response(200, content=_PNG_1X1, headers={"content-type": "image/png"}, request=request)
+
+    fetcher = QuestionFetcher(
+        transport=httpx.MockTransport(handler),
+        resolver=_FakeResolver(),
+        challenge_runner=FakeChallengeRunner(),
+        enable_disk_cache=False,
+    )
+    with caplog.at_level(logging.INFO, logger=question_fetch.__name__):
+        assert fetcher.fetch_answer("https://zujuan.xkw.com/11q1.html", "", stale_header) == _PNG_1X1
+        # 后续题目即使仍传入磁盘上的旧 header，也应复用内存中新续签的挑战 Cookie，不再触发 challenge_runner。
+        assert fetcher.fetch_answer("https://zujuan.xkw.com/11q2.html", "", stale_header) == _PNG_1X1
+
+    assert len(runner_calls) == 1
+    assert runner_calls[0]["url"] == "https://zujuan.xkw.com/zujuan-api/check_ques_parse"
+    assert runner_calls[0]["user_agent"] == collector.DEFAULT_USER_AGENT
+    assert runner_calls[0]["user_agent"] == check_requests[0]["ua"]
+    assert len(check_requests) == 3
+    assert len(base_cookies) == 1
+    assert "acw_sc__v2=fresh-v2" in base_cookies[0] and "acw_tc=fresh-tc" in base_cookies[0]
+    assert answer_cookies == [None, None]
+    for secret in ("secret-auth", "core-auth", "fresh-v2", "fresh-tc", "secret-key-1", "secret-key-2"):
+        assert secret not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_check_parse_challenge_failure_auth_only_and_cancel_interrupt(monkeypatch):
+    """续签失败或仅返回鉴权键时抛 source_restricted；等待期间取消可及时中断。"""
+    monkeypatch.setattr(question_fetch, "_CHALLENGE_RETRY_INTERVAL_SECONDS", 0.0)
+    header = "user_token=secret-auth; bankId=11; acw_sc__v2=stale-v2"
+    check_calls = 0
+
+    def waf_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal check_calls
+        check_calls += 1
+        return httpx.Response(
+            200,
+            text=_waf_challenge_html(),
+            headers={"content-type": "text/html"},
+            request=request,
+        )
+
+    none_runner = SimpleNamespace(resolve=lambda **_: None)
+    fetcher_none = QuestionFetcher(
+        transport=httpx.MockTransport(waf_handler),
+        resolver=_FakeResolver(),
+        challenge_runner=none_runner,
+        enable_disk_cache=False,
+    )
+    with pytest.raises(ZjwQuestionFetchError) as caught_none:
+        await fetcher_none._answer("https://zujuan.xkw.com/11q1.html", header)
+    assert caught_none.value.code == "source_restricted"
+    assert caught_none.value.request_kind == "json"
+    assert caught_none.value.http_status == 200
+    assert check_calls == 1
+
+    auth_only_runner = SimpleNamespace(
+        resolve=lambda **_: JavaScriptChallengeResult(cookies=(ChallengeCookie("user_token", "evil"),))
+    )
+    fetcher_auth_only = QuestionFetcher(
+        transport=httpx.MockTransport(waf_handler),
+        resolver=_FakeResolver(),
+        challenge_runner=auth_only_runner,
+        enable_disk_cache=False,
+    )
+    with pytest.raises(ZjwQuestionFetchError) as caught_auth:
+        await fetcher_auth_only._answer("https://zujuan.xkw.com/11q2.html", header)
+    assert caught_auth.value.code == "source_restricted"
+    assert "user_token=secret-auth" in (fetcher_auth_only.page_cookie or "")
+    assert "evil" not in (fetcher_auth_only.page_cookie or "")
+
+    # 验证重试等待遵守 cancel_requested 中断，不必等满重试间隔。
+    monkeypatch.setattr(question_fetch, "_CHALLENGE_RETRY_INTERVAL_SECONDS", 5.0)
+    cancel_checks = 0
+
+    def cancel_after_one_tick() -> bool:
+        nonlocal cancel_checks
+        cancel_checks += 1
+        return cancel_checks >= 3
+
+    good_runner = SimpleNamespace(
+        resolve=lambda **_: JavaScriptChallengeResult(cookies=(ChallengeCookie("acw_sc__v2", "fresh-v2"),))
+    )
+    fetcher_cancel = QuestionFetcher(
+        transport=httpx.MockTransport(waf_handler),
+        resolver=_FakeResolver(),
+        challenge_runner=good_runner,
+        enable_disk_cache=False,
+    )
+    fetcher_cancel._answer_credentials(header, {"11"})
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(ZjwQuestionFetchError) as caught_cancel:
+        await fetcher_cancel._check_answer_key(
+            check_url="https://zujuan.xkw.com/zujuan-api/check_ques_parse",
+            detail_url="https://zujuan.xkw.com/11q3.html",
+            bank="11",
+            question="3",
+            cancel_requested=cancel_after_one_tick,
+        )
+    assert caught_cancel.value.code == "cancelled"
+    assert loop.time() - started < 1.0
+
+

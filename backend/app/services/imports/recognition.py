@@ -502,53 +502,75 @@ def _require_mineru_region(*, require_token: bool = True) -> None:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "整卷 MinerU 服务尚未配置")
 
 
-def load_frozen_model(db, snapshot: object, *, purpose: str, images: bool) -> SplitModelCall:
-    """按任务创建时的绑定版本读取凭证，不跟随后来切换的当前绑定。"""
+def load_frozen_model(
+    db,
+    snapshot: object,
+    *,
+    purpose: str,
+    images: bool,
+    review_pipeline: str | None = None,
+) -> SplitModelCall:
+    """按用途实时读取当前启用的模型绑定与凭证，支持排队与运行中任务热切换模型。"""
 
     if not isinstance(snapshot, dict):
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "区域识别模型快照无效")
     role = frozen_model_role(snapshot, purpose)
-    try:
-        binding_id = uuid.UUID(str(snapshot["binding_id"]))
-        config_version = int(snapshot["config_version"])
-    except (KeyError, TypeError, ValueError) as exc:
-        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "区域识别模型快照无效") from exc
-    binding = db.get(ModelBinding, binding_id)
-    if binding is None or binding.config_version != config_version or not binding.is_enabled:
-        raise BusinessError(
-            ErrorCode.MODEL_NOT_CONFIGURED,
-            "任务冻结的模型配置已被替换或停用；请显式选择 current 重新处理",
+    active = db.scalar(
+        select(ModelBinding).where(
+            ModelBinding.purpose == role,
+            ModelBinding.status == ModelBindingStatus.active,
         )
-    if binding.purpose != role:
-        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, RETIRED_MODEL_SNAPSHOT_MESSAGE)
-    active = db.scalar(select(ModelBinding).where(ModelBinding.purpose == role, ModelBinding.status == ModelBindingStatus.active))
+    )
     if active is None or not active.is_enabled:
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "模型用途已停用，请先恢复该用途")
-    parameters = snapshot["request_parameters"]
-    # 凭证与图像能力保持任务版本；容量与默认思考级别使用该模型当前配置。
-    provider = db.get(ModelProvider, binding.provider_id)
+    provider = db.get(ModelProvider, active.provider_id)
     if provider is None or not provider.is_enabled:
-        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "冻结的模型服务商已停用")
+        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "当前启用的模型服务商已停用")
     revision = db.scalar(
         select(ModelProviderRevision).where(
             ModelProviderRevision.provider_id == provider.id,
-            ModelProviderRevision.provider_version == snapshot["provider_version"],
+            ModelProviderRevision.provider_version == provider.version,
         )
     )
     if revision is None or revision.revoked_at is not None or not revision.api_key_ciphertext or not revision.api_base_url:
-        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "冻结的模型凭证不可用")
-    capabilities = revision_capabilities(revision, binding.model_name)
+        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "当前启用的模型凭证不可用")
+    capabilities = revision_capabilities(revision, active.model_name)
     if images and capabilities.get("supports_images") is not True:
-        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "冻结的模型版本未记录图片能力")
-    parameters = model_request_parameters(parameters, runtime_capabilities_sync(db, provider.id, binding.model_name))
+        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "当前启用的模型未开启图片能力")
+    policy = current_policy_sync(db, role, operation=purpose)
+    parameters = {
+        **policy.parameters,
+        "api_path": (active.parameters or {}).get("api_path", "/chat/completions"),
+    }
+    parameters.pop("pdf_dynamic_thinking", None)
+    if purpose == REVIEW_PURPOSE:
+        effective_pipeline = review_pipeline or (
+            PIPELINE_MINERU_REGION if snapshot.get("pdf_dynamic_thinking") else PIPELINE_ZJW_QUESTION
+        )
+        zjw = effective_pipeline == PIPELINE_ZJW_QUESTION
+        parameters["thinking_level"] = parameters["zjw_thinking_level" if zjw else "pdf_thinking_level"]
+        for field in REVIEW_THINKING_FIELDS:
+            parameters.pop(field, None)
+    runtime_caps = runtime_capabilities_sync(db, provider.id, active.model_name)
+    supported_levels = runtime_caps.get("thinking_levels")
+    level = parameters.get("thinking_level")
+    if (
+        isinstance(level, str)
+        and level != "inherit"
+        and isinstance(supported_levels, list)
+        and supported_levels
+        and level not in supported_levels
+    ):
+        parameters["thinking_level"] = None
+    parameters = model_request_parameters(parameters, runtime_caps)
     return SplitModelCall(
-        binding_id=binding.id,
-        config_version=binding.config_version,
+        binding_id=active.id,
+        config_version=active.config_version,
         api_url=revision.api_base_url,
         api_key=_decrypt_text(revision.api_key_ciphertext),
         api_style=revision.api_style or "chat_completions",
         custom_headers=_decrypt_headers(revision.headers_ciphertext),
-        model_name=binding.model_name,
+        model_name=active.model_name,
         temperature=float(parameters.get("temperature", 0)),
         top_p=float(parameters.get("top_p", 1)),
         max_output_tokens=parameters["max_output_tokens"],

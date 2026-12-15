@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import Field, ValidationError
 
+from app.services.imports.ai_review_text import check_problem, projected_check, structural_problem
 from app.services.imports.ai_review_compact import (
     CompactIssue, Correction, FieldChecks, SourceConflict, SourceContent,
     _has_content, _issue_for, _public_value, _validate_evidence_images, _validate_review_images,
@@ -137,11 +138,7 @@ def _project_checks(response: TranscriptionResponse) -> dict:
         "answer_presence": [response.source_content.answer, fields["answer_text"]],
         "solution_presence": [response.source_content.solution, fields["solution_text"]],
     }
-    return {name: {
-        "status": _transcription_status(dependencies[name]),
-        "evidence": "服务端 transcription-v3 图文枚举投影（不含数学审核）：" + ", ".join(dependencies[name]),
-        "image_ids": [],
-    } for name in TRANSCRIPTION_CHECK_NAMES}
+    return {name: projected_check(name, _transcription_status(states), states) for name, states in dependencies.items()}
 
 
 def evaluate_transcription_response(response: TranscriptionResponse, request: dict, *, blockers: list[str]) -> Decision:
@@ -158,9 +155,9 @@ def evaluate_transcription_response(response: TranscriptionResponse, request: di
 
     for name, check in checks.items():
         if check["status"] != "passed":
-            problem(f"ai_review_{name}", f"AI 图文审核检查 {name} 尚未确认无误")
+            problem(f"ai_review_{name}", check_problem(name))
     for code in blockers:
-        problem("ai_review_structural_gate", f"题目仍有结构或素材问题：{code}")
+        problem("ai_review_structural_gate", structural_problem(code))
     if response.corrections:
         problem("ai_review_correction_pending", "原文修正仅为建议，尚未自动应用，请人工核对")
     if not _nonblank(request["candidate"].get("stem_text")):

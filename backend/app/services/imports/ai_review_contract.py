@@ -5,6 +5,7 @@ import hashlib
 import json
 from copy import deepcopy
 from dataclasses import dataclass, field as dataclass_field
+from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Literal
 
 if TYPE_CHECKING:
@@ -16,6 +17,8 @@ if TYPE_CHECKING:
     from app.services.imports.ai_review_transcription_v7 import TranscriptionV7Response
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+from app.services.imports.ai_review_text import check_problem, structural_problem
 
 SCHEMA = "question-ai-review-v1"
 CHECK_NAMES = (
@@ -87,10 +90,38 @@ class ReviewResponse(_Strict):
     issues: list[ReviewIssue] = Field(max_length=80)
 
 
+class ReviewReason(StrEnum):
+    """脱敏子码，非公开主码；不从模型原文或中文错误信息反推重试资格。"""
+    JSON = "R1"
+    SCHEMA = "R2"
+    FIELD_STATE = "R3"
+    TEXT_ACTION = "R4"
+    LATEX = "R6"
+    FORMULA = "R8"
+    COVERAGE = "R9"
+    IDENTITY = "R10"
+    MATERIAL = "R11"
+    NOT_SENT = "T1"
+    POOL = "T2"
+    RATE = "T3"
+    AUTH = "T4"
+    PROTOCOL = "T5"
+    CAPACITY = "T6"
+    UNKNOWN_RECEIPT = "T7"
+    ENVELOPE = "T8"
+    TRUNCATED = "T9"
+    REFUSAL = "T10"
+    UNKNOWN = "T11"
+
+
 class ReviewFailure(Exception):
     """仅包含可公开的固定问题，不携带网络异常或模型原文；diagnostic 仅供同题重试纠错。"""
 
-    def __init__(self, code: str, message: str, *, diagnostic: str | None = None):
+    def __init__(self, code: str, message: str, *, diagnostic: str | None = None,
+                 reason: ReviewReason | None = None, fields: tuple[str, ...] = ()):
+        self.reason = reason
+        self.fields = fields
+        self.retry_after_seconds: float | None = None
         self.code = code
         self.message = message
         self.diagnostic = diagnostic
@@ -161,7 +192,7 @@ def _not_finite(value: str):
 
 
 def parse_response(
-    raw: object, *, response_schema: str | None = None, request: dict | None = None,
+    raw: object, *, response_schema: str | None = None, request: dict | None = None, live: bool = False,
 ) -> ReviewResponse | CompactResponse | TranscriptionResponse | TranscriptionV4Response | TranscriptionV5Response | TranscriptionV6Response | TranscriptionV7Response:
     # 延迟导入，v1 策略命名空间不依赖新 wire；旧无 marker 缓存按自身形状重放。
     from app.services.imports.ai_review_compact import COMPACT_SCHEMA, CompactResponse
@@ -169,8 +200,13 @@ def parse_response(
     from app.services.imports.ai_review_transcription_v4 import TRANSCRIPTION_V4_SCHEMA, TranscriptionV4Response
     from app.services.imports.ai_review_transcription_v5 import TRANSCRIPTION_V5_SCHEMA, TranscriptionV5Response
     from app.services.imports.ai_review_transcription_v6 import TRANSCRIPTION_V6_SCHEMA, TranscriptionV6Response
-    from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA, TranscriptionV7Response
+    from app.services.imports.ai_review_transcription_v7 import (
+        TRANSCRIPTION_V7_SCHEMA, TranscriptionV7Response, validate_zjw_observation_scope,
+    )
+    from app.services.imports.ai_review_config import ZJW_REVIEW_POLICY
 
+    scoped = response_schema == TRANSCRIPTION_V7_SCHEMA and (request or {}).get("zjw_review_policy") == ZJW_REVIEW_POLICY
+    correctable = False
     try:
         if isinstance(raw, str):
             if len(raw) > MAX_RESPONSE_CHARS:
@@ -181,7 +217,9 @@ def parse_response(
         if len(json.dumps(raw, ensure_ascii=False, allow_nan=False)) > MAX_RESPONSE_CHARS:
             raise ValueError("oversized review")
         if response_schema == TRANSCRIPTION_V7_SCHEMA:
-            return TranscriptionV7Response.model_validate(raw)
+            if scoped and request is not None:
+                correctable = validate_zjw_observation_scope(raw, request)
+            return TranscriptionV7Response.model_validate(raw, context={"live": live})
         if response_schema not in (None, COMPACT_SCHEMA, TRANSCRIPTION_SCHEMA, TRANSCRIPTION_V4_SCHEMA,
                                     TRANSCRIPTION_V5_SCHEMA, TRANSCRIPTION_V6_SCHEMA):
             raise ValueError("unsupported review response schema")
@@ -209,6 +247,13 @@ def parse_response(
             return CompactResponse.model_validate(raw)
         return ReviewResponse.model_validate(raw)
     except ValidationError as exc:
+        if scoped and request is not None:
+            # 仅反馈服务端字段白名单，绝不把上游任意字段名、值或身份原样拼回提示词。
+            fields = tuple(sorted({loc[1] for e in exc.errors(include_input=False)
+                                   if len(loc := e.get("loc", ())) > 1 and loc[0] == "fields"
+                                   and loc[1] in request["_observation_limits"]["scalar_state"]}))
+            raise ReviewFailure("ai_review_invalid_response", "AI 审核返回结构不符合约定，请人工核对",
+                                reason=ReviewReason.SCHEMA if correctable else ReviewReason.MATERIAL, fields=fields) from exc
         parts = []
         for item in exc.errors()[:3]:
             loc = ".".join(str(segment) for segment in item.get("loc") or ())
@@ -224,7 +269,8 @@ def parse_response(
         diagnostic = "; ".join(parts)[:360] if parts else "JSON 结构不符合契约"
         raise ReviewFailure("ai_review_invalid_response", "AI 审核返回格式不完整或无效，请人工核对", diagnostic=diagnostic) from exc
     except json.JSONDecodeError as exc:
-        raise ReviewFailure("ai_review_invalid_response", "AI 审核返回格式不完整或无效，请人工核对", diagnostic=JSON_ESCAPE_DIAGNOSTIC) from exc
+        raise ReviewFailure("ai_review_invalid_response", "AI 审核返回格式不完整或无效，请人工核对", diagnostic=JSON_ESCAPE_DIAGNOSTIC,
+                            reason=ReviewReason.JSON) from exc
     except (ValueError, TypeError, RecursionError) as exc:
         raise ReviewFailure("ai_review_invalid_response", "AI 审核返回格式不完整或无效，请人工核对", diagnostic="响应不是合法 JSON 对象或超出大小限制") from exc
 
@@ -279,7 +325,7 @@ def generation_allowed(request: dict, field: str) -> bool:
     return bundle.get(f"{field}_in_source") is not True or delivered
 
 
-def evaluate_response(raw: object, request: dict, *, blockers: list[str]) -> Decision:
+def evaluate_response(raw: object, request: dict, *, blockers: list[str], live: bool = False) -> Decision:
     from app.services.imports.ai_review_compact import CompactResponse, evaluate_compact_response
     from app.services.imports.ai_review_transcription import TranscriptionResponse, evaluate_transcription_response
     from app.services.imports.ai_review_transcription_v4 import TranscriptionV4Response, evaluate_transcription_v4_response
@@ -287,7 +333,7 @@ def evaluate_response(raw: object, request: dict, *, blockers: list[str]) -> Dec
     from app.services.imports.ai_review_transcription_v6 import TranscriptionV6Response, evaluate_transcription_v6_response
     from app.services.imports.ai_review_transcription_v7 import TranscriptionV7Response, evaluate_transcription_v7_response
 
-    response = parse_response(raw, response_schema=request.get("response_schema"), request=request)
+    response = parse_response(raw, response_schema=request.get("response_schema"), request=request, live=live)
     if isinstance(response, TranscriptionV7Response):
         return evaluate_transcription_v7_response(response, request, blockers=blockers)
     if isinstance(response, TranscriptionV6Response):
@@ -326,9 +372,9 @@ def evaluate_response(raw: object, request: dict, *, blockers: list[str]) -> Dec
 
     for name, check in checks.items():
         if check["status"] != "passed":
-            problem(f"ai_review_{name}", f"AI 审核检查 {name} 尚未确认无误")
+            problem(f"ai_review_{name}", check_problem(name))
     for code in blockers:
-        problem("ai_review_structural_gate", f"题目仍有结构或素材问题：{code}")
+        problem("ai_review_structural_gate", structural_problem(code))
     additions = {}
     for field, source, generated in (
         ("answer", response.source_answer, response.generated_answer),

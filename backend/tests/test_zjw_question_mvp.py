@@ -576,3 +576,62 @@ def test_xkw_editor_image_host_is_asset_only():
     assert is_supported_asset_host("img.xkw.com")
     assert not is_supported_asset_host("img.xkw.com.evil.example")
     assert not classify_source_url("https://img.xkw.com/11p123.html").accepted
+
+
+def test_student_edition_reuses_owner_cookie_when_available_and_falls_back_when_missing(db, monkeypatch):
+    """验证普通版在归属账号有本地 Cookie 时优先复用，不可用时回退匿名抓取。"""
+    from app.services.zjw.question_cookie import ZjwCookieError, ZjwCookieJar
+
+    job, _ = make_job(db)
+    batch = db.get(ImportBatch, job.batch_id)
+    seen_owners = []
+
+    def fake_load_ok(owner):
+        seen_owners.append(owner)
+        return ZjwCookieJar(headers={"zujuan.xkw.com": "user_token=ok; acw_tc=123"})
+
+    monkeypatch.setattr(pipeline, "load_cookie_jar", fake_load_ok)
+    jar = pipeline._optional_cookie_for(db, job)
+    assert seen_owners == [batch.created_by]
+    assert jar is not None
+    assert jar.header_for("zujuan.xkw.com") == "user_token=ok; acw_tc=123"
+
+    def fake_load_missing(_owner):
+        raise ZjwCookieError("组卷网授权 Cookie 文件不存在")
+
+    monkeypatch.setattr(pipeline, "load_cookie_jar", fake_load_missing)
+    assert pipeline._optional_cookie_for(db, job) is None
+
+
+def test_page_fetch_sends_browser_accept_headers_with_host_only_cookie(monkeypatch):
+    """验证页面抓取附带标准浏览器 Accept/Accept-Language 头并保持 identity 与仅主站 Cookie。"""
+    import asyncio
+    from types import SimpleNamespace
+    import httpx
+    from app.services.zjw import question_fetch, source_gate
+
+    monkeypatch.setattr(source_gate, "paused", lambda: False)
+    seen_headers = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.update(dict(request.headers))
+        return httpx.Response(200, text="<html>ok</html>", headers={"content-type": "text/html"})
+
+    target = SimpleNamespace(hostname="zujuan.xkw.com", port=443)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await question_fetch._stream_on_client_with_cookies(
+                client,
+                URL,
+                target=target,
+                cookie_header="user_token=ok; acw_tc=123",
+                kind="page",
+            )
+
+    res = asyncio.run(run())
+    assert res.status_code == 200
+    assert seen_headers["accept-encoding"] == "identity"
+    assert "text/html" in seen_headers["accept"]
+    assert "zh-CN" in seen_headers["accept-language"]
+    assert seen_headers["cookie"] == "user_token=ok; acw_tc=123"

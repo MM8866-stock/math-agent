@@ -8,7 +8,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select
 
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
-from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE
+from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE
 from app.config import settings
 from app.models import ModelBinding, ModelProvider, ModelProviderModel, ModelProviderRevision
 from app.models.model_binding import ModelBindingStatus
@@ -32,7 +32,7 @@ from tests.test_settings_api import (
 
 http_client = _http_client_fixture
 
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
+_uses_business_tables = pytest.mark.usefixtures("clean_business_tables")
 
 URL = "/api/v1/settings/process-policies"
 OPERATOR_ID = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
@@ -160,6 +160,7 @@ def test_embedding_parameters_keep_original_attempt_range():
     assert QuestionEmbeddingParameters(max_attempts=5).max_attempts == 5
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_review_policy_rejects_editing_attempts(http_client, db_session):
     headers = _authorization(ADMIN_ID, "admin")
@@ -184,6 +185,7 @@ async def test_review_policy_rejects_editing_attempts(http_client, db_session):
     assert versions == [1]
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_question_embedding_draft_still_accepts_multiple_attempts(http_client):
     """题目向量用途不受单次约束影响，仍接受既有 2—5 次配置。"""
@@ -239,7 +241,7 @@ async def _seed(db, *, chat_parameters=None, embedding_parameters=None, with_met
         await db.run_sync(lambda sync: publish_rubric_seed(sync, version_key="hs_math_rubric_v1"))
     bindings = []
     for purpose, parameters, model_name in (
-        (SECONDARY_REVIEW_PURPOSE, chat_parameters, "chat-model"),
+        (SOLUTION_GENERATION_PURPOSE, chat_parameters, "chat-model"),
         (
             QUESTION_EMBEDDING_PURPOSE,
             {
@@ -310,7 +312,7 @@ async def _seed(db, *, chat_parameters=None, embedding_parameters=None, with_met
                 max_output_tokens=2048,
                 context_window=32768,
                 supports_images=False,
-                supports_chat=purpose == SECONDARY_REVIEW_PURPOSE,
+                supports_chat=purpose == SOLUTION_GENERATION_PURPOSE,
                 supports_embeddings=purpose == QUESTION_EMBEDDING_PURPOSE,
                 is_configured=True,
             )
@@ -361,6 +363,7 @@ async def _enqueue(
     return run
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_chat_transport_is_sent_exactly_once_even_on_failure(db_session):
     """对话传输失败后不得自动重发：冻结单次就必须只有一次出站。"""
@@ -377,6 +380,7 @@ async def test_chat_transport_is_sent_exactly_once_even_on_failure(db_session):
     assert stored.error_code == "processing_failed"
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_embedding_transport_is_sent_exactly_once_even_on_failure(db_session):
     """派生向量失败同样只出站一次，且不影响已落地的特征卡。"""
@@ -395,6 +399,7 @@ async def test_embedding_transport_is_sent_exactly_once_even_on_failure(db_sessi
     assert projection.valid is True and projection.index_error
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_successful_run_uses_one_chat_and_one_embedding_call(db_session):
     """正常路径也各只发一次，单次合同不是仅对失败路径生效。"""
@@ -409,11 +414,12 @@ async def test_successful_run_uses_one_chat_and_one_embedding_call(db_session):
     assert len(gateway.embed_calls) == 1
     # 业务动作的固定次数随任务冻结。
     stored = await db_session.get(QuestionProcessingRun, run.id)
-    assert stored.config_snapshot["model"]["role"] == SECONDARY_REVIEW_PURPOSE
+    assert stored.config_snapshot["model"]["role"] == SOLUTION_GENERATION_PURPOSE
     assert stored.config_snapshot["model"]["parameters"]["max_attempts"] == 1
     assert stored.config_snapshot["model"]["process_policy_version"] is not None
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_solution_run_uses_180s_timeout_and_medium_thinking(db_session):
     """solution 模式不需要目录/量规，出站固定 180s 并传递指定思考强度。"""
@@ -444,6 +450,7 @@ async def test_solution_run_uses_180s_timeout_and_medium_thinking(db_session):
     assert projection is not None and projection.valid is True
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_solution_run_omits_thinking_level_when_policy_inherits(db_session):
     """未指定思考强度时沿用策略默认 inherit，不向网关传 thinking_level。"""

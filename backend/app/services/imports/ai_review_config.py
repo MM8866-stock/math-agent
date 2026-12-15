@@ -25,6 +25,14 @@ SECONDARY_REVIEW_SKIP_REASONS = (
 )
 ZJW_MINERU_PROMPT_VERSION = "zjw-question-vision-v6"
 ZJW_SOLUTION_LOCATOR = "zjw-mineru-v1"
+ZJW_REVIEW_POLICY = "zjw-audit-v1"
+# 同一张表定义新建时的开关与冻结值。执行和继承不回读开关。
+ZJW_PERFORMANCE_POLICIES = {
+    "zjw_review_policy": (ZJW_REVIEW_POLICY, "ZJW_ENABLE_AUDIT_CONTRACT"),
+    "zjw_ready_policy": ("zjw-ready-v1", "ZJW_ENABLE_READY_PIPELINE"),
+    "zjw_locator_overlap_policy": ("zjw-overlap-v1", "ZJW_ENABLE_LOCATOR_OVERLAP"),
+    "zjw_notes_policy": ("zjw-notes-v1", "ZJW_ENABLE_NOTES_CONTRACT"),
+}
 
 
 def pdf_consistency(request: dict) -> bool:
@@ -33,6 +41,23 @@ def pdf_consistency(request: dict) -> bool:
     return (context.get("pipeline_version") == "mineru-region-v1"
             and context.get("content_consistency_policy") == PDF_CONTENT_POLICY
             and bundle.get("source_type") != "pdf_manual" and "recognition_review" not in bundle)
+
+
+def validate_zjw_performance_policies(inputs: Mapping[str, object]) -> None:
+    selected = ZJW_PERFORMANCE_POLICIES.keys() & inputs.keys()
+    if not selected:
+        return
+    from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
+
+    review = inputs.get("ai_review")
+    if (
+        not uses_solution_locator(inputs)
+        or inputs.get("recognition_strategy") != RECOGNITION_STRATEGY
+        or not isinstance(review, Mapping)
+        or review.get("response_schema") != TRANSCRIPTION_V7_SCHEMA
+        or any(inputs[key] != ZJW_PERFORMANCE_POLICIES[key][0] for key in selected)
+    ):
+        raise _invalid("性能试验仅支持已冻结的组卷网解析版 V6 + V7 策略")
 
 
 def _invalid(reason: str) -> BusinessError:
@@ -170,6 +195,7 @@ def ai_review_enabled(inputs: object) -> bool:
 
     if not isinstance(inputs, Mapping):
         return False
+    validate_zjw_performance_policies(inputs)
     if inputs.get("recognition_strategy") == SINGLE_VISION_STRATEGY:
         _validate_single_vision(inputs)
         return False

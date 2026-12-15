@@ -1,5 +1,6 @@
 """从 v7 wire 契约投影提供方可执行的形状；语义及长度等约束仍由原解析器执行。"""
 
+from app.services.imports.ai_review_display import REPAIR_RULES
 from app.services.imports.ai_review_transcription_v7 import TranscriptionV7Response
 from app.services.questions.option_figures import OPTION_LABELS
 
@@ -19,7 +20,7 @@ def _strict_subset(node):
     if not isinstance(node, dict):
         return node
     result = {key: _strict_subset(value) for key, value in node.items() if key not in {
-        "title", "minLength", "maxLength", "minItems", "maxItems", "pattern",
+        "title", "minLength", "maxLength", "minItems", "maxItems", "pattern", "default",
     }}
     if "const" in result:
         result["enum"] = [result.pop("const")]
@@ -56,15 +57,23 @@ def transcription_v7_native_schema(*, allow_exclusions: bool = True, check_solut
     ))
     values = {
         "stem_text": text,
-        **dict.fromkeys(("answer_text", "solution_text", "notes_text"), {"anyOf": [text, null]}),
+        **dict.fromkeys(("answer_text", "analysis_text", "solution_text", "key_point_text", "notes_text"), {"anyOf": [text, null]}),
         "options_json": {"anyOf": [options, _object(options=options), null]},
         "formulas": {"anyOf": [strings, _object(items=strings), null]},
         "figures": figures,
     }
     for field, observation in defs["Observations"]["properties"].items():
+        # 新生成的修正要求两个编码，枚举组合再由服务端逐项核验。
+        allowed = {kind: actions for kind, (fields, actions) in REPAIR_RULES.items() if field in fields}
+        properties = {
+            **repair["properties"], "value": values[field],
+            "issue_type": {"type": "string", "enum": list(allowed)},
+            "action": {"type": "string", "enum": sorted({a for actions in allowed.values() for a in actions})},
+        }
         observation["anyOf"] = [
-            {**repair, "properties": {**repair["properties"], "value": values[field]}}
+            {**repair, "properties": properties}
             if branch == {"$ref": "#/$defs/Repair"} else branch
             for branch in observation["anyOf"]
+            if branch != {"type": "null"}
         ]
     return _strict_subset(schema)

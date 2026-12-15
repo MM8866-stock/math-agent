@@ -94,7 +94,7 @@ from app.services.zjw.solution_figure_detection import (
     uncertain_solution_figures,
     validate_solution_figure_detection,
 )
-from app.utils.errors import BusinessError
+from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.stages.extract import safe_extract_error
 
 
@@ -147,6 +147,7 @@ class _PendingVisionTask:
     fingerprint: str
     format_attempt: int = 0
     network_attempt: int = 0
+    uncertain_attempt: int = 0
     correction: str | None = None
     ready_at: float = 0.0
 
@@ -179,6 +180,14 @@ def run_zjw_question_extract(db: Session, job_id: uuid.UUID, *, extractor=None, 
     except ImportStageError as exc:
         _fail(db, job_id, token, exc.code, safe_extract_error(exc), exc.retryable,
               diagnostic=getattr(exc, "asset_diagnostic", None))
+    except BusinessError as exc:
+        retryable = exc.code not in {
+            ErrorCode.MODEL_NOT_CONFIGURED,
+            ErrorCode.VALIDATION_ERROR,
+            ErrorCode.PERMISSION_DENIED,
+            ErrorCode.TASK_NOT_RETRYABLE,
+        }
+        _fail(db, job_id, token, "ZJW_QUESTION_FAILED", safe_extract_error(exc), retryable)
     except Exception as exc:
         _fail(db, job_id, token, "ZJW_QUESTION_FAILED", safe_extract_error(exc), True)
 
@@ -499,8 +508,11 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
         page_interval=lambda: _interval(policy), check_page=check_page,
     )
     cached_html = _load_cached_paper_html(db, job, source_url, edition)
-    # 只剩远端定位的任务消费封存材料，不依赖原站登录仍然有效。
-    jar = _cookie_for(db, job) if edition == "annotated" and (not use_mineru or cached_html is None) else None
+    # 只剩远端定位的任务消费封存材料，不依赖原站登录仍然有效；普通版在归属账号已有本地 Cookie 时优先复用，缺失则回退匿名。
+    if edition == "annotated":
+        jar = _cookie_for(db, job) if (not use_mineru or cached_html is None) else None
+    else:
+        jar = _optional_cookie_for(db, job)
     if cached_html is None:
         _set_substage(db, job, token, "collecting")
         db.commit()
@@ -1322,6 +1334,19 @@ def _run_concurrent_pipeline(
     def _settle(task, outcome):
         _settle_question_call(db, job_id, token, task.question["question_key"], task.fingerprint, frozen_inputs, outcome)
 
+    def _retry_uncertain(task: _PendingVisionTask, exc: BaseException) -> None:
+        _settle(task, "interrupted")
+        if (isinstance(exc, httpx.HTTPStatusError)
+                and (extract_retry_after_seconds(exc) or 0) > _RETRY_MAX_AFTER_SECONDS):
+            raise _uncertain_vision(exc) from None
+        if task.uncertain_attempt < _MAX_UNCERTAIN_RETRIES:
+            attempt_idx = task.uncertain_attempt
+            task.uncertain_attempt += 1
+            task.ready_at = time.monotonic() + _retry_delay_seconds(exc, attempt_idx)
+            retry_queue.append(task)
+            return
+        raise _uncertain_vision(exc) from None
+
     def _handle_future(future: Future[dict]) -> None:
         task = in_flight.pop(future)
         try:
@@ -1329,7 +1354,8 @@ def _run_concurrent_pipeline(
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             if _is_uncertain_http_status(status):
-                raise _uncertain_vision(exc) from None
+                _retry_uncertain(task, exc)
+                return
             _settle(task, "rejected")
             retryable = _is_retryable_status(status)
             if retryable and (extract_retry_after_seconds(exc) or 0) > _RETRY_MAX_AFTER_SECONDS:
@@ -1353,7 +1379,8 @@ def _run_concurrent_pipeline(
             ) from None
         except (httpx.TransportError, TimeoutError) as exc:
             if not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
-                raise _uncertain_vision(exc) from None
+                _retry_uncertain(task, exc)
+                return
             _settle(task, "not_sent")
             if task.network_attempt == 0:
                 task.network_attempt = 1
@@ -1363,7 +1390,8 @@ def _run_concurrent_pipeline(
             raise ImportStageError("QUESTION_EXTRACT_FAILED", "视觉模型网络请求失败或超时", retryable=True) from None
         except ValueError as exc:
             if _is_transient_stream_error(exc):
-                raise _uncertain_vision(exc) from None
+                _retry_uncertain(task, exc)
+                return
             raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果无效", retryable=True) from exc
         except ImportStageSuperseded:
             raise
@@ -1704,6 +1732,8 @@ _TRANSIENT_STREAM_ERRORS = frozenset({"incomplete_sse_stream", "sse_stream_error
 _RETRY_BASE_SECONDS = 2.0
 _RETRY_MAX_SECONDS = 15.0
 _RETRY_MAX_AFTER_SECONDS = 30.0
+_MAX_UNCERTAIN_RETRIES = 2
+_MAX_AUTO_RECEIPT_RECOVERIES = 2
 
 
 def _is_retryable_status(status: int) -> bool:
@@ -1731,13 +1761,29 @@ def _retry_delay_seconds(exc: object, attempt: int) -> float:
 
 
 async def _chat_with_retry(gateway, *, cancelled, before_call=None, on_settled=None, **kwargs):
-    """仅建连前失败或明确可重试状态补试一次；流中断和结果不确定的请求不重发。
+    """可重试网络/限流补试 1 次；回执不确定/读超时/流中断有界重发最多 2 次，不无限重发。
 
-    单轮最多 2 次调用；整题总调用上限由 ``_reserve_question_call`` 控制。错误信息只带
-    状态码或固定文案，不携带请求 URL、查询串或密钥。
+    单轮总调用受网络+不确定补试上限及 ``_reserve_question_call`` 的 4 次硬上限双重约束。
+    错误信息只带状态码或固定文案，不携带请求 URL、查询串或密钥。
     """
 
-    for attempt in range(2):
+    network_attempt = 0
+    uncertain_attempt = 0
+
+    async def _wait_uncertain(exc: BaseException) -> None:
+        nonlocal uncertain_attempt
+        if on_settled is not None:
+            on_settled("interrupted")
+        if (isinstance(exc, httpx.HTTPStatusError)
+                and (extract_retry_after_seconds(exc) or 0) > _RETRY_MAX_AFTER_SECONDS):
+            raise _uncertain_vision(exc) from None
+        if uncertain_attempt >= _MAX_UNCERTAIN_RETRIES:
+            raise _uncertain_vision(exc) from None
+        delay = _retry_delay_seconds(exc, uncertain_attempt)
+        uncertain_attempt += 1
+        await asyncio.sleep(delay)
+
+    while True:
         if cancelled():
             raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False)
         if before_call is not None:
@@ -1747,7 +1793,8 @@ async def _chat_with_retry(gateway, *, cancelled, before_call=None, on_settled=N
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             if _is_uncertain_http_status(status):
-                raise _uncertain_vision(exc) from None
+                await _wait_uncertain(exc)
+                continue
             if on_settled is not None:
                 on_settled("rejected")
             retryable = _is_retryable_status(status)
@@ -1755,8 +1802,9 @@ async def _chat_with_retry(gateway, *, cancelled, before_call=None, on_settled=N
                 raise ImportStageError(
                     "QUESTION_EXTRACT_FAILED", "模型限流等待超过本轮预算，请按上游要求稍后再试", retryable=False,
                 ) from None
-            if attempt == 0 and retryable:
-                await asyncio.sleep(_retry_delay_seconds(exc, attempt))
+            if network_attempt == 0 and retryable:
+                network_attempt = 1
+                await asyncio.sleep(_retry_delay_seconds(exc, 0))
                 continue
             raise ImportStageError(
                 "QUESTION_EXTRACT_FAILED",
@@ -1771,16 +1819,19 @@ async def _chat_with_retry(gateway, *, cancelled, before_call=None, on_settled=N
             ) from None
         except (httpx.TransportError, TimeoutError) as exc:
             if not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
-                raise _uncertain_vision(exc) from None
+                await _wait_uncertain(exc)
+                continue
             if on_settled is not None:
                 on_settled("not_sent")
-            if attempt == 0:
-                await asyncio.sleep(_retry_delay_seconds(exc, attempt))
+            if network_attempt == 0:
+                network_attempt = 1
+                await asyncio.sleep(_retry_delay_seconds(exc, 0))
                 continue
             raise ImportStageError("QUESTION_EXTRACT_FAILED", "视觉模型网络请求失败或超时", retryable=True) from None
         except ValueError as exc:
             if _is_transient_stream_error(exc):
-                raise _uncertain_vision(exc) from None
+                await _wait_uncertain(exc)
+                continue
             raise
 
 
@@ -2040,7 +2091,7 @@ def _settle_question_call(db, job_id, token, key, fingerprint, frozen_inputs, ou
         if entry.get("input_fingerprint") != fingerprint or job.stage_inputs != frozen_inputs:
             raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本题识别输入已变化", retryable=False)
         if outcome and entry.get("status") == "running":
-            entry.update(status="failed", substage=outcome, receipt_unconfirmed=False)
+            entry.update(status="failed", substage=outcome, receipt_unconfirmed=(outcome == "interrupted"))
         if diagnostic is not None:
             entry["response_diagnostics"] = [*entry.get("response_diagnostics", []), diagnostic][-4:]
         progress[key] = entry
@@ -2243,16 +2294,33 @@ def _claim(db, job_id):
         db.commit()
         return None
     token = str(uuid.uuid4())
-    stale_receipts = any(
-        isinstance(q, dict) and (q.get("status") == "running" or q.get("receipt_unconfirmed"))
+    generation = int(job.retry_count or 0)
+    interrupted = [
+        q for q in (current.get("questions") or {}).values()
+        if isinstance(q, dict) and (q.get("status") == "running" or q.get("receipt_unconfirmed"))
         and 0 < int(q.get("model_calls") or 0) < 4
-        and q.get("retry_generation", 0) == int(job.retry_count or 0)
-        for q in (current.get("questions") or {}).values()
+        and q.get("retry_generation", 0) == generation
+    ]
+    recoveries = int(current.get("auto_receipt_recoveries") or 0) if current.get("auto_receipt_generation") == generation else 0
+    can_auto_recover = (
+        bool(interrupted)
+        and current.get("status") != "failed"
+        and not any(q.get("status") == "failed" and q.get("receipt_unconfirmed") for q in interrupted)
+        and recoveries < _MAX_AUTO_RECEIPT_RECOVERIES
     )
-    states["extracting_questions"] = {**current, "status": "running", "substage": "collecting", "attempt_owner": attempt_owner(), "attempt_token": token, "attempt_expires_at": _expiry(now, inputs=job.stage_inputs), "error": None, "started_at": now.isoformat(), "finished_at": None}
+    next_state = {
+        **current, "status": "running", "substage": "collecting", "attempt_owner": attempt_owner(),
+        "attempt_token": token, "attempt_expires_at": _expiry(now, inputs=job.stage_inputs),
+        "error": None, "started_at": now.isoformat(), "finished_at": None,
+    }
+    if can_auto_recover:
+        _close_questions(next_state)
+        next_state["auto_receipt_generation"] = generation
+        next_state["auto_receipt_recoveries"] = recoveries + 1
+    states["extracting_questions"] = next_state
     job.stage_states = states
     job.status = ImportJobStatus.running
-    if stale_receipts:
+    if interrupted and not can_auto_recover:
         _fail_stale_receipt(db, job, states, now)
         db.commit()
         return None
@@ -2393,6 +2461,16 @@ def _cookie_for(db, job) -> ZjwCookieJar:
         return load_cookie_jar(owner)
     except ZjwCookieError as exc:
         raise ImportStageError("ZJW_COOKIE_UNAVAILABLE", exc.reason, retryable=False) from exc
+
+
+def _optional_cookie_for(db, job) -> ZjwCookieJar | None:
+    """普通版仅在归属账号存在有效本地 Cookie 时复用，缺失、过期或归属不匹配时保持匿名抓取。"""
+    batch = db.get(ImportBatch, job.batch_id)
+    owner = getattr(batch, "created_by", None)
+    try:
+        return load_cookie_jar(owner)
+    except ZjwCookieError:
+        return None
 
 
 def _fetch_page(fetcher, url: str, jar: ZjwCookieJar | None) -> str:

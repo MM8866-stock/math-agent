@@ -14,8 +14,9 @@ from uuid import UUID
 import httpx
 import pytest
 
-from app.config import settings
+from app.config import Settings, settings
 from app.services.zjw import cookie_session
+from app.services.zjw.cookie_renew import RenewalResult
 from app.services.zjw.question_cookie import ZjwCookieError, load_cookie_jar
 from app.utils.security import create_jwt_token
 
@@ -34,6 +35,11 @@ def cookie_file(tmp_path, monkeypatch):
     path.chmod(0o600)
     monkeypatch.setattr(settings, "ZJW_COOKIE_FILE", str(path))
     monkeypatch.setattr(settings, "ZJW_COOKIE_OWNER_ID", str(OWNER))
+    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", False)
+    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_RENEW_ENABLED", False)
+    monkeypatch.setattr(settings, "ZJW_CREDENTIALS_FILE", "")
+    monkeypatch.setattr(settings, "ZJW_BROWSER_PROFILE_DIR", "")
+    monkeypatch.setattr(settings, "ZJW_COOKIE_RENEW_LEAD_MINUTES", 60)
     return path
 
 
@@ -125,6 +131,7 @@ async def test_valid_check_rotates_legacy_cookie_and_publishes_only_safe_state(c
     assert set(state) == {
         "status", "checked_at", "refreshed_at", "cookie_mtime", "reason",
         "consecutive_failures", "auth_expires_at",
+        "renew_attempted_at", "renew_consecutive_failures", "credentials_mtime",
     }
     assert state["cookie_mtime"] == cookie_file.stat().st_mtime_ns
     assert state["consecutive_failures"] == 0
@@ -217,7 +224,12 @@ async def test_beat_pauses_failed_version_manual_runs_and_changed_mtime_resumes(
 ):
     network.reply(status=failed_status)
     failed = await cookie_session.check_cookie_session(OWNER, force=False)
-    assert await cookie_session.check_cookie_session(OWNER, force=False) == failed
+    paused = await cookie_session.check_cookie_session(OWNER, force=False)
+    assert paused.model_dump(exclude={"maintenance"}) == failed.model_dump(exclude={"maintenance"})
+    assert paused.maintenance.history[0].action == "check"
+    assert paused.maintenance.history[0].source == "manual"
+    assert paused.maintenance.history[0].outcome == "skipped"
+    assert paused.maintenance.history[1:] == failed.maintenance.history
     assert len(network.requests) == 1
 
     network.reply(status=failed_status)
@@ -389,10 +401,23 @@ async def test_settings_endpoints_enforce_admin_and_owner_and_do_not_cache_or_le
             assert set(result.json()) == {
                 "configured", "owner_matches", "status", "reason", "checked_at", "refreshed_at",
                 "cookie_updated_at", "login_command",
+                "auto_check_enabled", "auto_renew_enabled", "credentials_configured",
+                "renew_attempted_at",
+                "interactive_login_status", "interactive_login_reason",
+                "interactive_login_started_at", "interactive_login_finished_at",
+                "auth_expires_at", "maintenance",
             }
             assert result.json()["configured"] is True
             assert result.json()["owner_matches"] is True
             assert result.json()["status"] == "valid"
+            assert result.json()["auto_check_enabled"] is False
+            assert result.json()["auto_renew_enabled"] is False
+            assert result.json()["credentials_configured"] is False
+            assert result.json()["renew_attempted_at"] is None
+            assert result.json()["interactive_login_status"] == "idle"
+            assert result.json()["interactive_login_reason"] is None
+            assert result.json()["interactive_login_started_at"] is None
+            assert result.json()["interactive_login_finished_at"] is None
             assert result.json()["login_command"] == "node scripts/zjw/login-cookie.mjs"
             for hidden in (ORIGINAL, RENEWED, "private-profile-sentinel", str(cookie_file)):
                 assert hidden not in result.text
@@ -401,16 +426,28 @@ async def test_settings_endpoints_enforce_admin_and_owner_and_do_not_cache_or_le
 
 
 def test_registered_beat_task_obeys_owner_and_disabled_configuration(monkeypatch, network, cookie_file):
-    from app.tasks.celery_app import celery_app
+    from app.tasks.celery_app import build_beat_schedule, celery_app
     from app.tasks.zjw_cookie_tasks import check_zjw_cookie_session_task
 
     name = check_zjw_cookie_session_task.name
     assert "app.tasks.zjw_cookie_tasks" in celery_app.conf.include
     assert check_zjw_cookie_session_task.ignore_result is True
-    entry = next(item for item in celery_app.conf.beat_schedule.values() if item["task"] == name)
+    assert Settings.model_fields["ZJW_COOKIE_AUTO_CHECK_ENABLED"].default is False
+    assert Settings.model_fields["ZJW_COOKIE_AUTO_RENEW_ENABLED"].default is False
+    disabled_schedule = build_beat_schedule(zjw_cookie_auto_check_enabled=False)
+    assert all(item["task"] != name for item in disabled_schedule.values())
+
+    monkeypatch.setattr(settings, "ZJW_COOKIE_OWNER_ID", str(OWNER))
+    check_zjw_cookie_session_task.run()
+    assert not network.requests
+    assert not _state(cookie_file).exists()
+
+    enabled_schedule = build_beat_schedule(zjw_cookie_auto_check_enabled=True)
+    entry = next(item for item in enabled_schedule.values() if item["task"] == name)
     assert entry["schedule"].minute == {17}
     assert entry["schedule"].hour == set(range(0, 24, 2))
 
+    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
     monkeypatch.setattr(settings, "ZJW_COOKIE_OWNER_ID", "not-a-uuid")
     check_zjw_cookie_session_task.run()
     assert not network.requests
@@ -432,7 +469,10 @@ async def test_transient_restricted_retries_after_cooldown_and_caps_at_three_att
     assert len(network.requests) == 1
 
     # 冷却期内重复定时触发不重复请求组卷网。
-    assert (await cookie_session.check_cookie_session(OWNER, force=False)) == first
+    paused = await cookie_session.check_cookie_session(OWNER, force=False)
+    assert paused.model_dump(exclude={"maintenance"}) == first.model_dump(exclude={"maintenance"})
+    assert paused.maintenance.history[0].outcome == "skipped"
+    assert paused.maintenance.history[1:] == first.maintenance.history
     assert len(network.requests) == 1
 
     # 冷却期结束后自动重探；仍受限时累计到第 3 次后熔断。
@@ -565,3 +605,1208 @@ async def test_replaced_cookie_file_clears_stale_refreshed_at_when_no_set_cookie
     second = await cookie_session.check_cookie_session(OWNER, force=True)
     assert second.status == "valid"
     assert second.refreshed_at is None
+
+
+async def test_auto_renew_triggers_on_expired_when_enabled_and_skips_when_disabled(
+    cookie_file, network, monkeypatch, tmp_path,
+):
+    cred_file = tmp_path / "zjw-credentials.json"
+    cred_file.write_text(json.dumps({"username": "u-sentinel", "password": "p-sentinel"}), encoding="utf-8")
+    cred_file.chmod(0o600)
+    profile_dir = tmp_path / "profile"
+    monkeypatch.setattr(settings, "ZJW_CREDENTIALS_FILE", str(cred_file))
+    monkeypatch.setattr(settings, "ZJW_BROWSER_PROFILE_DIR", str(profile_dir))
+
+    calls = []
+
+    def fake_renew(*, cookie_path, credentials_path, profile_dir):
+        calls.append((cookie_path, credentials_path, profile_dir))
+        cookie_path.write_text(
+            json.dumps({
+                "cookies": [{
+                    "domain": "zujuan.xkw.com",
+                    "path": "/",
+                    "name": "user_token",
+                    "value": RENEWED,
+                    "expires": time.time() + 7200,
+                    "secure": True,
+                }],
+            }),
+            encoding="utf-8",
+        )
+        cookie_path.chmod(0o600)
+        bumped = cookie_path.stat().st_mtime_ns + 2_000_000_000
+        os.utime(cookie_path, ns=(bumped, bumped))
+        return RenewalResult(outcome="renewed_by_password")
+
+    monkeypatch.setattr(cookie_session, "run_zjw_cookie_renewal", fake_renew)
+
+    # 开关关闭时，expired 仅返回 expired，不启动续登。
+    network.reply(status=401)
+    disabled_res = await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+    assert disabled_res.status == "expired"
+    assert calls == []
+
+    # 开启后，expired 触发一次续登并在写入新 Cookie 后立即复核为 valid。
+    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_RENEW_ENABLED", True)
+    network.reply()
+    renewed = await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+    assert len(calls) == 1
+    assert calls[0] == (cookie_file, cred_file, profile_dir)
+    assert renewed.status == "valid"
+    assert renewed.credentials_configured is True
+    assert renewed.auto_renew_enabled is True
+    assert renewed.refreshed_at is not None
+    assert renewed.renew_attempted_at is not None
+    assert load_cookie_jar(OWNER).header_for("zujuan.xkw.com") == f"user_token={RENEWED}"
+    assert disabled_res.maintenance.history[0].action == "check"
+    assert disabled_res.maintenance.history[0].source == "manual"
+    assert disabled_res.maintenance.history[0].outcome == "expired"
+    assert disabled_res.maintenance.history[0].reason
+    assert [(event.action, event.source, event.outcome)
+            for event in renewed.maintenance.history[:4]] == [
+        ("renew", "manual", "valid"),
+        ("check", "renew", "valid"),
+        ("check", "manual", "skipped"),
+        ("check", "manual", "expired"),
+    ]
+    assert renewed.maintenance.history[0].reason is None
+
+
+async def test_auto_renew_triggers_within_lead_window_and_skips_when_not_expiring_soon(
+    cookie_file, network, monkeypatch,
+):
+    now = time.time()
+    cookie_file.write_text(
+        json.dumps({
+            "cookies": [{
+                "domain": "zujuan.xkw.com",
+                "path": "/",
+                "name": "user_token",
+                "value": ORIGINAL,
+                "expires": now + 1800,
+                "secure": True,
+            }],
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_RENEW_ENABLED", True)
+    monkeypatch.setattr(settings, "ZJW_COOKIE_RENEW_LEAD_MINUTES", 60)
+
+    calls = 0
+
+    def fake_renew(*, cookie_path, credentials_path, profile_dir):
+        nonlocal calls
+        calls += 1
+        cookie_path.write_text(
+            json.dumps({
+                "cookies": [{
+                    "domain": "zujuan.xkw.com",
+                    "path": "/",
+                    "name": "user_token",
+                    "value": RENEWED,
+                    "expires": time.time() + 86400,
+                    "secure": True,
+                }],
+            }),
+            encoding="utf-8",
+        )
+        cookie_path.chmod(0o600)
+        bumped = cookie_path.stat().st_mtime_ns + 2_000_000_000
+        os.utime(cookie_path, ns=(bumped, bumped))
+        return RenewalResult(outcome="renewed_from_profile")
+
+    monkeypatch.setattr(cookie_session, "run_zjw_cookie_renewal", fake_renew)
+
+    # 30 分钟内过期 <= 60 分钟提前窗口 -> 自动续登。
+    network.reply()
+    network.reply()
+    first = await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+    assert calls == 1
+    assert first.status == "valid"
+    assert [(event.action, event.source, event.outcome)
+            for event in first.maintenance.history[:3]] == [
+        ("renew", "manual", "valid"),
+        ("check", "renew", "valid"),
+        ("check", "manual", "valid"),
+    ]
+    assert first.maintenance.history[0].reason is None
+
+    # 新 Cookie 有效期 24 小时 > 60 分钟窗口 -> 再次检查不重复续登。
+    network.reply()
+    second = await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+    assert calls == 1
+    assert second.status == "valid"
+    assert (second.maintenance.history[0].action, second.maintenance.history[0].source,
+            second.maintenance.history[0].outcome) == ("check", "manual", "valid")
+    assert len(second.maintenance.history) == 4
+
+
+async def test_restricted_session_never_triggers_auto_renew(cookie_file, network, monkeypatch):
+    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_RENEW_ENABLED", True)
+    called = False
+
+    def fail_if_called(**kwargs):
+        nonlocal called
+        called = True
+        return RenewalResult(outcome="failed", reason="renew_failed")
+
+    monkeypatch.setattr(cookie_session, "run_zjw_cookie_renewal", fail_if_called)
+
+    for status, body in (
+        (403, b""),
+        (429, b""),
+        (200, "<html><body>请输入验证码</body></html>".encode()),
+    ):
+        network.reply(body, status=status)
+        res = await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=True)
+        assert res.status == "restricted"
+    assert called is False
+
+
+async def test_captcha_or_invalid_credentials_fence_scheduled_retries(
+    cookie_file, network, monkeypatch, tmp_path,
+):
+    cred_file = tmp_path / "cred.json"
+    cred_file.write_text(json.dumps({"username": "u", "password": "bad"}), encoding="utf-8")
+    cred_file.chmod(0o600)
+    monkeypatch.setattr(settings, "ZJW_CREDENTIALS_FILE", str(cred_file))
+    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_RENEW_ENABLED", True)
+
+    outcomes = deque([
+        RenewalResult(outcome="manual_required", reason="captcha_required"),
+    ])
+    calls = 0
+
+    def fake_renew(**kwargs):
+        nonlocal calls
+        calls += 1
+        return outcomes.popleft()
+
+    monkeypatch.setattr(cookie_session, "run_zjw_cookie_renewal", fake_renew)
+
+    # 1) 续登遇极验 -> 立即置为 restricted/captcha_required，后续定时直接跳过。
+    res = await cookie_session.renew_cookie_session(OWNER, force=False)
+    assert res.status == "restricted"
+    assert "人工" in (res.reason or "")
+    assert calls == 1
+    assert res.maintenance.history[0].action == "renew"
+    assert res.maintenance.history[0].source == "manual"
+    assert res.maintenance.history[0].outcome == "restricted"
+    assert res.maintenance.history[0].reason == "组卷网要求人工完成验证。"
+    res_again = await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+    assert res_again.status == "restricted"
+    assert calls == 1
+    assert res_again.maintenance.history[0].outcome == "skipped"
+
+    # 2) 手动更新 Cookie 改变 mtime 后，若失效且账号密码错误 -> 暂停定时续登直到凭据 mtime 变更。
+    changed = cookie_file.stat().st_mtime_ns + 2_000_000_000
+    os.utime(cookie_file, ns=(changed, changed))
+    network.reply(status=401)
+    outcomes.append(RenewalResult(outcome="failed", reason="credentials_invalid"))
+    bad_cred_res = await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+    assert bad_cred_res.status == "expired"
+    assert "账号或密码" in (bad_cred_res.reason or "")
+    assert calls == 2
+    assert bad_cred_res.maintenance.history[0].action == "renew"
+    assert bad_cred_res.maintenance.history[0].outcome == "failed"
+    assert "账号或密码" in (bad_cred_res.maintenance.history[0].reason or "")
+
+    # 凭据未修改前，再次定时触发被拦截不调用脚本。
+    await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+    assert calls == 2
+
+    # 更新凭据 mtime 后，重新允许自动续登；若连续普通失败 renew_failed 则遵守 6 小时冷却和 2 次熔断。
+    new_cred_mtime = cred_file.stat().st_mtime_ns + 2_000_000_000
+    os.utime(cred_file, ns=(new_cred_mtime, new_cred_mtime))
+    outcomes.append(RenewalResult(outcome="failed", reason="renew_failed"))
+    await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+    assert calls == 3
+
+    # 冷却期内不重试。
+    await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+    assert calls == 3
+
+    # 越过 6 小时冷却后可第 2 次重试，第 2 次失败后达到上限 2 次熔断。
+    state = json.loads(_state(cookie_file).read_text())
+    state["renew_attempted_at"] = (datetime.now(UTC) - timedelta(hours=7)).isoformat()
+    _state(cookie_file).write_text(json.dumps(state))
+    outcomes.append(RenewalResult(outcome="failed", reason="renew_failed"))
+    await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+    assert calls == 4
+
+    state = json.loads(_state(cookie_file).read_text())
+    assert state["renew_consecutive_failures"] == 2
+    state["renew_attempted_at"] = (datetime.now(UTC) - timedelta(hours=8)).isoformat()
+    _state(cookie_file).write_text(json.dumps(state))
+    await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+    assert calls == 4
+
+
+async def test_renew_lock_blocks_overlapping_renewal_without_waiting(cookie_file, monkeypatch):
+    called = False
+
+    def fail_if_called(**kwargs):
+        nonlocal called
+        called = True
+        return RenewalResult(outcome="failed", reason="renew_failed")
+
+    monkeypatch.setattr(cookie_session, "run_zjw_cookie_renewal", fail_if_called)
+    lock_file = cookie_file.with_name(cookie_file.name + ".renew.lock")
+    lock_file.touch(mode=0o600)
+    with lock_file.open("rb+") as descriptor:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = await asyncio.wait_for(
+            cookie_session.renew_cookie_session(OWNER, force=True),
+            timeout=1,
+        )
+    assert called is False
+    assert "自动续登" in (result.reason or "")
+
+
+async def test_renew_endpoint_enforces_owner_and_sanitizes_output(
+    cookie_file, network, monkeypatch, tmp_path,
+):
+    from app.main import app
+
+    secret_user = "hidden-zjw-account"
+    secret_pass = "hidden-zjw-password"
+    cred_file = tmp_path / "cred-secret.json"
+    cred_file.write_text(
+        json.dumps({"username": secret_user, "password": secret_pass}),
+        encoding="utf-8",
+    )
+    cred_file.chmod(0o600)
+    monkeypatch.setattr(settings, "ZJW_CREDENTIALS_FILE", str(cred_file))
+    monkeypatch.setattr(settings, "AUTH_BYPASS_FOR_TEST", "0")
+    monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
+    monkeypatch.setattr(settings, "JWT_SECRET", "cookie-session-test-signing-key-" * 3)
+
+    called = 0
+
+    def fake_renew(*, cookie_path, credentials_path, profile_dir):
+        nonlocal called
+        called += 1
+        cookie_path.write_text(f"user_token={RENEWED}", encoding="utf-8")
+        cookie_path.chmod(0o600)
+        bumped = cookie_path.stat().st_mtime_ns + 2_000_000_000
+        os.utime(cookie_path, ns=(bumped, bumped))
+        return RenewalResult(outcome="renewed_by_password")
+
+    monkeypatch.setattr(cookie_session, "run_zjw_cookie_renewal", fake_renew)
+
+    def bearer(user_id, role):
+        return {"Authorization": f"Bearer {create_jwt_token(str(user_id), role)}"}
+
+    base = "/api/v1/settings/zjw-session"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.post(base + "/renew")).status_code == 401
+        assert (await client.post(base + "/renew", headers=bearer(OWNER, "user"))).status_code == 403
+        other_resp = await client.post(base + "/renew", headers=bearer(OTHER_ADMIN, "admin"))
+        assert other_resp.status_code == 200
+        assert other_resp.json()["owner_matches"] is False
+        assert other_resp.json()["credentials_configured"] is False
+        assert called == 0
+
+        network.reply()
+        owner_resp = await client.post(base + "/renew", headers=bearer(OWNER, "admin"))
+        assert owner_resp.status_code == 200
+        assert owner_resp.headers["cache-control"] == "no-store"
+        body = owner_resp.json()
+        assert body["status"] == "valid"
+        assert body["credentials_configured"] is True
+        assert body["renew_attempted_at"] is not None
+        assert called == 1
+        for hidden in (secret_user, secret_pass, RENEWED, str(cred_file), str(cookie_file)):
+            assert hidden not in owner_resp.text
+
+
+def test_credentials_status_and_renewal_runner_security(tmp_path, monkeypatch):
+    from app.services.zjw import cookie_renew
+
+    cred_file = tmp_path / "cred.json"
+    cred_file.write_text(json.dumps({"username": "u", "password": "p"}), encoding="utf-8")
+    cred_file.chmod(0o600)
+    monkeypatch.setattr(settings, "ZJW_CREDENTIALS_FILE", str(cred_file))
+    ok, mtime, resolved = cookie_renew.credentials_status()
+    assert ok is True and isinstance(mtime, int) and resolved == cred_file
+
+    cred_file.chmod(0o644)
+    assert cookie_renew.credentials_status() == (False, None, None)
+    cred_file.chmod(0o600)
+
+    linked = tmp_path / "linked-cred.json"
+    linked.symlink_to(cred_file)
+    monkeypatch.setattr(settings, "ZJW_CREDENTIALS_FILE", str(linked))
+    assert cookie_renew.credentials_status() == (False, None, None)
+
+    monkeypatch.setenv("JWT_SECRET", "super-secret-jwt-should-not-leak")
+    env = cookie_renew._minimal_subprocess_env()
+    assert "JWT_SECRET" not in env
+    assert cookie_renew._parse_renewal_stdout(
+        '{"outcome": "manual_required", "reason": "captcha_required"}',
+    ) == cookie_renew.RenewalResult(outcome="manual_required", reason="captcha_required")
+    assert cookie_renew._parse_renewal_stdout("not-json") == cookie_renew.RenewalResult(
+        outcome="failed", reason="renew_failed",
+    )
+
+
+async def test_interactive_login_lifecycle_auth_and_single_flight(
+    cookie_file, network, monkeypatch,
+):
+    import shutil
+    import subprocess
+    import threading
+    from app.main import app
+    from app.services.zjw.cookie_renew import InteractiveLoginResult
+
+    monkeypatch.setattr(settings, "AUTH_BYPASS_FOR_TEST", "0")
+    monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
+    monkeypatch.setattr(settings, "JWT_SECRET", "cookie-session-test-signing-key-" * 3)
+    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_RENEW_ENABLED", True)
+
+    # 先制造一个带有 captcha_required 熔断标记的失效状态，验证网页登录成功后会自动清除。
+    network.reply("<html><body>请输入验证码</body></html>".encode(), status=200)
+    restricted = await cookie_session.check_cookie_session(OWNER, force=True)
+    assert restricted.status == "restricted"
+
+    class _FakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def poll(self):
+            return 0
+
+    spawned = []
+    release = threading.Event()
+    next_result = InteractiveLoginResult(outcome="authenticated", reason=None)
+
+    def fake_start(*, cookie_path, profile_dir):
+        proc = _FakeProc(999_001)
+        spawned.append((cookie_path, profile_dir, proc))
+        return proc
+
+    def fake_wait(proc, *, profile_dir=None, on_frame=None):
+        assert proc.pid == 999_001
+        release.wait(timeout=5)
+        if next_result.outcome == "authenticated":
+            cookie_file.write_text(
+                json.dumps({
+                    "cookies": [{
+                        "domain": "zujuan.xkw.com",
+                        "path": "/",
+                        "name": "user_token",
+                        "value": RENEWED,
+                        "expires": time.time() + 7200,
+                        "secure": True,
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            cookie_file.chmod(0o600)
+            bumped = cookie_file.stat().st_mtime_ns + 2_000_000_000
+            os.utime(cookie_file, ns=(bumped, bumped))
+        return next_result
+
+    monkeypatch.setattr(cookie_session, "start_zjw_interactive_login_process", fake_start)
+    monkeypatch.setattr(cookie_session, "wait_zjw_interactive_login_process", fake_wait)
+    monkeypatch.setattr(
+        cookie_session,
+        "terminate_zjw_interactive_login_process",
+        lambda proc, *, profile_dir=None: None,
+    )
+
+    def bearer(user_id, role):
+        return {"Authorization": f"Bearer {create_jwt_token(str(user_id), role)}"}
+
+    base = "/api/v1/settings/zjw-session"
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)),
+            base_url="http://127.0.0.1:8000",
+        ) as client:
+            assert (await client.post(base + "/login")).status_code == 401
+            assert (await client.post(base + "/login", headers=bearer(OWNER, "user"))).status_code == 403
+            other = await client.post(base + "/login", headers=bearer(OTHER_ADMIN, "admin"))
+            assert other.status_code == 403
+            assert other.headers["cache-control"] == "no-store"
+
+            # 非回环来源或伪造 Origin 必须被拒绝。
+            bad_origin = await client.post(
+                base + "/login",
+                headers={**bearer(OWNER, "admin"), "Origin": "https://evil.example", "X-CSRF-Request": "1"},
+            )
+            assert bad_origin.status_code == 403
+            assert not spawned
+
+            # 首次拉起立即返回 202，不阻塞等待用户登录。
+            started = await asyncio.wait_for(
+                client.post(base + "/login", headers=bearer(OWNER, "admin")),
+                timeout=2,
+            )
+            assert started.status_code == 202
+            assert started.headers["cache-control"] == "no-store"
+            assert started.json()["interactive_login_status"] == "running"
+            assert len(spawned) == 1
+
+            # 运行中重复触发保持单飞，不启动第二个浏览器；同时 Beat/手动续登也会被互斥拦截。
+            duplicate = await client.post(base + "/login", headers=bearer(OWNER, "admin"))
+            assert duplicate.status_code == 202
+            assert duplicate.json()["interactive_login_status"] == "running"
+            assert len(spawned) == 1
+
+            renew_blocked = await cookie_session.renew_cookie_session(OWNER, force=True)
+            assert "网页登录" in (renew_blocked.reason or "")
+
+            # 放行完成登录后，自动写入 Cookie、触发 force=True 复核、清除受限标记并收敛为 valid。
+            network.reply()
+            release.set()
+            for _ in range(40):
+                snapshot = (await client.get(base, headers=bearer(OWNER, "admin"))).json()
+                if snapshot["interactive_login_status"] != "running":
+                    break
+                await asyncio.sleep(0.05)
+            assert snapshot["interactive_login_status"] == "succeeded"
+            assert snapshot["status"] == "valid"
+            assert snapshot["reason"] is None
+            assert load_cookie_jar(OWNER).header_for("zujuan.xkw.com") == f"user_token={RENEWED}"
+            state = json.loads(_state(cookie_file).read_text())
+            assert state["consecutive_failures"] == 0
+            assert state["reason"] is None
+            assert state["renew_consecutive_failures"] == 0
+            history = snapshot["maintenance"]["history"]
+            assert [(entry["action"], entry["source"], entry["outcome"])
+                    for entry in history[:3]] == [
+                ("login", "manual", "valid"),
+                ("check", "login", "valid"),
+                ("check", "manual", "restricted"),
+            ]
+            assert history[0]["reason"] is None
+            assert history[1]["reason"] is None
+            assert history[2]["reason"]
+
+            # 窗口被关闭 / 超时场景应清晰反馈原因并解锁。
+            for outcome, reason, expected_status in (
+                ("cancelled", "window_closed", "cancelled"),
+                ("timeout", "login_timeout", "timeout"),
+            ):
+                release.clear()
+                next_result = InteractiveLoginResult(outcome=outcome, reason=reason)
+                resp = await client.post(base + "/login", headers=bearer(OWNER, "admin"))
+                assert resp.status_code == 202
+                release.set()
+                for _ in range(40):
+                    polled = (await client.get(base, headers=bearer(OWNER, "admin"))).json()
+                    if polled["interactive_login_status"] != "running":
+                        break
+                    await asyncio.sleep(0.05)
+                assert polled["interactive_login_status"] == expected_status
+                assert polled["interactive_login_reason"]
+                assert (polled["maintenance"]["history"][0]["action"],
+                        polled["maintenance"]["history"][0]["source"],
+                        polled["maintenance"]["history"][0]["outcome"]) == (
+                            "login", "manual", expected_status,
+                        )
+                assert polled["maintenance"]["history"][0]["reason"]
+    finally:
+        release.set()
+        await cookie_session.shutdown_interactive_logins()
+
+    # 校验远程 IP 拦截与无登录态进程组超时清理。
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("192.0.2.55", 12345)),
+        base_url="http://127.0.0.1:8000",
+    ) as remote_client:
+        remote_resp = await remote_client.post(base + "/login", headers=bearer(OWNER, "admin"))
+        assert remote_resp.status_code == 403
+
+    from app.services.zjw import cookie_renew
+    python_bin = shutil.which("python3") or "python3"
+    proc = subprocess.Popen(
+        [python_bin, "-c", "import time; time.sleep(30)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    timed_out = cookie_renew.wait_zjw_interactive_login_process(proc, timeout_seconds=0.1)
+    assert timed_out == InteractiveLoginResult(outcome="timeout", reason="login_timeout")
+    assert proc.poll() is not None
+
+
+async def test_credentials_endpoints_enforce_security_atomicity_and_node_interop(
+    cookie_file, network, monkeypatch, tmp_path, caplog,
+):
+    import shutil
+    import subprocess
+    from app.main import app
+
+    cred_file = tmp_path / "private" / "zjw-credentials.json"
+    profile_dir = tmp_path / "profile"
+    monkeypatch.setattr(settings, "ZJW_CREDENTIALS_FILE", str(cred_file))
+    monkeypatch.setattr(settings, "ZJW_BROWSER_PROFILE_DIR", str(profile_dir))
+    monkeypatch.setattr(settings, "AUTH_BYPASS_FOR_TEST", "0")
+    monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
+    monkeypatch.setattr(settings, "JWT_SECRET", "cookie-session-test-signing-key-" * 3)
+    monkeypatch.setattr(settings, "BROWSER_AUTH_ORIGIN", "http://127.0.0.1:3000")
+    monkeypatch.setattr(settings, "BROWSER_AUTH_ALLOW_LOCAL_HTTP", True)
+
+    secret_user = "teacher-account-sentinel"
+    secret_pass = "Teacher!Secret#2026"
+    secret_pass_v2 = "Updated!Secret#2026"
+
+    def bearer(user_id, role):
+        return {"Authorization": f"Bearer {create_jwt_token(str(user_id), role)}"}
+
+    base = "/api/v1/settings/zjw-session/credentials"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)),
+        base_url="http://127.0.0.1:8000",
+    ) as client:
+        # 未认证、普通用户、非归属管理员、远程 IP、非法 Origin / CSRF 一律拒绝。
+        for method in ("PUT", "DELETE"):
+            assert (await client.request(method, base)).status_code == 401
+            assert (await client.request(method, base, headers=bearer(OWNER, "user"))).status_code == 403
+            assert (await client.request(method, base, headers=bearer(OTHER_ADMIN, "admin"))).status_code == 403
+            bad_origin = await client.request(
+                method,
+                base,
+                headers={**bearer(OWNER, "admin"), "Origin": "https://evil.example", "X-CSRF-Request": "1"},
+            )
+            assert bad_origin.status_code == 403
+            missing_csrf = await client.request(
+                method,
+                base,
+                headers={**bearer(OWNER, "admin"), "Origin": "http://127.0.0.1:3000"},
+            )
+            assert missing_csrf.status_code == 403
+        assert not cred_file.exists()
+
+        # 严格校验失败（空值、控制字符、额外字段、非字符串、超长、畸形 JSON）且绝不回显输入。
+        for bad_payload in (
+            {"username": "   ", "password": secret_pass},
+            {"username": secret_user, "password": "   "},
+            {"username": f"{secret_user}\n", "password": secret_pass},
+            {"username": secret_user, "password": f"{secret_pass}\x00"},
+            {"username": secret_user, "password": secret_pass, "extra": "nope"},
+            {"username": 12345, "password": secret_pass},
+            {"username": secret_user, "password": "x" * 1025},
+        ):
+            bad_resp = await client.put(base, headers=bearer(OWNER, "admin"), json=bad_payload)
+            assert bad_resp.status_code == 422
+            assert bad_resp.headers["cache-control"] == "no-store"
+            assert secret_user not in bad_resp.text
+            assert secret_pass not in bad_resp.text
+
+        malformed = await client.put(
+            base,
+            headers={**bearer(OWNER, "admin"), "Content-Type": "application/json"},
+            content=f'{{"username": "{secret_user}", "password": "{secret_pass}"'.encode(),
+        )
+        assert malformed.status_code == 422
+        assert malformed.headers["cache-control"] == "no-store"
+        assert secret_user not in malformed.text
+        assert secret_pass not in malformed.text
+
+        # 安全写入 0600 凭据文件（不返回明文、不入日志）。
+        saved = await client.put(
+            base,
+            headers=bearer(OWNER, "admin"),
+            json={"username": f" {secret_user} ", "password": secret_pass},
+        )
+        assert saved.status_code == 200
+        assert saved.headers["cache-control"] == "no-store"
+        assert saved.json()["credentials_configured"] is True
+        assert secret_user not in saved.text
+        assert secret_pass not in saved.text
+        assert secret_user not in caplog.text
+        assert secret_pass not in caplog.text
+        assert stat.S_IMODE(cred_file.stat().st_mode) == 0o600
+
+        # 验证与 Python credentials_status 和 Node session-files.mjs 完全互通。
+        from app.services.zjw.cookie_renew import credentials_status
+        cred_ok, first_mtime, resolved = credentials_status()
+        assert cred_ok is True and isinstance(first_mtime, int) and resolved == cred_file
+        node_bin = shutil.which("node")
+        if node_bin:
+            node_out = subprocess.run(
+                [
+                    node_bin,
+                    "--input-type=module",
+                    "-e",
+                    (
+                        "import { readCredentialsFile } from './scripts/zjw/session-files.mjs';"
+                        f"console.log(JSON.stringify(readCredentialsFile({json.dumps(str(cred_file))})));"
+                    ),
+                ],
+                cwd=str(cookie_session._backend_relative_path("..")),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            assert json.loads(node_out.stdout) == {"username": secret_user, "password": secret_pass}
+
+        # 模拟凭据失效暂停后，通过网页端更新凭据可恢复自动续登；清除凭据后恢复跳过保护。
+        monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_RENEW_ENABLED", True)
+        outcomes = deque([
+            RenewalResult(outcome="failed", reason="credentials_invalid"),
+            RenewalResult(outcome="renewed_by_password"),
+        ])
+        renew_calls = 0
+
+        def fake_renew(*, cookie_path, credentials_path, profile_dir):
+            nonlocal renew_calls
+            renew_calls += 1
+            out = outcomes.popleft()
+            if out.outcome == "renewed_by_password":
+                cookie_path.write_text(f"user_token={RENEWED}", encoding="utf-8")
+                cookie_path.chmod(0o600)
+                bumped = cookie_path.stat().st_mtime_ns + 2_000_000_000
+                os.utime(cookie_path, ns=(bumped, bumped))
+            return out
+
+        monkeypatch.setattr(cookie_session, "run_zjw_cookie_renewal", fake_renew)
+        network.reply(status=401)
+        failed_res = await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+        assert failed_res.status == "expired"
+        assert renew_calls == 1
+
+        # 未修改凭据前自动巡检跳过续登。
+        await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+        assert renew_calls == 1
+
+        # 先验证清除凭据会把原因收敛为 credentials_unconfigured 并更新配置状态。
+        cleared_mid = await client.delete(base, headers=bearer(OWNER, "admin"))
+        assert cleared_mid.status_code == 200
+        assert cleared_mid.json()["credentials_configured"] is False
+        assert "未配置本机组卷网账号凭据" in (cleared_mid.json()["reason"] or "")
+        assert not cred_file.exists()
+        await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+        assert renew_calls == 1
+
+        # 重新通过接口录入新密码 -> mtime 更新 -> 自动续登恢复执行。
+        updated = await client.put(
+            base,
+            headers=bearer(OWNER, "admin"),
+            json={"username": secret_user, "password": secret_pass_v2},
+        )
+        assert updated.status_code == 200
+        assert updated.json()["credentials_configured"] is True
+        network.reply()
+        recovered = await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+        assert renew_calls == 2
+        assert recovered.status == "valid"
+
+        # 再次清除并验证幂等性；符号链接路径拒绝覆盖和删除。
+        deleted = await client.delete(base, headers=bearer(OWNER, "admin"))
+        assert deleted.status_code == 200
+        assert deleted.json()["credentials_configured"] is False
+        deleted_again = await client.delete(base, headers=bearer(OWNER, "admin"))
+        assert deleted_again.status_code == 200
+        assert deleted_again.json()["credentials_configured"] is False
+
+        victim = tmp_path / "victim.json"
+        victim.write_text("do-not-touch", encoding="utf-8")
+        victim.chmod(0o600)
+        cred_file.symlink_to(victim)
+        sym_put = await client.put(
+            base,
+            headers=bearer(OWNER, "admin"),
+            json={"username": secret_user, "password": secret_pass},
+        )
+        assert sym_put.status_code == 503
+        sym_del = await client.delete(base, headers=bearer(OWNER, "admin"))
+        assert sym_del.status_code == 503
+        assert victim.read_text(encoding="utf-8") == "do-not-touch"
+
+
+async def test_interactive_login_conflicts_with_renew_lock_and_recovers_stale_running(
+    cookie_file, monkeypatch,
+):
+    from app.main import app
+
+    monkeypatch.setattr(settings, "AUTH_BYPASS_FOR_TEST", "1")
+    monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "1")
+    monkeypatch.setattr(settings, "ZJW_COOKIE_OWNER_ID", "00000000-0000-0000-0000-000000000001")
+    monkeypatch.setattr(settings, "BROWSER_AUTH_ORIGIN", "http://127.0.0.1:3000")
+    monkeypatch.setattr(settings, "BROWSER_AUTH_ALLOW_LOCAL_HTTP", True)
+
+    base = "/api/v1/settings/zjw-session"
+    lock_file = cookie_file.with_name(cookie_file.name + ".renew.lock")
+    lock_file.touch(mode=0o600)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)),
+        base_url="http://127.0.0.1:8000",
+    ) as client:
+        # 即便 AUTH_BYPASS_FOR_TEST=1，未带同源 Origin 与 X-CSRF-Request 也必须被拦截。
+        bypass_no_csrf = await client.post(base + "/login")
+        assert bypass_no_csrf.status_code == 403
+
+        csrf_headers = {"Origin": "http://127.0.0.1:3000", "X-CSRF-Request": "1"}
+        # 自动续登持有 .renew.lock 时，打开网页登录应返回 409 RESOURCE_IN_USE 而不是并发弹窗。
+        with lock_file.open("rb+") as descriptor:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            conflict = await client.post(base + "/login", headers=csrf_headers)
+            assert conflict.status_code == 409
+            assert conflict.headers["cache-control"] == "no-store"
+
+        # 模拟进程意外退出后遗留的 running 状态，GET 应识别锁已释放并恢复为 failed。
+        login_file = cookie_file.with_name(cookie_file.name + ".login.json")
+        login_file.write_text(
+            json.dumps({
+                "status": "running",
+                "started_at": datetime.now(UTC).isoformat(),
+                "finished_at": None,
+                "reason": None,
+            }),
+            encoding="utf-8",
+        )
+        login_file.chmod(0o600)
+        stale_view = await client.get(base)
+        assert stale_view.status_code == 200
+        assert stale_view.json()["interactive_login_status"] == "failed"
+        assert "中断" in (stale_view.json()["interactive_login_reason"] or "")
+
+
+async def test_codex_backend_fixes_locks_cleanup_validation_and_paths(
+    cookie_file, network, monkeypatch, tmp_path,
+):
+    import shutil
+    import subprocess
+    import threading
+    import uuid
+    from app.main import app
+    from app.services.zjw import cookie_renew
+    from app.services.zjw.cookie_renew import InteractiveLoginResult, RenewalResult
+    from app.services.zjw.question_cookie import load_cookie_jar
+
+    monkeypatch.setattr(settings, "AUTH_BYPASS_FOR_TEST", "1")
+    monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "1")
+    monkeypatch.setattr(settings, "ZJW_COOKIE_OWNER_ID", "00000000-0000-0000-0000-000000000001")
+    monkeypatch.setattr(settings, "BROWSER_AUTH_ORIGIN", "http://127.0.0.1:3000")
+    monkeypatch.setattr(settings, "BROWSER_AUTH_ALLOW_LOCAL_HTTP", True)
+
+    cred_file = tmp_path / "private" / "zjw-credentials.json"
+    monkeypatch.setattr(settings, "ZJW_CREDENTIALS_FILE", str(cred_file))
+
+    # P1-1: .renew.lock 被占用时，遗留的 running .login.json（无 .login.lock）仍能被识别为中断并安全修复落盘。
+    renew_lock = cookie_file.with_name(cookie_file.name + ".renew.lock")
+    login_file = cookie_file.with_name(cookie_file.name + ".login.json")
+    renew_lock.touch(mode=0o600)
+    login_file.write_text(
+        json.dumps({
+            "status": "running",
+            "started_at": datetime.now(UTC).isoformat(),
+            "finished_at": None,
+            "reason": None,
+            "run_id": "stale-run-1",
+        }),
+        encoding="utf-8",
+    )
+    login_file.chmod(0o600)
+
+    base = "/api/v1/settings/zjw-session"
+    csrf_headers = {"Origin": "http://127.0.0.1:3000", "X-CSRF-Request": "1"}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)),
+        base_url="http://127.0.0.1:8000",
+    ) as client:
+        with renew_lock.open("rb+") as descriptor:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            repaired_view = await client.get(base)
+            assert repaired_view.status_code == 200
+            assert repaired_view.json()["interactive_login_status"] == "failed"
+            assert "中断" in (repaired_view.json()["interactive_login_reason"] or "")
+            assert json.loads(login_file.read_text(encoding="utf-8"))["status"] == "failed"
+
+            conflict = await client.post(base + "/login", headers=csrf_headers)
+            assert conflict.status_code == 409
+
+        # P1-7: 422 校验错误不得回显未知 extra 键名与输入值。
+        secret_field = "secret_extra_key_name"
+        secret_value = "secret_extra_value_99"
+        bad_extra = await client.put(
+            base + "/credentials",
+            headers=csrf_headers,
+            json={"username": "teacher", "password": "pw", secret_field: secret_value},
+        )
+        assert bad_extra.status_code == 422
+        assert secret_field not in bad_extra.text
+        assert secret_value not in bad_extra.text
+        assert bad_extra.json()["detail"][0]["loc"] == ["body"]
+
+        # P2-3: 4096 字节紧凑 JSON 边界与 Node 读取互通。
+        prefix_len = len(
+            (
+                json.dumps({"username": "u", "password": ""}, ensure_ascii=False, separators=(",", ":"))
+                + "\n"
+            ).encode("utf-8")
+        )
+        remaining = 4096 - prefix_len
+        boundary_password = ("\U0001f511" * (remaining // 4)) + ("p" * (remaining % 4))
+        assert len(boundary_password) <= 1024
+        raw_boundary_body = json.dumps(
+            {"username": "u", "password": boundary_password},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        boundary_resp = await client.put(
+            base + "/credentials",
+            headers={**csrf_headers, "Content-Type": "application/json"},
+            content=raw_boundary_body,
+        )
+        assert boundary_resp.status_code == 200
+        assert cred_file.stat().st_size == 4096
+
+        # P1-8: 并发清除/更新凭据遇到失败续登时不得覆盖终态或跳过新凭据。
+        renew_started = threading.Event()
+        renew_release = threading.Event()
+
+        def fake_concurrent_delete(*, cookie_path, credentials_path, profile_dir):
+            renew_started.set()
+            renew_release.wait(timeout=5)
+            return RenewalResult(outcome="failed", reason="credentials_invalid")
+
+        local_owner = uuid.UUID("00000000-0000-0000-0000-000000000001")
+        monkeypatch.setattr(cookie_session, "run_zjw_cookie_renewal", fake_concurrent_delete)
+        renew_task = asyncio.create_task(cookie_session.renew_cookie_session(local_owner, force=True))
+        await asyncio.to_thread(renew_started.wait, 5)
+        await client.delete(base + "/credentials", headers=csrf_headers)
+        renew_release.set()
+        after_delete = await renew_task
+        assert after_delete.credentials_configured is False
+        assert "失效" not in (after_delete.reason or "")
+        conflict_history = json.loads(
+            cookie_file.with_name(cookie_file.name + ".maintenance.json").read_text(encoding="utf-8")
+        )["history"]
+        assert (
+            conflict_history[0]["action"], conflict_history[0]["source"], conflict_history[0]["outcome"],
+        ) == ("renew", "manual", "failed")
+        assert conflict_history[0]["reason"] == "组卷网账号或密码校验失败，请重新核对本机凭据后重试。"
+
+        await client.put(
+            base + "/credentials",
+            headers=csrf_headers,
+            json={"username": "u", "password": "old-password"},
+        )
+        renew_started.clear()
+        renew_release.clear()
+        renew_task2 = asyncio.create_task(cookie_session.renew_cookie_session(local_owner, force=True))
+        await asyncio.to_thread(renew_started.wait, 5)
+        await client.put(
+            base + "/credentials",
+            headers=csrf_headers,
+            json={"username": "u", "password": "new-password-updated"},
+        )
+        bumped = cred_file.stat().st_mtime_ns + 5_000_000
+        os.utime(cred_file, ns=(bumped, bumped))
+        renew_release.set()
+        after_update = await renew_task2
+        assert after_update.credentials_configured is True
+        recorded = json.loads(
+            cookie_file.with_name(cookie_file.name + ".status.json").read_text(encoding="utf-8")
+        )
+        assert recorded["credentials_mtime"] != cred_file.stat().st_mtime_ns
+        updated_history = json.loads(
+            cookie_file.with_name(cookie_file.name + ".maintenance.json").read_text(encoding="utf-8")
+        )["history"]
+        assert (updated_history[0]["action"], updated_history[0]["outcome"]) == ("renew", "failed")
+        assert updated_history[0]["reason"] == "组卷网账号或密码校验失败，请重新核对本机凭据后重试。"
+        assert sum(item["action"] == "renew" for item in updated_history) == 2
+
+    # P1-2: 真实独立进程组浏览器存根按精确 argv profile_dir 清理，不误伤前缀或含空格相邻目录进程。
+    assert cookie_renew._argv_matches_profile_dir(
+        ["chromium", "--user-data-dir=/tmp/profile", "--flag"], ("/tmp/profile",),
+    ) is True
+    assert cookie_renew._argv_matches_profile_dir(
+        ["chromium", "--user-data-dir", "/tmp/profile"], ("/tmp/profile",),
+    ) is True
+    assert cookie_renew._argv_matches_profile_dir(
+        ["chromium", "--user-data-dir=/tmp/profile backup", "--flag"], ("/tmp/profile",),
+    ) is False
+    assert cookie_renew._argv_matches_profile_dir(
+        ["chromium", "--user-data-dir", "/tmp/profile backup"], ("/tmp/profile",),
+    ) is False
+    assert cookie_renew._argv_matches_profile_dir(
+        ["chromium", "--user-data-dir=/tmp/profile backup", "--flag"], ("/tmp/profile backup",),
+    ) is True
+
+    python_bin = shutil.which("python3") or "python3"
+    target_profile = tmp_path / "profile"
+    neighbor_profile = tmp_path / "profile2"
+    spaced_neighbor_profile = tmp_path / "profile backup"
+    target_profile.mkdir()
+    neighbor_profile.mkdir()
+    spaced_neighbor_profile.mkdir()
+    detached_target = subprocess.Popen(
+        [python_bin, "-c", "import time; time.sleep(30)", "--chrome-stub", f"--user-data-dir={target_profile}"],
+        start_new_session=True,
+    )
+    detached_neighbor = subprocess.Popen(
+        [python_bin, "-c", "import time; time.sleep(30)", "--chrome-stub", f"--user-data-dir={neighbor_profile}"],
+        start_new_session=True,
+    )
+    detached_spaced_neighbor = subprocess.Popen(
+        [
+            python_bin,
+            "-c",
+            "import time; time.sleep(30)",
+            "--chrome-stub",
+            f"--user-data-dir={spaced_neighbor_profile}",
+            "--flag",
+        ],
+        start_new_session=True,
+    )
+    parent_proc = subprocess.Popen(
+        [
+            python_bin,
+            "-c",
+            "import sys, time; sys.stdin.read(); time.sleep(10)",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        timed_out = cookie_renew.wait_zjw_interactive_login_process(
+            parent_proc,
+            profile_dir=target_profile,
+            timeout_seconds=0.15,
+        )
+        assert timed_out == InteractiveLoginResult(outcome="timeout", reason="login_timeout")
+        assert parent_proc.poll() is not None
+        assert detached_target.wait(timeout=3.0) is not None
+        assert detached_neighbor.poll() is None
+        assert detached_spaced_neighbor.poll() is None
+    finally:
+        for proc in (detached_target, detached_neighbor, detached_spaced_neighbor, parent_proc):
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2.0)
+
+    # P1-4: credentials_path=None 时必须显式传入 --no-credentials。
+    captured_cmds: list[list[str]] = []
+
+    class _FakeRenewProc:
+        returncode = 0
+
+        def communicate(self, timeout=None):
+            return (json.dumps({"outcome": "failed", "reason": "credentials_unconfigured"}), "")
+
+    def fake_popen(cmd, **kwargs):
+        captured_cmds.append(list(cmd))
+        return _FakeRenewProc()
+
+    monkeypatch.setattr(cookie_renew.subprocess, "Popen", fake_popen)
+    res_no_cred = cookie_renew.run_zjw_cookie_renewal(
+        cookie_path=cookie_file,
+        credentials_path=None,
+        profile_dir=target_profile,
+    )
+    assert res_no_cred == RenewalResult(outcome="failed", reason="credentials_unconfigured")
+    assert "--no-credentials" in captured_cmds[-1]
+    assert "--credentials-file" not in captured_cmds[-1]
+
+    # P2-4: 工作目录变化时，load_cookie_jar 与 cookie_session 对相对 ZJW_COOKIE_FILE 解析一致。
+    rel_name = os.path.relpath(cookie_file, cookie_session._backend_relative_path("."))
+    monkeypatch.setattr(settings, "ZJW_COOKIE_FILE", rel_name)
+    monkeypatch.chdir(tmp_path)
+    jar = load_cookie_jar(local_owner)
+    assert "user_token=" in (jar.header_for("zujuan.xkw.com") or "")
+
+
+async def test_interactive_login_frame_streaming_input_and_cancel(
+    cookie_file, monkeypatch, tmp_path, caplog,
+):
+    import base64
+    import io
+    import shutil
+    import subprocess
+    import threading
+    from app.main import app
+    from app.services.zjw import cookie_renew
+    from app.services.zjw.cookie_renew import InteractiveLoginResult
+
+    monkeypatch.setattr(settings, "AUTH_BYPASS_FOR_TEST", "0")
+    monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
+    monkeypatch.setattr(settings, "JWT_SECRET", "cookie-session-test-signing-key-" * 3)
+    monkeypatch.setattr(settings, "BROWSER_AUTH_ORIGIN", "http://127.0.0.1:3000")
+    monkeypatch.setattr(settings, "BROWSER_AUTH_ALLOW_LOCAL_HTTP", True)
+
+    def bearer(user_id, role):
+        return {"Authorization": f"Bearer {create_jwt_token(str(user_id), role)}"}
+
+    class _StreamFakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+            self.stdin = io.StringIO()
+            self._alive = True
+
+        def poll(self):
+            return None if self._alive else 0
+
+    release = threading.Event()
+    cancelled = False
+
+    def fake_start(*, cookie_path, profile_dir):
+        return _StreamFakeProc(999_123)
+
+    def fake_wait(proc, *, profile_dir=None, on_frame=None):
+        if on_frame is not None:
+            on_frame(b"\xff\xd8\xff\xe0MOCKJPEG", 1024, 700)
+        release.wait(timeout=5)
+        if cancelled:
+            return InteractiveLoginResult(outcome="cancelled", reason="window_closed")
+        return InteractiveLoginResult(outcome="failed", reason="login_failed")
+
+    def fake_terminate(proc, *, profile_dir=None):
+        nonlocal cancelled
+        cancelled = True
+        proc._alive = False
+        release.set()
+
+    def fake_send_cmd(proc, command):
+        nonlocal cancelled
+        line = json.dumps(command, ensure_ascii=False, separators=(",", ":")) + "\n"
+        proc.stdin.write(line)
+        if command.get("type") == "cancel":
+            cancelled = True
+            proc._alive = False
+            release.set()
+        return True
+
+    monkeypatch.setattr(cookie_session, "start_zjw_interactive_login_process", fake_start)
+    monkeypatch.setattr(cookie_session, "wait_zjw_interactive_login_process", fake_wait)
+    monkeypatch.setattr(cookie_session, "terminate_zjw_interactive_login_process", fake_terminate)
+    monkeypatch.setattr(cookie_session, "send_zjw_interactive_login_command", fake_send_cmd)
+
+    base = "/api/v1/settings/zjw-session"
+    proc_ref = None
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)),
+            base_url="http://127.0.0.1:8000",
+        ) as client:
+            # 未启动登录前，非管理员/非归属管理员拒绝，归属管理员拿 204 inactive。
+            assert (await client.get(base + "/login/frame")).status_code == 401
+            assert (await client.get(base + "/login/frame", headers=bearer(OTHER_ADMIN, "admin"))).status_code == 403
+            idle_frame = await client.get(base + "/login/frame", headers=bearer(OWNER, "admin"))
+            assert idle_frame.status_code == 204
+            assert idle_frame.headers["cache-control"] == "no-store"
+            assert idle_frame.headers["x-zjw-login-active"] == "0"
+
+            started = await client.post(base + "/login", headers=bearer(OWNER, "admin"))
+            assert started.status_code == 202
+            proc_ref = next(iter(cookie_session._ACTIVE_LOGINS.values())).proc
+
+            # GET /login/frame 返回 JPEG 首帧及序号头；带 since=1 返回 204。
+            frame_resp = await client.get(base + "/login/frame?since=0", headers=bearer(OWNER, "admin"))
+            assert frame_resp.status_code == 200
+            assert frame_resp.headers["content-type"] == "image/jpeg"
+            assert frame_resp.headers["cache-control"] == "no-store"
+            assert frame_resp.headers["x-zjw-frame-seq"] == "1"
+            assert frame_resp.headers["x-zjw-viewport"] == "1024x700"
+            assert frame_resp.headers["x-zjw-login-active"] == "1"
+            assert frame_resp.content == b"\xff\xd8\xff\xe0MOCKJPEG"
+
+            # POST /login/input 权限与 422 脱敏校验（不回显 secret text 与未知键名）。
+            bad_origin = await client.post(
+                base + "/login/input",
+                headers={**bearer(OWNER, "admin"), "Origin": "https://evil.example", "X-CSRF-Request": "1"},
+                json={"events": [{"type": "reload"}]},
+            )
+            assert bad_origin.status_code == 403
+
+            secret_input = "TopSecretInput#99"
+            bad_input = await client.post(
+                base + "/login/input",
+                headers=bearer(OWNER, "admin"),
+                json={"events": [{"type": "insert_text", "text": f"{secret_input}\n", "unknownKey": 1}]},
+            )
+            assert bad_input.status_code == 422
+            assert secret_input not in bad_input.text
+            assert "unknownKey" not in bad_input.text
+
+            good_input = await client.post(
+                base + "/login/input",
+                headers=bearer(OWNER, "admin"),
+                json={
+                    "events": [
+                        {"type": "mouse_down", "x": 120, "y": 240, "button": "left"},
+                        {"type": "insert_text", "text": secret_input},
+                        {"type": "key_press", "key": "Enter"},
+                    ]
+                },
+            )
+            assert good_input.status_code == 200
+            assert good_input.json() == {"accepted": True}
+            assert secret_input not in caplog.text
+            written_cmds = [json.loads(line) for line in proc_ref.stdin.getvalue().splitlines() if line.strip()]
+            assert written_cmds == [
+                {"type": "mouse_down", "x": 120.0, "y": 240.0, "button": "left"},
+                {"type": "insert_text", "text": secret_input},
+                {"type": "key_press", "key": "Enter"},
+            ]
+
+            # DELETE /login 主动取消登录并收敛为 cancelled。
+            cancel_resp = await client.delete(base + "/login", headers=bearer(OWNER, "admin"))
+            assert cancel_resp.status_code == 200
+            assert cancel_resp.headers["cache-control"] == "no-store"
+            assert cancel_resp.json()["interactive_login_status"] == "cancelled"
+    finally:
+        release.set()
+        await cookie_session.shutdown_interactive_logins()
+
+    # 测试真实流式进程解析（仅接收合法 JPEG 帧，忽略无效帧，并在超时时通过看门狗终止）。
+    python_bin = shutil.which("python3") or "python3"
+    valid_b64 = base64.b64encode(b"\xff\xd8\xff\xe0REALJPEG").decode("ascii")
+    invalid_b64 = base64.b64encode(b"NOTJPEG").decode("ascii")
+    script_lines = (
+        "import json; "
+        f"print(json.dumps({{'type': 'frame', 'width': 1024, 'height': 700, 'data': {invalid_b64!r}}}), flush=True); "
+        f"print(json.dumps({{'type': 'frame', 'width': 1024, 'height': 700, 'data': {valid_b64!r}}}), flush=True); "
+        "print(json.dumps({'type': 'result', 'outcome': 'authenticated', 'reason': None}), flush=True)"
+    )
+    stream_proc = subprocess.Popen(
+        [python_bin, "-c", script_lines],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        bufsize=1,
+        start_new_session=True,
+    )
+    frames: list[tuple[bytes, int, int]] = []
+    stream_res = cookie_renew.wait_zjw_interactive_login_process(
+        stream_proc,
+        on_frame=lambda data, w, h: frames.append((data, w, h)),
+        timeout_seconds=3.0,
+    )
+    assert stream_res == InteractiveLoginResult(outcome="authenticated", reason=None)
+    assert frames == [(b"\xff\xd8\xff\xe0REALJPEG", 1024, 700)]
+
+    hang_proc = subprocess.Popen(
+        [python_bin, "-c", "import time; time.sleep(30)"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        bufsize=1,
+        start_new_session=True,
+    )
+    try:
+        hang_res = cookie_renew.wait_zjw_interactive_login_process(
+            hang_proc,
+            on_frame=lambda _d, _w, _h: None,
+            timeout_seconds=0.15,
+        )
+        assert hang_res == InteractiveLoginResult(outcome="timeout", reason="login_timeout")
+        assert hang_proc.poll() is not None
+    finally:
+        if hang_proc.poll() is None:
+            hang_proc.kill()
+            hang_proc.wait(timeout=2.0)

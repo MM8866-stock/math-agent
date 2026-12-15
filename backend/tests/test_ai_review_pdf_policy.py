@@ -12,17 +12,19 @@ from app.services.imports import ai_review as review, recognition
 from app.services.imports.ai_review_config import (
     PDF_CONTENT_POLICY, PDF_THINKING_POLICY, REVIEW_PURPOSE, ai_review_enabled,
 )
-from app.services.imports.ai_review_contract import ReviewFailure, evaluate_response
+from app.services.imports.ai_review_contract import ReviewFailure, ReviewReason, evaluate_response
 from app.services.imports.ai_review_materials import source_context
 from app.services.imports.ai_review_native_schema import transcription_v7_native_schema
 from app.services.imports.ai_review_safeguards import initial_thinking_level
-from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
+from app.services.imports.ai_review_transcription_v7 import (
+    BASE_SYSTEM_PROMPT, SYSTEM_PROMPT, TRANSCRIPTION_V7_SCHEMA, ZJW_TEXT_ACTIONS,
+)
 from app.services.imports.execution_config import execution_summary
 from app.services.settings.process_policies import patch_policy, to_dto
 from app.utils.errors import BusinessError
 from tests.test_ai_review_reprints import _primary, _request as _with_figures
 from tests.test_review_audit_and_baseline import _attach_valid_ai_record, _frozen_binding, _make_candidate, _make_job
-from tests.test_transcription_v4_contract import _request
+from tests.test_transcription_v4_contract import _evidence, _request
 from tests.test_transcription_v7_contract import wire
 
 
@@ -291,6 +293,7 @@ def test_pdf_primary_and_secondary_do_not_rebill_unknown_receipts(kind, allowed)
                                          response=httpx.Response(429))}[kind]
     err = exc if isinstance(exc, ReviewFailure) else review._call_failure(exc)
     assert review._retry_plan(run, claim, request, None, err, {"number": 1}, None, None)[0] is allowed
+    assert review._verify_retry_plan(run, claim, err, {}, 1)[0] is allowed
 
 
 @pytest.mark.parametrize("case", ["reserved", "received", "secondary_reserved", "unknown", "invalid"])
@@ -311,3 +314,84 @@ def test_pdf_worker_restarted_with_open_reservations_never_sends_again(monkeypat
     with pytest.raises(ReviewFailure) as caught:
         review._reserve(Mock(), run, claim)
     assert caught.value.code == "ai_review_receipt_unknown"
+
+
+def test_pdf_v7_whole_text_actions_truncation_guard_and_retry_feedback():
+    """PDF V7 同享整栏文本契约：禁止非空字段用 add 交片段，拦住 replace 正文骤减，并回流重试纠错。"""
+    assert ZJW_TEXT_ACTIONS in BASE_SYSTEM_PROMPT
+    assert ZJW_TEXT_ACTIONS in SYSTEM_PROMPT
+
+    long_stem = "已知过点 $P(1,2)$ 的椭圆 $C$ 的离心率为 $\\frac{\\sqrt{3}}{3}$，过点 $M$ 作 $x$ 轴的垂线交直线于点 $Q$，求取值范围。" * 2
+    repeated_step = "解：联立直线与椭圆方程得 $x^2 + 2x - 3 = 0$，解得 $x = 1$。\n"
+    long_solution = repeated_step * 5
+    req = _pdf(_request(stem_text=long_stem, solution_text=long_solution))
+    req["messages"] = [{"role": "user", "content": "请审核"}]
+
+    add_fragment = wire(req)
+    add_fragment["fields"]["stem_text"] = {
+        "issue_type": "text_missing",
+        "action": "add",
+        "value": "$l'$",
+        "evidence": _evidence(),
+    }
+    with pytest.raises(ReviewFailure) as add_exc:
+        evaluate_response(add_fragment, req, blockers=[], live=True)
+    assert add_exc.value.code == "ai_review_invalid_response"
+    assert add_exc.value.reason is ReviewReason.TEXT_ACTION
+    assert add_exc.value.fields == ("stem_text",)
+    assert ZJW_TEXT_ACTIONS in (add_exc.value.diagnostic or "")
+
+    truncated_replace = wire(req)
+    truncated_replace["fields"]["solution_text"] = {
+        "issue_type": "text_incorrect",
+        "action": "replace",
+        "value": "一句话。",
+        "evidence": _evidence(),
+    }
+    with pytest.raises(ReviewFailure) as trunc_exc:
+        evaluate_response(truncated_replace, req, blockers=[], live=True)
+    assert trunc_exc.value.code == "ai_review_invalid_response"
+    assert trunc_exc.value.reason is ReviewReason.TEXT_ACTION
+    assert trunc_exc.value.fields == ("solution_text",)
+    assert "骤减" in (trunc_exc.value.diagnostic or "")
+    assert ZJW_TEXT_ACTIONS in (trunc_exc.value.diagnostic or "")
+
+    claim = SimpleNamespace(candidate_id=uuid4())
+    run = review._Run(uuid4(), "t", None, "x", "cfg", "src", _binding("medium"), (claim.candidate_id,), pdf_guarded=True)
+    retry, feedback, _ = review._retry_plan(
+        run, claim, req, SimpleNamespace(thinking_level="medium"), trunc_exc.value,
+        {"number": 1, "raw_result": "{}"}, None, None,
+    )
+    assert retry is True
+    assert feedback == trunc_exc.value.diagnostic
+
+    reassigned = wire(req)
+    reassigned["fields"]["solution_text"] = {
+        "issue_type": "content_assignment",
+        "action": "reassign",
+        "value": "仅移入后留存的一句话结论。",
+        "evidence": _evidence(),
+    }
+    assert evaluate_response(reassigned, req, blockers=[], live=True).corrections["solution_text"] == "仅移入后留存的一句话结论。"
+
+    deduped = wire(req)
+    deduped["fields"]["solution_text"] = {
+        "issue_type": "duplicate_transcription",
+        "action": "deduplicate",
+        "value": repeated_step.strip(),
+        "evidence": _evidence(),
+    }
+    assert evaluate_response(deduped, req, blockers=[], live=True).corrections["solution_text"] == repeated_step.strip()
+
+    legacy_req = {**req, "_legacy_text_actions": True}
+    assert evaluate_response(add_fragment, legacy_req, blockers=[], live=False).corrections["stem_text"] == "$l'$"
+    assert evaluate_response(truncated_replace, legacy_req, blockers=[], live=False).corrections["solution_text"] == "一句话。"
+    stored_legacy = {
+        "status": "passed", "candidate_id": req["candidate_id"], "bundle_hash": req["bundle_hash"],
+        "input_content_hash": req["input_content_hash"], "_original_content": req["candidate"],
+        "_bundle": req["bundle"], "_image_manifest": req["images"], "_source_context": req["source_context"],
+        "_input_provenance": req["content_provenance"], "model": req["model"],
+        "response_schema": TRANSCRIPTION_V7_SCHEMA,
+    }
+    assert review._stored_request(stored_legacy).get("_legacy_text_actions") is True
+    assert "_legacy_text_actions" not in review._stored_request({**stored_legacy, "_whole_text_actions": True})

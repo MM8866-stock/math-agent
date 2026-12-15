@@ -501,6 +501,20 @@ def test_extract_errors_do_not_keep_urls_or_tokens():
     assert "[redacted]" in message
 
 
+def test_extract_errors_preserve_business_error_message_and_redact():
+    """确认业务错误（如模型配置已替换）不被吞成泛化文案，同时保持脱敏。"""
+    from app.utils.errors import BusinessError, ErrorCode
+
+    error = BusinessError(
+        ErrorCode.MODEL_NOT_CONFIGURED,
+        "任务冻结的模型配置已被替换或停用 https://example.test/x?token=secret",
+    )
+    message = safe_extract_error(error)
+    assert "任务冻结的模型配置已被替换或停用" in message
+    assert "secret" not in message
+    assert "[url]" in message
+
+
 @pytest.mark.asyncio
 async def test_gateway_chat_is_one_call_per_counted_attempt(monkeypatch):
     """确认网关调用每次计数尝试只发一次请求且不重试。"""

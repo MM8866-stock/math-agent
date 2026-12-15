@@ -14,7 +14,6 @@ from pathlib import PurePosixPath
 import random
 import stat
 import time
-from urllib.parse import urlsplit
 import uuid
 
 import fitz
@@ -572,28 +571,19 @@ def _validate_zjw_html_fd(
 
 
 def _apply_source_title_snapshot(
+    db: Session,
     paper: Paper,
     snapshot: _AttemptSnapshot,
     source_title: str | None,
 ) -> None:
-    if not source_title:
-        return
-    if (
-        not snapshot.paper_title.strip()
-        or snapshot.paper_title == _system_fallback_title_from_snapshot(snapshot)
-        or snapshot.source_title is not None
-        and snapshot.paper_title == snapshot.source_title
-    ):
-        paper.paper_title = source_title
-    paper.source_title = source_title
+    from app.services.imports.submission import apply_zjw_source_title
 
-
-def _system_fallback_title_from_snapshot(snapshot: _AttemptSnapshot) -> str:
-    if snapshot.source_external_id:
-        return f"组卷网试卷 {snapshot.source_external_id}"
-    source_url = snapshot.canonical_url or snapshot.source_url or ""
-    stem = urlsplit(source_url).path.rsplit("/", 1)[-1]
-    return f"组卷网试卷 {stem[:128]}"
+    apply_zjw_source_title(
+        db,
+        paper,
+        source_title,
+        fallback_url=snapshot.canonical_url or snapshot.source_url,
+    )
 
 
 def _zjw_filename_from_snapshot(snapshot: _AttemptSnapshot) -> str:
@@ -819,7 +809,7 @@ def _publish_zjw_attempt(
         paper.content_hash = artifact.checksum
         if paper.original_filename is None:
             paper.original_filename = prepared.original_filename
-        _apply_source_title_snapshot(paper, snapshot, prepared.source_title)
+        _apply_source_title_snapshot(db, paper, snapshot, prepared.source_title)
         _mark_succeeded(db, job, artifact)
     except ImportStageError:
         db.rollback()

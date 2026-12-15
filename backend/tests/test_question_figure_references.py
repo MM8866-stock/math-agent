@@ -32,7 +32,7 @@ from app.services.questions.figure_references import _reference_rows, _row_value
 from app.utils.errors import BusinessError
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def clean_question_figure_tables(clean_business_tables):
     """每个用例前清空题目配图表，保证引用断言相互独立。"""
     del clean_business_tables
@@ -191,6 +191,7 @@ async def test_old_formal_question_infers_only_one_aligned_source_without_backfi
     assert after_text_save[0]["role"] is None
     assert [row.role for row in rows] == [None, "solution"]
 
+@pytest.mark.usefixtures("clean_question_figure_tables")
 @pytest.mark.asyncio
 async def test_patch_question_canonicalizes_orders_and_preserves_figures(
     client,
@@ -249,6 +250,7 @@ async def test_patch_question_canonicalizes_orders_and_preserves_figures(
     ]
 
 
+@pytest.mark.usefixtures("clean_question_figure_tables")
 @pytest.mark.asyncio
 async def test_concurrent_question_patches_return_one_committed_figure_version(
     monkeypatch,
@@ -357,6 +359,7 @@ async def test_concurrent_question_patches_return_one_committed_figure_version(
     ]
 
 
+@pytest.mark.usefixtures("clean_question_figure_tables")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("clear_value", [None, []])
 async def test_patch_question_null_or_empty_figures_clears_references(
@@ -393,6 +396,7 @@ async def test_patch_question_null_or_empty_figures_clears_references(
     assert await _reference_values(db_session, question_id) == []
 
 
+@pytest.mark.usefixtures("clean_question_figure_tables")
 @pytest.mark.asyncio
 async def test_patch_question_rejects_invalid_or_non_image_artifacts(
     client,
@@ -440,6 +444,7 @@ async def test_patch_question_rejects_invalid_or_non_image_artifacts(
     assert await _reference_values(db_session, question_id) == []
 
 
+@pytest.mark.usefixtures("clean_question_figure_tables")
 @pytest.mark.asyncio
 async def test_candidate_patch_canonicalizes_figure_values(client, db_session):
     """确认候选修改会把配图取值规范化。"""
@@ -472,6 +477,7 @@ async def test_candidate_patch_canonicalizes_figure_values(client, db_session):
     assert saved.figures == response.json()["figures"]
 
 
+@pytest.mark.usefixtures("clean_question_figure_tables")
 @pytest.mark.asyncio
 async def test_candidate_patch_rejects_artifact_owned_by_another_job(
     client,
@@ -503,6 +509,7 @@ async def test_candidate_patch_rejects_artifact_owned_by_another_job(
     assert saved.figures is None
 
 
+@pytest.mark.usefixtures("clean_question_figure_tables")
 @pytest.mark.asyncio
 async def test_required_approval_creates_ordered_figure_references(
     client,
@@ -542,6 +549,7 @@ async def test_required_approval_creates_ordered_figure_references(
     assert relation.question_id == question_id
 
 
+@pytest.mark.usefixtures("clean_question_figure_tables")
 @pytest.mark.asyncio
 async def test_provisional_approval_replaces_existing_figure_references(
     client,
@@ -600,6 +608,7 @@ async def test_provisional_approval_replaces_existing_figure_references(
     ]
 
 
+@pytest.mark.usefixtures("clean_question_figure_tables")
 @pytest.mark.asyncio
 async def test_question_detail_uses_reference_table_instead_of_json_mirror(
     client,

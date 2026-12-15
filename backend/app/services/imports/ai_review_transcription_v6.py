@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import Field, ValidationError, field_validator
 
+from app.services.imports.ai_review_text import check_problem, field_label, structural_problem
 from app.services.imports.ai_review_compact import Evidence, _validate_evidence_images, _validate_review_images
 from app.services.imports.ai_review_contract import Decision, Digest, Identifier, _Strict, _nonblank
 from app.services.imports.ai_review_figure_safety import (
@@ -32,7 +33,7 @@ SOLUTION_REGENERATION_KEY = "solution_regeneration_required"
 
 class _Scoped(_Strict):
     # 空数组明确表示未知归属，不允许服务端凭关键词补齐。
-    affected_fields: list[FieldName] = Field(max_length=7)
+    affected_fields: list[FieldName] = Field(max_length=9)
 
     @field_validator("affected_fields")
     @classmethod
@@ -323,8 +324,6 @@ def evaluate_transcription_v6_response(response: TranscriptionV6Response, reques
         for item in outcomes:
             if item["status"] == "unresolved" and item["field"] in deferred_fields:
                 item["status"] = "deferred"
-    for check in checks.values():
-        check["evidence"] = check["evidence"].replace("transcription-v5", "transcription-v6")
     dumped = response.model_dump()
     result = {**deepcopy(base.result), "schema_version": TRANSCRIPTION_V6_SCHEMA,
               "unresolved": deepcopy(dumped["unresolved"]), "issues": [item.model_dump() for item in blocking],
@@ -356,19 +355,19 @@ def evaluate_transcription_v6_response(response: TranscriptionV6Response, reques
             problem("ai_review_repair_" + item["status"], item["message"])
     for name, check in checks.items():
         if check["status"] not in {"passed", "deferred"}:
-            problem(f"ai_review_{name}", f"AI 图文审核检查 {name} 尚未确认无误")
+            problem(f"ai_review_{name}", check_problem(name))
     if labels := review_prefix_conflicts(final.get("options_json"), request["bundle"]):
         problem(PREFIX_PROBLEM, f"选项 {'、'.join(labels)} 的显示序号与正文开头未能和原图对应，请核对序号归属")
     for code in blockers:
         if code == PREFIX_PROBLEM and labels:
             continue
         if code not in resolved:
-            problem("ai_review_structural_gate", f"题目仍有结构或素材问题：{code}")
+            problem("ai_review_structural_gate", structural_problem(code))
     if not _nonblank(final.get("stem_text")) or final.get("stem_text") == "（题干未识别）":
         problem("ai_review_missing_stem", "题干字段缺失，不能自动通过")
     for field in ("options_json", "formulas"):
         if not _valid_value(field, final.get(field)):
-            problem("ai_review_structural_gate", f"题目仍有无效字段结构：{field}")
+            problem("ai_review_structural_gate", f"{field_label(field)}格式有误，请对照原图核对")
     if not _options_safe(final.get("options_json"), final):
         problem("ai_review_structural_gate", "选项结构或配图身份仍需人工核对")
     return Decision("needs_review" if issues else "passed", checks, issues, {}, dumped, result, base.corrections)

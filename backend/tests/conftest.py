@@ -11,8 +11,6 @@ import asyncio
 from pathlib import Path
 from typing import AsyncGenerator
 
-from alembic import command
-from alembic.config import Config
 from psycopg2 import errors
 import pytest
 import pytest_asyncio
@@ -40,6 +38,10 @@ from app.models import (
 from app.models.model_purpose_control import KNOWN_MODEL_PURPOSES
 from app.models.process_policy import ProcessPolicy
 from app.schemas.process_policy import parameter_defaults
+from tests.db_guard import (
+    SlotError, exclusive_test_slot, guarded_transaction, migration_guard, validate_test_target,
+    verify_async_target, verify_local_endpoint,
+)
 import app.models  # noqa: F401 - register ORM models on Base.metadata
 
 # Use a separate test database to avoid polluting dev data.
@@ -77,15 +79,18 @@ def _is_connection_refused(error: OperationalError) -> bool:
     return False
 
 
-async def _reset_test_schema() -> None:
-    async with engine.begin() as connection:
-        await connection.execute(text("DROP SCHEMA public CASCADE"))
-        await connection.execute(text("CREATE SCHEMA public"))
+def _reset_test_schema(slot) -> None:
+    with guarded_transaction(slot, exclusive=True) as connection:
+        connection.execute(text("DROP SCHEMA public CASCADE"))
+        connection.execute(text("CREATE SCHEMA public"))
 
 
 def _upgrade_test_database() -> None:
+    from alembic import command
+    from alembic.config import Config
+
     config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
-    config.set_main_option("sqlalchemy.url", TEST_DB_SYNC_URL)
+    config.set_main_option("sqlalchemy.url", TEST_DB_SYNC_URL.replace("%", "%%"))
     command.upgrade(config, "head")
 
 
@@ -111,6 +116,10 @@ def _ensure_test_database_exists() -> None:
     )
     try:
         with admin_engine.connect() as connection:
+            verify_local_endpoint(connection)
+            identity = connection.execute(text("SELECT current_database(), current_user, session_user")).one()
+            if tuple(identity) != ("postgres", settings.POSTGRES_USER, settings.POSTGRES_USER):
+                raise SlotError("TEST_SLOT_ADMIN_MISMATCH")
             try:
                 connection.execute(text(f'CREATE DATABASE "{TEST_DATABASE_NAME}"'))
             except ProgrammingError as error:
@@ -143,37 +152,34 @@ def _seed_model_purpose_controls(connection) -> None:
     )
 
 
-def _truncate_business_tables() -> None:
-    cleanup_engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    try:
-        with cleanup_engine.begin() as connection:
-            table_names = connection.execute(
-                text(
-                    "SELECT tablename FROM pg_tables "
-                    "WHERE schemaname = 'public' AND tablename <> 'alembic_version'"
-                )
-            ).scalars()
-            quoted_names = ", ".join(f'"{name}"' for name in table_names)
-            if quoted_names:
-                connection.execute(
-                    text(f"TRUNCATE TABLE {quoted_names} RESTART IDENTITY CASCADE")
-                )
-            _seed_model_purpose_controls(connection)
-            connection.execute(
-                ProcessPolicy.__table__.insert(),
-                [
-                    {
-                        "id": uuid.uuid4(),
-                        "purpose": role,
-                        "version": 1,
-                        "parameters": {key: value for key, value in parameter_defaults(role).items() if key.endswith("thinking_level")},
-                        "initialization_source": "purpose-default:test-migration-baseline",
-                    }
-                    for role in CHAT_MODEL_ROLES
-                ],
+def _truncate_business_tables(slot, *, exclusive=True) -> None:
+    with guarded_transaction(slot, exclusive=exclusive) as connection:
+        table_names = connection.execute(
+            text(
+                "SELECT tablename FROM pg_tables "
+                "WHERE schemaname = 'public' AND tablename <> 'alembic_version'"
             )
-    finally:
-        cleanup_engine.dispose()
+        ).scalars()
+        quote = connection.dialect.identifier_preparer.quote_identifier
+        quoted_names = ", ".join("public." + quote(name) for name in table_names)
+        if quoted_names:
+            connection.execute(
+                text(f"TRUNCATE TABLE {quoted_names} RESTART IDENTITY CASCADE")
+            )
+        _seed_model_purpose_controls(connection)
+        connection.execute(
+            ProcessPolicy.__table__.insert(),
+            [
+                {
+                    "id": uuid.uuid4(),
+                    "purpose": role,
+                    "version": 1,
+                    "parameters": {key: value for key, value in parameter_defaults(role).items() if key.endswith("thinking_level")},
+                    "initialization_source": "purpose-default:test-migration-baseline",
+                }
+                for role in CHAT_MODEL_ROLES
+            ],
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -190,6 +196,13 @@ def isolate_model_call_history(request, monkeypatch):
     from app.services.settings import provider_gateway, usage_accounting
 
     if "setup_database" in request.fixturenames:
+        lease = request.getfixturevalue("setup_database")
+        try:
+            with guarded_transaction(lease):
+                pass
+        except Exception:
+            request.session.shouldstop = "测试库锁已失效"
+            raise
         monkeypatch.setattr(provider_gateway, "SyncSessionLocal", request.getfixturevalue("sync_session_factory"))
     else:
         monkeypatch.setattr(usage_accounting, "_persist", lambda _factory, _rows: None)
@@ -204,32 +217,57 @@ def event_loop():
 
 
 @pytest_asyncio.fixture(scope="session")
-async def setup_database():
-    """Rebuild the dedicated test schema with the real Alembic migrations.
-    Only used by integration tests that explicitly depend on this fixture.
-    """
+async def setup_database(request):
+    """两个驱动指向同一个专用槽且本进程持有独占锁时，才允许重置。"""
+    if (settings.ENV.strip().lower() == "production" or settings.POSTGRES_DB != "questionbank"
+            or _sync_url.database != "questionbank" or _async_url.database != "questionbank"):
+        raise SlotError("TEST_SLOT_INVALID_SOURCE")
+    validate_test_target(make_url(TEST_DB_SYNC_URL), make_url(TEST_DB_URL), user=settings.POSTGRES_USER)
     try:
-        await asyncio.to_thread(_ensure_test_database_exists)
-        await _reset_test_schema()
-        await asyncio.to_thread(_upgrade_test_database)
+        _ensure_test_database_exists()
     except OperationalError as error:
         if _is_connection_refused(error):
-            pytest.skip(f"PostgreSQL not available: {error}")
-        raise
+            pytest.skip("PostgreSQL not available")
+        raise SlotError("TEST_SLOT_BOOTSTRAP_FAILED") from None
+
+    guard = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
     try:
-        yield
+        with exclusive_test_slot(guard) as slot:
+            try:
+                await verify_async_target(engine, slot)
+                _reset_test_schema(slot)
+                with migration_guard(slot):
+                    _upgrade_test_database()
+                with guarded_transaction(slot, exclusive=True):
+                    pass
+                try:
+                    yield slot
+                finally:
+                    _reset_test_schema(slot)
+            finally:
+                await engine.dispose()
+    except SlotError:
+        request.session.shouldstop = "数据库独占校验失败，禁止继续执行"
+        raise
     finally:
-        await _reset_test_schema()
-        await engine.dispose()
+        guard.dispose()
 
 
 @pytest.fixture
-def clean_business_tables(setup_database):
-    """Isolate tests whose application code commits its own transactions."""
+def clean_business_tables(setup_database, request):
+    """默认保留每例双清。清理出错时不得继续消费可能受污染的基线。"""
+    def clean():
+        try:
+            _truncate_business_tables(setup_database)
+        except Exception:
+            request.session.shouldstop = "测试库清理失败"
+            raise
 
-    _truncate_business_tables()
-    yield
-    _truncate_business_tables()
+    clean()
+    try:
+        yield
+    finally:
+        clean()
 
 
 @pytest.fixture

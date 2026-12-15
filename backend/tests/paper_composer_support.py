@@ -22,8 +22,6 @@ import pytest
 
 from app.auth.identity import Identity, UserRole
 from app.config import settings
-from app.schemas.paper_composer import GenerateInput
-from app.services.paper_composer.previews import generate_preview
 from tests.conftest import TestSessionLocal, USER_ID
 
 MIB = 1024 * 1024
@@ -564,6 +562,10 @@ def generate_in_test_db(
     composer_actor: Identity,
 ):
     """Return an async callable that generates once per independent connection."""
+
+    # 预览会连带加载快照、文档和图片处理；仅注册夹具时无需这些依赖。
+    from app.schemas.paper_composer import GenerateInput
+    from app.services.paper_composer.previews import generate_preview
 
     async def generate(
         body: dict[str, Any],

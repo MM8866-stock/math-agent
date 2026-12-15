@@ -10,7 +10,12 @@ import httpx
 from sqlalchemy import select
 
 from app.clients.embedding_constants import EMBEDDING_DIMENSION
-from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE
+from app.clients.split_constants import (
+    QUESTION_ENRICHMENT_PURPOSE,
+    QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
+    SECONDARY_REVIEW_PURPOSE,
+    SOLUTION_GENERATION_PURPOSE,
+)
 from app.models.question_metadata import QuestionMetadataRun
 from app.models import ModelBinding, ModelBindingStatus, ModelProvider, ModelProviderRevision, Question
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult
@@ -60,23 +65,29 @@ retrieval_summary 是条件、方法和不确定性的短摘要。
 
 async def credentials(db, config, *, purpose):
     if not config:
-        label = "二次复核模型" if purpose == QUESTION_ENRICHMENT_PURPOSE else "向量模型"
+        label = "答案与解析生成模型" if purpose == QUESTION_ENRICHMENT_PURPOSE else "向量模型"
         raise MetadataRunFailure("model_unconfigured", f"{label}尚未配置或不可用，请到模型服务中心检查配置后重试")
-    role = jobs.model_role(purpose)
-    if config.get("purpose") != purpose or config.get("role") != role:
+    expected_role = jobs.model_role(purpose)
+    frozen_role = config.get("role")
+    allowed_roles = (
+        (SOLUTION_GENERATION_PURPOSE, SECONDARY_REVIEW_PURPOSE)
+        if purpose == QUESTION_ENRICHMENT_PURPOSE
+        else (expected_role,)
+    )
+    if config.get("purpose") != purpose or frozen_role not in allowed_roles:
         raise MetadataRunFailure("frozen_config_unavailable", "冻结模型用途已退役或不匹配，请显式重新分析")
     binding = await db.get(ModelBinding, uuid.UUID(config["binding_id"]), populate_existing=True)
     provider = await db.get(ModelProvider, uuid.UUID(config["provider_id"]), populate_existing=True)
     revision = await db.get(ModelProviderRevision, uuid.UUID(config["revision_id"]), populate_existing=True)
     if (binding is None or not binding.is_enabled or binding.config_version != config["config_version"]
-        or binding.purpose != role or binding.model_name != config["model_name"]
+        or binding.purpose != frozen_role or binding.model_name != config["model_name"]
         or provider is None or not provider.is_enabled or revision is None or revision.revoked_at is not None
         or binding.provider_id != provider.id or revision.provider_id != provider.id
         or revision.provider_version != config["provider_version"]
         or not revision.api_base_url or not revision.api_key_ciphertext):
         raise MetadataRunFailure("frozen_config_unavailable", "冻结配置已停用或吊销，请显式重新分析")
     enabled = await db.scalar(select(ModelBinding.is_enabled).where(
-        ModelBinding.purpose == role, ModelBinding.status == ModelBindingStatus.active,
+        ModelBinding.purpose == frozen_role, ModelBinding.status == ModelBindingStatus.active,
     ))
     if enabled is not True:
         raise MetadataRunFailure("frozen_config_unavailable", "模型角色已停用，请显式重新分析")

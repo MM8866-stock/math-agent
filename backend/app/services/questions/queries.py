@@ -516,7 +516,9 @@ def serialize_question(
             {
                 "options_json": question.options_json,
                 "answer_text": question.answer_text,
+                "analysis_text": question.analysis_text,
                 "solution_text": question.solution_text,
+                "key_point_text": question.key_point_text,
                 "notes_text": question.notes_text,
                 "formulas": question.formulas,
                 "figures": (

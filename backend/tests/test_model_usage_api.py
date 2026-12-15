@@ -20,6 +20,7 @@ from app.models.model_provider_model import ModelProviderModel
 from app.models.paper import Paper
 from app.models.question_processing import QuestionProcessingRun
 from app.services.settings import model_usage
+from tests.committed_support import committed_case as _committed_case, committed_module_baseline  # noqa: F401
 from tests.conftest import USER_ID
 from tests.test_question_metadata_concurrency import make_question
 
@@ -92,8 +93,8 @@ CALL_KEYS = {
 
 
 @pytest.fixture(autouse=True)
-def _clean_tables(clean_business_tables, monkeypatch):
-    """每个用例前后清空业务表，避免用量数据互相干扰。"""
+def _clean_tables(committed_case, monkeypatch):
+    """模块入口建立基线；自动夹具先于 client 和 db_session，确保两者退出后再清表。"""
 
     monkeypatch.setattr(model_usage, '_window_end', lambda now: now or NOW)
     yield

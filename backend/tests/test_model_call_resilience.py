@@ -187,11 +187,19 @@ def test_zjw_chat_preserves_unknown_sse_outcome_and_fast_fails_402(monkeypatch):
     gateway_ok = SimpleNamespace(
         chat=AsyncMock(side_effect=[ValueError("incomplete_sse_stream"), {"choices": []}])
     )
+    assert asyncio.run(question_llm._chat_with_retry(gateway_ok, cancelled=lambda: False, model="m")) == {"choices": []}
+    assert gateway_ok.chat.await_count == 2
+    assert sleep_mock.await_count == 1
+
+    sleep_mock.reset_mock()
+    gateway_exhausted = SimpleNamespace(
+        chat=AsyncMock(side_effect=[ValueError("incomplete_sse_stream")] * 3)
+    )
     with pytest.raises(ImportStageError) as unknown:
-        asyncio.run(question_llm._chat_with_retry(gateway_ok, cancelled=lambda: False, model="m"))
+        asyncio.run(question_llm._chat_with_retry(gateway_exhausted, cancelled=lambda: False, model="m"))
     assert unknown.value.code == "ZJW_VISION_RESULT_UNKNOWN" and not unknown.value.retryable
-    assert gateway_ok.chat.await_count == 1
-    assert sleep_mock.await_count == 0
+    assert gateway_exhausted.chat.await_count == 3
+    assert sleep_mock.await_count == 2
 
     sleep_mock.reset_mock()
     gateway_402 = SimpleNamespace(chat=AsyncMock(side_effect=_status_error(402)))

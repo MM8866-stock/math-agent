@@ -278,6 +278,7 @@ def test_reviewable_clause_keeps_pending_and_awaiting_results():
     assert "pending" in sql
     assert "awaiting" in sql
     assert "succeeded" in sql
+    assert "ai_review" in sql
     assert "finalized" not in sql
     assert pending_question_review_status({"status": "finalized"}) == "finalized"
     assert pending_question_review_status({"status": "rejected"}) == "rejected"

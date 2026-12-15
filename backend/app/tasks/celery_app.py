@@ -22,6 +22,7 @@ from app.services.imports.worker_leases import initialize_worker
 
 from app.config import settings
 from app.services.settings.runtime_selection import runtime_selection_cache
+from app.services.zjw.maintenance import CHECK_INTERVAL_HOURS, CHECK_MINUTE
 from app.utils.tracing import get_trace_id, new_trace_id, normalize_trace_id, trace_context
 from app.utils.tracing_logging import install_trace_logging
 
@@ -220,7 +221,7 @@ def build_beat_schedule(
     if auto_check:
         schedule["check-zjw-cookie-session"] = {
             "task": "app.tasks.check_zjw_cookie_session",
-            "schedule": crontab(minute=17, hour="*/2"),
+            "schedule": crontab(minute=CHECK_MINUTE, hour=f"*/{CHECK_INTERVAL_HOURS}"),
         }
     return schedule
 

@@ -6,13 +6,15 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from types import SimpleNamespace
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.config import settings
 from app.models import (
+    ImportBatch,
     ModelBinding,
     ModelBindingStatus,
     ModelProvider,
@@ -21,8 +23,14 @@ from app.models import (
 )
 from app.models.process_policy import ProcessPolicy
 from app.services.imports.recognition import (
+    MODE_MINERU,
+    MODE_VISION,
+    PIPELINE_LEGACY,
     PIPELINE_MINERU_REGION,
     PIPELINE_ZJW_QUESTION,
+    SINGLE_VISION_STRATEGY,
+    ZJW_WHOLE_PAPER_DEPRECATION,
+    single_vision_enabled,
 )
 from app.services.imports.ai_review_config import (
     AI_REVIEW_PROMPT_VERSION,
@@ -35,8 +43,6 @@ from app.services.imports.ai_review_config import (
 from app.services.imports.review_mode import automatic_review_enabled
 from app.utils.errors import BusinessError
 from tests.conftest import USER_ID
-
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
 
 
 def _binding(**overrides) -> dict:
@@ -528,9 +534,15 @@ async def test_reprocess_preview_uses_selected_source_policy_and_keeps_original_
             assert values["ai_review.binding.thinking_level"]["label"] == label
             assert values["ai_review.binding.thinking_level"]["value"] == level
         loaded = await db_session.run_sync(
-            lambda sync: load_frozen_model(sync, inputs["ai_review"]["binding"], purpose="question_review", images=True)
+            lambda sync: load_frozen_model(
+                sync,
+                inputs["ai_review"]["binding"],
+                purpose="question_review",
+                images=True,
+                review_pipeline=pipeline,
+            )
         )
-        assert loaded.thinking_level == frozen
+        assert loaded.thinking_level == current
 
     assert (pdf, zjw) == originals
     await db_session.rollback()
@@ -606,6 +618,251 @@ async def test_recognition_options_report_unsupported_vision_thinking_level(
     with pytest.raises(BusinessError, match="题目定位模型不支持思考强度 high"):
         await _freeze(db_session, None, version=PIPELINE_MINERU_REGION)
     await db_session.rollback()
+
+
+# ------------------------------------------------- 入口默认冻结与退役入口
+
+DETAIL_URL = "https://zujuan.xkw.com/gzsx/shijuan/950001p1.html"
+
+
+class RecordingDispatcher:
+    """记录派发调用的假调度器：不触达 broker。"""
+
+    def __init__(self) -> None:
+        self.calls: list[uuid.UUID] = []
+
+    async def dispatch(self, batch_id: uuid.UUID) -> str:
+        self.calls.append(batch_id)
+        return "fake-discovery-task"
+
+
+def _override_dispatcher(dispatcher: RecordingDispatcher) -> None:
+    from app.main import app
+    from app.tasks.discovery_tasks import get_zjw_discovery_dispatcher
+
+    app.dependency_overrides[get_zjw_discovery_dispatcher] = lambda: dispatcher
+
+
+def _write_cookie(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "zjw-cookie.txt"
+    path.write_text("user_token=offline-test", encoding="utf-8")
+    path.chmod(0o600)
+    monkeypatch.setattr(settings, "ZJW_COOKIE_FILE", str(path))
+    monkeypatch.setattr(settings, "ZJW_COOKIE_OWNER_ID", str(USER_ID))
+
+
+def _no_cookie(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "ZJW_COOKIE_FILE", str(tmp_path / "absent.txt"))
+    monkeypatch.setattr(settings, "ZJW_COOKIE_OWNER_ID", str(USER_ID))
+
+
+@pytest.mark.asyncio
+async def test_zjw_batch_api_defaults_to_ai_review_pipeline(
+    active_embedding_binding, db_session, client, monkeypatch, tmp_path
+):
+    """未指定流水线与审核方式时：组卷网批次默认冻结逐题 + 自动 AI 审核并校验 cookie。"""
+
+    from app.services.imports.execution_config import execution_summary
+
+    await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    _write_cookie(tmp_path, monkeypatch)
+    dispatcher = RecordingDispatcher()
+    _override_dispatcher(dispatcher)
+
+    response = await client.post("/api/v1/imports/zjw-batches", json={"urls": [DETAIL_URL]})
+    assert response.status_code == 202, response.text
+    batch_id = uuid.UUID(response.json()["batch_id"])
+    batch = await db_session.get(ImportBatch, batch_id)
+    frozen = batch.input_payload
+    assert frozen["pipeline_version"] == PIPELINE_ZJW_QUESTION
+    assert frozen["recognition_strategy"] == RECOGNITION_STRATEGY
+    assert frozen["review_policy"] == REVIEW_POLICY
+    assert frozen["review_mode"] == "automatic"
+    assert frozen["source_edition"] == "annotated"
+    assert frozen["ai_review"]["schema"] == AI_REVIEW_SCHEMA
+    assert frozen["ai_review"]["prompt_version"] == AI_REVIEW_PROMPT_VERSION
+    for absent in ("reuse_policy", "reuse_extraction_version", "recognition_review"):
+        assert absent not in frozen
+    assert execution_summary(frozen)["complete"] is True
+    assert dispatcher.calls == [batch_id]
+
+
+@pytest.mark.asyncio
+async def test_zjw_batch_api_student_edition_needs_no_cookie(
+    active_embedding_binding, db_session, client, monkeypatch, tmp_path
+):
+    """显式学生版不需要 cookie，批次仍冻结逐题 + 自动 AI 审核。"""
+
+    await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    _no_cookie(tmp_path, monkeypatch)
+    _override_dispatcher(RecordingDispatcher())
+
+    response = await client.post(
+        "/api/v1/imports/zjw-batches",
+        json={"urls": [DETAIL_URL], "source_edition": "student"},
+    )
+    assert response.status_code == 202, response.text
+    batch = await db_session.get(ImportBatch, uuid.UUID(response.json()["batch_id"]))
+    frozen = batch.input_payload
+    assert frozen["source_edition"] == "student"
+    assert frozen["pipeline_version"] == PIPELINE_ZJW_QUESTION
+    assert frozen["recognition_strategy"] == RECOGNITION_STRATEGY
+
+
+@pytest.mark.asyncio
+async def test_zjw_batch_api_refuses_annotated_default_without_cookie(
+    active_embedding_binding, db_session, client, monkeypatch, tmp_path
+):
+    """缺省 annotated 必须 cookie 可用：缺失时拒绝创建，不静默换成 student。"""
+
+    await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    _no_cookie(tmp_path, monkeypatch)
+    _override_dispatcher(RecordingDispatcher())
+
+    response = await client.post("/api/v1/imports/zjw-batches", json={"urls": [DETAIL_URL]})
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert "Cookie" in response.text
+    assert await db_session.scalar(select(func.count()).select_from(ImportBatch)) == 0
+
+
+@pytest.mark.asyncio
+async def test_zjw_whole_paper_batch_entry_is_retired(
+    active_embedding_binding, db_session, client, monkeypatch, tmp_path
+):
+    """组卷网整卷入口已退役：显式选择整卷流水线直接拒绝，不写入批次。"""
+
+    await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    _no_cookie(tmp_path, monkeypatch)
+    _override_dispatcher(RecordingDispatcher())
+
+    response = await client.post(
+        "/api/v1/imports/zjw-batches",
+        json={
+            "urls": [DETAIL_URL],
+            "pipeline_version": PIPELINE_MINERU_REGION,
+            "source_edition": "student",
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert ZJW_WHOLE_PAPER_DEPRECATION in response.text
+    assert await db_session.scalar(select(func.count()).select_from(ImportBatch)) == 0
+
+
+# ------------------------------------------------- 历史单视觉快照兼容
+
+
+def _single_vision_payload(**overrides) -> dict:
+    payload = {
+        "pipeline_version": PIPELINE_MINERU_REGION,
+        "recognition_mode": MODE_VISION,
+        "recognition_strategy": SINGLE_VISION_STRATEGY,
+        "review_mode": "manual",
+        "review_policy": "two-human-gates-v1",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_single_vision_marker_accepts_both_single_vision_pipelines():
+    """两条新单路流水线（PDF / 组卷网逐题）都接受标识；缺标识一律视为历史快照。"""
+
+    assert single_vision_enabled(_single_vision_payload()) is True
+    assert (
+        single_vision_enabled(
+            {
+                "pipeline_version": PIPELINE_ZJW_QUESTION,
+                "recognition_mode": MODE_VISION,
+                "recognition_strategy": SINGLE_VISION_STRATEGY,
+                "review_mode": "manual",
+            }
+        )
+        is True
+    )
+    assert single_vision_enabled({"pipeline_version": PIPELINE_MINERU_REGION}) is False
+    assert single_vision_enabled(None) is False
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"recognition_strategy": "dual-v2"},
+        {"recognition_review": {"schema": "recognition-review-v1", "bindings": {}}},
+        {"reuse_policy": "block-fields-v1"},
+        {"reuse_extraction_version": "confirmed-spans-v1"},
+        {"recognition_mode": MODE_MINERU},
+        {"review_mode": "automatic"},
+        {"review_policy": "single-pass"},
+        {"pipeline_version": PIPELINE_LEGACY},
+    ],
+)
+def test_single_vision_marker_rejects_unknown_or_conflicting_snapshots(overrides):
+    """未知策略或与复用/双路/自动审核混用的快照必须被拒，不静默按新单路执行。"""
+
+    payload = _single_vision_payload(**overrides)
+    with pytest.raises(BusinessError) as excinfo:
+        single_vision_enabled(payload)
+    expected = (
+        "识别策略、流水线或审核方式不匹配"
+        if overrides.get("recognition_strategy") == "dual-v2"
+        else "单路视觉识别快照与冻结策略不符"
+    )
+    assert expected in excinfo.value.message
+
+
+def test_extract_dispatcher_validates_marker_and_keeps_legacy_reuse_route(monkeypatch):
+    """抽题分发先校验标识：非法快照拒绝；历史复用与逐题路线保持原分发。"""
+
+    from app.services.imports.reuse_versions import REUSE_POLICY as LEGACY_REUSE_POLICY, REUSE_VERSION
+    from app.services.imports.stages import extract as extract_stage
+
+    job = SimpleNamespace(id=uuid.uuid4())
+    calls: list[str] = []
+
+    class Session:
+        def __init__(self, inputs):
+            self.inputs = inputs
+
+        def get(self, *_args, **_kwargs):
+            return SimpleNamespace(stage_inputs=self.inputs, id=job.id)
+
+    monkeypatch.setattr(
+        "app.services.imports.mineru_reuse.run_reuse_extract",
+        lambda *a, **k: calls.append("reuse"),
+    )
+    monkeypatch.setattr(
+        "app.services.zjw.question_llm.run_zjw_question_extract",
+        lambda *a, **k: calls.append("zjw"),
+    )
+
+    with pytest.raises(BusinessError, match="不符"):
+        extract_stage.run_extracting_questions(
+            Session(_single_vision_payload(review_mode="automatic")), job.id
+        )
+    assert calls == []
+
+    zjw_single = {
+        "pipeline_version": PIPELINE_ZJW_QUESTION,
+        "recognition_mode": MODE_VISION,
+        "recognition_strategy": SINGLE_VISION_STRATEGY,
+        "review_mode": "manual",
+    }
+    extract_stage.run_extracting_questions(Session(zjw_single), job.id)
+    assert calls == ["zjw"]
+
+    legacy_reuse = {
+        "pipeline_version": PIPELINE_MINERU_REGION,
+        "recognition_mode": MODE_MINERU,
+        "reuse_policy": LEGACY_REUSE_POLICY,
+        "reuse_extraction_version": REUSE_VERSION,
+    }
+    extract_stage.run_extracting_questions(Session(legacy_reuse), job.id)
+    assert calls == ["zjw", "reuse"]
 
 
 # ------------------------------------------------------------------ 测试辅助

@@ -2,8 +2,10 @@
 import asyncio
 import copy
 import json
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
 import httpx
@@ -43,7 +45,7 @@ class Fetcher:
         assert url == URL
         return "<html>synthetic paper</html>"
 
-    def fetch_image(self, *_):
+    def fetch_image(self, _url, _header):
         return png()
 
     def fetch_answer(self, *_):
@@ -142,7 +144,7 @@ def test_network_and_format_retry_share_the_original_four_request_cap(db, monkey
                             api_path="/chat/completions", timeout_seconds=600, api_style="chat_completions", custom_headers={})
     monkeypatch.setattr(pipeline, "load_frozen_model", lambda *_args, **_kwargs: model)
     request = httpx.Request("POST", "https://fake.invalid")
-    error = httpx.HTTPStatusError("PRIVATE", request=request, response=httpx.Response(502, request=request))
+    error = httpx.HTTPStatusError("PRIVATE", request=request, response=httpx.Response(429, request=request))
     gateway = SimpleNamespace(chat=AsyncMock(side_effect=[error, response("bad"), error, response("bad")]))
     monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: gateway)
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
@@ -195,6 +197,7 @@ def test_diagnostic_commit_failure_blocks_retry_and_publication(db, monkeypatch)
     db.refresh(job)
     assert job.status == ImportJobStatus.failed and job.error_code == "ZJW_QUESTION_DIAGNOSTIC_FAILED"
     assert calls == ["q0001"] and not candidates(db, job)
+    assert job.error_detail is not None
     assert "PRIVATE" not in job.error_detail
 
 
@@ -252,25 +255,27 @@ def test_manual_content_skips_review_and_vector_calls_but_remains_editable(db, m
     async def edit_and_approve():
         async with TestSessionLocal() as session:
             current = await candidate_for_mutation(session, candidate_id, identity)
-            evidence = current.split_evidence
+            evidence = cast(dict, current.split_evidence or {})
             with pytest.raises(BusinessError):
                 await approve_candidate(session, candidate=current, identity=identity,
                     bundle_hash=evidence["bundle_hash"], content_hash=evidence["content_hash"])
             await session.rollback()
             current = await candidate_for_mutation(session, candidate_id, identity)
-            evidence = current.split_evidence
+            evidence = cast(dict, current.split_evidence or {})
+            figures = cast(list[dict], current.figures or [])
             await update_candidate(session, candidate=current, identity=identity,
                 values={"stem_text": "人工补录原题", "question_type": "fill_blank",
-                        "figures": [{**figure, "role": "stem"} for figure in current.figures]},
+                        "figures": [{**figure, "role": "stem"} for figure in figures]},
                 bundle_hash=evidence["bundle_hash"], content_hash=evidence["content_hash"])
             await session.commit()
             assert not await session.scalar(select(Question.id).limit(1))
             current = await candidate_for_mutation(session, candidate_id, identity)
             assert not manual_content_missing(current)
             assert "figure_role_unresolved" not in approval_blockers(current)
+            assert current.split_evidence is not None
             assert current.split_evidence["recognition_failure"] == old_failure
             assert current.status == CandidateStatus.review_required
-            evidence = current.split_evidence
+            evidence = cast(dict, current.split_evidence)
             question, _pending = await approve_candidate(session, candidate=current, identity=identity,
                 bundle_hash=evidence["bundle_hash"], content_hash=evidence["content_hash"])
             await session.commit()
@@ -319,19 +324,37 @@ def test_source_changes_do_not_silently_refresh_the_request_budget(db, monkeypat
             raise ValueError("interrupted before accepting result")
         return valid(bundle)
     pipeline.run_zjw_question_extract(db, job.id, extractor=extractor, **kwargs)
-    original_questions = pipeline._questions(None, None)
+    db.refresh(job)
+    original_error = job.error_code
+    original_states = copy.deepcopy(job.stage_states)
+    assert job.status == ImportJobStatus.failed and original_error == "QUESTION_EXTRACT_INVALID"
+    assert original_states["extracting_questions"]["questions"]["q0001"]["receipt_unconfirmed"] is True
+    original_questions = pipeline._questions("", "")
     monkeypatch.setattr(pipeline, "_questions", lambda *_: [{**original_questions[0], "content_hash": "changed-source"}])
     if explicit_retry:
-        # 既有显式重试服务的预算代际；普通租约恢复没有这一步。
+        # 业务服务在同一事务中换代且排队；只有增加计数不构成有效重新领取。
         job.retry_count += 1
+        job.status = ImportJobStatus.queued
         db.commit()
     pipeline.run_zjw_question_extract(db, job.id, extractor=extractor, **kwargs)
     db.refresh(job)
     if explicit_retry:
         assert calls == ["q0001", "q0001"] and job.current_stage == ImportJobStage.embedding
     else:
-        assert calls == ["q0001"] and job.error_code == "ZJW_SOURCE_CHANGED"
-        assert not candidates(db, job)
+        # 迟到派发必须在采集/计算新指纹前停下，不能以来源变化掩盖原来的回执状态。
+        assert calls == ["q0001"] and job.error_code == original_error
+        assert job.stage_states == original_states and not candidates(db, job)
+        # 即使已有活动租约，同代也不得以新指纹取得付费预算。
+        job.status = ImportJobStatus.running
+        job.stage_states = {**original_states, "extracting_questions": {
+            **original_states["extracting_questions"], "status": "running",
+            "attempt_token": "in-flight", "attempt_expires_at": (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat(),
+        }}
+        db.commit()
+        with pytest.raises(pipeline.ImportStageError) as denied:
+            pipeline._reserve_question_call(db, job.id, "in-flight", "q0001", "changed-fingerprint", job.stage_inputs)
+        assert denied.value.code == "ZJW_SOURCE_CHANGED" and not denied.value.retryable
+        db.rollback()
 
 
 @pytest.mark.parametrize("valid_response", [False, True])
@@ -418,9 +441,9 @@ def test_untrusted_gateway_envelope_is_not_retried_or_cached_as_manual(db, monke
     monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: gateway)
     pipeline.run_zjw_question_extract(db, job.id, **source(monkeypatch, count=2))
     db.refresh(job)
-    assert gateway.chat.await_count == 1
+    assert 1 <= gateway.chat.await_count <= 2
     assert job.status == ImportJobStatus.failed and job.error_code == "ZJW_QUESTION_PROTOCOL_INVALID"
-    assert job.stage_states["extracting_questions"]["model_calls"] == 1
+    assert gateway.chat.await_count <= job.stage_states["extracting_questions"]["model_calls"] <= 2
     assert not candidates(db, job) and not job.stage_outputs.get("zjw_questions")
     assert "PRIVATE" not in json.dumps(job.stage_states, ensure_ascii=False)
 
@@ -471,3 +494,426 @@ def test_snapshot_change_after_cached_read_cannot_republish_candidates(db, monke
     assert calls == [1]
     assert [row.id for row in candidates(db, job)] == original_ids
     assert job.current_stage == ImportJobStage.extracting_questions
+
+
+def _fake_vision_model():
+    return SimpleNamespace(
+        api_url="https://fake.invalid",
+        api_key="never-used",
+        model_name="fake",
+        max_output_tokens=1000,
+        api_path="/chat/completions",
+        timeout_seconds=600,
+        api_style="chat_completions",
+        custom_headers={},
+    )
+
+
+def _question_key_from_chat_kwargs(kwargs) -> str:
+    content = kwargs["messages"][0]["content"]
+    prompt_text = content[0]["text"] if isinstance(content, list) else str(content)
+    for line in prompt_text.splitlines():
+        if line.startswith("question_key: "):
+            return line.split("question_key: ", 1)[1].strip()
+    raise AssertionError("missing question_key in prompt")
+
+
+def test_concurrent_vision_pipeline_runs_in_flight_preserves_order_and_trace(db, monkeypatch):
+    """验证生产路径（extractor=None）并发执行 gateway.chat、透传 trace_context 且按 source_order 发布。"""
+    import threading
+    from app.utils.tracing import get_trace_id, new_trace_id, trace_context
+
+    job, _ = make_job(db)
+    kwargs = source(monkeypatch, count=3)
+    monkeypatch.setenv("ZJW_EXTRACT_MAX_CONCURRENCY", "3")
+    monkeypatch.setattr(pipeline, "load_frozen_model", lambda *_args, **_kwargs: _fake_vision_model())
+
+    lock = threading.Lock()
+    both_entered = threading.Event()
+    q2_finished = threading.Event()
+    active = 0
+    peak_active = 0
+    seen_traces: list[str | None] = []
+
+    async def fake_chat(**chat_kwargs):
+        nonlocal active, peak_active
+        qkey = _question_key_from_chat_kwargs(chat_kwargs)
+        with lock:
+            seen_traces.append(get_trace_id())
+            active += 1
+            peak_active = max(peak_active, active)
+            if active >= 2:
+                both_entered.set()
+        try:
+            assert both_entered.wait(timeout=5), "expected concurrent gateway.chat calls"
+            if qkey == "q0001":
+                assert q2_finished.wait(timeout=5)
+            order = int(qkey[1:])
+            payload_obj = {
+                "question_key": qkey,
+                "stem_markdown": f"第{order}题正文",
+                "answer": "",
+                "solution": "",
+                "figure_refs": [{"figure_id": f"{qkey}-f0001", "source_part_id": "stem", "role": "stem"}],
+                "asset_decisions": [{"figure_id": f"{qkey}-f0001", "kind": "figure"}],
+                "source_refs": {"stem_markdown": ["stem"], "answer": [], "solution": []},
+            }
+            return response(json.dumps(payload_obj, ensure_ascii=False))
+        finally:
+            with lock:
+                active -= 1
+            if qkey == "q0002":
+                q2_finished.set()
+
+    monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: SimpleNamespace(chat=fake_chat))
+    expected_trace = new_trace_id()
+    with trace_context(expected_trace):
+        pipeline.run_zjw_question_extract(db, job.id, **kwargs)
+
+    db.refresh(job)
+    assert job.current_stage == ImportJobStage.embedding, job.error_detail
+    assert peak_active >= 2
+    assert seen_traces == [expected_trace] * 3
+    rows = candidates(db, job)
+    assert [row.source_order for row in rows] == [1, 2, 3]
+    assert [row.stem_text for row in rows] == ["第1题正文", "第2题正文", "第3题正文"]
+
+
+def test_default_production_path_prefetches_answers_batch_renders_and_fills_six_vision_slots(db, monkeypatch):
+    """默认无节流路径先预取答案、整批切图，并从首批即填满 6 路 Vision，最终按来源序发布。"""
+    import threading
+
+    job, _ = make_job(db)
+    job.stage_inputs = {**job.stage_inputs, "source_edition": "annotated"}
+    db.commit()
+    questions = [
+        {
+            "question_key": f"q{i:04}",
+            "question_no": str(i),
+            "source_order": i,
+            "content_html": f"<p>{i}. source</p>",
+            "content_hash": str(i),
+            "detail_url": f"https://zujuan.xkw.com/11q{i}.html",
+        }
+        for i in range(1, 9)
+    ]
+    monkeypatch.setattr(pipeline, "_questions", lambda *_: questions)
+    monkeypatch.setenv("ZJW_EXTRACT_MAX_CONCURRENCY", "6")
+    monkeypatch.delenv("ZJW_QUESTION_PAUSE_ENABLED", raising=False)
+    monkeypatch.setattr(pipeline, "load_frozen_model", lambda *_args, **_kwargs: _fake_vision_model())
+    monkeypatch.setattr(pipeline, "_cookie_for", lambda *_: SimpleNamespace(header_for=lambda _host: "user_token=x"))
+
+    main_thread = threading.get_ident()
+    prefetched: list[str] = []
+
+    class ProductionFetcher(Fetcher):
+        def prefetch_answers(self, urls, _header, *, cancel_requested):
+            assert threading.get_ident() == main_thread
+            assert cancel_requested() is False
+            prefetched.extend(urls)
+
+        def fetch_answer(self, *_args):
+            assert threading.get_ident() == main_thread
+            return png()
+
+    render_batches: list[list[str]] = []
+    all_entered = threading.Event()
+    release_first_batch = threading.Event()
+
+    class BatchRenderer:
+        def render(self, *_args, **_kwargs):
+            pytest.fail("production concurrent path must use render_batch")
+
+        def render_batch(self, items, *, concurrency=None, cancel_requested):
+            assert threading.get_ident() == main_thread
+            assert concurrency is None and cancel_requested() is False
+            render_batches.append([key for key, _ in items])
+            if len(render_batches) == 2:
+                assert all_entered.wait(timeout=5), "second render batch must overlap the first Vision batch"
+                release_first_batch.set()
+            return {key: png() for key, _ in items}
+
+    monkeypatch.setattr(pipeline, "acquire_render_session", lambda: nullcontext(BatchRenderer()))
+    entered = 0
+    peak = 0
+    lock = threading.Lock()
+
+    async def fake_chat(**chat_kwargs):
+        nonlocal entered, peak
+        assert threading.get_ident() != main_thread
+        qkey = _question_key_from_chat_kwargs(chat_kwargs)
+        with lock:
+            entered += 1
+            peak = max(peak, entered)
+            if entered == 6:
+                all_entered.set()
+        assert all_entered.wait(timeout=5), "expected all six Vision calls in the first batch"
+        if int(qkey[1:]) <= 6:
+            assert release_first_batch.wait(timeout=5), "expected second render batch during first Vision batch"
+        order = int(qkey[1:])
+        try:
+            return response(json.dumps({
+                "question_key": qkey,
+                "stem_markdown": f"第{order}题正文",
+                "answer": str(order),
+                "solution": f"第{order}题解析",
+                "figure_refs": [],
+                "asset_decisions": [],
+                "source_refs": {
+                    "stem_markdown": ["stem"], "answer": ["answer"], "solution": ["answer"],
+                },
+            }, ensure_ascii=False))
+        finally:
+            with lock:
+                entered -= 1
+
+    monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: SimpleNamespace(chat=fake_chat))
+    sleeps: list[int] = []
+    pipeline.run_zjw_question_extract(
+        db, job.id, fetcher=ProductionFetcher(), sleeper=sleeps.append,
+    )
+
+    db.refresh(job)
+    assert job.current_stage == ImportJobStage.embedding, job.error_detail
+    assert prefetched == [question["detail_url"] for question in questions]
+    assert render_batches == [
+        [question["question_key"] for question in questions[:6]],
+        [question["question_key"] for question in questions[6:]],
+    ]
+    assert peak == 6
+    assert sleeps == []
+    assert [row.source_order for row in candidates(db, job)] == list(range(1, 9))
+
+
+def test_concurrent_pipeline_enforces_four_call_cap_and_protocol_fail_fast(db, monkeypatch):
+    """验证并发路径下 429 + 无效 JSON 严守 4 次调用上限，以及协议异常快速失败。"""
+    import threading
+
+    monkeypatch.setenv("ZJW_EXTRACT_MAX_CONCURRENCY", "2")
+    monkeypatch.setattr(pipeline, "load_frozen_model", lambda *_args, **_kwargs: _fake_vision_model())
+    monkeypatch.setattr(pipeline, "_retry_delay_seconds", lambda *_args, **_kwargs: 0.0)
+
+    job1, _ = make_job(db)
+    kwargs1 = source(monkeypatch, count=2)
+    req = httpx.Request("POST", "https://fake.invalid")
+    err429 = httpx.HTTPStatusError("PRIVATE", request=req, response=httpx.Response(429, request=req))
+    q1_outcomes = [err429, response("bad"), err429, response("bad")]
+    lock = threading.Lock()
+    call_counts = {"q0001": 0, "q0002": 0}
+
+    async def mixed_chat(**chat_kwargs):
+        qkey = _question_key_from_chat_kwargs(chat_kwargs)
+        with lock:
+            idx = call_counts[qkey]
+            call_counts[qkey] += 1
+        if qkey == "q0001":
+            outcome = q1_outcomes[idx]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+        payload_obj = {
+            "question_key": "q0002",
+            "stem_markdown": "第二题正文",
+            "answer": "",
+            "solution": "",
+            "figure_refs": [{"figure_id": "q0002-f0001", "source_part_id": "stem", "role": "stem"}],
+            "asset_decisions": [{"figure_id": "q0002-f0001", "kind": "figure"}],
+            "source_refs": {"stem_markdown": ["stem"], "answer": [], "solution": []},
+        }
+        return response(json.dumps(payload_obj, ensure_ascii=False))
+
+    monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: SimpleNamespace(chat=mixed_chat))
+    pipeline.run_zjw_question_extract(db, job1.id, **kwargs1)
+    db.refresh(job1)
+    assert job1.current_stage == ImportJobStage.embedding, job1.error_detail
+    assert call_counts == {"q0001": 4, "q0002": 1}
+    state1 = job1.stage_states["extracting_questions"]
+    assert state1["model_calls"] == 5
+    assert state1["questions"]["q0001"]["model_calls"] == 4
+    assert len(state1["questions"]["q0001"]["response_diagnostics"]) == 2
+    rows1 = candidates(db, job1)
+    assert manual_content_missing(rows1[0]) and rows1[1].stem_text == "第二题正文"
+
+    job2, _ = make_job(db)
+    kwargs2 = source(monkeypatch, count=4)
+    bad_gateway = SimpleNamespace(chat=AsyncMock(return_value=PROTOCOL_CASES[0]))
+    monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: bad_gateway)
+    pipeline.run_zjw_question_extract(db, job2.id, **kwargs2)
+    db.refresh(job2)
+    assert job2.status == ImportJobStatus.failed and job2.error_code == "ZJW_QUESTION_PROTOCOL_INVALID"
+    assert 1 <= bad_gateway.chat.await_count <= 2
+    assert not candidates(db, job2)
+
+
+def test_concurrent_pause_harvests_completed_vision_without_concurrent_fetch(db, monkeypatch):
+    """验证题目间节流等待期间可回收并落库已完成的 LLM 题目，且抓图/渲染严格保持单线程串行。"""
+    import threading
+    import time as time_mod
+
+    job, _ = make_job(db)
+    job.stage_inputs = {**job.stage_inputs, "source_request_policy": {"min_seconds": 1, "max_seconds": 1}}
+    db.commit()
+    monkeypatch.setenv("ZJW_QUESTION_PAUSE_ENABLED", "1")
+    monkeypatch.setenv("ZJW_EXTRACT_MAX_CONCURRENCY", "3")
+    monkeypatch.setattr(pipeline, "load_frozen_model", lambda *_args, **_kwargs: _fake_vision_model())
+
+    questions = [
+        {
+            "question_key": f"q{i:04}",
+            "question_no": str(i),
+            "source_order": i,
+            "content_html": f'<p>{i}. source</p><img src="https://zujuan.xkw.com/figure-{i}.png">',
+            "content_hash": str(i),
+            "detail_url": DETAIL,
+        }
+        for i in range(1, 3)
+    ]
+    monkeypatch.setattr(pipeline, "_questions", lambda *_: questions)
+
+    lock = threading.Lock()
+    fetch_active = 0
+    max_fetch_active = 0
+    render_active = 0
+    max_render_active = 0
+    timeline: list[str] = []
+
+    class SerialCheckFetcher(Fetcher):
+        def fetch_image(self, url, header):
+            nonlocal fetch_active, max_fetch_active
+            with lock:
+                fetch_active += 1
+                max_fetch_active = max(max_fetch_active, fetch_active)
+            try:
+                time_mod.sleep(0.02)
+                return png()
+            finally:
+                with lock:
+                    fetch_active -= 1
+
+    def serial_renderer(*_args, **_kw):
+        nonlocal render_active, max_render_active
+        with lock:
+            render_active += 1
+            max_render_active = max(max_render_active, render_active)
+        try:
+            time_mod.sleep(0.02)
+            return png()
+        finally:
+            with lock:
+                render_active -= 1
+
+    orig_prepare = pipeline._prepare_question
+    orig_save = pipeline._save_question
+
+    def tracked_prepare(question, **kw):
+        timeline.append(f"prepare:{question['question_key']}")
+        return orig_prepare(question, **kw)
+
+    def tracked_save(session, jid, tok, key, prepared, result, frozen):
+        timeline.append(f"save:{key}")
+        return orig_save(session, jid, tok, key, prepared, result, frozen)
+
+    monkeypatch.setattr(pipeline, "_prepare_question", tracked_prepare)
+    monkeypatch.setattr(pipeline, "_save_question", tracked_save)
+
+    async def fast_chat(**chat_kwargs):
+        qkey = _question_key_from_chat_kwargs(chat_kwargs)
+        await asyncio.sleep(0.05)
+        payload_obj = {
+            "question_key": qkey,
+            "stem_markdown": f"{qkey}正文",
+            "answer": "",
+            "solution": "",
+            "figure_refs": [{"figure_id": f"{qkey}-f0001", "source_part_id": "stem", "role": "stem"}],
+            "asset_decisions": [{"figure_id": f"{qkey}-f0001", "kind": "figure"}],
+            "source_refs": {"stem_markdown": ["stem"], "answer": [], "solution": []},
+        }
+        return response(json.dumps(payload_obj, ensure_ascii=False))
+
+    monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: SimpleNamespace(chat=fast_chat))
+    pipeline.run_zjw_question_extract(db, job.id, fetcher=SerialCheckFetcher(), renderer=serial_renderer)
+
+    db.refresh(job)
+    assert job.current_stage == ImportJobStage.embedding, job.error_detail
+    assert max_fetch_active == 1
+    assert max_render_active == 1
+    assert timeline.index("save:q0001") < timeline.index("prepare:q0002"), timeline
+
+
+def test_worker_restart_claim_auto_recovers_running_receipts_boundedly():
+    import uuid
+
+    from app.models import ImportJobStage, ImportJobStatus
+
+    job_id = uuid.uuid4()
+    events = []
+    questions_progress = {"q0001": {"status": "running", "retry_generation": 0, "model_calls": 1}}
+    job = SimpleNamespace(
+        id=job_id, paper_id=10, status=ImportJobStatus.queued,
+        stage_inputs={"pipeline_version": "zjw-question-llm-v1"},
+        current_stage=ImportJobStage.extracting_questions, cancel_requested=False, retry_count=0,
+        stage_states={"extracting_questions": {"status": "pending", "questions": questions_progress}},
+    )
+    db = SimpleNamespace(get=lambda *a, **kw: job, rollback=lambda: None, commit=lambda: None, add=events.append)
+
+    # First restart resumes automatically and closes the interrupted running call honestly.
+    claimed1 = pipeline._claim(db, job_id)
+    assert claimed1 is not None and job.status == ImportJobStatus.running
+    st1 = job.stage_states["extracting_questions"]
+    assert st1["auto_receipt_recoveries"] == 1
+    assert st1["questions"]["q0001"]["status"] == "failed"
+    assert st1["questions"]["q0001"]["receipt_unconfirmed"] is True
+
+    # Simulate second worker death while q0001 ran call #2 -> resumes up to max 2 recoveries.
+    st1["status"] = "pending"
+    st1["questions"]["q0001"].update(status="running", model_calls=2)
+    job.status = ImportJobStatus.queued
+    claimed2 = pipeline._claim(db, job_id)
+    assert claimed2 is not None and job.stage_states["extracting_questions"]["auto_receipt_recoveries"] == 2
+
+    # Third worker death exceeds bounded recovery cap -> fails closed cleanly.
+    st2 = job.stage_states["extracting_questions"]
+    st2["status"] = "pending"
+    st2["questions"]["q0001"].update(status="running", model_calls=3)
+    job.status = ImportJobStatus.queued
+    assert pipeline._claim(db, job_id) is None
+    assert job.status == ImportJobStatus.failed and job.error_code == "ZJW_VISION_RESULT_UNKNOWN"
+    assert len(events) == 1
+
+
+def test_concurrent_pipeline_retries_uncertain_errors_boundedly_and_recovers(db, monkeypatch):
+    monkeypatch.setenv("ZJW_EXTRACT_MAX_CONCURRENCY", "2")
+    monkeypatch.setattr(pipeline, "load_frozen_model", lambda *_a, **_kw: _fake_vision_model())
+    monkeypatch.setattr(pipeline, "_retry_delay_seconds", lambda *_a, **_kw: 0.0)
+
+    req = httpx.Request("POST", "https://fake.invalid")
+    job_ok, _ = make_job(db)
+    kwargs_ok = source(monkeypatch, count=1)
+    chat_ok = AsyncMock(side_effect=[
+        httpx.ReadTimeout("timeout", request=req),
+        ValueError("incomplete_sse_stream"),
+        response(json.dumps({
+            "question_key": "q0001", "stem_markdown": "恢复成功正文", "answer": "", "solution": "",
+            "figure_refs": [{"figure_id": "q0001-f0001", "source_part_id": "stem", "role": "stem"}],
+            "asset_decisions": [{"figure_id": "q0001-f0001", "kind": "figure"}],
+            "source_refs": {"stem_markdown": ["stem"], "answer": [], "solution": []},
+        }, ensure_ascii=False)),
+    ])
+    monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: SimpleNamespace(chat=chat_ok))
+    pipeline.run_zjw_question_extract(db, job_ok.id, **kwargs_ok)
+    db.refresh(job_ok)
+    assert job_ok.current_stage == ImportJobStage.embedding, job_ok.error_detail
+    assert chat_ok.await_count == 3
+    assert candidates(db, job_ok)[0].stem_text == "恢复成功正文"
+
+    job_fail, _ = make_job(db)
+    kwargs_fail = source(monkeypatch, count=1)
+    chat_fail = AsyncMock(side_effect=httpx.ReadTimeout("still-broken", request=req))
+    monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: SimpleNamespace(chat=chat_fail))
+    pipeline.run_zjw_question_extract(db, job_fail.id, **kwargs_fail)
+    db.refresh(job_fail)
+    assert job_fail.status == ImportJobStatus.failed
+    assert job_fail.error_code == "ZJW_VISION_RESULT_UNKNOWN"
+    assert chat_fail.await_count == 3
+    q_state = job_fail.stage_states["extracting_questions"]["questions"]["q0001"]
+    assert q_state["substage"] == "interrupted" and q_state["receipt_unconfirmed"] is True

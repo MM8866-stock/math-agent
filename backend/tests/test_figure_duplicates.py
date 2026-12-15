@@ -261,11 +261,12 @@ def test_http_mark_restore_verify_and_publish_only_effective_images(sessions, tm
 def test_reparse_through_review_queue_keeps_marked_image_excluded(sessions, tmp_path, monkeypatch):
     from app.api import reviews
     from app.services.questions import regeneration
-    from tests.test_visual_reparse import queue, valid_raw
+    from tests.test_visual_reparse import queue, seed_vision, valid_raw
 
     monkeypatch.setattr(reviews, "dispatch_regeneration", lambda *a: None)
     with sessions() as db:
-        _, row = _seed(db, tmp_path, monkeypatch)
+        job, row = _seed(db, tmp_path, monkeypatch)
+        seed_vision(db, job)
         marked = deepcopy(row.figures)
         marked[1].update(duplicate_of=marked[0]["artifact_id"], duplicate_reason="原样重印")
         response = http_request("PATCH", f"/api/v1/question-candidates/{row.id}", {
@@ -304,3 +305,149 @@ def test_stale_evidence_rejects_exclusion_before_write(sessions, tmp_path, monke
         db.refresh(row)
         assert row.figures == before
         assert not row.split_evidence.get("human_content_edited")
+
+
+def test_remove_excess_watermark_figure_clears_blockers_publishes_empty_and_can_restore(sessions, tmp_path, monkeypatch):
+    with sessions() as db:
+        job, row = _seed(db, tmp_path, monkeypatch)
+        # 构造只有 1 张未分类多余水印图的场景。
+        single_fig = {
+            "artifact_id": row.figures[0]["artifact_id"],
+            "path": row.figures[0]["path"],
+            "role": None,
+        }
+        evidence = deepcopy(row.split_evidence)
+        evidence["figure_refs"] = [dict(evidence["figure_refs"][0])]
+        evidence["problems"] = ["figure_asset_uncertain"]
+        row.figures = [single_fig]
+        row.split_evidence = evidence
+        db.commit()
+        row.split_evidence = {**row.split_evidence, "content_hash": content_hash_of(row)}
+        db.commit()
+
+        path = f"/api/v1/question-candidates/{row.id}"
+        remove_res = http_request("PATCH", path, {
+            "version": row.version,
+            "bundle_hash": row.split_evidence["bundle_hash"],
+            "content_hash": row.split_evidence["content_hash"],
+            "figures": [{**single_fig, "excluded": True, "excluded_reason": "水印废图"}],
+        })
+        assert remove_res.status_code == 200, remove_res.text
+        db.refresh(row)
+        assert row.figures[0]["excluded"] is True
+        assert row.figures[0]["excluded_origin"] == "manual"
+        assert row.figures[0]["excluded_reason"] == "水印废图"
+        assert effective_figures(row.figures) is None
+        assert approval_blockers(row) == []
+
+        # 可显式恢复为未移除状态。
+        restore_res = http_request("PATCH", path, {
+            "version": row.version,
+            "bundle_hash": row.split_evidence["bundle_hash"],
+            "content_hash": row.split_evidence["content_hash"],
+            "figures": [{**single_fig, "excluded": False}],
+        })
+        assert restore_res.status_code == 200, restore_res.text
+        db.refresh(row)
+        assert "excluded" not in row.figures[0]
+        assert effective_figures(row.figures) == [row.figures[0]]
+
+        # 再次移除后批准并正式发布，正式题不带多余配图但候选保留原图资产。
+        remove_again = http_request("PATCH", path, {
+            "version": row.version,
+            "bundle_hash": row.split_evidence["bundle_hash"],
+            "content_hash": row.split_evidence["content_hash"],
+            "figures": [{**single_fig, "excluded": True}],
+        })
+        assert remove_again.status_code == 200, remove_again.text
+        db.refresh(row)
+        approve = http_request("POST", path + "/approve", {
+            "version": row.version,
+            "bundle_hash": row.split_evidence["bundle_hash"],
+            "content_hash": row.split_evidence["content_hash"],
+        })
+        assert approve.status_code == 200, approve.text
+        db.refresh(row)
+        assert row.status is CandidateStatus.approved
+        published_id = UUID(approve.json()["id"]) if isinstance(approve.json().get("id"), str) else db.scalar(
+            select(QuestionFigureReference)
+        )
+        q = db.get(Question, published_id)
+        assert q is not None and q.figures is None
+        refs = list(db.scalars(select(QuestionFigureReference).where(QuestionFigureReference.question_id == q.id)))
+        assert refs == []
+        assert http_request("GET", single_fig["path"]).status_code == 200
+
+
+def test_remove_excess_figure_rejects_forged_origin_and_protected_figures(sessions, tmp_path, monkeypatch):
+    with sessions() as db:
+        _, row = _seed(db, tmp_path, monkeypatch)
+        path = f"/api/v1/question-candidates/{row.id}"
+        raw = deepcopy(row.figures)
+
+        def patch_body(figures):
+            return {
+                "version": row.version,
+                "bundle_hash": row.split_evidence["bundle_hash"],
+                "content_hash": row.split_evidence["content_hash"],
+                "figures": figures,
+            }
+
+        # 禁止客户端伪造服务端归因字段。
+        forged = http_request("PATCH", path, patch_body([
+            {**raw[0], "excluded": True, "excluded_origin": "manual"}, *raw[1:],
+        ]))
+        assert 400 <= forged.status_code < 500, forged.text
+
+        # 未标记移除不能单独提交理由；标记重复图时不能同时移除。
+        reason_only = http_request("PATCH", path, patch_body([
+            {**raw[0], "excluded": False, "excluded_reason": "误传"}, *raw[1:],
+        ]))
+        assert 400 <= reason_only.status_code < 500, reason_only.text
+
+        both = http_request("PATCH", path, patch_body([
+            raw[0], {**raw[1], "duplicate_of": raw[0]["artifact_id"], "duplicate_reason": "重印", "excluded": True}, raw[2],
+        ]))
+        assert 400 <= both.status_code < 500, both.text
+
+        # 移除正文中直接引用的图、或已被重印关系作为保留目标的图须拒绝。
+        referenced = http_request("PATCH", path, {
+            **patch_body([{**raw[0], "excluded": True}, *raw[1:]]),
+            "stem_text": f"如图 {raw[0]['path']} 所示",
+        })
+        assert 400 <= referenced.status_code < 500, referenced.text
+
+        kept_target_removed = http_request("PATCH", path, patch_body([
+            {**raw[0], "excluded": True},
+            {**raw[1], "duplicate_of": raw[0]["artifact_id"], "duplicate_reason": "重印"},
+            raw[2],
+        ]))
+        assert 400 <= kept_target_removed.status_code < 500, kept_target_removed.text
+
+
+def test_remove_zjw_excess_content_asset_figure_clears_blockers():
+    from app.services.questions.publishing import unresolved_zjw_content_assets
+
+    fig_id = str(uuid4())
+    row = candidate()
+    row.figures = [{"artifact_id": fig_id, "path": f"/api/v1/question-candidates/{row.id}/figures/{fig_id}", "role": None}]
+    row.split_evidence = {
+        "pipeline_version": "zjw-question-llm-v1",
+        "source_type": "zjw_question",
+        "answer_state": "source_absent",
+        "solution_state": "source_absent",
+        "problems": ["figure_asset_uncertain"],
+        "asset_decisions": [{"figure_id": "q0001-f0001", "kind": "content_asset"}],
+        "figure_refs": [{"figure_id": "q0001-f0001", "artifact_id": fig_id, "source_part_id": "stem"}],
+    }
+    assert "figure_role_unresolved" in approval_blockers(row)
+    assert "figure_asset_uncertain" in approval_blockers(row)
+
+    bundle = {
+        "figure_assets": [{"figure_id": "q0001-f0001", "artifact_id": fig_id, "kind": "content_asset", "source_part_id": "stem"}],
+    }
+    assert unresolved_zjw_content_assets(bundle, row, row.split_evidence) == ["q0001-f0001"]
+
+    row.figures[0].update(excluded=True, excluded_reason="水印图", excluded_origin="manual")
+    assert approval_blockers(row) == []
+    assert unresolved_zjw_content_assets(bundle, row, row.split_evidence) == []

@@ -27,7 +27,6 @@ from sqlalchemy import delete, select, update
 from app.auth.identity import Identity, UserRole
 from app.config import settings
 from app.database import get_async_session
-from app.services.paper_composer.session import get_composer_session
 from tests.conftest import TestSessionLocal, USER_ID
 from tests.paper_composer_support import now, real_png, sha256_hex
 
@@ -92,6 +91,7 @@ async def composer_client(
 
     from app.api.dependencies import get_current_identity
     from app.main import app
+    from app.services.paper_composer.session import get_composer_session
 
     root = tmp_path / "storage"
     root.mkdir()

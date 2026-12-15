@@ -50,9 +50,12 @@ SAMPLING_VERSION = "reference-v1"
 _REQUEST_UNIQUE = "uq_difficulty_reference_requests_owner_key"
 _PAYLOAD_FIELDS = frozenset({
     "question_number", "question_type", "subject", "stage", "grade", "stem_text",
-    "options_json", "answer_text", "solution_text", "notes_text", "formulas",
+    "options_json", "answer_text", "analysis_text", "solution_text", "key_point_text", "notes_text", "formulas",
     "content_provenance", "figures", "metadata", "sources", "matching_basis",
 })
+# 分析、点睛仅在非空时写入快照载荷，历史不含这两字段的快照同样合法。
+_OPTIONAL_PAYLOAD_FIELDS = frozenset({"analysis_text", "key_point_text"})
+_VALID_PAYLOAD_FIELDS = (_PAYLOAD_FIELDS, _PAYLOAD_FIELDS - _OPTIONAL_PAYLOAD_FIELDS)
 
 
 def _not_found() -> BusinessError:
@@ -130,7 +133,7 @@ def _resource_material(
         or type(snapshot.source_version) is not int or snapshot.source_version < 1
         or not isinstance(snapshot.source_hash, str) or len(snapshot.source_hash) != 64
         or any(char not in "0123456789abcdef" for char in snapshot.source_hash)
-        or not isinstance(payload, dict) or set(payload) != _PAYLOAD_FIELDS
+        or not isinstance(payload, dict) or set(payload) not in _VALID_PAYLOAD_FIELDS
         or not isinstance(payload["figures"], list)
     ):
         raise _invalid_reference()

@@ -11,10 +11,12 @@ from app.schemas.figures import QuestionFigure
 
 
 class CandidateFigurePatch(QuestionFigure):
-    """排除只改变候选展示；来源由服务端记账，不允许客户端伪造 AI 决定。"""
+    """排除重复图或移除多余图只改变候选展示；来源由服务端记账，不允许客户端伪造人工/AI 决定。"""
 
     duplicate_of: uuid.UUID | None = None
     duplicate_reason: str | None = Field(default=None, min_length=1, max_length=1000)
+    excluded: bool | None = None
+    excluded_reason: str | None = Field(default=None, min_length=1, max_length=1000)
 
 
 class CandidatePatch(BaseModel):
@@ -30,7 +32,9 @@ class CandidatePatch(BaseModel):
     stem_text: str | None = None
     options_json: Any | None = None
     answer_text: str | None = None
+    analysis_text: str | None = None
     solution_text: str | None = None
+    key_point_text: str | None = None
     notes_text: str | None = None
     formulas: Any | None = None
     figures: list[CandidateFigurePatch] | None = None

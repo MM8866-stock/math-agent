@@ -411,7 +411,8 @@ def _candidate(db, job, bundle):
     problems = [] if fields["stem_text"].strip() else ["missing_stem"]
     candidate = QuestionCandidate(import_job_id=job.id, source_order=bundle["source_order"], question_no=bundle.get("question_no"),
         page_range={"pages": [p["page_no"] for p in bundle["parts"]]}, question_type="unknown", stem_text=fields["stem_text"], options_json=fields.get("options_json"),
-        answer_text=fields.get("answer_text"), solution_text=fields.get("solution_text"), notes_text=fields.get("notes_text"), hard_gate_failed=bool(problems),
+        answer_text=fields.get("answer_text"), analysis_text=fields.get("analysis_text"), solution_text=fields.get("solution_text"),
+        key_point_text=fields.get("key_point_text"), notes_text=fields.get("notes_text"), hard_gate_failed=bool(problems),
         status=CandidateStatus.review_required, confidence=Decimal("0.4000"), split_evidence={},
         content_fingerprint=question_fingerprint({"question_type": "unknown", "stem_text": fields["stem_text"], "options_json": fields.get("options_json"), "formulas": None}))
     db.add(candidate)
@@ -425,7 +426,8 @@ def _candidate(db, job, bundle):
         "region_revision": bundle["region_revision"], "bound_region_revision": bundle["region_revision"], "requires_human_review": True, "manual_content_required": bool(problems),
         "source_refs": refs, "source_segments": fields["source_segments"], "part_refs": bundle["parts"], "materials": {"crop_pdf_sha256": bundle["crop_pdf_sha256"], "image_sha256": [p["image_sha256"] for p in bundle["parts"]]},
         "problems": problems, "content_hash": candidate_content_hash(question_type="unknown", stem_text=candidate.stem_text, options_json=candidate.options_json,
-            answer_text=candidate.answer_text, solution_text=candidate.solution_text, notes_text=candidate.notes_text, formulas=None, figures=None)}
+            answer_text=candidate.answer_text, analysis_text=candidate.analysis_text, solution_text=candidate.solution_text,
+            key_point_text=candidate.key_point_text, notes_text=candidate.notes_text, formulas=None, figures=None)}
 
 
 def reopen(db, job, expected_revision, identity):

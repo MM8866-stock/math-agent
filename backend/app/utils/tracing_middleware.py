@@ -52,9 +52,14 @@ class TraceMiddleware:
                     if key.lower() not in (b"x-trace-id", b"x-request-id")
                 ]
                 if scope.get("path", "").startswith("/api/v1/"):
-                    response_headers = [(key, value) for key, value in response_headers
-                                        if key.lower() not in (b"cache-control", b"pragma")]
-                    response_headers.extend([(b"cache-control", b"no-store"), (b"pragma", b"no-cache")])
+                    cache_values = [value for key, value in response_headers
+                                    if key.lower() == b"cache-control"]
+                    if b"no-store" not in b", ".join(cache_values).lower():
+                        response_headers = [(key, value) for key, value in response_headers
+                                            if key.lower() != b"cache-control"]
+                        response_headers.append((b"cache-control", b"no-store"))
+                    if not any(key.lower() == b"pragma" for key, _ in response_headers):
+                        response_headers.append((b"pragma", b"no-cache"))
                 response_headers.extend([
                     (b"x-trace-id", trace_id.encode("ascii")),
                     (b"x-request-id", trace_id.encode("ascii")),

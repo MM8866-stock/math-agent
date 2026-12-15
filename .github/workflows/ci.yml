@@ -160,6 +160,7 @@ jobs:
             tests/test_metadata_*.py \
             tests/test_question_metadata_*.py \
             tests/test_import_metadata_analysis.py \
+            tests/test_import_metadata_selection.py \
             tests/test_chat_usage_recording.py \
             tests/test_three_model_roles_migration.py \
             tests/test_discovery_tasks.py \

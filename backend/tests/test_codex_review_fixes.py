@@ -142,6 +142,38 @@ def test_review_gateway_distinguishes_provider_failure_and_model_truncation(monk
     assert "private provider error" not in exc.value.message
 
 
+def test_review_gateway_folds_system_instructions_into_user_message_without_mutating_request(monkeypatch):
+    """验证 AI 审核出站时把 system 规范折叠进首条 user 消息且不篡改原 request。"""
+    seen_messages = []
+
+    async def chat(**kwargs):
+        seen_messages.append(kwargs["messages"])
+        return {"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}
+
+    monkeypatch.setattr(ai_review, "get_model_http_gateway", lambda: SimpleNamespace(chat=chat))
+    run = SimpleNamespace(job_id=uuid.uuid4(), binding={"request_parameters": {"timeout_seconds": 5}})
+    model = SimpleNamespace(api_url="https://example.invalid", api_key="key", model_name="review", temperature=0,
+                            top_p=1, max_output_tokens=1000, api_path="/chat/completions", api_style="chat_completions",
+                            custom_headers={}, default_thinking_level=None, provider_id=uuid.uuid4(),
+                            binding_id=uuid.uuid4(), revision_id=uuid.uuid4())
+    request = {
+        "messages": [
+            {"role": "system", "content": "STRICT SCHEMA RULES"},
+            {"role": "user", "content": [{"type": "text", "text": "QUESTION JSON"}]},
+        ]
+    }
+    ai_review._network_review(run, model, request, uuid.uuid4())
+    assert len(seen_messages) == 1
+    sent = seen_messages[0]
+    assert len(sent) == 1 and sent[0]["role"] == "user"
+    assert sent[0]["content"] == [
+        {"type": "text", "text": "STRICT SCHEMA RULES"},
+        {"type": "text", "text": "QUESTION JSON"},
+    ]
+    assert request["messages"][0]["role"] == "system"
+    assert len(request["messages"][1]["content"]) == 1
+
+
 def test_p2_gemini_explicit_off_sets_thinking_budget_zero():
     """P2: Gemini Flash 保留已保存的默认 off；Gemini Pro 跳过默认 off、显式 off 抛不可重试 BusinessError。"""
     from app.utils.errors import BusinessError
@@ -406,3 +438,109 @@ def test_duplicate_mineru_dispatch_raises_superseded_and_does_not_fail_running_j
     assert job.status is ImportJobStatus.running
     assert job.error_code is None
     assert job.stage_states["mineru"]["status"] == "running"
+
+
+def test_load_frozen_model_follows_active_binding_for_hot_swap(monkeypatch):
+    """验证 load_frozen_model 按用途实时读取当前启用的模型与最新版本，并兼容降级 thinking_level。"""
+    from app.models import ModelBindingStatus, ModelProvider
+    from app.services.imports import recognition
+    from app.utils.errors import BusinessError, ErrorCode
+
+    old_binding_id = uuid.uuid4()
+    active_binding_id = uuid.uuid4()
+    provider_id = uuid.uuid4()
+    revision_id = uuid.uuid4()
+    active_binding = SimpleNamespace(
+        id=active_binding_id,
+        purpose="question_extract_vision",
+        status=ModelBindingStatus.active,
+        is_enabled=True,
+        config_version=9,
+        provider_id=provider_id,
+        model_name="hot-swapped-vision-v2",
+        parameters={"api_path": "/chat/completions"},
+    )
+    provider = SimpleNamespace(id=provider_id, version=3, is_enabled=True)
+    revision = SimpleNamespace(
+        id=revision_id,
+        provider_id=provider_id,
+        provider_version=3,
+        revoked_at=None,
+        api_key_ciphertext=b"cipher",
+        api_base_url="https://hot.example/v1",
+        api_style="chat_completions",
+        headers_ciphertext=None,
+        model_configs=[{
+            "id": "hot-swapped-vision-v2",
+            "supports_images": True,
+            "supports_reasoning": True,
+            "thinking_levels": ["minimal", "medium"],
+            "max_output_tokens": 8192,
+            "context_window": 128000,
+        }],
+    )
+    policy = SimpleNamespace(
+        parameters={"thinking_level": "xhigh", "temperature": 0.0, "max_attempts": 1}
+    )
+
+    class FakeDb:
+        def scalar(self, stmt):
+            sql = str(stmt)
+            if "model_bindings" in sql:
+                return active_binding
+            if "model_provider_revisions" in sql:
+                return revision
+            return None
+
+        def get(self, model, ident):
+            if model is ModelProvider and ident == provider_id:
+                return provider
+            return None
+
+    monkeypatch.setattr(recognition, "_decrypt_text", lambda _c: "plain-key")
+    monkeypatch.setattr(recognition, "_decrypt_headers", lambda _h: {})
+    monkeypatch.setattr(recognition, "current_policy_sync", lambda *_a, **_kw: policy)
+    monkeypatch.setattr(
+        recognition,
+        "runtime_capabilities_sync",
+        lambda *_a, **_kw: {
+            "supports_images": True,
+            "supports_reasoning": True,
+            "thinking_levels": ["minimal", "medium"],
+            "max_output_tokens": 8192,
+            "context_window": 128000,
+            "supports_temperature": True,
+            "default_thinking_level": None,
+        },
+    )
+
+    old_snapshot = {
+        "binding_id": str(old_binding_id),
+        "config_version": 1,
+        "purpose": "question_extract_vision",
+        "requested_purpose": "question_extract_vision",
+        "provider_version": 1,
+        "process_policy_version": 1,
+        "request_parameters": {},
+    }
+    loaded = recognition.load_frozen_model(FakeDb(), old_snapshot, purpose="question_extract_vision", images=True)
+    assert loaded.binding_id == active_binding_id
+    assert loaded.config_version == 9
+    assert loaded.model_name == "hot-swapped-vision-v2"
+    assert loaded.api_url == "https://hot.example/v1"
+    assert loaded.api_key == "plain-key"
+    assert loaded.revision_id == revision_id
+    assert loaded.thinking_level is None
+
+    # 停用用途时仍按 MODEL_NOT_CONFIGURED 拦截
+    active_binding.is_enabled = False
+    with pytest.raises(BusinessError) as disabled_exc:
+        recognition.load_frozen_model(FakeDb(), old_snapshot, purpose="question_extract_vision", images=True)
+    assert disabled_exc.value.code == ErrorCode.MODEL_NOT_CONFIGURED
+
+    # 凭证吊销时仍按 MODEL_NOT_CONFIGURED 拦截
+    active_binding.is_enabled = True
+    revision.revoked_at = "2026-12-15T16:00:00+00:00"
+    with pytest.raises(BusinessError) as revoked_exc:
+        recognition.load_frozen_model(FakeDb(), old_snapshot, purpose="question_extract_vision", images=True)
+    assert revoked_exc.value.code == ErrorCode.MODEL_NOT_CONFIGURED

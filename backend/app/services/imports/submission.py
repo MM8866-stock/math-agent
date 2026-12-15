@@ -10,6 +10,7 @@ from fastapi import UploadFile
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.api.dependencies import Identity
 from app.models import (
@@ -923,24 +924,75 @@ async def _lock_existing_paper(db: AsyncSession, paper_id: uuid.UUID) -> Paper:
     return paper
 
 
-def refresh_zjw_source_title(existing: Paper, paper: DiscoveredPaper) -> None:
-    """更新真实来源标题；仅跟随来源的默认标题同步，不覆盖独立人工命名。"""
+_HISTORICAL_BADGE_TITLES = frozenset({"高考真题", "一模", "模拟预测", "三模"})
+
+
+def zjw_fallback_title(source_external_id: str | None, url: str | None) -> str:
+    """生成组卷网无标题占位名称，作为各阶段统一的兜底口径。"""
+    if source_external_id:
+        return f"组卷网试卷 {source_external_id}"
+    stem = urlsplit(url or "").path.rsplit("/", 1)[-1]
+    return f"组卷网试卷 {stem[:128]}"
+
+
+def _apply_paper_source_title(
+    paper: Paper,
+    source_title: str | None,
+    *,
+    fallback_url: str | None = None,
+) -> tuple[bool, str | None, str] | None:
+    fallback_title = zjw_fallback_title(
+        paper.source_external_id,
+        paper.canonical_url or paper.source_url or fallback_url,
+    )
+    normalized = source_title.strip()[:512] if isinstance(source_title, str) else ""
     # These exact values are historical badge artifacts, not source titles.
     # A missing heading/fallback must never downgrade a known title.
-    if not paper.source_title or paper.source_title in {
-        "高考真题", "一模", "模拟预测", "三模", _safe_zjw_title(paper),
-    }:
-        return
-    follows_source = not existing.paper_title or existing.paper_title in (
-        existing.source_title, _safe_zjw_title(paper),
+    if not normalized or normalized in _HISTORICAL_BADGE_TITLES or normalized == fallback_title:
+        return None
+    previous_source_title = paper.source_title
+    follows_source = not (paper.paper_title or "").strip() or paper.paper_title in (
+        previous_source_title,
+        fallback_title,
     )
-    if follows_source:
-        existing.paper_title = paper.source_title
-    existing.source_title = paper.source_title
+    changed = False
+    if follows_source and paper.paper_title != normalized:
+        paper.paper_title = normalized
+        changed = True
+    if paper.source_title != normalized:
+        paper.source_title = normalized
+        changed = True
+    return changed, previous_source_title, fallback_title
+
+
+def apply_zjw_source_title(
+    session: Session,
+    paper: Paper,
+    source_title: str | None,
+    *,
+    fallback_url: str | None = None,
+) -> bool:
+    """回写组卷网真实来源标题，并同步跟随来源的试卷与批次项名称。"""
+    applied = _apply_paper_source_title(paper, source_title, fallback_url=fallback_url)
+    if applied is None:
+        return False
+    changed, previous_source_title, fallback_title = applied
+    items = session.scalars(
+        select(ImportBatchItem).where(ImportBatchItem.paper_id == paper.id)
+    ).all()
+    for item in items:
+        item_title = (item.paper_title or "").strip()
+        if not item_title or item.paper_title in (previous_source_title, fallback_title):
+            if item.paper_title != paper.paper_title:
+                item.paper_title = paper.paper_title
+                changed = True
+    return changed
+
+
+def refresh_zjw_source_title(existing: Paper, paper: DiscoveredPaper) -> None:
+    """更新真实来源标题；仅跟随来源的默认标题同步，不覆盖独立人工命名。"""
+    _apply_paper_source_title(existing, paper.source_title, fallback_url=paper.canonical_url)
 
 
 def _safe_zjw_title(paper: DiscoveredPaper) -> str:
-    if paper.source_external_id:
-        return f"组卷网试卷 {paper.source_external_id}"
-    stem = urlsplit(paper.canonical_url).path.rsplit("/", 1)[-1]
-    return f"组卷网试卷 {stem[:128]}"
+    return zjw_fallback_title(paper.source_external_id, paper.canonical_url)

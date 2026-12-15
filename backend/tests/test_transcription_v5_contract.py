@@ -233,7 +233,7 @@ def test_unknown_gate_survives_a_successful_field_repair():
     data["corrections"] = [correction("stem_text", "求 x 的值（x>0）。")]
     decision = evaluate(data, req, blockers=["unknown_structural_issue"])
     assert decision.status == "needs_review" and decision.corrections
-    assert any("unknown_structural_issue" in row["message"] for row in decision.issues)
+    assert {"code": "ai_review_structural_gate", "message": "题目结构或来源材料仍有疑问，请对照原图核对"} in decision.issues
 
 
 def test_real_material_gate_blocks_even_a_confirmed_correction():
@@ -243,7 +243,7 @@ def test_real_material_gate_blocks_even_a_confirmed_correction():
     decision = evaluate(data, req, blockers=["source_crop_incomplete"])
     assert decision.status == "needs_review" and decision.corrections == {}
     assert decision.result["repair_outcomes"][0]["status"] == "blocked"
-    assert any("source_crop_incomplete" in row["message"] for row in decision.issues)
+    assert {"code": "ai_review_structural_gate", "message": "原图裁剪不完整，请检查是否截断题目"} in decision.issues
 
 
 def test_missing_image_coverage_rejects_otherwise_correct_repair():

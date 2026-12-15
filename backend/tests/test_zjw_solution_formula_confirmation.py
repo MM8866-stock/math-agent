@@ -112,7 +112,10 @@ async def test_crop_only_edit_keeps_formula_disposition_and_requires_fresh_human
     {"stem_text": r"修改题干但保留公式 $\alpha$"},
     {"options_json": {"options": [{"label": "A", "text": "修改选项原文"}]}},
 ], ids=["stem", "option"])
-async def test_revising_formula_context_revokes_carry_over(client, verified_formula_paper, changed):
+async def test_revising_formula_context_revokes_carry_over(client, db_session, verified_formula_paper, changed):
+    from app.services.questions.source_review import approval_blockers
+    from app.services.questions.zjw_formula_confirmation import all_stem_formulas_confirmed
+
     candidate_id, _, _ = verified_formula_paper
     prefix = f"/api/v1/question-candidates/{candidate_id}"
     original = await _snapshot(client, candidate_id)
@@ -122,9 +125,54 @@ async def test_revising_formula_context_revokes_carry_over(client, verified_form
     saved = await _save_crop(client, prefix, original, answer["image_sha256"], RECTS[0])
     updated = await client.patch(prefix, json={**_tokens(saved), **changed})
     assert updated.status_code == 200, updated.text
+
+    # 沿用凭证必须已撤销，默认/自动审核门禁仍保持严格拦截。
+    db_candidate = await db_session.get(QuestionCandidate, candidate_id, populate_existing=True)
+    assert not all_stem_formulas_confirmed(db_candidate, db_candidate.split_evidence)
+    assert "content_asset_formula_unconfirmed" in approval_blockers(db_candidate)
+
+    # 人工显式点击通过并保存时，允许由人工凭证记录已确认的公式图 ID 并放行。
     approval = await client.post(prefix + "/approve", json=_tokens(updated.json()))
-    assert approval.status_code == 400, approval.text
-    assert "content_asset_formula_unconfirmed" in approval.text
+    assert approval.status_code == 200, approval.text
+    approved = await _snapshot(client, candidate_id)
+    assert approved["status"] == "approved"
+    assert len(approved["split_evidence"]["human_approval"].get("confirmed_formula_figure_ids") or []) == 1
+
+
+@pytest.mark.asyncio
+async def test_human_approve_and_finalize_without_ai_review_when_only_formula_unconfirmed(
+    client, db_session, verified_formula_paper,
+):
+    """单题重解析后 ai_review 为空且仅剩 content_asset_formula_unconfirmed 时，人工通过并整卷定稿可正常入库。"""
+    from app.services.questions.source_review import approval_blockers
+
+    candidate_id, sibling_id, paper_id = verified_formula_paper
+    prefix = f"/api/v1/question-candidates/{candidate_id}"
+
+    # 模拟单题重解析后的典型状态：ai_review 为 None，仅剩 content_asset_formula_unconfirmed。
+    candidate = await db_session.get(QuestionCandidate, candidate_id, populate_existing=True)
+    evidence = dict(candidate.split_evidence or {})
+    evidence.pop("ai_review", None)
+    evidence.pop("human_approval", None)
+    evidence.pop("system_approval", None)
+    evidence["problems"] = ["content_asset_formula_unconfirmed"]
+    candidate.split_evidence = evidence
+    candidate.hard_gate_failed = True
+    await db_session.commit()
+
+    assert approval_blockers(candidate) == ["content_asset_formula_unconfirmed"]
+
+    snap = await _snapshot(client, candidate_id)
+    res = await client.post(prefix + "/approve", json=_tokens(snap))
+    assert res.status_code == 200, res.text
+    approved = await _snapshot(client, candidate_id)
+    assert approved["status"] == "approved"
+    assert len(approved["split_evidence"]["human_approval"].get("confirmed_formula_figure_ids") or []) == 1
+
+    sibling = await _snapshot(client, sibling_id)
+    finished = await client.post(f"/api/v1/question-candidates/{sibling_id}/approve", json=_tokens(sibling))
+    assert finished.status_code == 200, finished.text
+    assert len((await db_session.scalars(select(PaperQuestion.id).where(PaperQuestion.paper_id == paper_id))).all()) == 2
 
 
 @pytest.mark.asyncio

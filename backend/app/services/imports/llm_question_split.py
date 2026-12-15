@@ -96,6 +96,8 @@ class SplitModelCall:
     context_window: int | None = None
     default_thinking_level: str | None = None
     thinking_level: str | None = None
+    # 与模型容量同一次热读，供动态初审和冻结能力取交集；不改变原有固定档位调用。
+    thinking_levels: tuple[str, ...] = ()
 
     def __repr__(self) -> str:
         return (

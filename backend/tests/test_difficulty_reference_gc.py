@@ -2,7 +2,7 @@
 
 只在显式运行 pytest 时连接本机 ``questionbank_test``，使用独立 ``tmp_path`` 存储根；
 不触碰应用库、远端库、模型、worker 或服务。模块内 autouse fixture 让每个用例独占
-业务表（前后截断），避免与 Task1 纯函数测试或其他 cleanup 用例共享数据库状态。
+业务表（模块入口和每例结束时截断），避免与 Task1 纯函数测试或其他 cleanup 用例共享数据库状态。
 
 本文件在 Task 2 模型/0050 与 cleanup 双引用判据落地前应为红；红必须是 GC 行为
 （清理误删/外键冲突），不能只是 import 或建表失败。
@@ -31,6 +31,7 @@ from app.models import (
     DifficultyReferenceSet,
 )
 from app.services.paper_composer.cleanup import cleanup_expired
+from tests.committed_support import committed_case as _committed_case, committed_module_baseline  # noqa: F401
 from tests.conftest import TestSessionLocal, USER_ID, engine
 from tests.difficulty_reference_support import (
     plain_source_payload,
@@ -42,10 +43,10 @@ DAY = timedelta(hours=24)
 
 
 @pytest.fixture(autouse=True)
-def isolated_reference_gc(clean_business_tables):
-    """每个 GC 用例前后截断 questionbank_test 业务表，并拒绝非测试库。
+def isolated_reference_gc(committed_case):
+    """每个 GC 用例都从隔离的 questionbank_test 基线开始，并拒绝非测试库。
 
-    ``clean_business_tables`` 已负责前后 TRUNCATE；这里再对 conftest 真实使用的
+    ``committed_case`` 负责每例结束时清理；这里再对 conftest 真实使用的
     测试 engine 校验身份。注意 ``settings.DATABASE_URL_ASYNC`` 是源库
     ``questionbank``，conftest 另行派生 ``questionbank_test``，因此必须看 engine，
     不能看 settings 原值。

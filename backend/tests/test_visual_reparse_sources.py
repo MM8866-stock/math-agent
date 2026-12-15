@@ -30,7 +30,7 @@ from app.services.imports.ai_review_transcription_v6 import TRANSCRIPTION_V6_SCH
 from app.services.imports.recognition import (
     PIPELINE_MINERU_REGION,
     PIPELINE_ZJW_QUESTION,
-    VISION_PURPOSE,
+    SECONDARY_REVIEW_PURPOSE,
     reuse_enabled,
 )
 from app.services.imports.stages import extract as extract_stage
@@ -122,11 +122,11 @@ def test_zjw_formula_review_uses_white_background_without_changing_source_bytes(
 
 
 def _seed_vision_binding(db) -> ModelBinding:
-    """在测试库中写入已启用的 question_extract_vision 绑定与流程策略。"""
+    """在测试库中写入已启用的二次审核模型绑定与流程策略。"""
     provider = _provider()
     db.add(provider)
     db.flush()
-    model_name = f"test/{VISION_PURPOSE}"
+    model_name = f"test/{SECONDARY_REVIEW_PURPOSE}"
     ensure_provider_model(db, provider, model_name, supports_images=True)
     revision = ModelProviderRevision(
         provider_id=provider.id,
@@ -147,15 +147,15 @@ def _seed_vision_binding(db) -> ModelBinding:
     )
     db.add(revision)
     db.flush()
-    vision = _binding(provider, revision, VISION_PURPOSE, 3300, images=True)
+    vision = _binding(provider, revision, SECONDARY_REVIEW_PURPOSE, 3300, images=True)
     db.add(vision)
-    if db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE)) is None:
+    if db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == SECONDARY_REVIEW_PURPOSE)) is None:
         db.add(
             ProcessPolicy(
-                purpose=VISION_PURPOSE,
+                purpose=SECONDARY_REVIEW_PURPOSE,
                 version=1,
                 is_current=True,
-                parameters=parameter_defaults(VISION_PURPOSE),
+                parameters=parameter_defaults(SECONDARY_REVIEW_PURPOSE),
                 created_by=USER_ID,
             )
         )
@@ -253,7 +253,7 @@ def test_zjw_candidate_single_question_visual_reparse_flow(sessions, tmp_path, m
 
         p = preview(row.id)
         assert p["available"] is True
-        assert p["purpose"] == VISION_PURPOSE
+        assert p["purpose"] == SECONDARY_REVIEW_PURPOSE
         assert p["model_name"] == vision.model_name
         assert len(p["configuration_hash"]) == 64
 
@@ -313,7 +313,7 @@ def test_zjw_candidate_single_question_visual_reparse_flow(sessions, tmp_path, m
         assert child.figures[0]["role"] == "stem"
         assert "figure_asset_missing" not in (child.split_evidence.get("problems") or [])
         assert child.split_evidence["vision_reparse"]["status"] == "vision_reparse_completed"
-        assert child.split_evidence["model"]["purpose"] == VISION_PURPOSE
+        assert child.split_evidence["model"]["purpose"] == SECONDARY_REVIEW_PURPOSE
         assert child.splitting_metrics["recognition_mode"] == "vision_reparse"
         assert operation in child.split_evidence["reparse_operations"]
 

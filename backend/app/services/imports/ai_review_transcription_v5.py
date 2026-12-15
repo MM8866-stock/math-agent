@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import Field, JsonValue, ValidationError, field_validator
 
+from app.services.imports.ai_review_text import check_problem, field_label, projected_check, structural_problem
 from app.services.imports.ai_review_compact import (
     CompactIssue, Evidence, SourceConflict, _has_content, _public_value,
     _validate_evidence_images, _validate_review_images,
@@ -29,7 +30,8 @@ _CONTENT_FIELDS = frozenset(ContentChecks.model_fields)
 _PROBLEMS = frozenset({"missing", "misplaced", "incorrect"})
 _MATERIAL_BLOCKERS = frozenset({"source_crop_incomplete", "source_content_unavailable", "figure_asset_missing",
                                 "missing_local_image_artifact"})
-RepairField = Literal["stem_text", "options_json", "answer_text", "solution_text", "notes_text", "formulas", "figures",
+RepairField = Literal["stem_text", "options_json", "answer_text", "analysis_text", "solution_text", "key_point_text",
+                      "notes_text", "formulas", "figures",
                       "source_completeness", "transcription", "figure_correspondence"]
 
 
@@ -268,8 +270,15 @@ def _project(response: TranscriptionV5Response, corrections: dict, remaining: li
         **{f"{source}_presence": [getattr(response.source_content, source), fields[f"{source}_text"]]
            for source in ("answer", "solution", "notes")},
     }
-    checks = {name: {"status": _transcription_status(states), "evidence": "服务端 transcription-v5 修后图文枚举投影（不含数学审核）：" + ", ".join(states),
-                     "image_ids": []} for name, states in dependencies.items()}
+    checks = {
+        name: projected_check(
+            name,
+            _transcription_status(states),
+            states,
+            field_names=list(fields) if name == "transcription" else None,
+        )
+        for name, states in dependencies.items()
+    }
     return content, fields, checks
 
 
@@ -363,15 +372,15 @@ def evaluate_transcription_v5_response(
             problem("ai_review_repair_" + item["status"], item["message"])
     for name, check in checks.items():
         if check["status"] != "passed":
-            problem(f"ai_review_{name}", f"AI 图文审核检查 {name} 尚未确认无误")
+            problem(f"ai_review_{name}", check_problem(name))
     for code in blockers:
         if code not in resolved:
-            problem("ai_review_structural_gate", f"题目仍有结构或素材问题：{code}")
+            problem("ai_review_structural_gate", structural_problem(code))
     if not _nonblank(final.get("stem_text")) or final.get("stem_text") == "（题干未识别）":
         problem("ai_review_missing_stem", "题干字段缺失，不能自动通过")
     for field in ("options_json", "formulas"):
         if not _valid_value(field, final.get(field)):
-            problem("ai_review_structural_gate", f"题目仍有无效字段结构：{field}")
+            problem("ai_review_structural_gate", f"{field_label(field)}格式有误，请对照原图核对")
     if not _options_safe(final.get("options_json"), final):
         problem("ai_review_structural_gate", "选项结构或配图身份仍需人工核对")
     return Decision("needs_review" if issues else "passed", checks, issues, {}, dumped, result, corrections)

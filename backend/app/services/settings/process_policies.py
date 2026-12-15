@@ -26,9 +26,10 @@ def _editable(role):
 def _effective_parameters(purpose, row):
     values = parameter_defaults(purpose)
     if row.purpose == SECONDARY_REVIEW_PURPOSE and purpose == METADATA_REVIEW_PURPOSE:
-        # 复核角色拥有独立的调用参数；提示词版本仍由实际业务动作决定。
-        values.update(parameter_defaults(SECONDARY_REVIEW_PURPOSE))
-        values["prompt_version"] = parameter_defaults(METADATA_REVIEW_PURPOSE)["prompt_version"]
+        # 元数据复核共享二审角色，但保留自己的提示词和超时。
+        secondary_defaults = parameter_defaults(SECONDARY_REVIEW_PURPOSE)
+        values.update({key: value for key, value in secondary_defaults.items()
+                       if key not in {"prompt_version", "timeout_seconds"}})
     if row.purpose != REVIEW_PURPOSE or purpose == REVIEW_PURPOSE:
         fields = REVIEW_THINKING_FIELDS if row.purpose == REVIEW_PURPOSE else _editable(row.purpose)
         if not isinstance(row.parameters, dict) or not all(isinstance(row.parameters.get(key), str) for key in fields):

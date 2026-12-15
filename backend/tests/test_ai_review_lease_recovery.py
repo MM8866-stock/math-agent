@@ -27,7 +27,7 @@ from app.services.imports import worker_leases as leases
 from app.services.imports.ai_review_config import AI_REVIEW_SCHEMA
 from tests.conftest import USER_ID
 
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
+_uses_business_tables = pytest.mark.usefixtures("clean_business_tables")
 
 REGISTER = "register_ai_review_executor"
 DEAD_PROBE = "dead_ai_review_executors"
@@ -245,6 +245,7 @@ def _ai_review_job(db, *, owner, executor=_OMIT, token="tok-1", questions=None):
     return job
 
 
+@_uses_business_tables
 def test_release_keeps_questions_and_budget_but_rotates_token(sync_session_factory, tmp_path):
     """自释放只把状态退回 pending 并换 token，保留 questions 与 model_calls。"""
 
@@ -268,6 +269,7 @@ def test_release_keeps_questions_and_budget_but_rotates_token(sync_session_facto
         os.close(fd)
 
 
+@_uses_business_tables
 def test_release_rejects_wrong_token_or_owner(sync_session_factory, tmp_path):
     """token/owner 任一不符都不释放，避免抢占仍在执行的审核。"""
 
@@ -283,6 +285,7 @@ def test_release_rejects_wrong_token_or_owner(sync_session_factory, tmp_path):
         os.close(fd)
 
 
+@_uses_business_tables
 def test_recovery_requires_proven_dead_executor(sync_session_factory, tmp_path):
     """有 executor 的新记录：树死但 executor 不可判定时不恢复。"""
 
@@ -299,6 +302,7 @@ def test_recovery_requires_proven_dead_executor(sync_session_factory, tmp_path):
         assert calls == []
 
 
+@_uses_business_tables
 def test_recovery_by_dead_executor_under_live_tree(sync_session_factory, tmp_path):
     """真实死亡 executor + 存活树：recover 读回 pending 且预算保留。"""
 
@@ -328,6 +332,7 @@ def test_recovery_by_dead_executor_under_live_tree(sync_session_factory, tmp_pat
         os.close(tree_fd)
 
 
+@_uses_business_tables
 def test_legacy_record_without_executor_recovers_on_tree_death(sync_session_factory, tmp_path):
     """旧记录（完全没有 attempt_executor 键）仍按树死亡恢复。"""
 
@@ -346,6 +351,7 @@ def test_legacy_record_without_executor_recovers_on_tree_death(sync_session_fact
         db.commit()
 
 
+@_uses_business_tables
 def test_unknown_and_foreign_owner_are_conservative(sync_session_factory, tmp_path):
     """无 owner 与异机 owner 都不恢复。"""
 
@@ -361,6 +367,7 @@ def test_unknown_and_foreign_owner_are_conservative(sync_session_factory, tmp_pa
             assert calls == []
 
 
+@_uses_business_tables
 def test_abnormal_exit_after_real_claim_self_releases_own_token(
     sync_session_factory, tmp_path, monkeypatch
 ):
@@ -416,6 +423,7 @@ def test_abnormal_exit_after_real_claim_self_releases_own_token(
         ), state["questions"]
 
 
+@_uses_business_tables
 def test_exception_without_claim_never_releases_another_owner_token(
     sync_session_factory, tmp_path, monkeypatch
 ):

@@ -142,6 +142,66 @@ def test_encode_review_image_for_llm_compresses_large_png_without_mutating_origi
     assert _encode_image_for_llm(strip_img) == ("image/png", strip_png)
 
 
+def test_encode_review_image_for_llm_flattens_small_and_large_transparent_pngs_on_white():
+    # 1. 小尺寸透明底黑色线条配图（复现组卷网 #13 Q2 152x137 / #14 Q25 177x114 全黑误报）
+    small_samples = bytearray(152 * 137 * 4)
+    small_samples[0:4] = b"\x00\x00\x00\xff"      # 黑色实线
+    small_samples[4:8] = b"\x00\x00\x00\x80"      # 半透明抗锯齿边缘
+    # 其余像素均为 (0, 0, 0, 0) 全透明
+    small_rgba = pymupdf.Pixmap(pymupdf.csRGB, 152, 137, bytes(small_samples), True).tobytes("png")
+    assert len(small_rgba) < 32 * 1024
+    small_sha = hashlib.sha256(small_rgba).hexdigest()
+    small_img = {
+        "image_id": "figure:q0002-f0011",
+        "role": "figure:stem",
+        "sha256": small_sha,
+        "mime_type": "image/png",
+        "data": small_rgba,
+    }
+    small_mime, small_encoded = _encode_image_for_llm(small_img)
+    assert small_mime == "image/png"
+    small_pix = pymupdf.Pixmap(small_encoded)
+    assert not small_pix.alpha
+    assert small_pix.pixel(0, 0) == (0, 0, 0)
+    assert small_pix.pixel(1, 0) == (126, 126, 126)
+    assert small_pix.pixel(2, 0) == (255, 255, 255)
+    # 原始证据字节与摘要保持不变，不影响 image_manifest 与 recheck_materials
+    assert small_img["data"] is small_rgba
+    assert hashlib.sha256(small_img["data"]).hexdigest() == small_sha
+
+    # 2. 大尺寸透明底 PNG（>=32KB 且 >=480x200）：修复原 Pixmap.copy alpha 不一致抛 ValueError 回退透明原图缺陷
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=600, height=360)
+        for idx in range(20):
+            page.insert_text((24, 20 + idx * 15), f"Transparent overlay line {idx + 1}: sin(x)^2 + cos(x)^2 = 1")
+        opaque_src = page.get_pixmap(dpi=150, alpha=False)
+    rgba_buf = bytearray(opaque_src.width * opaque_src.height * 4)
+    src_bytes = opaque_src.samples
+    for i in range(0, len(src_bytes), 3):
+        r, g, b = src_bytes[i], src_bytes[i + 1], src_bytes[i + 2]
+        out = (i // 3) * 4
+        if r > 245 and g > 245 and b > 245:
+            rgba_buf[out:out + 4] = b"\x00\x00\x00\x00"
+        else:
+            rgba_buf[out:out + 4] = bytes((r, g, b, 255))
+    large_rgba = pymupdf.Pixmap(
+        pymupdf.csRGB, opaque_src.width, opaque_src.height, bytes(rgba_buf), True,
+    ).tobytes("png")
+    assert len(large_rgba) >= 32 * 1024
+    large_img = {
+        "image_id": "figure:large-alpha",
+        "role": "figure:stem",
+        "sha256": hashlib.sha256(large_rgba).hexdigest(),
+        "mime_type": "image/png",
+        "data": large_rgba,
+    }
+    large_mime, large_encoded = _encode_image_for_llm(large_img)
+    assert large_mime in {"image/jpeg", "image/png"}
+    large_pix = pymupdf.Pixmap(large_encoded)
+    assert not large_pix.alpha
+    assert large_pix.pixel(0, 0)[0] > 245 and large_pix.pixel(0, 0)[1] > 245 and large_pix.pixel(0, 0)[2] > 245
+
+
 def test_ai_review_default_concurrency_is_ten(monkeypatch):
     monkeypatch.delenv("AI_REVIEW_MAX_CONCURRENCY", raising=False)
     assert _ai_review_max_concurrency() == 10

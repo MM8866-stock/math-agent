@@ -123,6 +123,60 @@ def test_no_figure_adds_no_review_gate_and_legacy_fingerprint_is_unchanged():
 
 
 @pytest.mark.asyncio
+async def test_zjw_performance_opt_ins_are_independent_frozen_and_scoped(monkeypatch):
+    from app.services.imports.ai_review_config import ZJW_PERFORMANCE_POLICIES, ai_review_enabled
+    from app.services.imports.execution_config import CONFIG_KEYS, execution_summary
+
+    binding = _make_job().stage_inputs["ai_review"]["binding"]
+
+    async def freeze(_db, purpose, **_kwargs):
+        return {**deepcopy(binding), "purpose": purpose, "requested_purpose": purpose}
+
+    async def optional_binding(*_args, **_kwargs):
+        return None, "secondary_review_unconfigured"
+
+    async def selection(edition, pipeline=recognition.PIPELINE_ZJW_QUESTION):
+        return await recognition._freeze_region_selection(
+            None, None, version=pipeline, source_edition=edition, require_mineru_token=False,
+        )
+
+    monkeypatch.setattr(recognition, "_freeze_binding", freeze)
+    monkeypatch.setattr(recognition, "_resolve_binding", optional_binding)
+    monkeypatch.setattr(settings, "MINERU_MODEL_VERSION", "vlm")
+    for _, flag in ZJW_PERFORMANCE_POLICIES.values():
+        monkeypatch.setattr(settings, flag, False)
+    baseline = await selection("annotated")
+    assert not (ZJW_PERFORMANCE_POLICIES.keys() & baseline.keys())
+    for key, (policy, flag) in ZJW_PERFORMANCE_POLICIES.items():
+        assert key in CONFIG_KEYS
+        monkeypatch.setattr(settings, flag, True)
+        frozen = await selection("annotated")
+        assert frozen == {**baseline, key: policy}
+        student = await selection("student")
+        monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
+        pdf = await selection(None, recognition.PIPELINE_MINERU_REGION)
+        assert key not in student and key not in pdf
+        monkeypatch.setattr(settings, flag, False)
+        assert recognition.recognition_fields(frozen)[key] == policy
+        assert key not in await selection("annotated")
+        assert {r["key"]: r["value"] for r in execution_summary(frozen)["values"]}[key] == policy
+        unsupported = execution_summary({**frozen, key: "future_untrusted_value"})
+        assert not unsupported["complete"] and "future_untrusted_value" not in json.dumps(unsupported)
+        assert {r["key"]: r["value"] for r in unsupported["values"]}[key] == "unsupported"
+        v6_review = {**frozen, "ai_review": {**frozen["ai_review"], "response_schema": "question-ai-review-transcription-v6"}}
+        for invalid in ({**frozen, key: "future"}, {**student, key: policy}, {**pdf, key: policy}, v6_review):
+            with pytest.raises(BusinessError, match="性能试验"):
+                ai_review_enabled(invalid)
+            with pytest.raises(BusinessError, match="性能试验"):
+                recognition.require_zjw_solution_locator(invalid, require_token=False)
+        with pytest.raises(BusinessError, match="流水线或审核方式"):
+            recognition.require_zjw_solution_locator({**frozen, "review_mode": "manual"}, require_token=False)
+        bad_binding = {**frozen, "ai_review": {**frozen["ai_review"], "binding": None}}
+        with pytest.raises(BusinessError, match="缺少独立审核模型快照"):
+            recognition.require_zjw_solution_locator(bad_binding, require_token=False)
+
+
+@pytest.mark.asyncio
 async def test_new_selection_freezes_detection_only_for_annotated_imports(monkeypatch):
     binding = _make_job().stage_inputs["ai_review"]["binding"]
 

@@ -20,7 +20,7 @@ from tests.conftest import TEST_DB_SYNC_URL
 from tests.test_provider_probe_errors import LocalResolver
 from tests.test_crop_model_settings import ADMIN, ADMIN_ID, CHAT_MODEL, _seed_provider
 
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
+_uses_business_tables = pytest.mark.usefixtures("clean_business_tables")
 
 
 @pytest.fixture
@@ -60,6 +60,7 @@ async def save_runtime(db, provider, **changes):
     return result
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_saved_runtime_updates_old_task_without_rebinding(db_session):
     provider, binding, model = await setup_model(db_session)
@@ -77,6 +78,7 @@ async def test_saved_runtime_updates_old_task_without_rebinding(db_session):
     await db_session.refresh(model)
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_frozen_snapshot_request_parameters_stay_fingerprintable(db_session):
     """冻结的请求参数带列表型模型能力时，识别输入指纹仍可计算。
@@ -98,6 +100,7 @@ async def test_frozen_snapshot_request_parameters_stay_fingerprintable(db_sessio
     assert public["context_window"] == 500000
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 @pytest.mark.parametrize("style,output_key", [("chat_completions", "max_tokens"), ("responses", "max_output_tokens"), ("anthropic_messages", "max_tokens"), ("google_generative_ai", "maxOutputTokens")])
 async def test_every_real_request_uses_latest_model_limit_and_thinking(db_session, runtime_sessions, style, output_key, monkeypatch):
@@ -127,10 +130,14 @@ async def test_every_real_request_uses_latest_model_limit_and_thinking(db_sessio
     first = requests[0].get("generationConfig", requests[0])
     latest = requests[1].get("generationConfig", requests[1])
     assert first[output_key] == 4096 and latest[output_key] == 128000
-    if style == "chat_completions": assert latest["reasoning_effort"] == "max"
-    if style == "responses": assert latest["reasoning"]["effort"] == "max"
-    if style == "anthropic_messages": assert latest["output_config"]["effort"] == "max"
-    if style == "google_generative_ai": assert latest["thinkingConfig"]["thinkingLevel"] == "max"
+    if style == "chat_completions":
+        assert latest["reasoning_effort"] == "max"
+    if style == "responses":
+        assert latest["reasoning"]["effort"] == "max"
+    if style == "anthropic_messages":
+        assert latest["output_config"]["effort"] == "max"
+    if style == "google_generative_ai":
+        assert latest["thinkingConfig"]["thinkingLevel"] == "max"
 
 
 @pytest.mark.asyncio

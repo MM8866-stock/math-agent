@@ -256,17 +256,24 @@ async def _material(
     db: AsyncSession, question: Question, *, matching_basis: dict[str, Any], storage_root: Path,
 ) -> tuple[dict[str, Any], tuple[_SourceFigure, ...], str]:
     figures = await _source_figures(db, question, storage_root=storage_root)
-    payload = _freeze({
+    raw_payload = {
         "question_number": question.question_number, "question_type": question.question_type,
         "subject": question.subject, "stage": question.stage, "grade": question.grade,
         "stem_text": question.stem_text, "options_json": question.options_json,
-        "answer_text": question.answer_text, "solution_text": question.solution_text,
+        "answer_text": question.answer_text,
+        "solution_text": question.solution_text,
         "notes_text": question.notes_text, "formulas": question.formulas,
         "content_provenance": _public_provenance(question),
         "figures": [figure.material for figure in figures],
         "metadata": await _metadata(db, question), "sources": await _sources(db, question),
         "matching_basis": matching_basis,
-    })
+    }
+    # 仅在分析或点睛非空时写入快照载荷，保持历史不含这两字段的已组卷哈希稳定。
+    if getattr(question, "analysis_text", None) is not None:
+        raw_payload["analysis_text"] = question.analysis_text
+    if getattr(question, "key_point_text", None) is not None:
+        raw_payload["key_point_text"] = question.key_point_text
+    payload = _freeze(raw_payload)
     digest = canonical_hash({"schema_version": 1, "source_question_id": str(question.id), "payload": payload})
     return payload, figures, digest
 

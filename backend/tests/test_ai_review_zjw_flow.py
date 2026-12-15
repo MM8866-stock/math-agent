@@ -409,7 +409,7 @@ def test_zjw_review_omits_only_verified_formula_images_and_replays_both_manifest
         no_confirmation = {**response, "confirmed_formula_figure_ids": []}
         blocked = evaluate_response(no_confirmation, request, blockers=["content_asset_formula_unconfirmed"])
         assert blocked.status == "needs_review"
-        assert any("content_asset_formula_unconfirmed" in issue["message"] for issue in blocked.issues)
+        assert any(issue["code"] == "ai_review_structural_gate" for issue in blocked.issues)
         missing_coverage = {**response, "inspected_image_ids": ["part:stem"]}
         with pytest.raises(ReviewFailure) as exc:
             evaluate_response(missing_coverage, request, blockers=[])

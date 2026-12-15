@@ -46,7 +46,9 @@ from app.services.imports.query_contracts import (
 )
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION
 from app.services.imports.status_contracts import REVIEW_DECIDED_CANDIDATE_STATUSES
-from app.services.questions.figure_duplicates import effective_figures, has_relations, validate_candidate_relations
+from app.services.questions.figure_duplicates import (
+    effective_figures, has_figure_dispositions, validate_candidate_relations,
+)
 from app.services.questions.figure_roles import figures_with_source_roles, source_figure_role
 from app.services.questions.option_figures import unbound_option_labels
 from app.services.imports.job_ownership import job_creator_id, initial_job_creator_clause
@@ -381,7 +383,7 @@ def _is_zjw_candidate(candidate: object) -> bool:
 def _unassigned_figure(candidate: object) -> bool:
     return any(
         isinstance(item, dict) and item.get("role") not in {"stem", "solution"}
-        for item in (getattr(candidate, "figures", None) or [])
+        for item in (effective_figures(getattr(candidate, "figures", None)) or [])
     )
 
 
@@ -478,7 +480,7 @@ def approval_blockers(candidate: object, *, human_formula_review: bool = False) 
         )
         has_solution_figure = any(
             isinstance(item, dict) and item.get("role") == "solution"
-            for item in (getattr(candidate, "figures", None) or [])
+            for item in (effective_figures(getattr(candidate, "figures", None)) or [])
         )
         if not has_solution_text and not has_solution_figure:
             blockers.append("missing_annotated_solution")
@@ -626,7 +628,7 @@ def plan_candidate_release(existing: list, results: list[dict]) -> list[dict]:
         fingerprint = result.get("input_fingerprint")
         previous = current.split_evidence or {} if current is not None else {}
         protected = bool(previous.get("human_content_edited") or previous.get("previous_review_candidate_id")
-                         or has_relations(getattr(current, "figures", None)))
+                         or has_figure_dispositions(getattr(current, "figures", None)))
         # 重新配置识别模型不意味着可以覆盖同一份封存材料上的人工编辑和已核对的排除关系。
         same_material = bool(previous.get("bundle_hash") and previous["bundle_hash"] == result.get("bundle_hash"))
         unchanged = same_material if protected else previous.get("input_fingerprint") == fingerprint
@@ -684,7 +686,10 @@ def reviewable_job_clause():
         ),
         or_(
             ImportJob.stage_states["routing"]["status"].astext.in_(("awaiting_human_review", "succeeded")),
-            ImportJob.stage_states["extracting_questions"]["status"].astext == "succeeded",
+            and_(
+                ~ImportJob.stage_inputs.has_key("ai_review"),
+                ImportJob.stage_states["extracting_questions"]["status"].astext == "succeeded",
+            ),
         ),
         or_(
             ImportJob.stage_inputs["pipeline_version"].astext == PIPELINE_ZJW_QUESTION,

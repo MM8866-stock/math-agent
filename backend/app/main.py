@@ -1,5 +1,6 @@
 """FastAPI application entrypoint during the shared-bank cutover."""
 
+from contextlib import asynccontextmanager
 import json
 import logging
 
@@ -22,6 +23,7 @@ from app.api import questions as questions_api
 from app.api import reviews as reviews_api
 from app.api import settings as settings_api
 from app.config import settings
+from app.services.zjw.cookie_session import shutdown_interactive_logins
 from app.utils.errors import BusinessError, ErrorCode, error_response
 from app.utils.tracing_logging import install_trace_logging
 from app.utils.tracing_middleware import TraceMiddleware
@@ -46,11 +48,20 @@ class TracedFastAPI(FastAPI):
         ))
 
 
+@asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    try:
+        yield
+    finally:
+        await shutdown_interactive_logins()
+
+
 app = TracedFastAPI(
     title=settings.APP_NAME,
     version="0.1.0",
     docs_url="/api/docs",
     openapi_url="/api/openapi.json",
+    lifespan=_app_lifespan,
 )
 
 app.include_router(browser_auth_api.router, prefix="/api/v1")
@@ -66,15 +77,22 @@ app.include_router(reviews_api.router, prefix="/api/v1")
 app.include_router(question_metadata_api.router, prefix="/api/v1")
 
 
+def _attach_zjw_no_store(request: Request, response: JSONResponse) -> JSONResponse:
+    if request.url.path.startswith("/api/v1/settings/zjw-session"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.exception_handler(BusinessError)
 async def business_error_handler(request: Request, exc: BusinessError):
     """把 BusinessError 统一转成标准错误响应体。"""
-    return error_response(
+    response = error_response(
         request=request,
         code=exc.code,
         message=exc.message,
         details=exc.details,
     )
+    return _attach_zjw_no_store(request, response)
 
 
 def _numbered_error_response(request: Request, response: JSONResponse) -> JSONResponse:
@@ -82,16 +100,27 @@ def _numbered_error_response(request: Request, response: JSONResponse) -> JSONRe
     body = json.loads(response.body)
     trace_id = request.state.trace_id
     body.update(trace_id=trace_id, request_id=trace_id)
-    return JSONResponse(
+    numbered = JSONResponse(
         body, status_code=response.status_code,
         headers={key: value for key, value in response.headers.items() if key.lower() != "content-length"},
     )
+    return _attach_zjw_no_store(request, numbered)
 
 
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(request: Request, exc: RequestValidationError):
-    if request.url.path.startswith("/api/v1/auth/"):
-        return error_response(request, ErrorCode.VALIDATION_ERROR, "Invalid authentication request", status_code=422)
+    if (
+        request.url.path.startswith("/api/v1/auth/")
+        or request.url.path == "/api/v1/settings/zjw-session/credentials"
+        or request.url.path == "/api/v1/settings/zjw-session/login/input"
+    ):
+        response = error_response(
+            request,
+            ErrorCode.VALIDATION_ERROR,
+            "Invalid authentication request",
+            status_code=422,
+        )
+        return _attach_zjw_no_store(request, response)
     response = await request_validation_exception_handler(request, exc)
     return _numbered_error_response(request, response)
 
@@ -107,7 +136,8 @@ async def http_error_handler(request: Request, exc: HTTPException):
 @app.exception_handler(Exception)
 async def internal_error_handler(request: Request, exc: Exception):
     # ServerErrorMiddleware 仍重新抛出供服务端处理；安全日志由外层 trace 边界统一记录。
-    return error_response(request, ErrorCode.INTERNAL_ERROR, "Request could not be completed")
+    response = error_response(request, ErrorCode.INTERNAL_ERROR, "Request could not be completed")
+    return _attach_zjw_no_store(request, response)
 
 
 @app.get("/api/v1/health")

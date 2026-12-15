@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from app.api import questions as questions_api
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
-from app.clients.split_constants import SECONDARY_REVIEW_PURPOSE
+from app.clients.split_constants import SOLUTION_GENERATION_PURPOSE
 from app.models import ModelBinding, Question
 from app.models.model_binding import ModelBindingStatus
 from app.models.question_processing import QuestionProcessingResult, QuestionProcessingRun
@@ -396,7 +396,7 @@ async def test_semantic_search_without_binding_fails_explicitly(client, db_sessi
     """未配置独立检索向量用途时明确失败（503），且零模型出站、绝不静默回退关键词。"""
 
     await seed_catalog(db_session)
-    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, SOLUTION_GENERATION_PURPOSE)
     await db_session.commit()
     calls: list[str] = []
 
@@ -1102,7 +1102,7 @@ async def test_post_solution_without_thinking_uses_policy_default_and_omitted_mo
     assert solution_run["model"]["timeout_seconds"] == 180
     assert (
         solution_run["model"]["thinking_level"]
-        == parameter_defaults(SECONDARY_REVIEW_PURPOSE)["thinking_level"]
+        == parameter_defaults(SOLUTION_GENERATION_PURPOSE)["thinking_level"]
     )
 
 
@@ -1111,7 +1111,7 @@ async def test_solution_processing_succeeds_without_catalog_or_rubric(
 ):
     """没有已发布目录与八维量规也能完成解答，且不生成任何元数据。"""
 
-    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, SOLUTION_GENERATION_PURPOSE)
     await seed_binding(db_session, QUESTION_EMBEDDING_PURPOSE, model_name="embedding-model")
     question = await make_question(db_session)
     await db_session.commit()

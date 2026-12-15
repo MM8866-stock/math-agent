@@ -6,9 +6,15 @@ from sqlalchemy import delete, select
 from app.models import ImportJob, PaperQuestion, QuestionCandidate, QuestionSolutionSource
 from app.services.questions.solution_sources import backfill_solution_sources, bind_solution_source
 from app.utils.errors import BusinessError, ErrorCode
+from tests.committed_support import committed_case as _committed_case, committed_module_baseline  # noqa: F401
 from tests.test_question_solution_sources import _assert_png, _sources, published as published
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("clean_business_tables", "no_outbound_model_calls")]
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("no_outbound_model_calls")]
+
+
+@pytest.fixture(autouse=True)
+def _source_identity_tables(committed_case):
+    """先建立清理边界，待 published、client 和 db_session 全部退出后再清表。"""
 
 
 @pytest.mark.parametrize("conflict", ["relation_hash", "source_order", "answer_digest", "legacy_without_hash"])

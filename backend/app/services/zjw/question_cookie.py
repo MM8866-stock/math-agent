@@ -5,11 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 import os
+from pathlib import Path
 import stat
 import time
 import uuid
 
 from app.config import settings
+from app.services.zjw.script_runtime import REPO_ROOT
 
 
 PAGE_HOST = "zujuan.xkw.com"
@@ -60,15 +62,25 @@ def cookie_availability(user_id: uuid.UUID | None) -> CookieAvailability:
     return CookieAvailability(True, None)
 
 
+def resolve_backend_path(raw: str) -> Path:
+    """将配置路径规范化为绝对路径；相对路径统一以 backend/ 为基准。"""
+
+    candidate = Path(raw.strip())
+    if candidate.is_absolute():
+        return Path(os.path.normpath(candidate))
+    return Path(os.path.normpath(REPO_ROOT / "backend" / candidate))
+
+
 def load_cookie_jar(user_id: uuid.UUID | None) -> ZjwCookieJar:
     """读取 0600 Cookie 文件。失败原因不含路径、内容或归属标识。"""
 
     if not _owner_matches(user_id):
         raise ZjwCookieError("当前账号与组卷网授权 Cookie 的归属不一致")
-    path = str(settings.ZJW_COOKIE_FILE or "").strip()
-    if not path:
+    raw_path = str(settings.ZJW_COOKIE_FILE or "").strip()
+    if not raw_path:
         raise ZjwCookieFileMissing()
-    raw, _ = read_private_file(path)
+    resolved_path = str(resolve_backend_path(raw_path))
+    raw, _ = read_private_file(resolved_path)
     return ZjwCookieJar(headers=parse_cookie_text(decode_cookie_file(raw), hostwide_only=True))
 
 

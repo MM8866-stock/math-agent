@@ -110,8 +110,8 @@ def _inject_commit_failure(
 
 
 @pytest.fixture(autouse=True)
-def blind_review_test_db(clean_business_tables):
-    """每个用例前后截断业务表，并拒绝非 questionbank_test / 非本机数据库。"""
+def blind_review_test_db():
+    """所有用例先校验专用本机库，真实数据库用例再单独申请双清。"""
 
     url = engine.url
     assert url.database == "questionbank_test", (
@@ -312,6 +312,7 @@ async def _single_batch(root: Path) -> tuple[uuid.UUID, uuid.UUID, str]:
     )
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 async def test_label_revision_preserves_history_and_exact_replay(
     composer_storage_root: Path,
 ) -> None:
@@ -368,6 +369,7 @@ async def test_label_revision_preserves_history_and_exact_replay(
     assert await _count(DifficultyReferenceLabel) == 2
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 async def test_source_paper_deletion_keeps_fixed_content_hash_labelable(
     composer_storage_root: Path,
 ) -> None:
@@ -401,6 +403,7 @@ async def test_source_paper_deletion_keeps_fixed_content_hash_labelable(
     assert before and question_id in before
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 async def test_owner_and_admin_authorization_returns_404(
     composer_storage_root: Path,
 ) -> None:
@@ -417,6 +420,7 @@ async def test_owner_and_admin_authorization_returns_404(
     assert len(await _label_audits(result.label.id)) == 1
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 async def test_cross_set_entry_is_not_found(composer_storage_root: Path) -> None:
     await seed_questions([question_spec("subjective", stem="求函数的零点。")])
     set_a = await _create(composer_storage_root)
@@ -441,6 +445,7 @@ async def test_cross_set_entry_is_not_found(composer_storage_root: Path) -> None
     assert result.label.version == 1
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 async def test_same_key_changed_grade_entry_or_hash_conflicts(
     composer_storage_root: Path,
 ) -> None:
@@ -483,6 +488,7 @@ async def test_same_key_changed_grade_entry_or_hash_conflicts(
     assert len(await _label_audits(first.label.id)) == 1
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 async def test_two_keys_same_version_exactly_one_wins(
     composer_storage_root: Path,
 ) -> None:
@@ -521,6 +527,7 @@ async def test_two_keys_same_version_exactly_one_wins(
     assert len(await _label_audits(succeeded[0].label.id)) == 1
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 async def test_same_key_concurrent_replays_single_label_and_audit(
     composer_storage_root: Path,
 ) -> None:
@@ -551,6 +558,7 @@ async def test_same_key_concurrent_replays_single_label_and_audit(
     assert entry.label_version == 1
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 async def test_two_entries_concurrent_commits_serialize_progress_and_keep_set_row(
     composer_storage_root: Path,
 ) -> None:
@@ -604,6 +612,7 @@ async def test_two_entries_concurrent_commits_serialize_progress_and_keep_set_ro
     assert _row_state(await _set_row(set_id)) == set_before
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 async def test_same_key_concurrent_different_entries_conflicts_without_unique_violation(
     composer_storage_root: Path,
 ) -> None:
@@ -661,6 +670,7 @@ async def test_same_key_concurrent_different_entries_conflicts_without_unique_vi
     assert len(await _label_audits(winner.label.id)) == 1
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 async def test_progress_counts_latest_revision_only(
     composer_storage_root: Path,
 ) -> None:
@@ -743,6 +753,7 @@ def test_label_input_trims_reason_and_enforces_boundary() -> None:
         LabelInput(**_raw_body(reason=" " + "x" * 601 + " "))
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 async def test_audit_whitelist_and_no_side_writes(
     composer_storage_root: Path,
 ) -> None:
@@ -798,6 +809,7 @@ async def test_audit_whitelist_and_no_side_writes(
     assert await _side_counts() == side_before
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 async def test_serialization_failure_retries_once_with_new_transaction(
     monkeypatch: pytest.MonkeyPatch, composer_storage_root: Path
 ) -> None:
@@ -826,6 +838,7 @@ async def test_serialization_failure_retries_once_with_new_transaction(
     assert len(await _label_audits(result.label.id)) == 1
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 @pytest.mark.parametrize("sqlstate", ["23505", "08006", None])
 async def test_non_serialization_states_abort_without_retry(
     monkeypatch: pytest.MonkeyPatch,
@@ -849,6 +862,7 @@ async def test_non_serialization_states_abort_without_retry(
     assert (await _entry_row(set_id, entry_id)).label_version == 0
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 async def test_commit_40001_rolls_back_and_retries_whole_transaction(
     monkeypatch: pytest.MonkeyPatch, composer_storage_root: Path
 ) -> None:
@@ -869,6 +883,7 @@ async def test_commit_40001_rolls_back_and_retries_whole_transaction(
     assert await _count(AuditEvent) == baseline_audits + 1
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 @pytest.mark.parametrize("sqlstate", ["23505", "08006", None])
 async def test_commit_failure_states_roll_back_without_retry(
     monkeypatch: pytest.MonkeyPatch,
@@ -888,6 +903,7 @@ async def test_commit_failure_states_roll_back_without_retry(
     assert (await _entry_row(set_id, entry_id)).label_version == 0
 
 
+@pytest.mark.usefixtures("clean_business_tables")
 async def test_lost_committed_response_replays_same_key(
     composer_storage_root: Path,
 ) -> None:

@@ -1623,6 +1623,9 @@ async def _stream_on_client_with_cookies(client, url, *, target, cookie_header, 
         if source_gate.restricted():
             raise ZjwQuestionFetchError("source_restricted", request_kind=kind)
         headers = {"Accept-Encoding": "identity", "User-Agent": DEFAULT_USER_AGENT}
+        if kind == "page":
+            headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            headers["Accept-Language"] = "zh-CN,zh;q=0.9"
         if cookie_header and target.hostname == PAGE_HOST:
             headers["Cookie"] = cookie_header
         if referer:

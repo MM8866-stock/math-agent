@@ -3,7 +3,7 @@
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import AwareDatetime
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +15,7 @@ from app.models import File
 from app.schemas.papers import PaperBatchDelete, PaperPatch
 from app.services.papers.editing import assert_version, update_paper
 from app.services.imports.deletion import delete_historical_results, delete_papers
+from app.services.papers.pilot import attach_pilot_solutions
 from app.services.papers.queries import (
     list_papers,
     paper_audit_events,
@@ -129,12 +130,18 @@ async def patch_paper(
 @router.get("/{paper_id}/questions")
 async def get_paper_questions(
     paper_id: uuid.UUID,
+    request: Request,
+    response: Response,
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
     """返回该试卷下的题目列表。"""
-    del identity
-    return await paper_questions(db, paper_id)
+    result = await paper_questions(db, paper_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    await attach_pilot_solutions(
+        db, paper_id, result["items"], identity, request.client.host if request.client else None,
+    )
+    return result
 
 
 @router.get("/{paper_id}/processing-history")

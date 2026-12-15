@@ -22,7 +22,7 @@ from app.config import settings
 from app.clients.split_constants import (
     QUESTION_ENRICHMENT_PURPOSE,
     QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
-    SECONDARY_REVIEW_PURPOSE,
+    SOLUTION_GENERATION_PURPOSE,
 )
 from app.models import ModelBinding, ModelProvider, ModelProviderModel, ModelProviderRevision
 from app.models.model_binding import ModelBindingStatus
@@ -280,7 +280,7 @@ async def prepare(
 ):
     await seed_catalog(db)
     await db.run_sync(lambda sync: publish_rubric_seed(sync, version_key=RUBRIC_KEY))
-    chat = await seed_binding(db, SECONDARY_REVIEW_PURPOSE, model_name=model_name, supports_images=supports_images)
+    chat = await seed_binding(db, SOLUTION_GENERATION_PURPOSE, model_name=model_name, supports_images=supports_images)
     embedding = (
         await seed_binding(
             db,
@@ -434,7 +434,7 @@ async def test_execute_run_persists_card_projection_and_vector(db_session):
     assert "hs.set.membership" in sent["catalog"]
     assert gateway.chat_calls[0]["model"] == queued.config_snapshot["model"]["model_name"]
     assert queued.config_snapshot["model"]["purpose"] == QUESTION_ENRICHMENT_PURPOSE
-    assert queued.config_snapshot["model"]["role"] == SECONDARY_REVIEW_PURPOSE
+    assert queued.config_snapshot["model"]["role"] == SOLUTION_GENERATION_PURPOSE
     assert queued.config_snapshot["model"]["binding_id"] == str(chat.id)
     refreshed = await db_session.get(QuestionProcessingRun, queued.id)
     assert refreshed.status == "ready"
@@ -663,7 +663,7 @@ async def test_unconfigured_purpose_reports_actionable_failure(db_session):
 
 
 async def test_missing_catalog_reports_actionable_failure(db_session):
-    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, SOLUTION_GENERATION_PURPOSE)
     question = await make_question(db_session)
     queued = await enqueue(db_session, question)
     gateway = FakeGateway()
@@ -961,7 +961,7 @@ async def test_process_policy_is_frozen_into_config_snapshot(db_session):
 
     policy = await db_session.scalar(
         select(ProcessPolicy).where(
-            ProcessPolicy.purpose == SECONDARY_REVIEW_PURPOSE,
+            ProcessPolicy.purpose == SOLUTION_GENERATION_PURPOSE,
 
         )
     )
@@ -1271,7 +1271,7 @@ async def test_missing_rubric_reports_actionable_failure(db_session):
     """八维难度规则缺失时不带残缺规则出站，失败原因可读。"""
 
     await seed_catalog(db_session)
-    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, SOLUTION_GENERATION_PURPOSE)
     question = await make_question(db_session)
     queued = await enqueue(db_session, question)
     gateway = FakeGateway()
@@ -1430,7 +1430,7 @@ async def test_solution_run_succeeds_without_catalog_or_rubric(db_session):
 
     from app.models.question_metadata import QuestionMetadataAssessment
 
-    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, SOLUTION_GENERATION_PURPOSE)
     await seed_binding(db_session, QUESTION_EMBEDDING_PURPOSE, model_name="embedding-model")
     question = await make_question(db_session)
     queued = await enqueue(db_session, question, mode="solution")
@@ -1457,7 +1457,7 @@ async def test_solution_run_succeeds_without_catalog_or_rubric(db_session):
 async def test_solution_model_request_has_only_solution_inputs_and_schema(db_session):
     """解答请求只含原题输入、来源白名单和解答输出结构，不注入目录/量规/教学属性。"""
 
-    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, SOLUTION_GENERATION_PURPOSE)
     await seed_binding(db_session, QUESTION_EMBEDDING_PURPOSE, model_name="embedding-model")
     question = await make_question(db_session)
     queued = await enqueue(db_session, question, mode="solution")
@@ -1492,7 +1492,7 @@ async def test_solution_run_autofills_missing_answer_and_solution_without_metada
     from app.models.question_metadata import QuestionMetadataAssessment
     from app.services.questions.content_provenance import field_content_hash
 
-    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, SOLUTION_GENERATION_PURPOSE)
     await seed_binding(db_session, QUESTION_EMBEDDING_PURPOSE, model_name="embedding-model")
     question = await make_question(db_session)
     question.answer_text = None
@@ -1528,7 +1528,7 @@ async def test_solution_run_preserves_human_text_without_metadata_write(db_sessi
 
     from app.services.questions.content_provenance import field_content_hash
 
-    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, SOLUTION_GENERATION_PURPOSE)
     await seed_binding(db_session, QUESTION_EMBEDDING_PURPOSE, model_name="embedding-model")
     question = await make_question(db_session)
     question.answer_text = "人工答案"
@@ -1614,7 +1614,7 @@ async def test_solution_main_model_timeout_is_classified(
 ):
     """主模型响应超时与发送前等待超时分别归类，失败不写投影、不派生索引。"""
 
-    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, SOLUTION_GENERATION_PURPOSE)
     await seed_binding(db_session, QUESTION_EMBEDDING_PURPOSE, model_name="embedding-model")
     question = await make_question(db_session)
     queued = await enqueue(db_session, question, mode="solution")

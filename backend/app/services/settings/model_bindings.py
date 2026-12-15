@@ -17,6 +17,7 @@ from app.clients.split_constants import (
     MODEL_SERVICE_ROLES,
     REVIEW_PURPOSE,
     SECONDARY_REVIEW_PURPOSE,
+    SOLUTION_GENERATION_PURPOSE,
     VISION_PURPOSE,
 )
 from app.models.embedding_rebuild_job import EmbeddingRebuildJob, EmbeddingRebuildStatus
@@ -60,6 +61,7 @@ _CHAT_VERSION_LOCKS = {
     VISION_PURPOSE: 6_210_024_004,
     REVIEW_PURPOSE: 6_210_024_011,
     SECONDARY_REVIEW_PURPOSE: 6_210_024_012,
+    SOLUTION_GENERATION_PURPOSE: 6_210_024_013,
 }
 # 所有对话角色都接收图片，绑定测试发送 32x32 白色 PNG 验证多模态链路。
 _VISION_PROBE_INPUT = '请观察图片并返回 JSON，不要解释。格式：{"ok":true}。'
@@ -431,6 +433,7 @@ async def create_chat_binding_draft(
                 VISION_PURPOSE: "视觉识别模型",
                 REVIEW_PURPOSE: "一次审核模型",
                 SECONDARY_REVIEW_PURPOSE: "二次审核模型",
+                SOLUTION_GENERATION_PURPOSE: "答案与解析生成模型",
             }[purpose] + "必须使用支持图片的模型",
         )
     supplied = body.parameters.model_dump(exclude_unset=True)

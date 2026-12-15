@@ -61,7 +61,9 @@ class CandidatePublicationView:
     stem_text: str
     options_json: Any
     answer_text: str | None
+    analysis_text: str | None
     solution_text: str | None
+    key_point_text: str | None
     formulas: Any
     figures: Any
     source_order: int
@@ -231,7 +233,9 @@ def read_publication_inputs(
         stem_text=candidate.stem_text,
         options_json=candidate.options_json,
         answer_text=candidate.answer_text,
+        analysis_text=candidate.analysis_text,
         solution_text=candidate.solution_text,
+        key_point_text=candidate.key_point_text,
         formulas=candidate.formulas,
         figures=candidate.figures,
         source_order=candidate.source_order,

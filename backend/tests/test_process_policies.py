@@ -21,11 +21,13 @@ URL = "/api/v1/settings/process-policies"
 VISION = "question_extract_vision"
 REVIEW = "question_review"
 SECONDARY = "question_secondary_review"
-ROLES = {VISION, REVIEW, SECONDARY}
+SOLUTION = "question_solution_generation"
+ROLES = {VISION, REVIEW, SECONDARY, SOLUTION}
 
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
+_uses_business_tables = pytest.mark.usefixtures("clean_business_tables")
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_policy_update_keeps_one_current_row_and_no_model_audit(db_session, http_client):
     headers = _authorization(ADMIN_ID, "admin")
@@ -85,6 +87,7 @@ async def test_policy_update_keeps_one_current_row_and_no_model_audit(db_session
     assert await db_session.scalar(select(AuditEvent).where(AuditEvent.action == "process_policy.updated")) is None
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "parameters",
@@ -115,6 +118,7 @@ async def test_policy_rejects_fixed_unknown_and_invalid(
     assert await db_session.scalar(select(func.count()).select_from(ProcessPolicy)) == before_count
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_policy_permissions_and_missing_rows_do_not_seed(db_session, http_client):
     for method, path in (
@@ -137,6 +141,7 @@ async def test_policy_permissions_and_missing_rows_do_not_seed(db_session, http_
     assert await db_session.scalar(select(func.count()).select_from(ProcessPolicy)) == 0
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_retired_policy_is_hidden_and_its_persisted_values_are_untouched(
     db_session, http_client
@@ -221,6 +226,7 @@ def test_historical_migration_seed_preserves_effective_reasoning():
     assert values["max_output_tokens"] == 32768 and "reasoning-runtime-32768" in source
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_concurrent_policy_writers_have_one_winner(db_session, http_client):
     import asyncio
@@ -275,6 +281,7 @@ def test_migration_follows_historical_disabled_fallback_without_bypassing_review
         assert source == "purpose-default:no-effective-binding"
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_policy_per_purpose_thinking_level_independent_and_validated(db_session, http_client):
     headers = _authorization(ADMIN_ID, "admin")

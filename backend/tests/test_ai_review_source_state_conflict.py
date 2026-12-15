@@ -175,9 +175,11 @@ def test_not_selected_explicit_exclusion_never_auto_resolved(field):
         request,
         blockers=[f"{field}_source_state_conflict"],
     )
+    from app.services.imports.ai_review_text import structural_problem
+
     assert decision.status == "needs_review"
     assert any(
-        item["code"] == "ai_review_structural_gate" and f"{field}_source_state_conflict" in item["message"]
+        item["code"] == "ai_review_structural_gate" and item["message"] == structural_problem(f"{field}_source_state_conflict")
         for item in decision.issues
     )
 
@@ -194,10 +196,12 @@ def test_student_edition_never_auto_resolves_present_answer_or_solution():
         request,
         blockers=["answer_source_state_conflict", "solution_source_state_conflict"],
     )
+    from app.services.imports.ai_review_text import structural_problem
+
     assert decision.status == "needs_review"
     messages = [item["message"] for item in decision.issues]
-    assert any("answer_source_state_conflict" in msg for msg in messages)
-    assert any("solution_source_state_conflict" in msg for msg in messages)
+    assert structural_problem("answer_source_state_conflict") in messages
+    assert structural_problem("solution_source_state_conflict") in messages
 
 
 def test_incomplete_source_blocks_conflict_resolution():

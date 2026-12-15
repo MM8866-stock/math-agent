@@ -33,7 +33,7 @@ class _Observation(BaseModel):
 
 
 class _FigurePosition(_Observation):
-    field: Literal["stem_text", "answer_text", "solution_text"]
+    field: Literal["stem_text", "answer_text", "analysis_text", "solution_text", "key_point_text"]
     mode: Literal["place", "cite"]
     label: str | None = Field(max_length=32)
 
@@ -89,7 +89,10 @@ def _resolve(subject, request, wire):
     fields = evidence.get("source_refs") or {}
     refs_by_field = {
         "stem_text": fields.get("stem_markdown"), "answer_text": fields.get("answer"),
-        "solution_text": fields.get("solution"), "notes_text": (evidence.get("assembly") or {}).get("notes_source_refs"),
+        "analysis_text": fields.get("analysis") or fields.get("solution"),
+        "solution_text": fields.get("solution"),
+        "key_point_text": fields.get("key_point") or fields.get("solution"),
+        "notes_text": (evidence.get("assembly") or {}).get("notes_source_refs"),
     }
 
     def checked(row):
