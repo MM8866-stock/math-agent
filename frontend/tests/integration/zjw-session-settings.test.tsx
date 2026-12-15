@@ -744,13 +744,10 @@ it('ignores an in-flight background refresh that resolves after a manual check h
   }
   let getCount = 0
   let resolveBackground!: () => void
-  let markBackgroundStarted!: () => void
-  const backgroundStarted = new Promise<void>((resolve) => { markBackgroundStarted = resolve })
   server.use(
     http.get(endpoint, async () => {
       getCount += 1
       if (getCount === 1) return HttpResponse.json(initial)
-      markBackgroundStarted()
       await new Promise<void>((resolve) => { resolveBackground = resolve })
       return HttpResponse.json(stale)
     }),
@@ -759,8 +756,11 @@ it('ignores an in-flight background refresh that resolves after a manual check h
   renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
   expect(await screen.findByText('已失效')).toBeVisible()
 
-  fireEvent(window, new Event('focus'))
-  await backgroundStarted
+  // 初始状态渲染后，等待刷新监听器完成注册并收到首个后台请求。
+  await waitFor(() => {
+    if (getCount === 1) fireEvent(window, new Event('focus'))
+    expect(resolveBackground).toBeTypeOf('function')
+  })
   expect(getCount).toBe(2)
 
   await user.click(screen.getByRole('button', { name: '立即检测' }))
