@@ -73,7 +73,7 @@ export function toImportView(dto: ImportJobDto): ImportView {
       status: importStatusView(dto),
       stageLabel: '等待批次调度',
       progressLabel: '排队中',
-      stageDetail: '',
+      stageDetail: retainedRetryProgressLabel(dto) ?? '',
       canCancel: false,
       canRetry: false,
     }
@@ -123,6 +123,37 @@ export function aiReviewProgress(job: ImportJobDto): { finished: number; total: 
     || typeof total !== 'number' || !Number.isSafeInteger(total) || total <= 0) return null
   const bounded = Math.min(finished, total)
   return { finished: bounded, total, percent: Math.floor(bounded / total * 100) }
+}
+
+function formatRetainedStageProgress(job: ImportJobDto, stageKey: string): string | null {
+  if (stageKey !== 'extracting_questions' && stageKey !== 'ai_review') return null
+  const state = job.stage_states?.[stageKey]
+  const finished = state?.finished_count
+  const total = state?.question_count
+  if (typeof finished !== 'number' || !Number.isSafeInteger(finished) || finished <= 0
+    || typeof total !== 'number' || !Number.isSafeInteger(total) || total <= 0) {
+    return null
+  }
+  const bounded = Math.min(finished, total)
+  return stageKey === 'ai_review'
+    ? `已保留 ${bounded}/${total} 题审核进度`
+    : `已保留 ${bounded}/${total} 题进度`
+}
+
+/** 批次排队重试时读取失败阶段保留的已处理题数，供列表、时间线与详情提示共享。 */
+export function retainedRetryProgressLabel(job: ImportJobDto, stageKey?: string): string | null {
+  if (stageKey !== undefined) return formatRetainedStageProgress(job, stageKey)
+  if (job.stage && job.stage_states?.[job.stage]?.status !== 'succeeded') {
+    const current = formatRetainedStageProgress(job, job.stage)
+    if (current) return current
+  }
+  for (const key of ['extracting_questions', 'ai_review'] as const) {
+    if (job.stage_states?.[key]?.status === 'failed') {
+      const retained = formatRetainedStageProgress(job, key)
+      if (retained) return retained
+    }
+  }
+  return null
 }
 
 /**

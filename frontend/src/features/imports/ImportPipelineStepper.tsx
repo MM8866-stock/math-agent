@@ -5,9 +5,9 @@
 import { AlertCircle, CheckCircle2, Circle, Clock, Loader2 } from 'lucide-react'
 
 import type { ImportJobDto } from '@/lib/api'
-import { isAiExceptionReview, questionReviewPending } from '@/lib/view-models/imports'
+import { isAiExceptionReview, isBatchRetryQueued, questionReviewPending } from '@/lib/view-models/imports'
 
-type StepState = 'done' | 'running' | 'action' | 'failed' | 'pending'
+type StepState = 'done' | 'running' | 'queued' | 'action' | 'failed' | 'pending'
 
 interface PipelineStep {
   id: string
@@ -27,9 +27,10 @@ function summarizeGroup(
 ): StepState {
   if (options.actionWhen) return 'action'
   if (options.doneWhen) return 'done'
+  const retryQueued = isBatchRetryQueued(job)
   const statuses = keys.map((key) => stageStatus(job, key))
-  if (statuses.some((status) => status === 'failed')) return 'failed'
-  if (statuses.some((status) => status === 'running')) return 'running'
+  if (statuses.some((status) => status === 'failed')) return retryQueued ? 'queued' : 'failed'
+  if (statuses.some((status) => status === 'running')) return retryQueued ? 'queued' : 'running'
   if (statuses.some((status) => status === 'superseded')) return 'action'
   if (statuses.some((status) => status === 'succeeded')) {
     const allFinished = statuses.every((status) => status === 'succeeded' || status === 'skipped' || status === null)
@@ -37,10 +38,19 @@ function summarizeGroup(
     if (allFinished && (job.status === 'succeeded' || laterRunning || statuses.every((status) => status === 'succeeded' || status === 'skipped'))) {
       return 'done'
     }
-    return 'running'
+    return retryQueued && job.stage && keys.includes(job.stage) ? 'queued' : 'running'
   }
-  if (job.status === 'failed' && job.stage && keys.includes(job.stage)) return 'failed'
+  if (job.status === 'failed' && job.stage && keys.includes(job.stage)) return retryQueued ? 'queued' : 'failed'
   if ((job.status === 'running' || job.status === 'queued') && job.stage && keys.includes(job.stage)) return 'running'
+  return 'pending'
+}
+
+function humanReviewState(job: ImportJobDto, finalized: boolean, reviewPending: boolean): StepState {
+  if (finalized) return 'done'
+  if (reviewPending) return 'action'
+  if (stageStatus(job, 'question_review') === 'failed' || (job.status === 'failed' && job.stage === 'question_review')) {
+    return isBatchRetryQueued(job) ? 'queued' : 'failed'
+  }
   return 'pending'
 }
 
@@ -79,13 +89,7 @@ export function buildPipelineSteps(job: ImportJobDto): PipelineStep[] {
         {
           id: 'human-review',
           label: manualContent ? '人工补录与审核' : '人工审核入库',
-          state: finalized
-            ? 'done'
-            : reviewPending
-              ? 'action'
-              : stageStatus(job, 'question_review') === 'failed'
-                ? 'failed'
-                : 'pending',
+          state: humanReviewState(job, finalized, reviewPending),
         },
       )
     }
@@ -140,13 +144,7 @@ export function buildPipelineSteps(job: ImportJobDto): PipelineStep[] {
       steps.push({
         id: 'human-review',
         label: manualContent ? '人工补录与审核' : '人工审核入库',
-        state: finalized
-          ? 'done'
-          : reviewPending
-            ? 'action'
-            : stageStatus(job, 'question_review') === 'failed'
-              ? 'failed'
-              : 'pending',
+        state: humanReviewState(job, finalized, reviewPending),
       })
     }
   }
@@ -164,6 +162,11 @@ const STATE_STYLES: Record<StepState, { box: string; text: string; badge: string
     box: 'border-blue-200 bg-blue-50/80 text-blue-950',
     text: 'text-blue-700',
     badge: '进行中',
+  },
+  queued: {
+    box: 'border-blue-200 bg-blue-50/70 text-blue-950',
+    text: 'text-blue-700',
+    badge: '排队重试中',
   },
   action: {
     box: 'border-amber-300 bg-amber-50 text-amber-950 ring-1 ring-amber-200',
@@ -185,6 +188,7 @@ const STATE_STYLES: Record<StepState, { box: string; text: string; badge: string
 function StepIcon({ state }: { state: StepState }) {
   if (state === 'done') return <CheckCircle2 aria-hidden="true" className="size-4 shrink-0 text-emerald-600" />
   if (state === 'running') return <Loader2 aria-hidden="true" className="size-4 shrink-0 animate-spin text-blue-600" />
+  if (state === 'queued') return <Clock aria-hidden="true" className="size-4 shrink-0 text-blue-600" />
   if (state === 'action') return <Clock aria-hidden="true" className="size-4 shrink-0 text-amber-600" />
   if (state === 'failed') return <AlertCircle aria-hidden="true" className="size-4 shrink-0 text-rose-600" />
   return <Circle aria-hidden="true" className="size-4 shrink-0 text-slate-300" />

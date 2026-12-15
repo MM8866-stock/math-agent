@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { TaskUsageDrawer } from '@/features/settings/TaskUsageDrawer'
 
 import type { ImportCompletion, ImportJobDto } from '@/lib/api'
-import { importStatusView, isAiExceptionReview, isBatchRetryQueued, RULE_ASSEMBLY_STRATEGY, questionReviewLabel, questionReviewPending, stageFailureMessage, toImportView } from '@/lib/view-models/imports'
+import { importStatusView, isAiExceptionReview, isBatchRetryQueued, RULE_ASSEMBLY_STRATEGY, questionReviewLabel, questionReviewPending, retainedRetryProgressLabel, stageFailureMessage, toImportView } from '@/lib/view-models/imports'
 import type { StatusTone } from '@/lib/view-models/status'
 import { canRetryImportJob, ImportActions, type ImportAction } from './ImportActions'
 import { ImportPipelineStepper } from './ImportPipelineStepper'
@@ -203,6 +203,8 @@ function ImportRow({
   const toggleExpanded = () => {
     if (!disabled) onToggleExpanded(job.id)
   }
+  const detailRetryQueued = Boolean(detail && isBatchRetryQueued(detail))
+  const detailRetainedProgress = detail && detailRetryQueued ? retainedRetryProgressLabel(detail) : null
 
   return (
     <>
@@ -339,16 +341,15 @@ function ImportRow({
                   <JobTimeline job={detail} />
                 </div>
                 <ImportExecutionConfig key={detail.id} jobId={detail.id} />
-                {detail.error_code ? (
-                  isBatchRetryQueued(detail) ? (
-                    <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-800">
-                      已重新加入批次重试队列，正等待批次依次启动，将在启动后从原失败阶段继续处理。
-                    </div>
-                  ) : (
-                    <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-                      {stageFailureMessage(detail) || '当前阶段处理失败，请查看审计记录或重试失败阶段。'}
-                    </div>
-                  )
+                {detailRetryQueued ? (
+                  <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-800">
+                    已重新加入批次重试队列，正等待批次依次启动，将在启动后从原失败阶段继续处理。
+                    {detailRetainedProgress ? `（${detailRetainedProgress}，轮到名额后仅补做剩余题目）` : ''}
+                  </div>
+                ) : detail.error_code ? (
+                  <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                    {stageFailureMessage(detail) || '当前阶段处理失败，请查看审计记录或重试失败阶段。'}
+                  </div>
                 ) : null}
               </section>
             ) : (

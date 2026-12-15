@@ -5,6 +5,7 @@
 
 import Link from 'next/link'
 import type { ImportJobDto, ImportSource, ImportSummaryDto } from '@/lib/api'
+import { isBatchRetryQueued } from '@/lib/view-models/imports'
 
 
 interface ImportSummaryProps {
@@ -71,14 +72,14 @@ export function ImportSummary({
         {
           label: '当前页处理中',
           hint: '排队或正在解析',
-          value: jobs.filter((job) => ['queued', 'running'].includes(job.status)).length,
+          value: jobs.filter((job) => ['queued', 'running'].includes(job.status) || isBatchRetryQueued(job)).length,
           dot: 'bg-blue-500',
           filterStatus: 'running',
         },
         {
           label: '当前页失败',
           hint: '可展开重试或人工接管',
-          value: jobs.filter((job) => job.status === 'failed').length,
+          value: jobs.filter((job) => job.status === 'failed' && !isBatchRetryQueued(job)).length,
           dot: 'bg-rose-500',
           filterStatus: 'failed',
         },

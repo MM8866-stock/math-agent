@@ -8,7 +8,7 @@
 import { useEffect, useState } from 'react'
 
 import type { ImportJobDto } from '@/lib/api'
-import { aiReviewProgress, isAiExceptionReview, RULE_ASSEMBLY_STRATEGY, questionProgressLabel, stageTimeLabel } from '@/lib/view-models/imports'
+import { aiReviewProgress, isAiExceptionReview, isBatchRetryQueued, RULE_ASSEMBLY_STRATEGY, questionProgressLabel, retainedRetryProgressLabel, stageTimeLabel } from '@/lib/view-models/imports'
 import { toStatusView, type StatusTone } from '@/lib/view-models/status'
 
 
@@ -133,24 +133,35 @@ const TONE_CLASSES: Record<StatusTone, { dot: string; badge: string }> = {
 /** 渲染处理阶段时间线，含各阶段状态、耗时、进度与裁剪人工门禁的补位状态。 */
 export function JobTimeline({ job }: { job: ImportJobDto }) {
   const visible = stagesFor(job)
+  const retryQueued = isBatchRetryQueued(job)
   const questionProgress = questionProgressLabel(job)
   const reviewProgress = aiReviewProgress(job)
   // 只在有阶段真正在跑时计时，否则每秒重渲染没有意义。
-  const ticking = visible.some(([key]) => job.stage_states[key]?.status === 'running')
+  const ticking = !retryQueued && visible.some(([key]) => job.stage_states[key]?.status === 'running')
   const now = useStageClock(ticking)
   return (
     <ol aria-label="处理阶段" className="space-y-2.5">
       {visible.map(([key, label]) => {
         const state = job.stage_states[key]
         const rawStatus = typeof state?.status === 'string' ? state.status : null
-        const status = aiReviewStatus(job, key, rawStatus) ?? reviewGateStatus(job, key, rawStatus)
-          ?? (rawStatus ? toStatusView(rawStatus) : { label: '未开始', tone: 'neutral' as const })
+        const stageRetryQueued = retryQueued && (
+          rawStatus === 'failed'
+          || (job.stage === key && rawStatus !== 'succeeded' && rawStatus !== 'skipped')
+        )
+        const status = stageRetryQueued
+          ? { label: '排队重试中', tone: 'info' as const }
+          : aiReviewStatus(job, key, rawStatus) ?? reviewGateStatus(job, key, rawStatus)
+            ?? (rawStatus ? toStatusView(rawStatus) : { label: '未开始', tone: 'neutral' as const })
         // 审核在 embedding 调度内执行，但有独立真实计数，不能继续显示整卷固定百分比。
-        const reviewing = key === 'ai_review' && rawStatus === 'running'
-        const detail = reviewing
-          ? reviewProgress ? `已审核 ${reviewProgress.finished}/${reviewProgress.total}（${reviewProgress.percent}%）` : '正在获取审核进度'
-          : key === 'extracting_questions' && rawStatus === 'running' ? questionProgress : ''
-        const time = stageTimeLabel(state, now) || (status.label === '已完成' ? '耗时未记录' : '')
+        const reviewing = !stageRetryQueued && key === 'ai_review' && rawStatus === 'running'
+        const detail = stageRetryQueued
+          ? (retainedRetryProgressLabel(job, key) ?? '')
+          : reviewing
+            ? reviewProgress ? `已审核 ${reviewProgress.finished}/${reviewProgress.total}（${reviewProgress.percent}%）` : '正在获取审核进度'
+            : key === 'extracting_questions' && rawStatus === 'running' ? questionProgress : ''
+        const time = stageRetryQueued
+          ? ''
+          : (stageTimeLabel(state, now) || (status.label === '已完成' ? '耗时未记录' : ''))
         const { dot, badge } = TONE_CLASSES[status.tone] ?? TONE_CLASSES.neutral
         return (
           <li key={key} className="rounded-lg border border-slate-200 px-3 py-2">
