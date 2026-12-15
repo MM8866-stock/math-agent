@@ -595,6 +595,9 @@ def _check_stale_repo_paths(
             if any(tok in raw for tok in _PLACEHOLDER_TOKENS):
                 continue
             clean = raw.split(":", 1)[0].split("#", 1)[0]
+            # 部署时生成的本地配置和输出目录不随 Git 分发。子路径仍逐项核查。
+            if clean.rstrip("/") in {"backend/.env", "backend/storage", "frontend/test-results/screenshots"}:
+                continue
             if oracle.exists(repo_root / clean):
                 continue
             # 支持文档内指向当前目录子路径的写法（如 standards/README.md 引用 `backend/index.md`）。
