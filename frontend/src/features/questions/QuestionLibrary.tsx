@@ -10,7 +10,6 @@ import Link from 'next/link'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { FloatingBatchBar } from '@/components/FloatingBatchBar'
 import { LibrarySortHeader } from '@/components/LibrarySortHeader'
 import { Pagination } from '@/components/Pagination'
 import { TableSkeleton } from '@/components/Skeleton'
@@ -21,6 +20,7 @@ import { replaceQueryParams } from '@/lib/browser-url'
 import { toErrorView } from '@/lib/view-models/errors'
 import { DEFAULT_LIBRARY_SORT, toLibrarySort, type LibrarySort } from '@/lib/view-models/library'
 import { QUESTION_LIST_COLUMNS, QuestionLibraryCard } from './QuestionLibraryCard'
+import { GenerationBatchActions } from './GenerationBatchActions'
 import { MetadataBatchActions } from './MetadataBatchActions'
 import { PROCESSING_LABELS } from '@/lib/view-models/question-processing'
 
@@ -140,13 +140,13 @@ export function QuestionLibrary() {
   const appliedFiltersRef = useRef<QuestionListParams>(initialState.params)
   const fineFilterHintId = useId()
 
-  const load = useCallback(async (params: QuestionListParams, initial = false) => {
+  const load = useCallback(async (params: QuestionListParams, mode: 'initial' | 'search' | 'refresh' = 'search') => {
     const request = ++requestRef.current
-    if (!initial) setSearching(true)
+    if (mode === 'search') setSearching(true)
     setError(null)
     setListError(null)
     // 选择仅在当前页有效，不能把看不见的题目带进下一次操作。
-    setSelectedIds([])
+    if (mode !== 'refresh') setSelectedIds([])
     try {
       const result = await listQuestions(params)
       if (request !== requestRef.current) return
@@ -155,9 +155,12 @@ export function QuestionLibrary() {
       setAppliedFilters(nextApplied)
       setSort(toLibrarySort(params))
       setQuestions(result.items)
+      if (mode === 'refresh') {
+        setSelectedIds((ids) => ids.filter((id) => result.items.some((item) => item.id === id)))
+      }
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
       setHasLoaded(true)
-      if (!initial) syncQuestionLibraryUrl(nextApplied)
+      if (mode === 'search') syncQuestionLibraryUrl(nextApplied)
     } catch (loadError) {
       if (request !== requestRef.current) return
       setListError(toErrorView(loadError).message)
@@ -171,7 +174,7 @@ export function QuestionLibrary() {
   }, [])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void load(appliedFiltersRef.current, true), 0)
+    const timer = window.setTimeout(() => void load(appliedFiltersRef.current, 'initial'), 0)
     return () => {
       window.clearTimeout(timer)
       requestRef.current += 1
@@ -440,6 +443,24 @@ export function QuestionLibrary() {
           ) : null}
         </section>
       ) : null}
+      <GenerationBatchActions questions={selectedQuestions} disabled={busy} onClearSelection={clearSelection}
+        onComplete={() => {
+          // 语义检索会额外调用向量模型，不能在批量结束时自动重跑。
+          if (appliedFiltersRef.current.search_mode !== 'semantic') void load(appliedFiltersRef.current, 'refresh')
+        }}>
+        {admin ? (
+          <button
+            type="button"
+            aria-label="悬浮删除所选"
+            disabled={busy || !selectedQuestions.length}
+            onClick={() => requestDelete(selectedQuestions)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-all hover:bg-rose-500 active:scale-95 disabled:opacity-50"
+          >
+            <Trash2 className="size-3.5" />
+            <span>{deleting ? '删除中...' : '删除题目'}</span>
+          </button>
+        ) : null}
+      </GenerationBatchActions>
       {selecting ? <MetadataBatchActions questions={selectedQuestions} disabled={busy} /> : null}
 
       {outcome ? (
@@ -537,26 +558,6 @@ export function QuestionLibrary() {
         onCancel={() => { if (!deleting) setPendingDelete([]) }}
         onConfirm={confirmDelete}
       />
-
-      {admin ? (
-        <FloatingBatchBar
-          selectedCount={selectedQuestions.length}
-          itemLabel="道题目"
-          onClearSelection={clearSelection}
-          disabled={busy}
-        >
-          <button
-            type="button"
-            aria-label="悬浮删除所选"
-            disabled={busy || !selectedQuestions.length}
-            onClick={() => requestDelete(selectedQuestions)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-all hover:bg-rose-500 active:scale-95 disabled:opacity-50"
-          >
-            <Trash2 className="size-3.5" />
-            <span>{deleting ? '删除中...' : '删除题目'}</span>
-          </button>
-        </FloatingBatchBar>
-      ) : null}
     </main>
   )
 }

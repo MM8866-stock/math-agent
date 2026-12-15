@@ -153,6 +153,32 @@ describe('题目元数据分析面板', () => {
     expect(reads).toBe(count)
   })
 
+  it('旧确认已过期时仍可复核本次自动生成的新知识点和难度', async () => {
+    const suggestion = { id: 'new', source: 'model', legacy: false, run_id: 'r-1', difficulty_final_score: 39, calibration_status: 'uncalibrated' }
+    currentRun = { ...baseRun, status: 'succeeded', assessment: {
+      assessment_id: 'new', source: 'model', calibration_status: 'uncalibrated', difficulty_total_score: '38.75', difficulty_final_score: 39,
+      difficulty_label: null, evidence: null, issues: [], difficulty_dimensions: [],
+      knowledge_entries: [{ stable_id: 'hs.new', role: 'core', category: 'knowledge' }],
+    } }
+    server.use(http.get(`${BASE}/questions/:id/metadata`, () => HttpResponse.json({
+      ...metadata, generated_with_solution: true, latest_run: { id: 'r-1', status: 'succeeded' },
+      dimensions: {
+        knowledge: { ...dimension, review_status: 'confirmed', stale: true, applicability: 'stale', fresh_suggestion: true,
+          current_assessment: { ...suggestion, id: 'old' }, entries: [{ stable_id: 'hs.old', role: 'core', category: 'knowledge' }], latest_suggestion: suggestion },
+        difficulty: { ...dimension, review_status: 'suggested', auto_filled: true, current_assessment: suggestion, latest_suggestion: suggestion },
+      },
+    })))
+    render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
+    await userEvent.click(await screen.findByRole('button', { name: /知识点与难度.*待复核/ }))
+    expect(await screen.findByText('hs.new')).toBeVisible()
+    expect(screen.queryByText('hs.old')).toBeNull()
+    expect(screen.getByText('难度评估已自动补入')).toBeVisible()
+    expect(screen.getByText(/请复核下方新建议/)).toBeVisible()
+    expect(screen.getAllByRole('radio', { name: '确认建议' })).toHaveLength(2)
+    screen.getAllByRole('radio', { name: '确认建议' }).forEach((radio) => expect(radio).toBeEnabled())
+    expect(creates).toHaveLength(0)
+  })
+
   it('marks stale and legacy and displays provided histories', async () => {
     server.use(http.get(`${BASE}/questions/:id/metadata`, () => HttpResponse.json({
       ...metadata, legacy: true,

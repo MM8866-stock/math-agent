@@ -135,4 +135,45 @@ describe('question parent navigation', () => {
       '/papers/https%3A%2F%2Fexample.com%2Fother',
     )
   })
+
+  it('opens only the deep-linked solution view from the URL', async () => {
+    const paths: string[] = []
+    const observe = ({ request }: { request: Request }) => paths.push(new URL(request.url).pathname)
+    server.events.on('request:start', observe)
+    try {
+      server.use(http.get(`${BASE}/questions/:questionId/solution-sources`, () =>
+        HttpResponse.json({ has_zjw_annotated_source: false, items: [] })))
+      const view = render(await QuestionPage({
+        params: Promise.resolve({ questionId: 'q-1' }),
+        searchParams: Promise.resolve({ solutionView: 'ai' }),
+      }))
+      expect(await screen.findByRole('button', { name: 'AI 自动生成' })).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.getByRole('button', { name: '原始答案与解析' })).toHaveAttribute('aria-pressed', 'false')
+      expect(await screen.findByRole('region', { name: 'AI 生成流程' })).toBeVisible()
+      expect(paths.some((path) => path.endsWith('/solution-sources'))).toBe(false)
+      view.unmount()
+      paths.length = 0
+
+      render(await QuestionPage({
+        params: Promise.resolve({ questionId: 'q-1' }),
+        searchParams: Promise.resolve({ solutionView: 'original' }),
+      }))
+      expect(await screen.findByRole('button', { name: '原始答案与解析' })).toHaveAttribute('aria-pressed', 'true')
+      expect(await screen.findByRole('region', { name: '其他解答' })).toHaveTextContent('解析正文')
+      expect(paths.some((path) => path.endsWith('/solution-sources'))).toBe(true)
+      expect(paths.some((path) => path.endsWith('/processing'))).toBe(false)
+    } finally {
+      server.events.removeListener('request:start', observe)
+    }
+  })
+
+  it('leaves both solution views closed when the URL value is unknown', async () => {
+    render(await QuestionPage({
+      params: Promise.resolve({ questionId: 'q-1' }),
+      searchParams: Promise.resolve({ solutionView: 'bogus' }),
+    }))
+    expect(await screen.findByRole('button', { name: '原始答案与解析' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: 'AI 自动生成' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByRole('region', { name: 'AI 生成流程' })).not.toBeInTheDocument()
+  })
 })

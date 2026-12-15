@@ -59,7 +59,7 @@ export function FloatingBatchBar({
 
       <div className="h-4 w-px bg-slate-700/80" />
 
-      <div className="flex items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         {children}
         <button
           type="button"

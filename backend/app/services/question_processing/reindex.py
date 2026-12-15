@@ -11,7 +11,7 @@ from app.models.question_processing import QuestionProcessingResult
 from app.services.metadata.snapshot import MetadataRunFailure, canonical_hash
 from app.services.question_processing.jobs import freeze_binding_sync
 from app.services.question_processing.pipeline import embed_text
-from app.services.question_processing.search import in_retrieval_space
+from app.services.question_processing.search import in_retrieval_space, valid_projection
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.tracing import new_trace_id, trace_context
 
@@ -27,7 +27,7 @@ async def _outdated_projections(db, space):
     result = QuestionProcessingResult
     rows = await db.execute(
         select(result.question_id, result.run_id, result.content_hash, result.search_text, result.embedding_space)
-        .where(result.valid.is_(True), result.embedding.is_not(None), result.embedding_space.is_distinct_from(space))
+        .where(valid_projection(), result.embedding.is_not(None), result.embedding_space.is_distinct_from(space))
         .order_by(result.question_id)
     )
     return rows.all()

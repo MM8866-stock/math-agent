@@ -21,6 +21,7 @@ from app.clients.split_constants import (
     SECONDARY_REVIEW_PROMPT_VERSION,
     SECONDARY_REVIEW_PURPOSE,
     QUESTION_ENRICHMENT_PURPOSE,
+    QUESTION_ENRICHMENT_VERSION,
 )
 from app.schemas.settings import (
     MetadataChatParameters,
@@ -61,7 +62,7 @@ def fixed_parameters(purpose: str) -> dict:
         if purpose in METADATA_PURPOSES
         else "pipeline-defined"
         if purpose in REGION_PURPOSES
-        else "question-enrichment-v1"
+        else QUESTION_ENRICHMENT_VERSION
         if purpose == QUESTION_ENRICHMENT_PURPOSE
         else "split-v3"
     )

@@ -23,7 +23,7 @@ export function metadataDescription(view: QuestionMetadataDto | null) {
       parts.push(score == null ? '难度已确认' : `已确认难度 ${score}${difficulty.calibration_status === 'calibrated' ? '' : '（未校准）'}`)
     }
   }
-  return parts.join(' · ') || '选择课程范围，生成待复核的建议'
+  return parts.join(' · ') || (view?.latest_run ? '查看知识点、难度明细与复核记录' : 'AI 自动生成时一并补入，也可单独分析')
 }
 
 function Knowledge({ entries }: { entries?: MetadataKnowledgeEntry[] | null }) {
@@ -109,11 +109,12 @@ export function MetadataSummary({ view, assessment }: { view: QuestionMetadataDt
   const pending = reviewDimensions(view)
   const { knowledge, difficulty } = view.dimensions
   const stale = (['knowledge', 'difficulty'] as const).filter((key) => expired(view.dimensions[key]))
+  const freshSuggestion = stale.some((key) => view.dimensions[key].fresh_suggestion)
   const current = difficulty.current_assessment
   const detail = difficulty.difficulty
   function suggestion(key: 'knowledge' | 'difficulty') {
     const state = view.dimensions[key]
-    if (expired(state)) return null
+    if (expired(state) && !state.fresh_suggestion) return null
     const latest = state.latest_suggestion
     if (latest && pending.includes(key)) return {
       result: latest, run: latest.id === assessment?.assessment_id ? assessment : null,
@@ -131,7 +132,7 @@ export function MetadataSummary({ view, assessment }: { view: QuestionMetadataDt
   const rows = diff?.run?.difficulty_dimensions ?? (diff?.projected ? detail?.dimensions : null)
   return <>
     {(view.legacy || knowledge.legacy || difficulty.legacy) && <p className="text-sm text-amber-800">历史元数据，未按新规则验证；不能视为本次分析确认结果。</p>}
-    {stale.length > 0 && <p className="text-sm text-amber-800">{stale.map((key) => key === 'knowledge' ? '知识点' : '难度').join('、')}结果已过期，不再适用于当前题目，请重新分析。</p>}
+    {stale.length > 0 && <p className="text-sm text-amber-800">{stale.map((key) => key === 'knowledge' ? '知识点' : '难度').join('、')}旧结果已过期，不再适用于当前题目。{stale.some((key) => view.dimensions[key].fresh_suggestion) ? '请复核下方新建议。' : '请重新分析。'}</p>}
     {(confirmed(knowledge) || confirmed(difficulty)) && <section aria-label="当前确认结果" className="space-y-2 text-sm">
       <h4 className="font-semibold text-emerald-800">当前确认结果</h4>
       {confirmed(knowledge) && <Knowledge entries={knowledge.entries} />}
@@ -143,10 +144,12 @@ export function MetadataSummary({ view, assessment }: { view: QuestionMetadataDt
     {(['knowledge', 'difficulty'] as const).map((key) => view.dimensions[key].review_status === 'skipped' &&
       <p key={key} className="text-sm text-slate-500">{key === 'knowledge' ? '知识点' : '难度'}已跳过</p>)}
     {(k || diff) && <section aria-label="分析建议" className="space-y-3 rounded-lg border border-amber-200 p-3 text-sm">
-      <h4 className="font-semibold text-amber-800">待确认建议 · 尚未应用</h4>
+      <h4 className="font-semibold text-amber-800">{view.generated_with_solution ? 'AI 生成结果 · 待人工确认' : '待确认建议 · 尚未应用'}</h4>
+      {k && knowledge.auto_filled && <p>知识点已自动补入</p>}
       {k && <Knowledge entries={entries} />}
+      {diff && difficulty.auto_filled && <p>难度评估已自动补入</p>}
       {diff && <Difficulty result={diff.result} rows={rows} />}
     </section>}
-    {assessment && !stale.length && <RunEvidence assessment={assessment} />}
+    {assessment && (!stale.length || freshSuggestion) && <RunEvidence assessment={assessment} />}
   </>
 }

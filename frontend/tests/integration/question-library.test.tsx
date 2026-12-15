@@ -405,38 +405,57 @@ describe('question library listing', () => {
 })
 
 describe('question library and detail', () => {
-  it('无解答时先确认原图来源，允许直接补充并取消，不复制空解答', async () => {
+  it('无解答时只读展示暂未收录，不再提供人工补充入口，整题仍可编辑', async () => {
     const user = userEvent.setup()
     server.use(http.get(`${BASE}/questions/q-1`, () => HttpResponse.json({
       ...question, options_json: null, answer_text: null, solution_text: null,
     })))
     render(<QuestionDetail questionId="q-1" />)
-    expect(await screen.findByText('暂未收录')).toBeVisible()
-    expect(screen.queryByRole('button', { name: '展开答案与解析' })).toBeNull()
+    await screen.findByRole('heading', { name: '题目详情' })
+    expect(screen.queryByRole('button', { name: '补充答案与解析' })).toBeNull()
     expect(screen.queryByRole('button', { name: '更多复制方式' })).toBeNull()
-    await user.click(screen.getByRole('button', { name: '补充答案与解析' }))
-    expect(screen.getByRole('textbox', { name: '答案' })).toHaveFocus()
-    await user.click(screen.getByRole('button', { name: '取消编辑' }))
-    expect(await screen.findByText('暂未收录')).toBeVisible()
+    expect(screen.queryByText('暂未收录原始答案与解析')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: '原始答案与解析' }))
+    expect(await screen.findByText('暂未收录原始答案与解析')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '补充答案与解析' })).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: '编辑题目' }))
+    const editor = screen.getByRole('region', { name: '编辑题目' })
+    expect(within(editor).getByRole('textbox', { name: '答案' })).toBeVisible()
+    expect(within(editor).getByRole('textbox', { name: '解析' })).toBeVisible()
   })
 
-  it('仅有原图时默认收起，解析来源读取失败可重试且不误报空状态', async () => {
+  it('仅有原图时默认收起，展开后才读取来源，失败可重试且不误报空状态', async () => {
     const user = userEvent.setup()
-    server.use(
-      http.get(`${BASE}/questions/q-1`, () => HttpResponse.json({ ...question, answer_text: null, solution_text: null })),
-      http.get(`${BASE}/questions/q-1/solution-sources`, () => new HttpResponse(null, { status: 503 }), { once: true }),
-      http.get(`${BASE}/questions/q-1/solution-sources`, () => HttpResponse.json({
-        has_zjw_annotated_source: true,
-        items: [{ id: 's1', paper_id: 'paper-1', paper_title: '甲卷', source_order: 1, question_no: '11' }],
-      })),
-    )
-    render(<QuestionDetail questionId="q-1" />)
-    await user.click(await screen.findByRole('button', { name: '重试' }))
-    const toggle = await screen.findByRole('button', { name: '展开答案与解析' })
-    expect(screen.queryByText('暂未收录')).toBeNull()
-    expect(screen.queryByRole('img', { name: /原解析/ })).toBeNull()
-    await user.click(toggle)
-    expect(screen.getByRole('img', { name: /原解析/ })).toHaveAttribute('src', '/api/v1/questions/q-1/solution-sources/s1/image')
+    const requests: string[] = []
+    const observe = ({ request }: { request: Request }) => requests.push(new URL(request.url).pathname)
+    server.events.on('request:start', observe)
+    try {
+      server.use(
+        http.get(`${BASE}/questions/q-1`, () => HttpResponse.json({ ...question, answer_text: null, solution_text: null })),
+        http.get(`${BASE}/questions/q-1/solution-sources`, () => new HttpResponse(null, { status: 503 }), { once: true }),
+        http.get(`${BASE}/questions/q-1/solution-sources`, () => HttpResponse.json({
+          has_zjw_annotated_source: true,
+          items: [{ id: 's1', paper_id: 'paper-1', paper_title: '甲卷', source_order: 1, question_no: '11' }],
+        })),
+      )
+      render(<QuestionDetail questionId="q-1" />)
+      await screen.findByRole('heading', { name: '题目详情' })
+      expect(requests.some((path) => path.endsWith('/solution-sources'))).toBe(false)
+      expect(screen.queryByRole('img', { name: /原解析/ })).toBeNull()
+      expect(screen.queryByText('暂未收录原始答案与解析')).toBeNull()
+
+      await user.click(screen.getByRole('button', { name: '原始答案与解析' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('解析来源加载失败')
+      expect(screen.queryByText('暂未收录原始答案与解析')).toBeNull()
+      await user.click(within(alert).getByRole('button', { name: '重试' }))
+      expect(await screen.findByRole('img', { name: /原解析/ })).toHaveAttribute('src', '/api/v1/questions/q-1/solution-sources/s1/image')
+      expect(screen.queryByText('暂未收录原始答案与解析')).toBeNull()
+    } finally {
+      server.events.removeListener('request:start', observe)
+    }
   })
 
   it('按页面选项标签复制纯文本，按需检索并收起相似题', async () => {
@@ -573,10 +592,18 @@ describe('question library and detail', () => {
     const user = userEvent.setup()
     render(<QuestionDetail questionId="q-1" />)
 
-    await user.click(await screen.findByRole('button', { name: /展开答案与解析|答案与解析/ }))
-    expect(await screen.findByText('AI 自动生成')).toBeVisible()
-    expect(screen.getByText('人工编辑')).toBeVisible()
+    await user.click(await screen.findByRole('button', { name: '原始答案与解析' }))
+    const other = await screen.findByRole('region', { name: '其他解答' })
+    expect(within(other).getByText('人工编辑')).toBeVisible()
+    expect(within(other).getByText('解析正文')).toBeVisible()
+    expect(within(other).queryByText('AI 自动生成')).not.toBeInTheDocument()
     expect(screen.queryByText('原文识别')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'AI 自动生成' }))
+    const aiSection = await screen.findByRole('region', { name: '历史 AI 解答' })
+    expect(within(aiSection).getByText('AI 自动生成')).toBeVisible()
+    expect(within(aiSection).getByText('答案')).toBeVisible()
+    expect(screen.queryByRole('region', { name: '其他解答' })).not.toBeInTheDocument()
   })
 
   it('does not fabricate provenance when the backend has no record', async () => {
@@ -588,11 +615,15 @@ describe('question library and detail', () => {
     const user = userEvent.setup()
     render(<QuestionDetail questionId="q-1" />)
 
-    await user.click(await screen.findByRole('button', { name: /展开答案与解析|答案与解析/ }))
+    await user.click(await screen.findByRole('button', { name: '原始答案与解析' }))
     expect(await screen.findByText('解析正文')).toBeVisible()
+    const other = await screen.findByRole('region', { name: '其他解答' })
+    expect(within(other).getAllByText('来源未知')).toHaveLength(2)
     for (const label of ['原文识别', 'AI 自动生成', '人工编辑', '未保存修改']) {
-      expect(screen.queryByText(label)).not.toBeInTheDocument()
+      expect(within(other).queryByText(label)).not.toBeInTheDocument()
     }
+    expect(screen.queryByRole('region', { name: '原解析（原文识别）' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '历史 AI 解答' })).not.toBeInTheDocument()
   })
 
   it('displays analysis and key point fields in solution views and full copy text', async () => {
@@ -614,7 +645,8 @@ describe('question library and detail', () => {
       })),
     )
     render(<QuestionDetail questionId="q-1" />)
-    await user.click(await screen.findByRole('button', { name: /展开答案与解析|答案与解析/ }))
+    await user.click(await screen.findByRole('button', { name: '原始答案与解析' }))
+    expect(await screen.findByRole('region', { name: '原解析（原文识别）' })).toBeVisible()
     expect(await screen.findByText('先求定义域再分类讨论。')).toBeVisible()
     expect(screen.getByText('详解步骤如下。')).toBeVisible()
     expect(screen.getByText('本题关键在于端点取舍。')).toBeVisible()
@@ -628,8 +660,8 @@ describe('question library and detail', () => {
 })
 
 describe('annotated question solution views', () => {
-  const original = '原解析（组卷网）'
-  const ai = 'AI 生成解析'
+  const original = '原始答案与解析'
+  const ai = 'AI 自动生成'
   const sources = [
     { id: 's1', paper_id: 'paper-1', paper_title: '甲卷', source_order: 1, question_no: '11' },
     { id: 's2', paper_id: 'paper-1', paper_title: '甲卷', source_order: 2, question_no: '12' },
@@ -658,12 +690,25 @@ describe('annotated question solution views', () => {
     expect(await screen.findByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s2'))
     expect(button(original)).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('region', { name: '其他解答' })).toHaveTextContent('解析正文')
-    expect(screen.queryByRole('region', { name: 'AI 自动生成解析' })).toBeNull()
+    expect(screen.queryByRole('region', { name: '历史 AI 解答' })).toBeNull()
     for (const invalid of ['missing', 's3', 's1', '']) {
       view.rerender(await openPaperSource(invalid))
       expect(await screen.findByText(/未留存原图|原解析来源不可用/)).toBeVisible()
       expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
     }
+  })
+
+  it('AI 入口切回原始解答时展示首张原解析图', async () => {
+    annotated()
+    const user = userEvent.setup()
+    render(await QuestionPage({
+      params: Promise.resolve({ questionId: 'q-1' }),
+      searchParams: Promise.resolve({ solutionView: 'ai' }),
+    }))
+    expect(await screen.findByRole('button', { name: ai })).toHaveAttribute('aria-pressed', 'true')
+    await user.click(screen.getByRole('button', { name: original }))
+    expect(await screen.findByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s1'))
+    expect(screen.queryByText('未留存原图')).toBeNull()
   })
 
   it('switching views never requests generation and keeps the original separate from a human edit', async () => {
@@ -674,9 +719,13 @@ describe('annotated question solution views', () => {
     try {
       const user = userEvent.setup()
       render(<QuestionDetail questionId="q-1" />)
-      const expand = await screen.findByRole('button', { name: '展开答案与解析' })
+      const originalButton = await screen.findByRole('button', { name: original })
+      const aiButton = screen.getByRole('button', { name: ai })
+      expect(originalButton).toHaveAttribute('aria-pressed', 'false')
+      expect(aiButton).toHaveAttribute('aria-pressed', 'false')
       expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
-      await user.click(expand)
+      expect(requests.some((entry) => entry.includes('/processing'))).toBe(false)
+      await user.click(originalButton)
       expect(await screen.findByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s1'))
       const select = screen.getByRole('combobox', { name: /原解析来源/ })
       expect(within(select).getByRole('option', { name: /乙卷.*13/ })).toHaveValue('s3')
@@ -685,16 +734,19 @@ describe('annotated question solution views', () => {
         expect(screen.getByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s3'))
         await user.click(button(ai))
         expect(button(ai)).toHaveAttribute('aria-pressed', 'true')
-        expect(screen.getByText('暂无 AI 生成解析')).toBeVisible()
+        expect(await screen.findByRole('region', { name: 'AI 生成流程' })).toBeVisible()
         expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
+        expect(screen.queryByRole('region', { name: '其他解答' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('region', { name: '历史 AI 解答' })).not.toBeInTheDocument()
+        await user.click(button(original))
         const other = screen.getByRole('region', { name: '其他解答' })
         expect(within(other).getByText('人工编辑')).toBeVisible()
         expect(within(other).getByText('解析正文')).toBeVisible()
-        await user.click(button(original))
-        expect(screen.getByRole('region', { name: '其他解答' })).toHaveTextContent('解析正文')
       }
       expect(requests.length).toBeGreaterThan(0)
       expect(requests.every((entry) => entry.startsWith('GET ') && !entry.includes('generate'))).toBe(true)
+      expect(requests.filter((entry) => entry.includes('/processing'))).toHaveLength(1)
+      expect(requests.filter((entry) => entry.includes('/solution-sources'))).toHaveLength(1)
     } finally {
       server.events.removeListener('request:start', observe)
     }
@@ -708,21 +760,33 @@ describe('annotated question solution views', () => {
     })
     render(await openPaperSource('s2', 'ai'))
     expect(await screen.findByRole('button', { name: ai })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('img', { name: /解析配图/ })).toHaveAttribute('src', '/api/v1/questions/q-1/figures/f1')
-    expect(screen.getByText('暂无 AI 生成解析')).toBeVisible()
+    expect(await screen.findByRole('region', { name: 'AI 生成流程' })).toBeVisible()
+    expect(screen.queryByRole('img', { name: /解析配图/ })).toBeNull()
     expect(screen.queryByText('解析正文')).toBeNull()
+    expect(screen.queryByRole('region', { name: '历史 AI 解答' })).toBeNull()
     await userEvent.click(button(original))
-    if (!figureOnly) expect(screen.getByRole('region', { name: '原解析（原文识别）' })).toHaveTextContent('解析正文')
-    expect(screen.queryByText('AI 自动生成')).toBeNull()
+    expect(screen.getByRole('img', { name: /解析配图/ })).toHaveAttribute('src', '/api/v1/questions/q-1/figures/f1')
+    if (!figureOnly) {
+      const originalSection = screen.getByRole('region', { name: '原解析（原文识别）' })
+      expect(originalSection).toHaveTextContent('解析正文')
+      expect(within(originalSection).queryByText('AI 自动生成')).toBeNull()
+    }
+    expect(screen.queryByRole('region', { name: '历史 AI 解答' })).toBeNull()
   })
 
   it('keeps missing historical originals and empty AI content explicit', async () => {
     annotated([], { answer_text: null, solution_text: null })
+    server.use(http.get(`${BASE}/questions/q-1/processing`, () => HttpResponse.json({
+      question_id: 'q-1', version: 3, input_hash: 'a'.repeat(64), status: 'pending',
+      index_status: 'unavailable', index_error: null, settings_url: '/settings/models', run: null,
+    })))
     const user = userEvent.setup()
     render(await openPaperSource())
     expect(await screen.findByText(/未留存原图/)).toBeVisible()
     await user.click(button(ai))
-    expect(screen.getByText('暂无 AI 生成解析')).toBeVisible()
+    expect(await screen.findByText(/此题尚未生成 AI 答案/)).toBeVisible()
+    expect(screen.queryByText('暂无 AI 生成解析')).toBeNull()
+    expect(screen.queryByRole('region', { name: '历史 AI 解答' })).toBeNull()
   })
 
   it('zooms a keyboard-accessible original and resets its zoom when switching papers', async () => {
@@ -739,8 +803,10 @@ describe('annotated question solution views', () => {
     expect(button('放大原图')).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s3'))
     await user.click(button(ai))
-    expect(screen.getByText('暂无 AI 生成解析')).toBeVisible()
+    expect(await screen.findByRole('region', { name: 'AI 生成流程' })).toBeVisible()
     expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
+    expect(screen.queryByText('暂无 AI 生成解析')).toBeNull()
+    expect(screen.queryByRole('region', { name: '历史 AI 解答' })).toBeNull()
   })
 
   it('同题分开显示已核对来源的原解、AI 解析和来源未知字段', async () => {
@@ -752,12 +818,19 @@ describe('annotated question solution views', () => {
       },
     })))
     render(<QuestionDetail questionId="q-1" />)
-    await userEvent.click(await screen.findByRole('button', { name: '展开答案与解析' }))
-    const aiSection = await screen.findByRole('region', { name: 'AI 自动生成解析' })
-    expect(within(aiSection).getByText('解题思路')).toBeVisible()
-    expect(within(aiSection).queryByText('解析正文')).toBeNull()
+    await userEvent.click(await screen.findByRole('button', { name: '原始答案与解析' }))
     expect(screen.getByRole('region', { name: '原解析（原文识别）' })).toHaveTextContent('原文识别')
     expect(screen.getByRole('region', { name: '其他解答' })).toHaveTextContent('来源未知解析正文')
+    expect(screen.queryByRole('region', { name: '历史 AI 解答' })).not.toBeInTheDocument()
+    expect(screen.queryByText('解题思路')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'AI 自动生成' }))
+    const aiSection = await screen.findByRole('region', { name: '历史 AI 解答' })
+    expect(within(aiSection).getByText('解题思路')).toBeVisible()
+    expect(within(aiSection).getByText('AI 自动生成')).toBeVisible()
+    expect(within(aiSection).queryByText('解析正文')).toBeNull()
+    expect(screen.queryByRole('region', { name: '原解析（原文识别）' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '其他解答' })).not.toBeInTheDocument()
   })
 
   it('打印只准备学生题面和选项图，排除已展开的解答、备注、未分类图和来源', async () => {
@@ -772,7 +845,7 @@ describe('annotated question solution views', () => {
     const print = vi.spyOn(window, 'print').mockImplementation(() => {})
     try {
       const { container } = render(<QuestionDetail questionId="q-1" />)
-      await userEvent.click(await screen.findByRole('button', { name: '展开答案与解析' }))
+      await userEvent.click(await screen.findByRole('button', { name: '原始答案与解析' }))
       expect(await screen.findByText('解析正文')).toBeVisible()
       const area = container.querySelector<HTMLElement>('[data-student-question-content]')
       expect(area).toHaveTextContent('已知集合 A…')
@@ -802,11 +875,13 @@ describe('annotated question solution views', () => {
   it('shows only the existing answer for a question without an annotated source', async () => {
     const user = userEvent.setup()
     render(<QuestionDetail questionId="q-1" />)
-    await user.click(await screen.findByRole('button', { name: '展开答案与解析' }))
+    await user.click(await screen.findByRole('button', { name: '原始答案与解析' }))
     expect(await screen.findByText('解析正文')).toBeVisible()
-    expect(screen.queryByRole('button', { name: original })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: ai })).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: '其他解答' })).toHaveTextContent('解析正文')
+    expect(screen.queryByRole('region', { name: '原解析（原文识别）' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '历史 AI 解答' })).not.toBeInTheDocument()
     expect(screen.queryByText('未留存原图')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'AI 自动生成' })).toBeVisible()
   })
 
   it('clears stale image on navigation and allows retry after an image request fails', async () => {
@@ -820,7 +895,7 @@ describe('annotated question solution views', () => {
     expect(screen.getByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s2'))
     view.rerender(<QuestionDetail questionId="q-2" />)
     expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: '展开答案与解析' })).toBeVisible()
+    expect(await screen.findByRole('button', { name: '原始答案与解析' })).toHaveAttribute('aria-pressed', 'false')
   })
 })
 

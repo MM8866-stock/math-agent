@@ -15,7 +15,7 @@ from cryptography.fernet import Fernet
 
 from app.api.dependencies import Identity, UserRole
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
-from app.clients.split_constants import REVIEW_PURPOSE
+from app.clients.split_constants import SECONDARY_REVIEW_PURPOSE
 from app.config import settings
 from app.models import (
     ImportBatch,
@@ -37,11 +37,14 @@ from app.models.model_binding import ModelBindingStatus
 from app.models.question_candidate import CandidateStatus
 from app.models.question_processing import QuestionProcessingResult, QuestionProcessingRun
 from app.models.question_metadata import MetadataTaxonomyEntry, MetadataTaxonomyVersion
+from app.services.metadata.catalog import REQUIRED_DIMENSION_MAX_SCORES
+from app.services.metadata.publishing import publish_rubric_seed
 from app.services.metadata.snapshot import canonical_hash
 from app.services.question_processing import jobs
 from app.services.questions.queries import list_questions
 from app.services.questions.review import approve_candidate
 from app.services.secrets import encrypt_secret
+from tests.test_question_processing_pipeline import FakeGateway, vector
 
 pytestmark = pytest.mark.usefixtures("clean_business_tables")
 
@@ -52,6 +55,7 @@ STEM = "已知集合 A={1,2}，B={2,3}，求 A∩B。"
 SOLUTION = "由交集定义直接列举公共元素。"
 ANSWER = "A"
 CHANGED_SOLUTION = "先求两个集合的公共元素，再写成集合形式。"
+RUBRIC_KEY = "hs_math_rubric_v1"
 
 
 async def _seed_published_question(db):
@@ -138,8 +142,9 @@ async def _seed_bindings(db):
         )
     )
     await db.flush()
+    await db.run_sync(lambda sync: publish_rubric_seed(sync, version_key=RUBRIC_KEY))
     for purpose, model_name in (
-        (REVIEW_PURPOSE, "chat-model"),
+        (SECONDARY_REVIEW_PURPOSE, "chat-model"),
         (QUESTION_EMBEDDING_PURPOSE, "embedding-model"),
     ):
         provider = ModelProvider(
@@ -201,7 +206,7 @@ async def _seed_bindings(db):
                 max_output_tokens=2048,
                 context_window=32768,
                 supports_images=False,
-                supports_chat=purpose == REVIEW_PURPOSE,
+                supports_chat=purpose == SECONDARY_REVIEW_PURPOSE,
                 supports_embeddings=purpose == QUESTION_EMBEDDING_PURPOSE,
                 is_configured=True,
             )
@@ -338,3 +343,93 @@ async def test_approving_changed_stem_invalidates_and_stops_old_text_hits(db_ses
     assert projection is not None and projection.valid is False
     hits = await list_questions(db_session, q="列举公共元素", page_size=50)
     assert hits["items"] == [], "失效投影不得继续被关键词检索命中"
+
+
+def _valid_generated_card():
+    return {
+        "completeness": {"status": "analyzable", "reasons": [], "missing": [], "conflicts": []},
+        "meaning": {
+            "objects": ["集合"],
+            "representations": ["列举"],
+            "variables": [],
+            "quantifiers": [],
+            "conditions": ["A={1,2}", "B={2,3}"],
+            "goal": "求交集",
+            "fixed_relations": ["A∩B⊆A"],
+            "varying_relations": [],
+        },
+        "steps": [
+            {
+                "id": "step:1",
+                "action": "列举公共元素",
+                "depends_on": [],
+                "prerequisites": [],
+                "evidence_type": "source",
+                "evidence_refs": ["solution"],
+            }
+        ],
+        "turning_points": [],
+        "final_answer": {"text": "{2}", "step_ids": ["step:1"]},
+        "assessment_scope": SCOPE,
+        "difficulty": {
+            key: {
+                "level": "L2",
+                "uncertain": False,
+                "evidence_type": "source",
+                "evidence_ref": "stem",
+                "note": "由题干条件评估",
+            }
+            for key in REQUIRED_DIMENSION_MAX_SCORES
+        },
+        "knowledge": [{"stable_id": "hs.set.membership", "role": "core", "evidence_refs": ["stem"]}],
+        "methods": [],
+        "unmapped_concepts": [],
+        "course_scope": {"applicable": [SCOPE], "uncertain": False, "explanation": "必修范围"},
+        "uncertainties": [],
+        "retrieval_summary": "已知两集合并求交集，用列举法找出公共元素。",
+    }
+
+
+@pytest.mark.asyncio
+async def test_approving_changed_solution_marks_generated_metadata_stale(db_session):
+    """候选批准改写解析后，已生成的元数据投影失效但当前评估指针保留。"""
+
+    from app.services.question_processing.pipeline import execute_run
+
+    question, candidate = await _seed_published_question(db_session)
+    await _seed_bindings(db_session)
+    run = await db_session.run_sync(
+        lambda sync: jobs.enqueue_sync(sync, question, idempotency_key=uuid.uuid4().hex)
+    )
+    await db_session.commit()
+    await execute_run(
+        db_session,
+        run_id=run.id,
+        gateway=FakeGateway(chat=[_valid_generated_card()], embed=[vector()]),
+    )
+    await db_session.commit()
+    await db_session.refresh(question)
+    assert question.knowledge_applicability == "current"
+    assert question.knowledge_points is not None
+    assert question.difficulty_score is not None
+    knowledge_id = question.current_knowledge_assessment_id
+    difficulty_id = question.current_difficulty_assessment_id
+
+    candidate.solution_text = CHANGED_SOLUTION
+    await db_session.flush()
+    await approve_candidate(
+        db_session,
+        candidate=candidate,
+        identity=ADMIN,
+        question_version=question.version,
+    )
+    await db_session.commit()
+    await db_session.refresh(question)
+
+    assert question.current_knowledge_assessment_id == knowledge_id
+    assert question.current_difficulty_assessment_id == difficulty_id
+    assert question.knowledge_applicability == "stale"
+    assert question.difficulty_applicability == "stale"
+    assert question.knowledge_points is None
+    assert question.difficulty_score is None
+    assert question.knowledge_review_status == "suggested"

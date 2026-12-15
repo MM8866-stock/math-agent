@@ -1,13 +1,14 @@
 // 模块职责：按正式题和试卷题次查看留存原图或结构化答案与解析。
 'use client'
 
-import { ChevronDown, Plus } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { ContentProvenance } from '@/components/ContentProvenance'
 import { QuestionFigures, questionFigures } from '@/components/QuestionContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
 import { API_BASE_URL, getQuestionSolutionSources, type QuestionDto, type QuestionSolutionSourcesDto } from '@/lib/api'
 import { useAuth } from '@/lib/auth/AuthProvider'
+import { QuestionProcessingPanel } from './QuestionProcessingPanel'
 
 export const solutionViews = [
   { value: 'original', label: '原解析（组卷网）' },
@@ -24,30 +25,25 @@ export interface SolutionEntry {
 type Sources = QuestionSolutionSourcesDto['items']
 
 function initialSource(entry: SolutionEntry, items: Sources) {
-  // 只有题库直接进入才默认选第一张。缺失或过期的来源不能靠题序推断。
-  if (!entry.fromPaperId && !entry.solutionView && entry.solutionSourceId === undefined && entry.sourceOrder === undefined) {
+  // 只有未指定任何来源上下文时默认选第一张；AI 入口也要能切回原解析。
+  if (!entry.fromPaperId && entry.solutionSourceId === undefined && entry.sourceOrder === undefined) {
     return items[0]
   }
   return items.find((item) => item.id === entry.solutionSourceId &&
     item.paper_id === entry.fromPaperId && String(item.source_order) === entry.sourceOrder)
 }
 
-export function SolutionViews({ question, entry, onAddAnswer }: {
-  question: QuestionDto; entry: SolutionEntry; onAddAnswer: () => void
+export function SolutionViews({ question, entry, onQuestionChanged }: {
+  question: QuestionDto; entry: SolutionEntry; onQuestionChanged: () => Promise<void>
 }) {
-  const [expanded, setExpanded] = useState(Boolean(entry.solutionView))
+  const [view, setView] = useState(entry.solutionView)
+  const [aiOpened, setAiOpened] = useState(entry.solutionView === 'ai')
   const [sources, setSources] = useState<QuestionSolutionSourcesDto | null>(null)
   const [failed, setFailed] = useState(false)
-  const [view, setView] = useState(entry.solutionView)
   const [selectedId, setSelectedId] = useState<string>()
-  const hasFigure = questionFigures(question.figures).some((figure) => figure.role === 'solution')
-  const content = solutionFields(question)
-  const hasContent = hasFigure || content.length > 0
 
-  // 仅无结构化解答时提前确认是否还有原图。正文和图片仍需展开才展示。
-  const checkSource = expanded || !hasContent
   useEffect(() => {
-    if (!checkSource || sources || failed) return
+    if (view !== 'original' || sources || failed) return
     const controller = new AbortController()
     const { signal } = controller
     void getQuestionSolutionSources(question.id, signal).then((result) => {
@@ -56,82 +52,52 @@ export function SolutionViews({ question, entry, onAddAnswer }: {
       if (!signal.aborted) setFailed(true)
     })
     return () => controller.abort()
-  }, [checkSource, sources, failed, question.id])
+  }, [view, sources, failed, question.id])
 
-  if (!hasContent && !entry.solutionView) {
-    if (failed) return <Retry message="解析来源加载失败" onRetry={() => setFailed(false)} />
-    if (!sources) return <p role="status" className="text-sm text-slate-500">正在确认解析来源…</p>
-    if (!sources.items.length) {
-      return (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-          <h2 className="flex flex-wrap items-center gap-2 font-semibold sm:gap-4">
-            答案与解析<span className="font-normal text-slate-500">暂未收录</span>
-          </h2>
-          <button type="button" onClick={onAddAnswer} className="inline-flex items-center gap-1 py-1 font-medium text-blue-700 hover:underline">
-            <Plus size={16} />补充答案与解析
-          </button>
-        </div>
-      )
-    }
-  }
-
-  const hasOriginal = Boolean(sources?.items.length) || content.some((item) => item.group === 'original')
-  const hasAI = content.some((item) => item.group === 'ai')
-  const activeView = view ?? (hasOriginal ? 'original' : hasAI ? 'ai' : undefined)
   return (
     <>
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}
-        className="inline-flex items-center gap-2 py-1 text-sm font-semibold text-slate-800 hover:text-blue-700"
-      >
-        {expanded ? '收起答案与解析' : '展开答案与解析'}
-        <ChevronDown size={16} className={expanded ? 'rotate-180' : ''} />
-      </button>
-      {expanded && (
+      <div className="grid grid-cols-[auto_auto] gap-2 sm:inline-grid">
+        {solutionViews.map(({ value }) => (
+          <button
+            key={value}
+            type="button"
+            aria-expanded={view === value}
+            aria-pressed={view === value}
+            onClick={() => {
+              if (value === 'ai') setAiOpened(true)
+              setView(view === value ? undefined : value)
+            }}
+            className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 px-2 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 aria-pressed:border-blue-700 aria-pressed:bg-blue-50 aria-pressed:text-blue-800 sm:px-4"
+          >
+            {value === 'original' ? '原始答案与解析' : 'AI 自动生成'}
+            <ChevronDown aria-hidden size={16} className={view === value ? 'rotate-180' : ''} />
+          </button>
+        ))}
+      </div>
+      {view === 'original' && (
         <div className="mt-4 space-y-3">
           {failed ? (
             <Retry message="解析来源加载失败" onRetry={() => setFailed(false)} />
           ) : !sources ? (
             <p role="status" className="text-sm text-slate-500">正在加载解析来源…</p>
           ) : sources.has_zjw_annotated_source ? (
-            <>
-              <div className="flex flex-wrap gap-2">
-                {solutionViews.map(({ value, label }) => (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-pressed={activeView === value}
-                    onClick={() => setView(value)}
-                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 aria-pressed:border-slate-950 aria-pressed:bg-slate-950 aria-pressed:text-white"
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              {activeView === 'original' && (
-                <OriginalSolution
-                  questionId={question.id}
-                  entry={entry}
-                  items={sources.items}
-                  sourceId={selectedId}
-                  onSelect={setSelectedId}
-                />
-              )}
-            </>
-          ) : null}
-          {sources && !sources.has_zjw_annotated_source && !hasContent && (
-            <p className="text-sm text-slate-500">暂未收录答案与解析</p>
-          )}
-          {(sources || failed) && (
-            <StructuredSolution
-              question={question}
-              content={content}
-              annotated={Boolean(sources?.has_zjw_annotated_source)}
-              view={sources?.has_zjw_annotated_source ? activeView : undefined}
+            <OriginalSolution
+              questionId={question.id}
+              entry={entry}
+              items={sources.items}
+              sourceId={selectedId}
+              onSelect={setSelectedId}
             />
-          )}
+          ) : null}
+          <StructuredSolution question={question} view={view} sources={sources} />
+        </div>
+      )}
+      {/* 首次展开后保留处理会话，切换原始解答不会中断在途任务。 */}
+      {aiOpened && (
+        <div hidden={view !== 'ai'} className="mt-4 space-y-4">
+          <QuestionProcessingPanel question={question} onQuestionChanged={onQuestionChanged}>
+            {(appliedFields) => view === 'ai' && <StructuredSolution question={question} view={view} sources={sources} exclude={appliedFields} />}
+          </QuestionProcessingPanel>
         </div>
       )}
     </>
@@ -232,31 +198,33 @@ function solutionFields(question: QuestionDto) {
   })
 }
 
-function StructuredSolution({ question, content, view, annotated }: {
+function StructuredSolution({ question, view, sources, exclude }: {
   question: QuestionDto
-  content: ReturnType<typeof solutionFields>
-  view?: SolutionEntry['solutionView']
-  annotated: boolean
+  view: NonNullable<SolutionEntry['solutionView']>
+  sources: QuestionSolutionSourcesDto | null
+  exclude?: string[]
 }) {
+  const content = solutionFields(question).filter(({ group, field }) => view === 'ai' ? group === 'ai' && !exclude?.includes(field) : group !== 'ai')
+  if (view === 'ai' && !content.length) return null
   const resolveUrl = (figure: { artifactId: string }) => `${API_BASE_URL}/questions/${question.id}/figures/${figure.artifactId}`
   const layout = questionPresentation(question, { resolveUrl })
   const groups = [
-    ['ai', 'AI 自动生成解析'],
+    ['ai', '历史 AI 解答'],
     ['original', '原解析（原文识别）'],
     ['other', '其他解答'],
   ] as const
+  if (!content.length && sources && !sources.has_zjw_annotated_source && !questionFigures(layout.remaining).some((figure) => figure.role === 'solution')) {
+    return <p className="text-sm text-slate-500">暂未收录原始答案与解析</p>
+  }
   return (
     <>
       {groups.map(([group, title]) => {
-        if (view && group !== view && group !== 'other') return null
         const items = content.filter((item) => item.group === group)
-        if (!items.length) {
-          return group === 'ai' && view === 'ai'
-            ? <p key={group} className="text-sm text-slate-500">暂无 AI 生成解析</p> : null
-        }
+        if (!items.length) return null
         return (
           <section key={group} aria-label={title} className="min-w-0 space-y-2">
             <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+            {group === 'ai' && <p className="text-xs text-slate-500">以下为题库中保留的上次解答，请结合当前题面核对。</p>}
             <div className="divide-y divide-slate-200 rounded-lg bg-slate-50 px-4">
               {items.map(({ field, label, provenance }) => (
                 <div key={field} className="min-w-0 py-3">
@@ -273,13 +241,15 @@ function StructuredSolution({ question, content, view, annotated }: {
           </section>
         )
       })}
-      <QuestionFigures
-        value={layout.remaining}
-        role="solution"
-        label="解析配图"
-        imageLabel={annotated ? '解析配图' : undefined}
-        resolveUrl={resolveUrl}
-      />
+      {view === 'original' && (
+        <QuestionFigures
+          value={layout.remaining}
+          role="solution"
+          label="解析配图"
+          imageLabel="解析配图"
+          resolveUrl={resolveUrl}
+        />
+      )}
     </>
   )
 }

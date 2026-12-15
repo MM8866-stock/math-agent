@@ -32,7 +32,6 @@ import { toQuestionView } from '@/lib/view-models/questions'
 import { QuestionEditor } from './QuestionEditor'
 import { SimilarQuestions, useSimilarQuestions } from './SimilarQuestions'
 import { QuestionMetadataPanel } from './QuestionMetadataPanel'
-import { QuestionProcessingPanel } from './QuestionProcessingPanel'
 import { SolutionViews, type SolutionEntry } from './SolutionViews'
 
 
@@ -54,7 +53,8 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
   const [papers, setPapers] = useState<QuestionPaperDto[]>([])
   const [duplicates, setDuplicates] = useState<DuplicateCandidateDto[]>([])
   const [loading, setLoading] = useState(true)
-  const [editing, setEditing] = useState<'question' | 'answer' | null>(null)
+  // 编辑时固定表单对应的版本，避免异步刷新给旧草稿换上新版本号。
+  const [editing, setEditing] = useState<QuestionDto | null>(null)
   const [saving, setSaving] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -89,7 +89,7 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
 
   const refreshQuestion = useCallback(async () => {
     const updated = await getQuestion(questionId)
-    setQuestion((current) => current?.id === updated.id ? updated : current)
+    setQuestion((current) => current?.id === updated.id && updated.version >= current.version ? updated : current)
   }, [questionId])
 
   const save = async (payload: QuestionPatchDto) => {
@@ -171,7 +171,7 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
         {!editing && (
           <div className="flex flex-wrap gap-2">
             <StudentPrintButton contentRef={questionRef} label="打印题面" />
-            <button type="button" onClick={() => setEditing('question')}
+            <button type="button" onClick={() => setEditing(question)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
               <PencilLine size={16} />编辑题目
             </button>
@@ -183,7 +183,7 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
       {error ? <p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
 
       {editing ? (
-        <QuestionEditor question={question} saving={saving} focusAnswer={editing === 'answer'} onCancel={() => setEditing(null)} onSave={(payload) => void save(payload)} />
+        <QuestionEditor question={editing} saving={saving} onCancel={() => setEditing(null)} onSave={(payload) => void save(payload)} />
       ) : (
         <section ref={questionRef} aria-label="题目内容" className="grid min-w-0 grid-cols-1 gap-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-4 sm:gap-y-5 sm:px-6 sm:py-5">
           <div className="flex flex-wrap items-center gap-3 text-sm font-medium text-slate-600">
@@ -227,7 +227,7 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
             ) : null}
           </div>
           <div className="order-4 col-span-full min-w-0 border-t border-slate-200 pt-4">
-            <SolutionViews key={JSON.stringify(entry)} question={question} entry={entry} onAddAnswer={() => setEditing('answer')} />
+            <SolutionViews key={JSON.stringify(entry)} question={question} entry={entry} onQuestionChanged={refreshQuestion} />
           </div>
         </section>
       )}
@@ -237,7 +237,6 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
         <section aria-labelledby="analysis-heading" className="space-y-2.5">
           <h2 id="analysis-heading" className="font-semibold text-slate-900">分析与复核</h2>
           <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white shadow-xs">
-            <QuestionProcessingPanel question={question} />
             <QuestionMetadataPanel question={question} onQuestionChanged={refreshQuestion} />
           </div>
         </section>

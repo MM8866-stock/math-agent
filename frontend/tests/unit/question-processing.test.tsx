@@ -2,11 +2,11 @@
 // 验收依据：docs/delivery/specs/2026-10-23-题库后台初加工第一版.md 验收条件 5、6。
 // 只覆盖界面契约与请求行为，不发起真实后端调用（全部经 MSW 替身）。
 
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { QuestionLibrary } from '@/features/questions/QuestionLibrary'
 import { QuestionProcessingPanel } from '@/features/questions/QuestionProcessingPanel'
@@ -95,19 +95,20 @@ function serveProcessing(payload: QuestionProcessingDto) {
 }
 
 describe('QuestionProcessingPanel', () => {
-  it('把关键转折关联到实际步骤，过期分析不在折叠摘要中推荐', async () => {
+  it('把关键转折关联到实际步骤，过期分析收进折叠的历史结果', async () => {
     const result = { ...card,
       turning_points: [{ step_id: 'step:1', description: '关键是仅保留共同元素', evidence_refs: ['solution'] }],
     }
     serveProcessing(processing({ status: 'ready', run: run({ result }) }))
     render(<QuestionProcessingPanel question={question()} />)
-    const summary = await screen.findByRole('button', { name: /集合的包含与相等 · 列举法 · 1 步/ })
-    await userEvent.click(summary)
-    expect(screen.getByRole('region', { name: '解题步骤' })).toHaveTextContent('关键是仅保留共同元素')
+    expect(await screen.findByRole('region', { name: '解题步骤' })).toHaveTextContent('关键是仅保留共同元素')
     serveProcessing(processing({ status: 'stale', run: run({ status: 'stale', result }) }))
-    await userEvent.click(screen.getByRole('button', { name: '刷新加工状态' }))
+    await userEvent.click(screen.getByRole('button', { name: '刷新生成状态' }))
     await screen.findByText('结果已过期')
-    expect(summary).not.toHaveTextContent('列举法')
+    const history = screen.getByText('查看历史题意与解法').closest('details')
+    expect(history).not.toHaveAttribute('open')
+    expect(history?.querySelector('summary')).not.toHaveTextContent('列举法')
+    expect(history).toHaveTextContent('列举法')
   })
 
   it('打开详情只读状态，不自动创建付费任务', async () => {
@@ -119,18 +120,16 @@ describe('QuestionProcessingPanel', () => {
     }))
 
     render(<QuestionProcessingPanel question={question()} />)
-    const toggle = screen.getByRole('button', { name: /题意与解法/ })
-    expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    await userEvent.click(toggle)
 
-    expect(await screen.findByText(/此题尚未加工/)).toBeInTheDocument()
+    expect(await screen.findByText(/此题尚未生成 AI 答案/)).toBeInTheDocument()
     expect(screen.getByText(/打开页面不会触发模型调用/)).toBeInTheDocument()
     // 未点击前不得提交任何请求。
     expect(posts).toHaveLength(0)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '生成答案、解析、知识点与难度' })).toBeEnabled()
   })
 
-  it('显式确认后才提交一次带版本与幂等键的分析请求', async () => {
+  it('显式确认后才提交一次带版本与幂等键的生成请求，返回确认框不发请求', async () => {
     const user = userEvent.setup()
     const posts: Array<Record<string, unknown>> = []
     serveProcessing(processing())
@@ -140,21 +139,26 @@ describe('QuestionProcessingPanel', () => {
     }))
 
     render(<QuestionProcessingPanel question={question()} />)
-    await user.click(screen.getByRole('button', { name: /题意与解法/ }))
-    await screen.findByText(/此题尚未加工/)
+    await screen.findByText(/此题尚未生成 AI 答案/)
 
-    await user.click(screen.getByRole('button', { name: '分析此题' }))
-    const dialog = await screen.findByRole('dialog')
+    await user.click(screen.getByRole('button', { name: '生成答案、解析、知识点与难度' }))
+    let dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('可能产生模型费用')
     expect(posts).toHaveLength(0)
 
-    await user.click(screen.getByRole('button', { name: '开始分析' }))
+    await user.click(within(dialog).getByRole('button', { name: '返回' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(posts).toHaveLength(0)
+
+    await user.click(screen.getByRole('button', { name: '生成答案、解析、知识点与难度' }))
+    dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
 
     await waitFor(() => expect(posts).toHaveLength(1))
     expect(posts[0].version).toBe(1)
     expect(posts[0].input_hash).toBe(HASH)
     expect(String(posts[0].idempotency_key)).toHaveLength(36)
-    expect(await screen.findByText(/持久任务已排队|等待后台领取/)).toBeInTheDocument()
+    expect(await screen.findByText(/任务已排队，等待后台领取/)).toBeInTheDocument()
   })
 
   it('失败时显示可行动原因，绝不展示成功状态', async () => {
@@ -166,10 +170,9 @@ describe('QuestionProcessingPanel', () => {
     )))
 
     render(<QuestionProcessingPanel question={question()} />)
-    await user.click(screen.getByRole('button', { name: /题意与解法/ }))
-    await screen.findByText(/此题尚未加工/)
-    await user.click(screen.getByRole('button', { name: '分析此题' }))
-    await user.click(screen.getByRole('button', { name: '开始分析' }))
+    await screen.findByText(/此题尚未生成 AI 答案/)
+    await user.click(screen.getByRole('button', { name: '生成答案、解析、知识点与难度' }))
+    await user.click(await screen.findByRole('button', { name: '确认生成' }))
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('模型配置暂时不可用')
@@ -185,10 +188,9 @@ describe('QuestionProcessingPanel', () => {
     )))
 
     render(<QuestionProcessingPanel question={question()} />)
-    await user.click(screen.getByRole('button', { name: /题意与解法/ }))
-    await screen.findByText(/此题尚未加工/)
-    await user.click(screen.getByRole('button', { name: '分析此题' }))
-    await user.click(screen.getByRole('button', { name: '开始分析' }))
+    await screen.findByText(/此题尚未生成 AI 答案/)
+    await user.click(screen.getByRole('button', { name: '生成答案、解析、知识点与难度' }))
+    await user.click(await screen.findByRole('button', { name: '确认生成' }))
 
     expect(await screen.findByText(/后台会自动补投；无需重复点击/)).toBeInTheDocument()
   })
@@ -235,6 +237,19 @@ describe('QuestionProcessingPanel', () => {
     expect(screen.queryByText(/配置版本/)).not.toBeInTheDocument()
     expect(screen.getByText(/流程版本 2/)).toBeInTheDocument()
     expect(screen.getByText(/目录 catalog-v1/)).toBeInTheDocument()
+  })
+
+  it('生成完成且题目版本未变时仍刷新题目元数据', async () => {
+    const changed = vi.fn(async () => {})
+    serveProcessing(processing({ status: 'running', run: run({ status: 'running', result: null }) }))
+    render(<QuestionProcessingPanel question={question()} onQuestionChanged={changed} />)
+    expect(await screen.findByText(/正在生成，状态将自动刷新/)).toBeInTheDocument()
+    expect(changed).not.toHaveBeenCalled()
+
+    serveProcessing(processing({ status: 'ready', run: run() }))
+    await userEvent.click(screen.getByRole('button', { name: '刷新生成状态' }))
+    expect(await screen.findByText('列举法')).toBeInTheDocument()
+    await waitFor(() => expect(changed).toHaveBeenCalledTimes(1))
   })
 
   it('题目版本变化后丢弃旧会话与旧卡片', async () => {

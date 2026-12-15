@@ -12,10 +12,11 @@ from sqlalchemy import select
 
 from app.api import questions as questions_api
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
-from app.clients.split_constants import REVIEW_PURPOSE
+from app.clients.split_constants import SECONDARY_REVIEW_PURPOSE
 from app.models import ModelBinding, Question
 from app.models.model_binding import ModelBindingStatus
 from app.models.question_processing import QuestionProcessingResult, QuestionProcessingRun
+from app.services.metadata.catalog import REQUIRED_DIMENSION_MAX_SCORES
 from app.services.question_processing import jobs
 from tests.test_question_processing_pipeline import (
     FakeGateway,
@@ -387,7 +388,7 @@ async def test_semantic_search_without_binding_fails_explicitly(client, db_sessi
     """未配置独立检索向量用途时明确失败（503），且零模型出站、绝不静默回退关键词。"""
 
     await seed_catalog(db_session)
-    await seed_binding(db_session, REVIEW_PURPOSE)
+    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
     await db_session.commit()
     calls: list[str] = []
 
@@ -724,6 +725,18 @@ VALID_CARD_FOR_API = {
         }
     ],
     "turning_points": [],
+    "final_answer": {"text": "{2}", "step_ids": ["step:1"]},
+    "assessment_scope": "hs_required",
+    "difficulty": {
+        key: {
+            "level": "L2",
+            "uncertain": False,
+            "evidence_type": "source",
+            "evidence_ref": "stem",
+            "note": "由题干条件评估",
+        }
+        for key in REQUIRED_DIMENSION_MAX_SCORES
+    },
     "knowledge": [{"stable_id": "hs.set.membership", "role": "core", "evidence_refs": ["stem"]}],
     "methods": [{"stable_id": "hs.methods.enumeration", "evidence_refs": ["solution"]}],
     "unmapped_concepts": [],
@@ -900,3 +913,92 @@ async def test_same_key_concurrently_creates_single_run(clean_business_tables, d
         ).all()
     assert mapping is not None and str(mapping.run_id) in run_ids
     assert len(runs) == 1, "并发同键不得多建任务"
+
+
+# --- v2：生成结果的可读状态（题目详情、元数据视图与任务结果） -------------
+
+
+def derived_card_for_missing_inputs():
+    """缺答案与解析时，解法步骤必须标为模型推导并引用原文证据。"""
+
+    card = json.loads(json.dumps(VALID_CARD_FOR_API))
+    card["steps"][0]["evidence_type"] = "derived"
+    card["steps"][0]["evidence_refs"] = ["stem"]
+    card["methods"][0]["evidence_refs"] = ["stem"]
+    return card
+
+
+async def test_generated_v2_result_is_readable_through_question_endpoints(
+    client, db_session, dispatched
+):
+    """自动补全与八维难度写入后，题目详情、元数据视图、任务详情读到同一结果。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    question.answer_text = None
+    question.solution_text = None
+    await db_session.commit()
+    question_id = question.id
+
+    state = await state_of(client, question_id)
+    accepted = await trigger(client, question_id, state=state, version=state["version"])
+    assert accepted.status_code == 202, accepted.text
+    run = await db_session.scalar(
+        select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question_id)
+    )
+    from app.services.question_processing.pipeline import execute_run
+
+    status = await execute_run(
+        db_session,
+        run_id=run.id,
+        gateway=FakeGateway(chat=[derived_card_for_missing_inputs()], embed=[vector()]),
+    )
+    assert status == "ready"
+    await db_session.commit()
+
+    detail = await client.get(f"{BASE}/{question_id}")
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["answer_text"] == "{2}"
+    assert body["solution_text"] == "第1步：列举公共元素"
+    assert body["content_provenance"]["answer"]["source"] == "ai_generated"
+    assert body["content_provenance"]["solution"]["source"] == "ai_generated"
+    assert body["knowledge_points"]["entries"][0]["stable_id"] == "hs.set.membership"
+    assert body["difficulty_score"] == 50
+    assert body["knowledge_review_status"] == "suggested"
+    assert body["knowledge_applicability"] == "current"
+    assert body["difficulty_review_status"] == "suggested"
+    assert body["difficulty_applicability"] == "current"
+
+    metadata = await client.get(f"{BASE}/{question_id}/metadata")
+    assert metadata.status_code == 200, metadata.text
+    view = metadata.json()
+    assert view["dimensions"]["knowledge"]["auto_filled"] is True
+    assert view["dimensions"]["knowledge"]["entries"][0]["name"] == "集合的运算"
+    assert view["dimensions"]["difficulty"]["auto_filled"] is True
+    assert view["projection"]["difficulty_score"] == 50
+    assert (
+        view["projection"]["knowledge_points"]["entries"][0]["stable_id"]
+        == "hs.set.membership"
+    )
+
+    state = await state_of(client, question_id)
+    assert state["status"] == "ready"
+    assert state["index_status"] == "ready"
+    assert state["run"]["protocol_version"] == "question-enrichment-v2"
+    result = state["run"]["result"]
+    assert result["final_answer"] == {"text": "{2}", "step_ids": ["step:1"]}
+    assert result["assessment_scope"] == "hs_required"
+    assert set(result["difficulty"]) == set(REQUIRED_DIMENSION_MAX_SCORES)
+    assert result["input_missing_fields"] == ["answer_text", "solution_text"]
+    assert result["applied_fields"] == ["answer_text", "solution_text"]
+
+    question_row = await db_session.get(Question, question_id)
+    question_row.knowledge_points = None
+    question_row.difficulty_score = None
+    await db_session.commit()
+    metadata = await client.get(f"{BASE}/{question_id}/metadata")
+    assert metadata.status_code == 200, metadata.text
+    empty_view = metadata.json()
+    assert empty_view["dimensions"]["knowledge"]["auto_filled"] is False
+    assert empty_view["dimensions"]["difficulty"]["auto_filled"] is False

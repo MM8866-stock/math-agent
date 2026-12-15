@@ -67,8 +67,16 @@ export function MetadataReviewForm({ questionId, view, assessment, runStatus, on
 
   const knowledgeSuggestion = view.dimensions.knowledge.latest_suggestion
   const difficultySuggestion = view.dimensions.difficulty.latest_suggestion
-  const baseEntries = useMemo(() => view.dimensions.knowledge.entries ?? assessment?.knowledge_entries ?? [], [view, assessment])
-  const baseDimensions = useMemo(() => view.dimensions.difficulty.difficulty?.dimensions ?? assessment?.difficulty_dimensions ?? [], [view, assessment])
+  const baseEntries = useMemo(() => {
+    const { current_assessment, entries } = view.dimensions.knowledge
+    if (entries && (!current_assessment || current_assessment.id === knowledgeSuggestion?.id)) return entries
+    return assessment?.assessment_id === knowledgeSuggestion?.id ? assessment?.knowledge_entries ?? [] : []
+  }, [view, assessment, knowledgeSuggestion])
+  const baseDimensions = useMemo(() => {
+    const { current_assessment, difficulty } = view.dimensions.difficulty
+    if (difficulty?.dimensions && (!current_assessment || current_assessment.id === difficultySuggestion?.id)) return difficulty.dimensions
+    return assessment?.assessment_id === difficultySuggestion?.id ? assessment?.difficulty_dimensions ?? [] : []
+  }, [view, assessment, difficultySuggestion])
   const difficultyView = view.dimensions.difficulty
 
   useEffect(() => {
@@ -103,7 +111,7 @@ export function MetadataReviewForm({ questionId, view, assessment, runStatus, on
 
   /** stale 或运行已取消：禁止确认/修正，只允许跳过。 */
   const blocked = (dimension: Dimension) =>
-    view.dimensions[dimension].stale || (runStatus === 'cancelled' && view.dimensions[dimension].latest_suggestion !== null)
+    (view.dimensions[dimension].stale && !view.dimensions[dimension].fresh_suggestion) || runStatus === 'cancelled'
 
   const buildDecisions = (): MetadataDecisionItemInput[] => {
     const decisions: MetadataDecisionItemInput[] = []
@@ -194,7 +202,7 @@ export function MetadataReviewForm({ questionId, view, assessment, runStatus, on
   if (!dimensions.length) return null
   return (
     <section aria-label="人工复核" className="space-y-4 border-t border-slate-200 pt-4">
-      <h3 className="font-medium">人工复核（应用后才会更新当前知识点与难度）</h3>
+      <h3 className="font-medium">人工复核（确认、修正或跳过）</h3>
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       {conflict ? <div role="alert" className="space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
         <p>{conflict}</p>

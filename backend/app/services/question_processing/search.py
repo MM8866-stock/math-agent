@@ -1,13 +1,23 @@
 """派生检索只消费当前有效投影，向量查询严格使用同一当前空间。"""
 
-from sqlalchemy import select, case, and_
+from sqlalchemy import select, case, and_, or_
 
 from app.clients.split_constants import QUESTION_RETRIEVAL_EMBEDDING_PURPOSE
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult
-from app.services.question_processing.jobs import freeze_binding_sync
+from app.services.question_processing.jobs import SCHEMA_VERSION, freeze_binding_sync
 from app.services.question_processing.pipeline import embed_text
 from app.services.metadata.snapshot import MetadataRunFailure
 from app.utils.errors import BusinessError, ErrorCode
+
+
+def current_protocol():
+    return QuestionProcessingRun.input_snapshot["schema_version"].astext == SCHEMA_VERSION
+
+
+def valid_projection():
+    return and_(QuestionProcessingResult.valid.is_(True), select(QuestionProcessingRun.id).where(
+        QuestionProcessingRun.id == QuestionProcessingResult.run_id, current_protocol(),
+    ).correlate(QuestionProcessingResult).exists())
 
 
 def latest_status(question_id):
@@ -15,7 +25,7 @@ def latest_status(question_id):
     invalid_projection = (select(QuestionProcessingResult.question_id).where(
         QuestionProcessingResult.question_id == QuestionProcessingRun.question_id,
         QuestionProcessingResult.valid.is_(False)).correlate(QuestionProcessingRun).exists())
-    status = case((and_(QuestionProcessingRun.status.in_(("ready", "needs_review")), invalid_projection), "stale"),
+    status = case((or_(~current_protocol(), and_(QuestionProcessingRun.status.in_(("ready", "needs_review")), invalid_projection)), "stale"),
                   else_=QuestionProcessingRun.status)
     return (select(status).where(QuestionProcessingRun.question_id == question_id)
         .order_by(QuestionProcessingRun.created_at.desc(), QuestionProcessingRun.id.desc()).limit(1)
@@ -24,7 +34,7 @@ def latest_status(question_id):
 
 def in_retrieval_space(space):
     return and_(
-        QuestionProcessingResult.valid.is_(True),
+        valid_projection(),
         QuestionProcessingResult.embedding.is_not(None),
         QuestionProcessingResult.embedding_space == space,
     )

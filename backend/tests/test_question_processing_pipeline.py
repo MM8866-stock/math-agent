@@ -20,12 +20,14 @@ from app.config import settings
 from app.clients.split_constants import (
     QUESTION_ENRICHMENT_PURPOSE,
     QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
-    REVIEW_PURPOSE,
+    SECONDARY_REVIEW_PURPOSE,
 )
 from app.models import ModelBinding, ModelProvider, ModelProviderModel, ModelProviderRevision
 from app.models.model_binding import ModelBindingStatus
 from app.models.question_processing import QuestionProcessingResult, QuestionProcessingRun
 from app.models.question_metadata import MetadataTaxonomyEntry, MetadataTaxonomyVersion
+from app.services.metadata.catalog import REQUIRED_DIMENSION_MAX_SCORES
+from app.services.metadata.publishing import publish_rubric_seed
 from app.services.question_processing import jobs
 from app.services.question_processing.pipeline import execute_run
 from app.services.secrets import encrypt_secret
@@ -34,6 +36,7 @@ from app.utils.errors import BusinessError
 pytestmark = pytest.mark.usefixtures("clean_business_tables")
 
 SCOPE = "hs_required"
+RUBRIC_KEY = "hs_math_rubric_v1"
 OPERATOR_ID = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
 CATALOG = {
     "hs.set.membership": {
@@ -75,6 +78,18 @@ VALID_CARD = {
         }
     ],
     "turning_points": [],
+    "final_answer": {"text": "{2}", "step_ids": ["step:1"]},
+    "assessment_scope": SCOPE,
+    "difficulty": {
+        key: {
+            "level": "L2",
+            "uncertain": False,
+            "evidence_type": "source",
+            "evidence_ref": "stem",
+            "note": "由题干条件评估",
+        }
+        for key in REQUIRED_DIMENSION_MAX_SCORES
+    },
     "knowledge": [{"stable_id": "hs.set.membership", "role": "core", "evidence_refs": ["stem"]}],
     "methods": [{"stable_id": "hs.methods.enumeration", "evidence_refs": ["solution"]}],
     "unmapped_concepts": [],
@@ -248,7 +263,8 @@ async def prepare(
     embedding_parameters=None,
 ):
     await seed_catalog(db)
-    chat = await seed_binding(db, REVIEW_PURPOSE, model_name=model_name, supports_images=supports_images)
+    await db.run_sync(lambda sync: publish_rubric_seed(sync, version_key=RUBRIC_KEY))
+    chat = await seed_binding(db, SECONDARY_REVIEW_PURPOSE, model_name=model_name, supports_images=supports_images)
     embedding = (
         await seed_binding(
             db,
@@ -388,7 +404,7 @@ async def test_execute_run_persists_card_projection_and_vector(db_session):
     assert "hs.set.membership" in sent["catalog"]
     assert gateway.chat_calls[0]["model"] == queued.config_snapshot["model"]["model_name"]
     assert queued.config_snapshot["model"]["purpose"] == QUESTION_ENRICHMENT_PURPOSE
-    assert queued.config_snapshot["model"]["role"] == REVIEW_PURPOSE
+    assert queued.config_snapshot["model"]["role"] == SECONDARY_REVIEW_PURPOSE
     assert queued.config_snapshot["model"]["binding_id"] == str(chat.id)
     refreshed = await db_session.get(QuestionProcessingRun, queued.id)
     assert refreshed.status == "ready"
@@ -617,7 +633,7 @@ async def test_unconfigured_purpose_reports_actionable_failure(db_session):
 
 
 async def test_missing_catalog_reports_actionable_failure(db_session):
-    await seed_binding(db_session, REVIEW_PURPOSE)
+    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
     question = await make_question(db_session)
     queued = await enqueue(db_session, question)
     gateway = FakeGateway()
@@ -915,13 +931,13 @@ async def test_process_policy_is_frozen_into_config_snapshot(db_session):
 
     policy = await db_session.scalar(
         select(ProcessPolicy).where(
-            ProcessPolicy.purpose == REVIEW_PURPOSE,
+            ProcessPolicy.purpose == SECONDARY_REVIEW_PURPOSE,
 
         )
     )
     assert policy is not None
     assert queued.config_snapshot["model"]["process_policy_version"] == policy.version
-    assert queued.config_snapshot["model"]["parameters"]["prompt_version"] == "question-enrichment-v1"
+    assert queued.config_snapshot["model"]["parameters"]["prompt_version"] == "question-enrichment-v2"
 
 
 async def test_business_error_from_semantic_query_is_not_keyword_fallback(db_session):
@@ -935,3 +951,341 @@ async def test_business_error_from_semantic_query_is_not_keyword_fallback(db_ses
 
     assert excinfo.value.code == ErrorCode.QUESTION_RETRIEVAL_MODEL_UNAVAILABLE
     assert "配置" in excinfo.value.message
+
+
+# --- v2：题目详情生成、自动补全与人工保护 ---------------------------------
+
+
+async def _confirm_generated_metadata(db, question):
+    """通过正式决策入口确认当前模型建议，返回确认后的两个指针。"""
+
+    from app.auth.identity import Identity, UserRole
+    from app.services.metadata.application import apply_decisions
+
+    await db.refresh(question)
+    decisions = [
+        {
+            "dimension": dimension,
+            "action": "confirm",
+            "assessment_id": getattr(question, f"current_{dimension}_assessment_id"),
+        }
+        for dimension in ("knowledge", "difficulty")
+    ]
+    await apply_decisions(
+        db,
+        question=question,
+        identity=Identity(user_id=OPERATOR_ID, role=UserRole.admin),
+        question_version=question.version,
+        decisions=decisions,
+    )
+    await db.commit()
+    await db.refresh(question)
+    return question.current_knowledge_assessment_id, question.current_difficulty_assessment_id
+
+
+async def test_successful_run_writes_generated_metadata_and_readable_state(db_session):
+    """一次生成同时写入可读知识点、难度与评估历史，而不只停留在运行结果里。"""
+
+    from app.services.metadata.queries import question_metadata_view
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    queued = await enqueue(db_session, question)
+
+    status = await run(db_session, queued.id, FakeGateway(chat=[VALID_CARD], embed=[vector()]))
+
+    assert status == "ready"
+    await db_session.refresh(question)
+    assert question.knowledge_review_status == "suggested"
+    assert question.knowledge_applicability == "current"
+    assert question.difficulty_review_status == "suggested"
+    assert question.difficulty_applicability == "current"
+    assert question.knowledge_points["entries"][0]["stable_id"] == "hs.set.membership"
+    assert question.difficulty_score == 50
+    assert question.difficulty_rubric_id is not None
+
+    view = await question_metadata_view(db_session, question.id)
+    assert view["dimensions"]["knowledge"]["auto_filled"] is True
+    assert view["dimensions"]["knowledge"]["applicability"] == "current"
+    assert view["dimensions"]["knowledge"]["entries"][0]["stable_id"] == "hs.set.membership"
+    assert view["dimensions"]["knowledge"]["entries"][0]["name"] == "集合的运算"
+    assert view["dimensions"]["difficulty"]["auto_filled"] is True
+    assert view["projection"]["difficulty_score"] == 50
+
+    state = await jobs.detail(db_session, question)
+    assert state["status"] == "ready"
+    result = state["run"]["result"]
+    assert result["final_answer"] == {"text": "{2}", "step_ids": ["step:1"]}
+    assert result["assessment_scope"] == SCOPE
+    assert set(result["difficulty"]) == set(REQUIRED_DIMENSION_MAX_SCORES)
+
+
+async def test_missing_answer_and_solution_are_autofilled_for_solvable_question(db_session):
+    """无原答案/解析但可解：允许 analyzable 并自动补空，同时保留缺失记录与来源。"""
+
+    import copy
+
+    from app.services.questions.content_provenance import field_content_hash
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    question.answer_text = None
+    question.solution_text = None
+    await db_session.flush()
+    card = copy.deepcopy(VALID_CARD)
+    card["steps"][0]["evidence_type"] = "derived"
+    card["steps"][0]["evidence_refs"] = ["stem"]
+    card["methods"][0]["evidence_refs"] = ["stem"]
+    queued = await enqueue(db_session, question)
+
+    status = await run(db_session, queued.id, FakeGateway(chat=[card], embed=[vector()]))
+
+    assert status == "ready"
+    refreshed = await db_session.get(QuestionProcessingRun, queued.id)
+    assert refreshed.result["input_missing_fields"] == ["answer_text", "solution_text"]
+    assert refreshed.result["applied_fields"] == ["answer_text", "solution_text"]
+    await db_session.refresh(question)
+    assert question.answer_text == "{2}"
+    assert question.solution_text == "第1步：列举公共元素"
+    provenance = question.content_provenance
+    assert provenance["answer"]["source"] == "ai_generated"
+    assert provenance["answer"]["content_hash"] == field_content_hash("{2}")
+    assert provenance["answer"]["model_name"] == queued.config_snapshot["model"]["model_name"]
+    assert provenance["answer"]["review_schema"] == jobs.SCHEMA_VERSION
+    assert provenance["solution"]["source"] == "ai_generated"
+    assert provenance["solution"]["content_hash"] == field_content_hash("第1步：列举公共元素")
+    assert (await jobs.detail(db_session, question))["status"] == "ready"
+
+
+async def test_existing_answer_and_solution_are_not_overwritten(db_session):
+    """已有原文和人工文本一律保留，自动填空只发生在缺失或仍归 AI 管理的字段。"""
+
+    from app.services.questions.content_provenance import field_content_hash
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    question.content_provenance = {
+        "answer": {"source": "original", "content_hash": field_content_hash(question.answer_text)},
+        "solution": {"source": "human", "content_hash": field_content_hash(question.solution_text)},
+    }
+    await db_session.flush()
+    queued = await enqueue(db_session, question)
+
+    status = await run(db_session, queued.id, FakeGateway(chat=[VALID_CARD], embed=[vector()]))
+
+    assert status == "ready"
+    await db_session.refresh(question)
+    refreshed = await db_session.get(QuestionProcessingRun, queued.id)
+    assert refreshed.result["applied_fields"] == []
+    assert question.answer_text == "A"
+    assert question.solution_text == "由交集定义直接列举公共元素。"
+    assert question.content_provenance["answer"]["source"] == "original"
+    assert question.content_provenance["solution"]["source"] == "human"
+
+
+async def test_confirmed_metadata_survives_same_text_regeneration(db_session):
+    """同文重写：已有确认指针与人工确认状态不变。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    queued = await enqueue(db_session, question)
+    assert await run(db_session, queued.id, FakeGateway(chat=[VALID_CARD], embed=[vector()])) == "ready"
+    knowledge_id, difficulty_id = await _confirm_generated_metadata(db_session, question)
+    assert question.knowledge_review_status == "confirmed"
+    assert question.knowledge_applicability == "current"
+
+    again = await enqueue(db_session, question)
+    status = await run(db_session, again.id, FakeGateway(chat=[VALID_CARD], embed=[vector()]))
+
+    assert status == "ready"
+    await db_session.refresh(question)
+    assert question.current_knowledge_assessment_id == knowledge_id
+    assert question.current_difficulty_assessment_id == difficulty_id
+    assert question.knowledge_review_status == "confirmed"
+    assert question.difficulty_review_status == "confirmed"
+    assert question.knowledge_applicability == "current"
+    assert question.difficulty_applicability == "current"
+    assert question.knowledge_points is not None
+    assert question.difficulty_score == 50
+
+
+async def test_changed_solution_marks_confirmed_metadata_stale_and_keeps_pointer(db_session):
+    """二次生成基于已改解答：旧确认指针保留，但适用性降为 stale 且旧投影清空。"""
+
+    from app.services.metadata.queries import question_metadata_view
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    queued = await enqueue(db_session, question)
+    assert await run(db_session, queued.id, FakeGateway(chat=[VALID_CARD], embed=[vector()])) == "ready"
+    knowledge_id, difficulty_id = await _confirm_generated_metadata(db_session, question)
+    assert question.difficulty_score == 50
+
+    question.solution_text = "改用数轴观察公共元素，答案为 2。"
+    await db_session.commit()
+    await db_session.refresh(question)
+    assert question.difficulty_score == 50, "改正文本身不直接清空已确认投影"
+    again = await enqueue(db_session, question)
+
+    status = await run(db_session, again.id, FakeGateway(chat=[VALID_CARD], embed=[vector()]))
+
+    assert status == "ready"
+    await db_session.refresh(question)
+    assert question.current_knowledge_assessment_id == knowledge_id
+    assert question.current_difficulty_assessment_id == difficulty_id
+    assert question.knowledge_review_status == "confirmed"
+    assert question.difficulty_review_status == "confirmed"
+    assert question.knowledge_applicability == "stale"
+    assert question.difficulty_applicability == "stale"
+    assert question.knowledge_points is None
+    assert question.difficulty_score is None
+    view = await question_metadata_view(db_session, question.id)
+    assert view["dimensions"]["knowledge"]["stale"] is True
+    assert view["dimensions"]["knowledge"]["current_assessment"]["id"] == knowledge_id
+    assert view["dimensions"]["difficulty"]["stale"] is True
+    assert view["dimensions"]["difficulty"]["current_assessment"]["id"] == difficulty_id
+    assert view["dimensions"]["knowledge"]["auto_filled"] is False
+
+
+async def test_metadata_in_flight_blocks_generation_before_model_call(db_session):
+    """排队后出现新的在途知识点/难度分析时，执行在出站前失败为 metadata_conflict。"""
+
+    from app.models.question_metadata import QuestionMetadataRun
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    queued = await enqueue(db_session, question)
+    assert await run(db_session, queued.id, FakeGateway(chat=[VALID_CARD], embed=[vector()])) == "ready"
+
+    again = await enqueue(db_session, question)
+    db_session.add(
+        QuestionMetadataRun(
+            question_id=question.id,
+            question_version=question.version,
+            course_scope=SCOPE,
+            input_snapshot={"schema_version": 1},
+            input_hash="0" * 64,
+            config_snapshot={},
+            status="running",
+            idempotency_key=uuid.uuid4().hex,
+        )
+    )
+    await db_session.commit()
+    gateway = FakeGateway(chat=[VALID_CARD], embed=[vector()])
+
+    status = await run(db_session, again.id, gateway)
+
+    assert status == "failed"
+    refreshed = await db_session.get(QuestionProcessingRun, again.id)
+    assert refreshed.error_code == "metadata_conflict"
+    assert gateway.chat_calls == []
+
+
+async def test_old_protocol_run_is_stale_and_leaves_retrieval(db_session, monkeypatch):
+    """旧 v1 快照的历史任务在列表/详情显示 stale，并退出语义检索。"""
+
+    from app.services.metadata.snapshot import canonical_hash
+    from app.services.question_processing.search import semantic_query
+    from app.services.questions.queries import list_questions
+    from app.utils.errors import ErrorCode
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    queued = await enqueue(db_session, question)
+    assert await run(db_session, queued.id, FakeGateway(chat=[VALID_CARD], embed=[vector()])) == "ready"
+
+    run_row = await db_session.get(QuestionProcessingRun, queued.id)
+    snapshot = json.loads(json.dumps(run_row.input_snapshot))
+    snapshot["schema_version"] = "question-enrichment-v1"
+    run_row.input_snapshot = snapshot
+    run_row.input_hash = canonical_hash(snapshot)
+    await db_session.commit()
+
+    state = await jobs.detail(db_session, question)
+    assert state["status"] == "stale"
+
+    stale = await list_questions(db_session, processing_status="stale", page_size=50)
+    assert stale["total"] == 1
+    assert stale["items"][0]["id"] == question.id
+    assert stale["items"][0]["processing_status"] == "stale"
+    ready = await list_questions(db_session, processing_status="ready", page_size=50)
+    assert ready["total"] == 0
+
+    gateway = FakeGateway(embed=[vector()])
+    monkeypatch.setattr("app.services.question_processing.pipeline.get_model_http_gateway", lambda: gateway)
+    with pytest.raises(BusinessError) as excinfo:
+        await semantic_query(db_session, "求交集")
+    assert excinfo.value.code == ErrorCode.QUESTION_RETRIEVAL_INDEX_UNAVAILABLE
+    assert gateway.embed_calls == []
+
+
+async def test_junior_stage_math_question_is_rejected_before_outbound(db_session):
+    """初中数学不在首版范围：数学科目也必须出站前拒绝。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    question.stage = "初中"
+    await db_session.flush()
+    queued = await enqueue(db_session, question)
+    gateway = FakeGateway()
+
+    status = await run(db_session, queued.id, gateway)
+
+    assert status == "failed"
+    refreshed = await db_session.get(QuestionProcessingRun, queued.id)
+    assert refreshed.error_code == "subject_unsupported"
+    assert gateway.chat_calls == []
+
+
+async def test_missing_rubric_reports_actionable_failure(db_session):
+    """八维难度规则缺失时不带残缺规则出站，失败原因可读。"""
+
+    await seed_catalog(db_session)
+    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    question = await make_question(db_session)
+    queued = await enqueue(db_session, question)
+    gateway = FakeGateway()
+
+    status = await run(db_session, queued.id, gateway)
+
+    assert status == "failed"
+    refreshed = await db_session.get(QuestionProcessingRun, queued.id)
+    assert refreshed.error_code == "rubric_unavailable"
+    assert "量规" in refreshed.error_message
+    assert gateway.chat_calls == []
+
+
+async def test_prior_course_scope_conflict_fails_without_metadata_write(db_session):
+    """生成评分范围与已有元数据范围不一致时失败，不写入新投影。"""
+
+    from app.models.question_metadata import QuestionMetadataRun
+    from app.services.metadata.snapshot import canonical_hash
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    payload = await db_session.run_sync(lambda sync: jobs.snapshot_sync(sync, question))
+    db_session.add(
+        QuestionMetadataRun(
+            question_id=question.id,
+            question_version=question.version,
+            course_scope="hs_required_plus_selective",
+            input_snapshot=payload,
+            input_hash=canonical_hash(payload),
+            config_snapshot={},
+            status="succeeded",
+            idempotency_key=uuid.uuid4().hex,
+        )
+    )
+    await db_session.commit()
+    queued = await enqueue(db_session, question)
+    gateway = FakeGateway(chat=[VALID_CARD], embed=[vector()])
+
+    status = await run(db_session, queued.id, gateway)
+
+    assert status == "failed"
+    refreshed = await db_session.get(QuestionProcessingRun, queued.id)
+    assert refreshed.error_code == "scope_conflict"
+    await db_session.refresh(question)
+    assert question.knowledge_points is None
+    assert question.difficulty_score is None
+    assert question.current_knowledge_assessment_id is None

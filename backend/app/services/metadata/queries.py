@@ -23,6 +23,7 @@ from app.services.metadata.application import (
     _STATUS_FIELD,
 )
 from app.services.metadata.jobs import latest_run
+from app.services.metadata.snapshot import current_snapshot_hash
 from app.utils.tracing import normalize_trace_id
 
 RUN_SUMMARY_FIELDS = (
@@ -132,6 +133,12 @@ async def question_metadata_view(db, question_id: uuid.UUID) -> dict | None:
     if question is None:
         return None
     run = await latest_run(db, question_id)
+    # 存量人工结论可能过期，最新生成的建议仍可单独复核。
+    generated = bool(run and run.config_snapshot.get("processing_run_id"))
+    has_stale = any(getattr(question, field) == "stale" for field in _APPLICABILITY_FIELD.values())
+    latest_current = False
+    if has_stale and run and run.status == "succeeded":
+        latest_current = run.input_hash == await current_snapshot_hash(db, question, course_scope=run.course_scope)
     dimensions: dict[str, dict] = {}
     for dimension in DECISION_DIMENSIONS:
         pointer = getattr(question, _CURRENT_FIELD[dimension])
@@ -153,6 +160,14 @@ async def question_metadata_view(db, question_id: uuid.UUID) -> dict | None:
                 current.calibration_status if current is not None else None
             ),
             "stale": applicability == "stale",
+            "fresh_suggestion": bool(latest_current and latest and latest.run_id == run.id and latest.input_hash == run.input_hash),
+            "auto_filled": bool(
+                generated
+                and current
+                and current.run_id == run.id
+                and applicability == "current"
+                and (question.knowledge_points if dimension == "knowledge" else question.difficulty_score is not None)
+            ),
             "latest_suggestion": _assessment_summary(latest),
             "latest_decision": _decision_summary(decision),
         }
@@ -210,6 +225,7 @@ async def question_metadata_view(db, question_id: uuid.UUID) -> dict | None:
         "dimensions": dimensions,
         "projection": projection,
         "latest_run": _run_summary(run),
+        "generated_with_solution": generated,
     }
 
 

@@ -29,7 +29,7 @@ export const ASSIGNMENTS: readonly AssignmentSpec[] = [
   },
   {
     purpose: 'question_review', title: toPurposeLabel('question_review'), requiresImages: true,
-    description: '用于导入一次审核、元数据分析和题目初加工。',
+    description: '用于导入一次审核和单独发起的元数据分析。',
     activateImpact: '启用后对后续使用审核与分析角色的任务生效。',
     deactivateImpact: '停用后，需要审核与分析角色的新任务无法启动。稍后可恢复此配置。',
     deleteImpact: '删除此配置后，需要审核与分析角色的新任务须重新配置模型。',
@@ -37,10 +37,10 @@ export const ASSIGNMENTS: readonly AssignmentSpec[] = [
   {
     purpose: 'question_secondary_review', title: toPurposeLabel('question_secondary_review'),
     optional: true, requiresImages: true,
-    description: '用于导入不确定或高风险题项的交叉复核，以及元数据条件复核。',
+    description: '用于单题和批量生成答案、解析、知识点与难度，也用于导入交叉复核和元数据条件复核。',
     activateImpact: '启用后，后续新任务会在需要时独立调用此模型，可能产生模型费用。',
-    deactivateImpact: '不影响基础导入与一次审核；不确定题项将直接进入人工复核，元数据条件复核将跳过。',
-    deleteImpact: '不影响基础导入与一次审核；不确定题项将直接进入人工复核，元数据条件复核将跳过。',
+    deactivateImpact: '题库 AI 自动生成将不可用。基础导入和一次审核仍可使用，不确定题项将直接进入人工复核，元数据条件复核将跳过。',
+    deleteImpact: '题库 AI 自动生成将不可用。基础导入和一次审核仍可使用，不确定题项将直接进入人工复核，元数据条件复核将跳过。',
   },
   {
     purpose: 'question_embedding', title: toPurposeLabel('question_embedding'),

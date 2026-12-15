@@ -62,6 +62,8 @@ export interface MetadataDimensionView {
   legacy: boolean
   calibration_status: string | null
   stale: boolean
+  fresh_suggestion?: boolean
+  auto_filled?: boolean
   latest_suggestion: AssessmentSummary | null
   latest_decision: DecisionSummary | null
   /** 仅知识点维度返回当前条目的投影。 */
@@ -84,6 +86,7 @@ export interface QuestionMetadataDto {
   legacy: boolean
   dimensions: { knowledge: MetadataDimensionView; difficulty: MetadataDimensionView }
   latest_run: MetadataRunSummary | null
+  generated_with_solution?: boolean
   assessment_history?: AssessmentSummary[]
   decision_history?: DecisionSummary[]
 }

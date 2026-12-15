@@ -28,7 +28,7 @@ from app.services.questions.figure_references import question_figure_values
 from app.services.questions.normalization import strip_original_question_no
 from app.utils.errors import BusinessError, ErrorCode
 from app.models.question_processing import QuestionProcessingResult
-from app.services.question_processing.search import in_retrieval_space, latest_status, semantic_query
+from app.services.question_processing.search import in_retrieval_space, latest_status, semantic_query, valid_projection
 
 
 TextPresence = Literal["present", "missing"]
@@ -140,7 +140,7 @@ async def list_questions(
             Question.answer_text.ilike(pattern, escape="\\"),
             exists(select(QuestionProcessingResult.question_id).where(
                 QuestionProcessingResult.question_id == Question.id,
-                QuestionProcessingResult.valid.is_(True),
+                valid_projection(),
                 QuestionProcessingResult.search_text.ilike(pattern, escape="\\"))),
         ]
         if q.isdigit():

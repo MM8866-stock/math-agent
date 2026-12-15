@@ -6,14 +6,16 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select, func
 
-from app.models import (ModelBinding, ModelBindingStatus, ModelProvider,
+from app.models import (DifficultyDimension, DifficultyLevel, DifficultyRubric, ModelBinding, ModelBindingStatus, ModelProvider,
                         ModelProviderModel, ModelProviderRevision)
-from app.models.question_metadata import MetadataTaxonomyVersion, MetadataTaxonomyEntry
+from app.models.question_metadata import MetadataTaxonomyVersion, MetadataTaxonomyEntry, QuestionMetadataRun
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult, QuestionProcessingIdempotencyKey
-from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE, REVIEW_PURPOSE
+from app.clients.split_constants import (QUESTION_ENRICHMENT_PURPOSE, QUESTION_ENRICHMENT_VERSION,
+                                         QUESTION_RETRIEVAL_EMBEDDING_PURPOSE, SECONDARY_REVIEW_PURPOSE)
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.config import settings
 from app.services.metadata.snapshot import canonical_hash, figure_snapshot_query
+from app.services.questions.content_provenance import question_content_provenance
 from app.services.questions.embeddings import EmbeddingBindingSnapshot, EmbeddingRepositoryError
 from app.services.settings.model_capabilities import RUNTIME_FIELDS, revision_capabilities, model_request_parameters
 from app.services.settings.process_policies import current_policy_sync
@@ -21,7 +23,7 @@ from app.utils.errors import BusinessError, ErrorCode
 from app.utils.tracing import get_trace_id, new_trace_id
 
 ACTIVE = ("queued", "running")
-SCHEMA_VERSION = "question-enrichment-v1"
+SCHEMA_VERSION = QUESTION_ENRICHMENT_VERSION
 
 
 def now():
@@ -36,12 +38,23 @@ def snapshot_sync(db, question):
     payload = {key: getattr(question, key) for key in
                ("subject", "question_type", "stem_text", "options_json", "answer_text", "solution_text", "formulas")}
     payload["question_type"] = getattr(payload["question_type"], "value", payload["question_type"])
+    # AI 输出不能在下一轮作为原解析证据，也不能让本轮结果刚补入就过期。
+    provenance = question_content_provenance(question)
+    for key in ("answer", "solution"):
+        field = f"{key}_text"
+        if provenance.get(key, {}).get("source") == "ai_generated" or not (payload[field] or "").strip():
+            payload[field] = None
     payload.update(schema_version=SCHEMA_VERSION, question_id=str(question.id), figures=figures)
     return payload
 
 
+def model_role(purpose):
+    return {QUESTION_ENRICHMENT_PURPOSE: SECONDARY_REVIEW_PURPOSE,
+            QUESTION_RETRIEVAL_EMBEDDING_PURPOSE: QUESTION_EMBEDDING_PURPOSE}[purpose]
+
+
 def freeze_binding_sync(db, purpose):
-    role = QUESTION_EMBEDDING_PURPOSE if purpose == QUESTION_RETRIEVAL_EMBEDDING_PURPOSE else REVIEW_PURPOSE
+    role = model_role(purpose)
     binding = db.scalar(select(ModelBinding).where(ModelBinding.purpose == role,
                          ModelBinding.status == ModelBindingStatus.active).execution_options(populate_existing=True))
     if binding is None or not binding.is_enabled:
@@ -78,7 +91,7 @@ def freeze_binding_sync(db, purpose):
             return None
         capabilities.update({key: getattr(model, key) for key in RUNTIME_FIELDS})
         try:
-            policy = current_policy_sync(db, REVIEW_PURPOSE, operation=purpose)
+            policy = current_policy_sync(db, role, operation=purpose)
             parameters = model_request_parameters(
                 {**policy.parameters, "api_path": binding_parameters.get("api_path", "/chat/completions")},
                 capabilities,
@@ -103,9 +116,31 @@ def retrieval_space(binding, revision):
     return f"retrieval-v1:{namespace}"
 
 
-def freeze_config_sync(db):
+def latest_metadata(db, question_id, *, status=None):
+    query = select(QuestionMetadataRun).where(QuestionMetadataRun.question_id == question_id)
+    if status is not None:
+        query = query.where(QuestionMetadataRun.status == status)
+    return db.scalar(query.order_by(QuestionMetadataRun.created_at.desc(), QuestionMetadataRun.id.desc()).limit(1))
+
+
+def freeze_config_sync(db, question):
     config = {"protocol_version": SCHEMA_VERSION, "model": freeze_binding_sync(db, QUESTION_ENRICHMENT_PURPOSE),
               "embedding": freeze_binding_sync(db, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE)}
+    prior = latest_metadata(db, question.id)
+    scope_prior = prior if prior is not None and prior.status == "succeeded" else latest_metadata(db, question.id, status="succeeded")
+    config.update(prior_metadata_run_id=str(prior.id) if prior else None,
+                  prior_course_scope=scope_prior.course_scope if scope_prior else None)
+    rubric = db.scalar(select(DifficultyRubric).where(DifficultyRubric.is_published.is_(True),
+        DifficultyRubric.subject == "math", DifficultyRubric.version_key.is_not(None)).order_by(
+        (DifficultyRubric.id == question.difficulty_rubric_id).desc(), DifficultyRubric.created_at.desc()).limit(1))
+    if rubric is not None:
+        dimensions = {}
+        for dimension, level in db.execute(select(DifficultyDimension, DifficultyLevel).join(
+                DifficultyLevel, DifficultyLevel.dimension_id == DifficultyDimension.id).where(
+                DifficultyDimension.rubric_id == rubric.id).order_by(DifficultyDimension.sort_order, DifficultyLevel.sort_order)):
+            row = dimensions.setdefault(dimension.key, {"name": dimension.name, "levels": {}})
+            row["levels"][level.value] = level.description or level.label
+        config.update(rubric_id=str(rubric.id), rubric_hash=rubric.content_hash, rubric=dimensions)
     catalog = db.scalar(select(MetadataTaxonomyVersion).where(MetadataTaxonomyVersion.status == "published",
         MetadataTaxonomyVersion.subject == "math").order_by(MetadataTaxonomyVersion.published_at.desc()).limit(1))
     if catalog is not None:
@@ -114,6 +149,7 @@ def freeze_config_sync(db):
         config["catalog"] = {entry.stable_id: {"name": entry.name, "category": entry.category,
             "course_scope": entry.course_scope, "description": entry.description} for entry in entries}
         config["catalog_version"] = catalog.version_key
+        config["catalog_id"] = str(catalog.id)
         config["catalog_hash"] = catalog.content_hash
     else:
         config["catalog"] = None
@@ -129,7 +165,7 @@ def enqueue_sync(
     automatic: bool = False,
 ):
     """调用者先锁题目；发布的新题尚无竞争。同事务持久化，不接触 broker。"""
-    config = freeze_config_sync(db) if automatic else None
+    config = freeze_config_sync(db, question) if automatic else None
     if config is not None and config["model"] is None:
         return None
     payload = snapshot_sync(db, question)
@@ -152,8 +188,14 @@ def enqueue_sync(
         db.add(QuestionProcessingIdempotencyKey(idempotency_key=idempotency_key, run_id=active.id))
         db.flush()
         return active
+    from app.services.metadata.jobs import ACTIVE_RUN_STATUSES as METADATA_ACTIVE_RUN_STATUSES
+    if db.scalar(select(QuestionMetadataRun.id).where(
+        QuestionMetadataRun.question_id == question.id,
+        QuestionMetadataRun.status.in_(METADATA_ACTIVE_RUN_STATUSES),
+    ).limit(1)):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "正在分析知识点与难度，请等待任务完成")
     if config is None:
-        config = freeze_config_sync(db)
+        config = freeze_config_sync(db, question)
     run = QuestionProcessingRun(id=uuid.uuid4(), question_id=question.id, idempotency_key=idempotency_key,
         trace_id=get_trace_id() or new_trace_id(), input_hash=input_hash, input_snapshot=payload,
         config_snapshot=config, status="queued", generation=0, attempts=0, requested_by=requested_by)

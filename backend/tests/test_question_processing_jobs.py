@@ -12,7 +12,7 @@ import uuid
 import pytest
 from sqlalchemy import select
 
-from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, REVIEW_PURPOSE
+from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE
 from app.config import settings
 from app.models import (
     ModelBinding,
@@ -161,8 +161,8 @@ async def test_publishing_enqueues_one_run_per_question(db_session):
     assert total == first.id
 
 
-def seed_review_binding_sync(session, *, purpose=REVIEW_PURPOSE):
-    """在同步会话中写入生效的审核角色绑定。"""
+def seed_review_binding_sync(session, *, purpose=SECONDARY_REVIEW_PURPOSE):
+    """在同步会话中写入生效的二次复核角色绑定。"""
 
     if not settings.MODEL_SECRET_ENCRYPTION_KEY.strip():
         settings.MODEL_SECRET_ENCRYPTION_KEY = Fernet.generate_key().decode()
@@ -297,14 +297,15 @@ def test_publish_candidate_leaves_todo_only_when_enabled(
         assert run.input_snapshot["stem_text"] == candidate.stem_text
         assert run.input_hash
         assert run.config_snapshot["model"]["purpose"] == QUESTION_ENRICHMENT_PURPOSE
-        assert run.config_snapshot["model"]["role"] == REVIEW_PURPOSE
+        assert run.config_snapshot["model"]["role"] == SECONDARY_REVIEW_PURPOSE
         assert run.config_snapshot["model"]["binding_id"] == str(binding.id)
 
 
+@pytest.mark.parametrize("purpose", [QUESTION_ENRICHMENT_PURPOSE, REVIEW_PURPOSE])
 def test_publish_candidate_skips_todo_when_only_legacy_binding_exists(
-    clean_business_tables, sync_session_factory, monkeypatch,
+    clean_business_tables, sync_session_factory, monkeypatch, purpose,
 ):
-    """旧初加工绑定不能触发自动建待办。"""
+    """旧初加工或初审模型均不能替代二次复核角色。"""
 
     from app.models import ImportBatch, ImportJob, ImportJobStatus, ImportJobType, Paper
     from app.models.question_candidate import CandidateStatus
@@ -312,7 +313,7 @@ def test_publish_candidate_skips_todo_when_only_legacy_binding_exists(
 
     monkeypatch.setattr(settings, "QUESTION_PROCESSING_AUTO_ON_PUBLISH", True)
     with sync_session_factory() as session:
-        seed_review_binding_sync(session, purpose=QUESTION_ENRICHMENT_PURPOSE)
+        seed_review_binding_sync(session, purpose=purpose)
         batch = ImportBatch(created_by=OPERATOR_ID, source="local_upload", input_payload={})
         paper = Paper(paper_title="未配置用途发布试卷", source_provider="local_upload")
         session.add_all([batch, paper])
@@ -441,6 +442,66 @@ async def test_active_run_is_reused_for_new_key(db_session):
     second = await enqueue(db_session, question, key=uuid.uuid4().hex)
 
     assert second.id == first.id
+
+
+async def test_active_metadata_run_blocks_new_question_processing_run(db_session):
+    """知识点与难度分析仍在途时，不新建初加工任务。"""
+
+    from app.models.question_metadata import QuestionMetadataRun
+    from app.services.metadata.snapshot import canonical_hash
+
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+    payload = await db_session.run_sync(lambda sync: jobs.snapshot_sync(sync, question))
+    db_session.add(
+        QuestionMetadataRun(
+            question_id=question.id,
+            question_version=question.version,
+            course_scope=SCOPE,
+            input_snapshot=payload,
+            input_hash=canonical_hash(payload),
+            config_snapshot={},
+            status="running",
+            idempotency_key=uuid.uuid4().hex,
+        )
+    )
+    await db_session.flush()
+
+    with pytest.raises(BusinessError) as excinfo:
+        await enqueue(db_session, question, key=uuid.uuid4().hex)
+
+    assert excinfo.value.code == ErrorCode.VERSION_CONFLICT
+    assert await db_session.scalar(
+        select(QuestionProcessingRun.id).where(QuestionProcessingRun.question_id == question.id)
+    ) is None
+
+
+async def test_failed_metadata_run_does_not_freeze_prior_course_scope(db_session):
+    """失败元数据分析的范围不约束下一次生成，避免反复扣费后失败。"""
+
+    from app.models.question_metadata import QuestionMetadataRun
+    from app.services.metadata.snapshot import canonical_hash
+
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+    payload = await db_session.run_sync(lambda sync: jobs.snapshot_sync(sync, question))
+    failed = QuestionMetadataRun(
+        question_id=question.id,
+        question_version=question.version,
+        course_scope="hs_required_plus_selective",
+        input_snapshot=payload,
+        input_hash=canonical_hash(payload),
+        config_snapshot={},
+        status="failed",
+        idempotency_key=uuid.uuid4().hex,
+    )
+    db_session.add(failed)
+    await db_session.flush()
+
+    run = await enqueue(db_session, question, key=uuid.uuid4().hex)
+
+    assert run.config_snapshot["prior_metadata_run_id"] == str(failed.id)
+    assert run.config_snapshot["prior_course_scope"] is None
 
 
 async def test_terminal_run_allows_a_new_run(db_session):

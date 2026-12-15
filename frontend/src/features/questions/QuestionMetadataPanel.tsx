@@ -52,7 +52,7 @@ function MetadataSession({ question, onQuestionChanged }: Props) {
       if (!abort.signal.aborted) setLoading(false)
     })
     return () => { abort.abort(); sequence.current += 1 }
-  }, [question.id])
+  }, [question])
 
   const refreshRun = useCallback(async (id: string) => {
     const signal = controller.current?.signal
@@ -149,7 +149,7 @@ function MetadataSession({ question, onQuestionChanged }: Props) {
     if (error) return '读取或操作失败'
     if (loading) return '正在读取'
     if (target && (active || failed)) return metadataStatusLabel(target.status)
-    if (expired) return '结果已过期'
+    if (expired && !states?.some((state) => state.fresh_suggestion)) return '结果已过期'
     if (pending) return '待复核'
     if (states?.every((state) => state.review_status === 'confirmed')) return '已人工确认'
     if (view?.legacy) return '历史数据'
@@ -159,7 +159,7 @@ function MetadataSession({ question, onQuestionChanged }: Props) {
     <AnalysisPanel label="题目元数据分析" title="知识点与难度" description={metadataDescription(view)}
       status={status()} attention={Boolean(error || expired || pending || failed)}>
       {view && <MetadataSummary view={view} assessment={run?.status === 'succeeded' && run.run_id === targetId ? run.assessment : null} />}
-      <p className="text-sm text-slate-600">仅支持高中数学。请明确确认课程范围，不根据题目年级自动推断。分析仅生成建议，不会自动应用知识点或难度。</p>
+      <p className="text-sm text-slate-600">AI 自动生成时会一并补入知识点和难度，保留人工确认结果。也可选择高中数学课程范围单独分析，单独分析仅生成建议。</p>
       <div className="flex flex-wrap items-end gap-3">
         <label className="grid min-w-0 max-w-full gap-1 text-sm">课程范围
           <select className={`${buttonClass} min-w-0 max-w-full`} value={scope} disabled={busy || active} onChange={(event) => {
@@ -181,19 +181,19 @@ function MetadataSession({ question, onQuestionChanged }: Props) {
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       {notice ? <p role="status" className="text-sm text-slate-600">{notice}</p> : null}
       {target ? <div className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
-        <p role="status">任务状态：{metadataStatusLabel(target.status)}</p>
+        <p role="status">任务状态：{view?.generated_with_solution && target.status === 'succeeded' ? '已随解答生成' : metadataStatusLabel(target.status)}</p>
           {run && (run.error_code || run.error_message || run.stop_reason) ? <p className="text-amber-800">停止原因：{metadataFailureLabel(run.error_code) ?? run.error_message ?? run.stop_reason ?? run.error_code}</p> : null}
           <details className="space-y-2 text-slate-600">
             <summary className="w-fit cursor-pointer font-medium">运行详情</summary>
             <p className="break-all">分析运行 ID：{target.id}</p>
             {run ? <>
               <p>本次范围：{metadataScopeLabels[run.course_scope]} · 输入题目版本：{run.question_version}</p>
-              <p>调用预算：已用 {run.budget.used_calls} / {run.budget.max_calls} 次，剩余 {run.budget.remaining_calls} 次</p>
+              {!view?.generated_with_solution && <p>调用预算：已用 {run.budget.used_calls} / {run.budget.max_calls} 次，剩余 {run.budget.remaining_calls} 次</p>}
             </> : null}
           </details>
       </div> : !loading && view ? <p className="text-sm text-slate-500">尚未发起分析。</p> : null}
       {view && pending ? <MetadataReviewForm
-        key={`${question.id}:${run?.run_id ?? view.latest_run?.id ?? 'none'}:${view.dimensions.knowledge.latest_suggestion?.id ?? ''}:${view.dimensions.difficulty.latest_suggestion?.id ?? ''}`}
+        key={`${question.id}:${run?.assessment?.assessment_id ?? 'none'}:${view.dimensions.knowledge.latest_suggestion?.id ?? ''}:${view.dimensions.difficulty.latest_suggestion?.id ?? ''}`}
         questionId={question.id}
         view={view}
         assessment={run?.assessment ?? null}

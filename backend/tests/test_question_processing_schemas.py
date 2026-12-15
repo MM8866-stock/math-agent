@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from app.services.metadata.catalog import REQUIRED_DIMENSION_MAX_SCORES
 from app.services.metadata.snapshot import MetadataRunFailure
 from app.services.question_processing.schemas import needs_review, validate_card
 
@@ -58,6 +59,18 @@ def _card(**overrides):
             }
         ],
         "turning_points": [],
+        "final_answer": {"text": "{2}", "step_ids": ["step:1"]},
+        "assessment_scope": "hs_required",
+        "difficulty": {
+            key: {
+                "level": "L2",
+                "uncertain": False,
+                "evidence_type": "source",
+                "evidence_ref": "stem",
+                "note": "由题干条件评估",
+            }
+            for key in REQUIRED_DIMENSION_MAX_SCORES
+        },
         "knowledge": [
             {"stable_id": "kp:set", "role": "core", "evidence_refs": ["stem"]}
         ],
@@ -428,15 +441,29 @@ def test_missing_solution_forces_derived_steps():
     assert needs_review(result) is True
 
 
-def test_missing_input_cannot_be_declared_analyzable():
-    """缺答案/解析时不得声明完整（验收条件 3）。"""
+def test_missing_answer_or_solution_may_still_be_analyzable():
+    """缺答案/解析但题面可独立求解时允许 analyzable；缺失仍进入 input_missing_fields。"""
 
-    error = _rejected(
-        _card(),
-        snapshot={**SNAPSHOT, "solution_text": None},
+    result = _validate(
+        _card(
+            steps=[
+                {
+                    "id": "step:1",
+                    "action": "模型推导公共元素",
+                    "depends_on": [],
+                    "prerequisites": [],
+                    "evidence_type": "derived",
+                    "evidence_refs": ["stem"],
+                }
+            ],
+            methods=[{"stable_id": "mth:enum", "evidence_refs": ["stem"]}],
+        ),
+        snapshot={**SNAPSHOT, "solution_text": None, "answer_text": None},
     )
 
-    assert error.error_code == "processing_output_invalid"
+    assert result["completeness"]["status"] == "analyzable"
+    assert result["input_missing_fields"] == ["answer_text", "solution_text"]
+    assert needs_review(result) is False
 
 
 def test_missing_or_conflict_cannot_coexist_with_analyzable():
@@ -501,3 +528,169 @@ def test_uncertainty_surfaces_as_needs_review(override):
 
 def test_fully_determined_card_is_not_flagged_for_review():
     assert needs_review(_validate(_card())) is False
+
+
+# --- v2：最终答案、评分范围与八维难度 -------------------------------------
+
+
+def test_final_answer_must_reference_real_steps():
+    error = _rejected(_card(final_answer={"text": "{2}", "step_ids": ["step:9"]}))
+
+    assert error.error_code == "processing_output_invalid"
+    assert error.message == "最终答案引用了不存在的解题步骤"
+
+
+def test_final_answer_must_have_text_and_step_ids():
+    empty_text = _rejected(_card(final_answer={"text": " ", "step_ids": ["step:1"]}))
+    empty_steps = _rejected(_card(final_answer={"text": "{2}", "step_ids": []}))
+
+    assert empty_text.error_code == "processing_output_invalid"
+    assert empty_steps.error_code == "processing_output_invalid"
+
+
+def test_missing_final_answer_requires_review_reason():
+    error = _rejected(_card(final_answer=None))
+
+    assert error.error_code == "processing_output_invalid"
+    assert error.message == "无法得出答案时必须标明待复核并说明原因"
+
+    accepted = _validate(
+        _card(
+            final_answer=None,
+            completeness={
+                "status": "missing",
+                "reasons": ["无法确定最终答案"],
+                "missing": [],
+                "conflicts": [],
+            },
+            uncertainties=["无法确定最终答案"],
+        )
+    )
+    assert accepted["final_answer"] is None
+    assert needs_review(accepted) is True
+
+
+def test_assessment_scope_must_match_course_scope():
+    error = _rejected(_card(assessment_scope="hs_required_plus_selective"))
+
+    assert error.error_code == "processing_output_invalid"
+    assert error.message == "评分范围与课程适用范围不一致"
+
+    accepted = _validate(
+        _card(
+            assessment_scope="hs_required_plus_selective",
+            course_scope={
+                "applicable": ["hs_required", "hs_required_plus_selective"],
+                "uncertain": False,
+                "explanation": "选择性必修也适用。",
+            },
+        )
+    )
+    assert accepted["assessment_scope"] == "hs_required_plus_selective"
+
+
+def test_difficulty_requires_all_eight_dimensions():
+    missing = dict(_card()["difficulty"])
+    missing.pop("knowledge_span")
+    error = _rejected(_card(difficulty=missing))
+
+    extra = dict(
+        _card()["difficulty"],
+        invented={
+            "level": "L2",
+            "uncertain": False,
+            "evidence_type": "source",
+            "evidence_ref": "stem",
+            "note": "x",
+        },
+    )
+    error_extra = _rejected(_card(difficulty=extra))
+
+    assert error.error_code == "processing_output_invalid"
+    assert error.message == "必须逐项评估完整的八个难度维度"
+    assert error_extra.error_code == "processing_output_invalid"
+
+
+def test_difficulty_uncertainty_must_match_null_level():
+    uncertain_with_level = dict(_card()["difficulty"])
+    uncertain_with_level["reasoning_depth"] = {
+        "level": "L2",
+        "uncertain": True,
+        "evidence_type": "derived",
+        "evidence_ref": "stem",
+        "note": "x",
+    }
+    error = _rejected(_card(difficulty=uncertain_with_level))
+
+    level_without_uncertain = dict(_card()["difficulty"])
+    level_without_uncertain["reasoning_depth"] = {
+        "level": None,
+        "uncertain": False,
+        "evidence_type": "derived",
+        "evidence_ref": "stem",
+        "note": "x",
+    }
+    error2 = _rejected(_card(difficulty=level_without_uncertain))
+
+    assert error.error_code == "processing_output_invalid"
+    assert error.message == "难度等级、确定性或证据引用无效"
+    assert error2.error_code == "processing_output_invalid"
+
+
+def test_difficulty_source_evidence_must_come_from_original_input():
+    bad = dict(_card()["difficulty"])
+    bad["reasoning_depth"] = {
+        "level": "L2",
+        "uncertain": False,
+        "evidence_type": "source",
+        "evidence_ref": "step:1",
+        "note": "x",
+    }
+    error = _rejected(_card(difficulty=bad))
+
+    assert error.error_code == "processing_output_invalid"
+    assert error.message == "原文难度证据必须引用原始输入"
+
+
+def test_difficulty_evidence_ref_must_exist():
+    bad = dict(_card()["difficulty"])
+    bad["reasoning_depth"] = {
+        "level": "L2",
+        "uncertain": False,
+        "evidence_type": "source",
+        "evidence_ref": "step:9",
+        "note": "x",
+    }
+    error = _rejected(_card(difficulty=bad))
+
+    assert error.error_code == "processing_output_invalid"
+    assert error.message == "难度等级、确定性或证据引用无效"
+
+
+def test_uncertain_difficulty_surfaces_as_needs_review():
+    difficulty = dict(_card()["difficulty"])
+    difficulty["reasoning_depth"] = {
+        "level": None,
+        "uncertain": True,
+        "evidence_type": "derived",
+        "evidence_ref": "stem",
+        "note": "题干无法判断推理深度",
+    }
+    result = _validate(_card(difficulty=difficulty))
+
+    assert result["difficulty"]["reasoning_depth"]["level"] is None
+    assert needs_review(result) is True
+
+
+def test_difficulty_evidence_type_must_be_source_or_derived():
+    bad = dict(_card()["difficulty"])
+    bad["reasoning_depth"] = {
+        "level": "L2",
+        "uncertain": False,
+        "evidence_type": "guess",
+        "evidence_ref": "stem",
+        "note": "x",
+    }
+    error = _rejected(_card(difficulty=bad))
+
+    assert error.error_code == "processing_output_invalid"

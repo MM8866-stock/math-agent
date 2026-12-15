@@ -8,7 +8,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select
 
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
-from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, REVIEW_PURPOSE
+from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE
 from app.config import settings
 from app.models import ModelBinding, ModelProvider, ModelProviderModel, ModelProviderRevision
 from app.models.model_binding import ModelBindingStatus
@@ -17,6 +17,8 @@ from app.models.question_processing import QuestionProcessingResult, QuestionPro
 from app.models.question_metadata import MetadataTaxonomyEntry, MetadataTaxonomyVersion
 from app.schemas.process_policy import fixed_parameters, parameter_defaults
 from app.schemas.settings import QuestionEmbeddingParameters
+from app.services.metadata.catalog import REQUIRED_DIMENSION_MAX_SCORES
+from app.services.metadata.publishing import publish_rubric_seed
 from app.services.question_processing import jobs
 from app.services.question_processing.pipeline import execute_run
 from app.services.secrets import encrypt_secret
@@ -67,6 +69,13 @@ VALID_CARD = {
         }
     ],
     "turning_points": [],
+    "final_answer": {"text": "{2}", "step_ids": ["step:1"]},
+    "assessment_scope": SCOPE,
+    "difficulty": {
+        key: {"level": "L2", "uncertain": False, "evidence_type": "source",
+              "evidence_ref": "stem", "note": "由题干条件评估"}
+        for key in REQUIRED_DIMENSION_MAX_SCORES
+    },
     "knowledge": [{"stable_id": "hs.set.membership", "role": "core", "evidence_refs": ["stem"]}],
     "methods": [],
     "unmapped_concepts": [],
@@ -118,7 +127,7 @@ def test_enrichment_policy_fixes_single_attempt():
     fixed = fixed_parameters(QUESTION_ENRICHMENT_PURPOSE)
 
     assert fixed["max_attempts"] == 1
-    assert fixed["prompt_version"] == "question-enrichment-v1"
+    assert fixed["prompt_version"] == "question-enrichment-v2"
     assert fixed["response_format"] == "json_object"
     assert defaults["max_attempts"] == 1
 
@@ -213,9 +222,10 @@ async def _seed(db, *, chat_parameters=None, embedding_parameters=None):
         )
     await db.flush()
 
+    await db.run_sync(lambda sync: publish_rubric_seed(sync, version_key="hs_math_rubric_v1"))
     bindings = []
     for purpose, parameters, model_name in (
-        (REVIEW_PURPOSE, chat_parameters, "chat-model"),
+        (SECONDARY_REVIEW_PURPOSE, chat_parameters, "chat-model"),
         (
             QUESTION_EMBEDDING_PURPOSE,
             {
@@ -286,7 +296,7 @@ async def _seed(db, *, chat_parameters=None, embedding_parameters=None):
                 max_output_tokens=2048,
                 context_window=32768,
                 supports_images=False,
-                supports_chat=purpose == REVIEW_PURPOSE,
+                supports_chat=purpose == SECONDARY_REVIEW_PURPOSE,
                 supports_embeddings=purpose == QUESTION_EMBEDDING_PURPOSE,
                 is_configured=True,
             )
@@ -370,5 +380,6 @@ async def test_successful_run_uses_one_chat_and_one_embedding_call(db_session):
     assert len(gateway.embed_calls) == 1
     # 业务动作的固定次数随任务冻结。
     stored = await db_session.get(QuestionProcessingRun, run.id)
+    assert stored.config_snapshot["model"]["role"] == SECONDARY_REVIEW_PURPOSE
     assert stored.config_snapshot["model"]["parameters"]["max_attempts"] == 1
     assert stored.config_snapshot["model"]["process_policy_version"] is not None
