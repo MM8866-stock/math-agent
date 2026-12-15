@@ -1,5 +1,9 @@
 """公共测试槽的身份边界。错误地址一律由替身模拟，不连接开发数据库。"""
 from contextlib import contextmanager
+import os
+from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock, AsyncMock
 
@@ -188,3 +192,75 @@ def test_migration_rejected_connection_is_closed_and_listener_removed(setup_data
             assert len(seen) == 1
     finally:
         guard.dispose()
+
+
+def test_cleanup_failure_stops_next_case(tmp_path):
+    """公共清理失败时必须立即中止会话，后续用例绝不在脏库基线上执行。"""
+    first_case_marker = tmp_path / "first_case.ran"
+    next_case_marker = tmp_path / "next_case.ran"
+    child_conftest = """
+from contextlib import nullcontext
+import pytest
+from tests import conftest
+from tests.conftest import clean_business_tables  # noqa: F401
+
+calls = 0
+
+
+def failing_clean(slot, *, exclusive=True):
+    global calls
+    assert slot == "test-slot" and exclusive
+    calls += 1
+    if calls == 2:
+        raise RuntimeError("CONTROLLED_CLEANUP_FAILURE")
+
+
+conftest._truncate_business_tables = failing_clean
+conftest.guarded_transaction = lambda *args, **kwargs: nullcontext()
+
+
+@pytest.fixture(scope="session")
+def setup_database():
+    return "test-slot"
+"""
+    child_tests = f"""
+from pathlib import Path
+
+
+def test_first(clean_business_tables):
+    Path({str(first_case_marker)!r}).write_text("ran")
+
+
+def test_second(clean_business_tables):
+    Path({str(next_case_marker)!r}).write_text("ran")
+"""
+    (tmp_path / "conftest.py").write_text(child_conftest)
+    target = tmp_path / "test_cleanup_sentinel.py"
+    target.write_text(child_tests)
+    backend_root = Path(__file__).resolve().parents[1]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(backend_root)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "--rootdir",
+            str(tmp_path),
+            str(target),
+        ],
+        cwd=backend_root,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=45,
+    )
+    output = result.stdout + result.stderr
+    assert first_case_marker.exists(), output
+    assert result.returncode != 0, output
+    assert "测试库清理失败" in output, output
+    assert not next_case_marker.exists(), output
