@@ -13,7 +13,8 @@ concurrency:
 
 jobs:
   backend:
-    runs-on: ubuntu-latest
+    # 锁定的 Playwright 1.60 在 Ubuntu 26.04 上无法安装 Chromium。
+    runs-on: ubuntu-24.04
     env:
       DATABASE_URL_ASYNC: postgresql+asyncpg://postgres:test-password@127.0.0.1:5432/questionbank
       DATABASE_URL_SYNC: postgresql+psycopg2://postgres:test-password@127.0.0.1:5432/questionbank
@@ -199,7 +200,7 @@ jobs:
           python scripts/initialize_question_metadata.py --check-only
 
   frontend:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
