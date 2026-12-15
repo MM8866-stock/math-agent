@@ -54,11 +54,11 @@ def _image(data: bytes) -> dict:
 
 def _protocols() -> tuple[str, str, dict]:
     layout = _source_definitions(IMPORTS / "layout_labels.py", {"LABEL_ROLES", "V4_INSTRUCTION"})
-    review = _source_definitions(IMPORTS / "ai_review_transcription_v7.py", {"TRANSCRIPTION_V7_SCHEMA", "SYSTEM_PROMPT"})
+    from app.services.imports.ai_review_transcription_v7 import SYSTEM_PROMPT
     extract = _source_definitions(IMPORTS / "stages/extract.py", {
         "_MINERU_EXTRACT_SCHEMA", "build_extract_schema", "build_visual_request",
     }, {"json": json})
-    return layout["V4_INSTRUCTION"], review["SYSTEM_PROMPT"], extract
+    return layout["V4_INSTRUCTION"], SYSTEM_PROMPT, extract
 
 
 class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):

@@ -11,6 +11,7 @@ from sqlalchemy.pool import NullPool
 from app.models import Question, QuestionQuality, QuestionType
 from app.models.question_metadata import QuestionMetadataRun
 from app.services.metadata import budget, jobs
+from app.services.metadata.import_config import MODEL_CONFIG_SCHEMA
 from app.tasks import question_metadata_tasks as tasks
 from tests.conftest import TEST_DB_SYNC_URL, TEST_DB_URL
 from tests.test_question_metadata_concurrency import (
@@ -112,7 +113,7 @@ def test_execute_task_body_claims_run_and_persists_failure(
                 course_scope=SCOPE,
                 input_snapshot={},
                 input_hash="a" * 64,
-                config_snapshot={},
+                config_snapshot={"model_config_schema": MODEL_CONFIG_SCHEMA, "model": None, "review_model": None},
                 status="queued",
                 generation=0,
                 idempotency_key=f"task-{uuid.uuid4().hex}",

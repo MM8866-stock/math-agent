@@ -48,7 +48,7 @@ async def test_fresh_child_without_pdf_preserves_parent_and_human_content(clean_
     # create_reprocess_job 不再直接调用 freeze_region_selection：配置解析统一走
     # execution_config.inherit_config（在函数体内导入，所以补丁要打在定义模块上才生效）。
     monkeypatch.setattr(execution_config, "inherit_config", freeze)
-    child = await reprocessing.create_reprocess_job(db, job_id=parent.id, mode="reparse", identity=Identity(user_id=owner, role=UserRole.admin))
+    child = await reprocessing.create_reprocess_job(db, job_id=parent.id, mode="reparse", configuration_mode="inherit", identity=Identity(user_id=owner, role=UserRole.admin))
     assert child.parent_job_id == parent.id and child.current_stage == ImportJobStage.extracting_questions
     assert child.stage_outputs == {} and child.stage_states == {}
     assert child.stage_inputs["extract_binding"] == {"id": "new"}

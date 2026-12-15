@@ -1374,7 +1374,7 @@ async def test_zjw_empty_confirmation_backfills_legacy_publication_without_editi
     )
     # 模拟旧版：单题已经发布，但整卷只记 publication_only，没有正式关联。
     with monkeypatch.context() as legacy:
-        legacy.setattr(review, "finalize_reviewed_import", lambda *args: {})
+        legacy.setattr(review, "finalize_reviewed_import", lambda *args, _locked=None: {})
         for row in rows:
             approved = await client.post(
                 f"/api/v1/question-candidates/{row.id}/approve", json=snapshot(row)
@@ -1817,7 +1817,7 @@ async def test_publication_only_legacy_can_register_when_all_approved(
     await db_session.commit()
     # 模拟旧版：单题已发布，但整卷只记 publication_only，没有正式关联。
     with monkeypatch.context() as legacy:
-        legacy.setattr(review, "finalize_reviewed_import", lambda *args: {})
+        legacy.setattr(review, "finalize_reviewed_import", lambda *args, _locked=None: {})
         for row in rows[:-1]:
             await db_session.refresh(row)
             response = await client.post(

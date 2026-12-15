@@ -153,7 +153,7 @@ assert 'backend.tests.conftest' not in sys.modules
 assert boot.check_report(Path.cwd() / 'results.xml', int(code)) == 0
 ''')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('24 passed', result.stdout)
+        self.assertIn('26 passed', result.stdout)
 
     def test_native_configuration_ci_bridge(self):
         """原生配置的 CI 桥接路径可用。"""

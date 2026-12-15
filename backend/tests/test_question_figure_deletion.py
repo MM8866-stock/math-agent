@@ -699,6 +699,7 @@ async def test_delete_import_rechecks_jobs_after_reprocess_child_commits(
                 reprocess_session,
                 job_id=parent_id,
                 mode="reparse",
+                configuration_mode="inherit",
                 identity=ADMIN,
             )
         )

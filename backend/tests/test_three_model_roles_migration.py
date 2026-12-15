@@ -12,7 +12,6 @@ from app.models import AuditEvent, ModelBinding, ModelBindingStatus, ModelProvid
 from app.models.question_processing import QuestionProcessingResult, QuestionProcessingRun
 from app.schemas.settings import ModelProviderModelInput
 from app.services.question_processing.jobs import retrieval_space
-from tests.test_embedding_rebuild import _questions
 from tests.test_metadata_migration import _temporary_database
 
 
@@ -70,17 +69,21 @@ def test_cutover_preserves_core_bindings_business_events_and_provider_credential
                               actor_role="admin", evidence={"model": "fixture"})
             session.add_all([kept, AuditEvent(entity_type="model_binding", entity_id=shared_id,
                                               action="model_binding.activated", actor_role="admin")])
-            question = _questions(session, count=1)[0]
+            # 0055 的表尚无 0064 引入的分析和点睛字段。
+            question_id = session.scalar(text("""
+                INSERT INTO questions (id, question_type, stem_text, content_fingerprint)
+                VALUES (gen_random_uuid(), 'subjective', '向量重建题 1', :fingerprint) RETURNING id
+            """), {"fingerprint": "1".ljust(64, "0")})
             vector_role = next(binding for binding in bindings if binding.purpose == "question_embedding")
             target_space = retrieval_space(vector_role, revision)
             run = QuestionProcessingRun(
-                question_id=question.id, idempotency_key="roles-test", trace_id="0" * 32,
+                question_id=question_id, idempotency_key="roles-test", trace_id="0" * 32,
                 input_hash="a" * 64, input_snapshot={}, config_snapshot={}, status="ready",
             )
             session.add(run)
             session.flush()
             session.add(QuestionProcessingResult(
-                question_id=question.id, run_id=run.id, valid=True, input_hash=run.input_hash,
+                question_id=question_id, run_id=run.id, valid=True, input_hash=run.input_hash,
                 search_text="函数", content_hash="b" * 64, embedding=[1.0] * 1024,
                 embedding_space=f"retrieval-v1:binding:{legacy.id}",
             ))
@@ -105,7 +108,7 @@ def test_cutover_preserves_core_bindings_business_events_and_provider_credential
             command.upgrade(config, "head")
         with engine.begin() as db:
             db.execute(text("UPDATE question_processing_results SET embedding_space=:space WHERE question_id=:id"),
-                       {"space": target_space, "id": question.id})
+                       {"space": target_space, "id": question_id})
         command.upgrade(config, "0059_model_usage_rates")
         with engine.connect() as db:
             assert tuple(db.execute(text("""
@@ -118,7 +121,7 @@ def test_cutover_preserves_core_bindings_business_events_and_provider_credential
             assert list(db.execute(select(ModelBinding.id, ModelBinding.purpose, ModelBinding.config_version)
                                    .where(ModelBinding.status == ModelBindingStatus.active).order_by(ModelBinding.config_version))) == expected
             assert db.execute(text("SELECT id, evidence FROM audit_events WHERE entity_id=:id"), {"id": shared_id}).one() == (kept.id, kept.evidence)
-            assert db.scalar(text("SELECT id FROM questions WHERE id=:id"), {"id": question.id}) == question.id
+            assert db.scalar(text("SELECT id FROM questions WHERE id=:id"), {"id": question_id}) == question_id
             key_bytes, model_configs = db.execute(text("SELECT api_key_ciphertext,model_configs FROM model_provider_revisions WHERE id=:id"),
                               {"id": revision.id}).one()
             assert bytes(key_bytes) == b"fixture"
@@ -133,6 +136,7 @@ def test_cutover_preserves_core_bindings_business_events_and_provider_credential
                 "question_review": {"pdf_thinking_level", "zjw_thinking_level"},
                 "question_extract_vision": {"thinking_level"},
                 "question_secondary_review": {"thinking_level"},
+                "question_solution_generation": {"thinking_level"},
             }
             assert db.scalar(text("SELECT count(*) FROM model_call_attempts")) == 1
             assert not {"model_call_outcomes", "model_metric_daily"} & set(inspect(db).get_table_names())

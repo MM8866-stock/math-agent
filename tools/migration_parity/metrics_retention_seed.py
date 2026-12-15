@@ -30,11 +30,10 @@ MAINTENANCE_ROLE = "math_agent_audit_maintenance"
 # 口令必须先通过这个闭包校验才允许进入任何 SQL 文本，因此不存在任意口令插值。
 SECRET_PATTERN = re.compile(r"[a-f0-9]{64}")
 # 维护角色需要的表：明细（读+改聚合标记+删）、汇总（读+写+删）、模型配置审计（删）。
-READ_TABLES = ("model_call_attempts", "model_call_outcomes", "model_metric_daily",
-               "audit_events")
-WRITE_TABLES = ("model_call_attempts", "model_call_outcomes", "model_metric_daily")
-DELETE_TABLES = ("model_call_attempts", "model_call_outcomes", "model_metric_daily",
-                 "audit_events")
+# 0056 已移除 outcomes 与 daily 汇总表，当前测试库只保留调用明细和审计。
+READ_TABLES = ("model_call_attempts", "audit_events")
+WRITE_TABLES = ("model_call_attempts",)
+DELETE_TABLES = READ_TABLES
 # 行锁所需的列级写权限：PostgreSQL 的 `SELECT … FOR UPDATE SKIP LOCKED` 要求被锁关系上
 # 有 UPDATE 权限（表级或列级皆可）。审计明细表的清理会先按 id 加行锁，但 audit_events
 # 是 append-only 审计表，因此这里只授**列级** UPDATE(id)，够行锁用即可，绝不给整表

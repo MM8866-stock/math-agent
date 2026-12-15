@@ -63,7 +63,8 @@ def hook(event, args):
 sys.addaudithook(hook)
 spec = importlib.util.spec_from_file_location('cold_takeover', {module!r})
 module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+source = spec.loader.get_source(spec.name)
+exec(compile(source, spec.origin, 'exec'), module.__dict__)
 result = {{
     'events': sorted({{event for event, _ in seen}}),
     'opens': [arg for event, arg in seen if event == 'open'],

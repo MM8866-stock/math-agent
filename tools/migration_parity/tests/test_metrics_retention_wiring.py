@@ -59,14 +59,15 @@ class SeedImportabilityTests(unittest.TestCase):
     def test_schema_regrant_reuses_the_provision_privilege_set(self):
         grants = seed.schema_grants()
         provision = seed.role_statements('questionbank_test', SECRET)
-        self.assertEqual(len(grants), 17)
+        self.assertEqual(seed.READ_TABLES, ('model_call_attempts', 'audit_events'))
+        self.assertEqual(len(grants), 9)
         for statement in grants:
             self.assertEqual(provision.count(statement), 1)
             self.assertNotIn(SECRET, statement)
             self.assertFalse(any(word in statement for word in
                                  ('CREATE ROLE', 'ALTER ROLE', 'PASSWORD', 'GRANT CREATE')))
-        self.assertEqual(sum('GRANT DELETE' in statement for statement in grants), 4)
-        self.assertEqual(sum('REVOKE TRUNCATE' in statement for statement in grants), 4)
+        self.assertEqual(sum('GRANT DELETE' in statement for statement in grants), 2)
+        self.assertEqual(sum('REVOKE TRUNCATE' in statement for statement in grants), 2)
 
     def test_worker_module_imports_without_site_packages(self):
         code = (f"import sys; sys.path.insert(0, {str(ROOT)!r}); "

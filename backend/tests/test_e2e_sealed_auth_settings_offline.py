@@ -90,8 +90,9 @@ class SealedAuthSettingsOfflineTests(unittest.TestCase):
         self.assertEqual(actual, expected)
         self.assertNotIn('HOST_SECRET', repr(actual))
         self.assertNotIn('foreign.invalid', repr(actual))
+        self.assertNotIn('MODEL_METRICS_MAINTENANCE_DATABASE_URL', actual)
         for field in ('MODEL_HUB_TEST_REDIS_URL', 'MODEL_HUB_DIAGNOSTIC_REDIS_URL',
-                      'MODEL_HUB_SPLIT_REDIS_URL', 'MODEL_METRICS_MAINTENANCE_DATABASE_URL',
+                      'MODEL_HUB_SPLIT_REDIS_URL',
                       'LLM_API_URL', 'LLM_API_KEY', 'SILICONFLOW_API_KEY', 'SILICONFLOW_API_URL',
                       'MINERU_BASE_URL', 'MINERU_TOKEN', 'ZJW_COOKIE_FILE', 'ZJW_COOKIE_OWNER_ID'):
             self.assertEqual(actual[field], '', field)

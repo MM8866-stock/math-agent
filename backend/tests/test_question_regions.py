@@ -100,23 +100,18 @@ def test_legacy_pipeline_stays_on_mineru():
     assert stage_after_prepare({"pipeline_version": "region-v1"}) is ImportJobStage.locating_questions
 
 
-def test_output_budget_follows_the_explicit_request():
-    """输出预算只认显式请求；推理能力本身不再自动放大预算。
+def test_output_budget_follows_the_configured_model():
+    """当前模型显式声明上限，推理能力与旧请求预算均不能覆盖它。"""
+    import pytest
+    from app.services.settings.model_capabilities import model_request_parameters
+    from app.utils.errors import BusinessError, ErrorCode
 
-    推理模型的思考确实会占用输出预算（5a5c905b），但 e0ef9259 把 `_output_tokens`
-    收敛成「显式请求预算，并在 256..32768 之间夹取」，理由写在它的 docstring 里：
-    reasoning is not permission to enlarge it —— 放开预算必须由配置显式给出，否则
-    `check_output_budget` 会拒绝超限参数。32768 的旧默认只保留给未声明
-    `process_policy_version` 的历史策略（见 app/services/imports/recognition.py
-    组装 SplitModelCall 的那处三元表达式）。
-    """
-
-    from app.services.imports.recognition import _output_tokens
-
-    assert _output_tokens({"supports_reasoning": True, "max_output_tokens": 4096}) == 4096
-    assert _output_tokens({"supports_reasoning": True, "max_output_tokens": 32768}) == 32768
-    assert _output_tokens({"max_output_tokens": 2048}) == 2048
-    assert _output_tokens({}) == 4096
-    assert _output_tokens({"max_output_tokens": "bad"}) == 4096
-    assert _output_tokens({"max_output_tokens": 10}) == 256
-    assert _output_tokens({"max_output_tokens": 100000}) == 32768
+    legacy = {"max_output_tokens": 4096}
+    for limit in (10, 2048, 4096, 32768, 100000):
+        for reasoning in (True, False):
+            caps = {"supports_reasoning": reasoning, "max_output_tokens": limit}
+            assert model_request_parameters(legacy, caps)["max_output_tokens"] == limit
+    for invalid in ({}, {"max_output_tokens": "bad"}, {"max_output_tokens": 0}):
+        with pytest.raises(BusinessError) as exc:
+            model_request_parameters(legacy, invalid)
+        assert exc.value.code == ErrorCode.MODEL_NOT_CONFIGURED

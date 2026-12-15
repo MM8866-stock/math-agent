@@ -76,8 +76,8 @@ class OwnedMigrationPreconditionTests(unittest.TestCase):
         config = Config()
         config.set_main_option('script_location', str(Path(__file__).resolve().parents[1] / 'alembic'))
         scripts = ScriptDirectory.from_config(config)
-        head = scripts.get_current_head()
-        self.assertEqual(head, '0051_merge_auth_and_reference')
+        head = '0051_merge_auth_and_reference'
+        self.assertIn(head, {rev.revision for rev in scripts.walk_revisions(head=scripts.get_current_head())})
         with patch('socket.socket', side_effect=AssertionError('network forbidden')):
             auth_add = scripts._upgrade_revs(head, ('0050_difficulty_reference_sets',))
             main_add = scripts._upgrade_revs(head, ('0048_browser_auth',))

@@ -174,6 +174,8 @@ def _make_candidate(
         options_json=None,
         answer_text=answer_text,
         solution_text=solution_text,
+        analysis_text=None,
+        key_point_text=None,
         notes_text=notes_text,
         formulas=None,
         figures=None,

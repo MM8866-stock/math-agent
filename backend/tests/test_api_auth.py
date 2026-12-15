@@ -162,6 +162,7 @@ def test_require_admin_rejects_regular_user_with_403():
 @pytest.mark.asyncio
 async def test_auth_bypass_strict_one_returns_fixed_admin(monkeypatch):
     """校验 AUTH_BYPASS_FOR_TEST=1 时直接返回固定管理员身份。"""
+    monkeypatch.setattr("app.api.dependencies.isolated_settings", lambda: None)
     monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "1")
 
     identity = await get_current_identity(_Request())
@@ -187,12 +188,22 @@ async def test_auth_bypass_falls_back_to_settings_when_process_env_is_absent(
 @pytest.mark.asyncio
 async def test_process_env_explicitly_disables_settings_auth_bypass(monkeypatch):
     """校验进程环境变量为 0 时显式关闭 settings 里的绕过开关。"""
+    monkeypatch.setattr("app.api.dependencies.isolated_settings", lambda: None)
     monkeypatch.setitem(settings.__dict__, "AUTH_BYPASS_FOR_TEST", "1")
     monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "0")
 
     with pytest.raises(BusinessError) as exc_info:
         await get_current_identity(_Request())
 
+    assert exc_info.value.code == ErrorCode.INVALID_TOKEN
+
+
+@pytest.mark.asyncio
+async def test_isolated_auth_ignores_process_bypass(monkeypatch):
+    monkeypatch.setattr("app.api.dependencies.isolated_settings", lambda: {})
+    monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "1")
+    with pytest.raises(BusinessError) as exc_info:
+        await get_current_identity(_Request())
     assert exc_info.value.code == ErrorCode.INVALID_TOKEN
 
 
