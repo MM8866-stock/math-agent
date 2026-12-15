@@ -40,7 +40,7 @@ export function manualSourceCandidate(candidate: Pick<CandidateDto, 'split_evide
 /** 识别失败时只有可信资产身份，不替人判断题干图/解析图。 */
 export function manualFigureRolesPending(candidate: Pick<CandidateDto, 'split_evidence'>, figures: readonly QuestionFigureDto[]): boolean {
   return candidate.split_evidence?.source_type === 'zjw_question' && manualSourceCandidate(candidate)
-    && figures.some((figure) => figure.role !== 'stem' && figure.role !== 'solution')
+    && figures.some((figure) => !figure.duplicate_of && figure.excluded !== true && figure.role !== 'stem' && figure.role !== 'solution')
 }
 
 /** 判断当前候选题是否具备单题视觉重解析入口（直接以后端契约字段为准）。 */

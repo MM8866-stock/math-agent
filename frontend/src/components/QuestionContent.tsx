@@ -217,7 +217,7 @@ export function questionFigures(value: unknown): QuestionFigure[] {
   return value.flatMap((item) => {
     if (!item || typeof item !== 'object') return []
     const record = item as Record<string, unknown>
-    if (typeof record.artifact_id !== 'string' || typeof record.path !== 'string' || record.duplicate_of) return []
+    if (typeof record.artifact_id !== 'string' || typeof record.path !== 'string' || record.duplicate_of || record.excluded === true) return []
     return [{
       artifactId: record.artifact_id,
       path: record.path,

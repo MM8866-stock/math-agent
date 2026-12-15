@@ -158,6 +158,34 @@ export function CandidateEditor({
       return { ...updated, duplicate_of: keptId, duplicate_reason: reason }
     }),
   })
+  const changeRemoved = (index: number, removed: boolean) => change({
+    figures: draft.figures.map((figure, position) => {
+      if (position !== index) return figure
+      const original = context.candidate.figures?.[index]
+      const updated: QuestionFigureDto = { ...figure }
+      delete updated.excluded_origin
+      if (removed) {
+        delete updated.duplicate_of
+        delete updated.duplicate_reason
+        delete updated.duplicate_origin
+        if (updated.option_label) {
+          updated.option_label = null
+        }
+        return { ...updated, excluded: true, excluded_reason: '多余配图' }
+      }
+      if (!original?.excluded) {
+        delete updated.excluded
+        delete updated.excluded_reason
+        if (original && 'option_label' in original) {
+          updated.option_label = original.option_label
+        } else {
+          delete updated.option_label
+        }
+        return { ...original, ...updated }
+      }
+      return { ...updated, excluded: false, excluded_reason: null }
+    }),
+  })
 
   return (
     <section aria-label="候选题编辑" className="min-w-0 rounded-xl border border-slate-200 bg-white p-4">
@@ -209,7 +237,7 @@ export function CandidateEditor({
       <div className="mt-4 space-y-4">
         <CandidateFigures key={context.candidate.id} candidate={context.candidate} value={draft.figures}
           preview={draft} optionLabels={optionLabels} disabled={disabled} editing={editing}
-          onRoleChange={changeFigureRole} onOptionLabelChange={changeFigureOption} onDuplicateChange={changeDuplicate} />
+          onRoleChange={changeFigureRole} onOptionLabelChange={changeFigureOption} onDuplicateChange={changeDuplicate} onRemoveToggle={changeRemoved} />
         <button type="button" aria-expanded={editing} aria-controls="question-editor-fields" onClick={() => setEditing((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">{editing ? '收起编辑' : '编辑题目'}</button>
         <div id="question-editor-fields" hidden={!editing} className="space-y-4">
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
@@ -316,6 +344,7 @@ function candidateFigureEntries(value: unknown): CandidateFigureEntry[] {
     return [{
       key: `${artifactId || 'no-artifact'}-${index}`,
       duplicateOf: typeof record.duplicate_of === 'string' && record.duplicate_of ? record.duplicate_of : null,
+      excluded: record.excluded === true,
       artifactId,
       path,
       role: record.role === 'stem' || record.role === 'solution' ? record.role : null,
@@ -351,7 +380,7 @@ function figureProblem(cause: unknown): string {
  * 加载或解码失败 → 报错，占位说明不算成功；
  * 没有 artifact_id → 保留占位并说明缺少可核对资产。
  */
-function CandidateFigures({ candidate, value, preview, optionLabels, disabled, editing, onRoleChange, onOptionLabelChange, onDuplicateChange }: {
+function CandidateFigures({ candidate, value, preview, optionLabels, disabled, editing, onRoleChange, onOptionLabelChange, onDuplicateChange, onRemoveToggle }: {
   candidate: ReviewContextDto['candidate']
   value: QuestionFigureDto[]
   preview: CandidateDraft
@@ -362,6 +391,7 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
   onRoleChange: (index: number, role: 'stem' | 'solution' | null) => void
   onOptionLabelChange: (index: number, label: string | null) => void
   onDuplicateChange: (index: number, keptId: string | null, reason: string | null) => void
+  onRemoveToggle: (index: number, removed: boolean) => void
 }) {
   const candidateId = candidate.id
   const [comparison, setComparison] = useState<{ key: string; mark: boolean; referenceId?: string } | null>(null)
@@ -424,9 +454,10 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
   }))
   // 旧结果只在 artifact 集合与重试轮次一致时使用：修改角色或选项归属时复用已解码图像。
   const current = loaded?.key === expectedKey ? loaded : null
-  const allAssets = entries.filter((entry): entry is ReviewFigure => entry.artifactId !== null)
-  const withArtifact = allAssets.filter((entry) => !entry.duplicateOf)
+  const allAssets = entries.filter((entry): entry is ReviewFigure & { excluded: boolean } => entry.artifactId !== null)
+  const withArtifact = allAssets.filter((entry) => !entry.duplicateOf && !entry.excluded)
   const excluded = allAssets.filter((entry) => entry.duplicateOf)
+  const removed = allAssets.filter((entry) => entry.excluded)
   const retained = new Set(excluded.map((entry) => entry.duplicateOf))
   const withoutArtifact = entries.filter((entry) => entry.artifactId === null)
   const stemCount = withArtifact.filter((entry) => entry.role === 'stem').length
@@ -437,11 +468,11 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
     && !candidate.recognition_review && sourceReviewMode(candidate) === 'confirmed'
     && artifactIds.length === entries.length
   const comparable = allAssets.filter((entry) => entry.page && current?.urls[entry.artifactId])
-  const activeSources = comparable.filter((entry) => !entry.duplicateOf)
+  const activeSources = comparable.filter((entry) => !entry.duplicateOf && !entry.excluded)
   const comparing = comparable.find((entry) => entry.key === comparison?.key)
   const { hints, unverified } = useMemo(() => pendingFigureHints(candidate, sources), [candidate, sources])
   const pending = hints.flatMap((hint) => {
-    if (hint.id && excluded.some((item) => item.artifactId === hint.id)) return []
+    if (hint.id && (excluded.some((item) => item.artifactId === hint.id) || removed.some((item) => item.artifactId === hint.id))) return []
     const source = withArtifact.find((entry) => entry.artifactId === hint.id)
     const other = withArtifact.find((entry) => entry.artifactId === hint.other)
     return [{ ...hint, source, other }]
@@ -454,11 +485,24 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
     preview.notes, ...preview.options.map((option) => option.text),
   ].join('\n')
   const tokens = new Set(Array.from(text.matchAll(/(?:\bfigure(?:_id)?\s*['"]?\s*[:=]\s*['"]?|\/figures\/)([A-Za-z0-9_-]+)/g), (match) => match[1]))
-  const comparisonBlock = (entry: ReviewFigure) => {
+  const comparisonBlock = (entry: { artifactId: string; path: string }) => {
     if (retained.has(entry.artifactId)) return '其他重复图正在保留这张图，请先恢复那些重复图，再更换保留对象。'
     const figureId = sources.get(entry.artifactId)?.figureId
     if ((entry.path && text.includes(entry.path)) || text.includes(entry.artifactId) || (figureId && tokens.has(figureId))) {
       return '题干、答案、解析或选项直接引用这张图，请先修改正文中的图片引用。'
+    }
+    return null
+  }
+  const removeBlock = (entry: CandidateFigureEntry) => {
+    if (!entry.artifactId) return null
+    const base = comparisonBlock({ artifactId: entry.artifactId, path: entry.path })
+    if (base) return base
+    if (entry.role === 'stem' && entry.optionLabel) {
+      const boundOption = preview.options.find((option) => option.label === entry.optionLabel)
+      const sameOptionCount = withArtifact.filter((item) => item.role === 'stem' && item.optionLabel === entry.optionLabel).length
+      if (boundOption && !boundOption.text.trim() && sameOptionCount <= 1) {
+        return `该图是选项 ${entry.optionLabel} 的唯一配图，请先解除选项关联或补充选项文字。`
+      }
     }
     return null
   }
@@ -580,26 +624,37 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
           <button type="button" onClick={() => setAttempt((current) => current + 1)} className="mt-2 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium">重试加载题图</button>
         </div>
       ) : null}
-      <fieldset hidden={!editing || !entries.some((entry) => !entry.duplicateOf)} className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
+      <fieldset hidden={!editing || !entries.some((entry) => !entry.duplicateOf && !entry.excluded)} className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
         <legend className="font-medium">配图归属（答案图也归解析）</legend>
-        {entries.filter((entry) => !entry.duplicateOf).map((entry) => (
-          <div key={entry.key} className="flex flex-wrap items-center gap-2">
-            <span className="min-w-0 flex-1 truncate" title={entry.path}>{entry.caption}</span>
-            <select aria-label={`${entry.caption} 归属`} value={entry.role ?? ''} disabled={disabled || !entry.artifactId} onChange={(event) => onRoleChange(entry.index, event.target.value === 'stem' || event.target.value === 'solution' ? event.target.value : null)} className="rounded border border-slate-300 p-2">
-              <option value="" disabled={retained.has(entry.artifactId)}>未分类</option><option value="stem">题干图</option>
-              <option value="solution" disabled={excluded.some((item) => item.duplicateOf === entry.artifactId && item.role === 'stem')}>解析图（含答案图）</option>
-            </select>
-            {/* 选项关联只提供给题干图；目标只列实际存在的选项标签，不按图数量或顺序猜。 */}
-            {entry.role === 'stem' && optionLabels.length ? (
-              <select aria-label={`${entry.caption} 选项关联`} value={entry.optionLabel ?? ''}
-                disabled={disabled || !entry.artifactId || retained.has(entry.artifactId)} onChange={(event) => onOptionLabelChange(entry.index, event.target.value || null)} className="rounded border border-slate-300 p-2">
-                <option value="">未关联选项</option>
-                {optionLabels.map((label) => <option key={label} value={label}>{`选项 ${label}`}</option>)}
-                {entry.optionLabel && !optionLabels.includes(entry.optionLabel) ? <option value={entry.optionLabel}>{`选项 ${entry.optionLabel}（已不存在）`}</option> : null}
+        {entries.filter((entry) => !entry.duplicateOf && !entry.excluded).map((entry) => {
+          const removeReason = removeBlock(entry)
+          return (
+            <div key={entry.key} className="flex flex-wrap items-center gap-2">
+              <span className="min-w-0 flex-1 truncate" title={entry.path}>{entry.caption}</span>
+              <select aria-label={`${entry.caption} 归属`} value={entry.role ?? ''} disabled={disabled || !entry.artifactId} onChange={(event) => onRoleChange(entry.index, event.target.value === 'stem' || event.target.value === 'solution' ? event.target.value : null)} className="rounded border border-slate-300 p-2">
+                <option value="" disabled={retained.has(entry.artifactId)}>未分类</option><option value="stem">题干图</option>
+                <option value="solution" disabled={excluded.some((item) => item.duplicateOf === entry.artifactId && item.role === 'stem')}>解析图（含答案图）</option>
               </select>
-            ) : null}
-          </div>
-        ))}
+              {/* 选项关联只提供给题干图；目标只列实际存在的选项标签，不按图数量或顺序猜。 */}
+              {entry.role === 'stem' && optionLabels.length ? (
+                <select aria-label={`${entry.caption} 选项关联`} value={entry.optionLabel ?? ''}
+                  disabled={disabled || !entry.artifactId || retained.has(entry.artifactId)} onChange={(event) => onOptionLabelChange(entry.index, event.target.value || null)} className="rounded border border-slate-300 p-2">
+                  <option value="">未关联选项</option>
+                  {optionLabels.map((label) => <option key={label} value={label}>{`选项 ${label}`}</option>)}
+                  {entry.optionLabel && !optionLabels.includes(entry.optionLabel) ? <option value={entry.optionLabel}>{`选项 ${entry.optionLabel}（已不存在）`}</option> : null}
+                </select>
+              ) : null}
+              <button
+                type="button"
+                aria-label={`移除${entry.caption}`}
+                disabled={disabled || !entry.artifactId || Boolean(removeReason)}
+                title={removeReason ?? undefined}
+                onClick={() => onRemoveToggle(entry.index, true)}
+                className="rounded border border-rose-200 px-2.5 py-2 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-40"
+              >移除此图</button>
+            </div>
+          )
+        })}
       </fieldset>
       {withoutArtifact.length ? (
         <section aria-label="缺少可核对资产的题图" className="grid gap-3 sm:grid-cols-2">
@@ -663,6 +718,44 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
             </li>
           ))}</ul> : <p className="text-xs">尚未确认具体图对，请逐图核对{sourcePages.length ? `第 ${sourcePages.join('、')} 页的配图` : '原卷'}。</p>}
         </section>
+      ) : null}
+      {removed.length ? (
+        <details open className="rounded-lg border border-slate-200 p-3 text-sm">
+          <summary className="cursor-pointer font-medium text-slate-700">
+            <span>已移除的多余配图</span>
+            <span className="ml-2 text-xs text-slate-500">配图 {removed.length} 张</span>
+          </summary>
+          <ul className="mt-2 divide-y divide-slate-200">
+            {removed.map((entry) => {
+              const figure = value[entry.index]
+              const original = candidate.figures?.[entry.index]
+              const saved = original?.excluded === true
+              return (
+                <li key={entry.key} className="flex flex-wrap items-center gap-3 py-3">
+                  {current?.urls[entry.artifactId] ? (
+                    <figure className="min-w-0">
+                      {/* eslint-disable-next-line @next/next/no-img-element -- 仅用已解码的候选 Blob。 */}
+                      <img src={current.urls[entry.artifactId]} className="h-16 w-20 object-contain" alt={`已移除的${entry.caption}`} />
+                    </figure>
+                  ) : null}
+                  <div className="min-w-36 flex-1 space-y-1">
+                    <p>{entry.caption}{entry.page ? ` · 第 ${entry.page} 页` : ''} · 人工移除{!saved ? ' · 尚未保存' : ''}</p>
+                    <p className="break-words text-xs text-slate-600">理由：{figure.excluded_reason || '多余配图'}</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 text-xs">
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      aria-label={`${saved ? '恢复' : '撤销移除'}${entry.caption}`}
+                      onClick={() => onRemoveToggle(entry.index, false)}
+                      className="rounded-md border border-slate-300 px-2 py-1.5 font-medium disabled:opacity-50"
+                    >{saved ? '恢复此图' : '撤销移除'}</button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </details>
       ) : null}
       {excluded.length ? (
         <details className="rounded-lg border border-slate-200 p-3 text-sm">

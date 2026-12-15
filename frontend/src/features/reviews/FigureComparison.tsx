@@ -11,6 +11,7 @@ export interface ReviewFigure {
   caption: string
   page: number | undefined
   duplicateOf: string | null
+  excluded?: boolean
 }
 
 function sourceName(figure: ReviewFigure) {

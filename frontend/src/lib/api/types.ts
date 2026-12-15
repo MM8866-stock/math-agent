@@ -434,6 +434,11 @@ export interface QuestionFigureDto {
   duplicate_reason?: string | null
   /** 只读：归因由服务端核定，人工提交不可指定。 */
   duplicate_origin?: 'ai' | 'manual' | null
+  /** 人工移除的多余/水印配图：候选题保留原始引用以便追溯和恢复，正式展示与入库自动过滤。 */
+  excluded?: boolean | null
+  excluded_reason?: string | null
+  /** 只读：归因由服务端核定，人工提交不可指定。 */
+  excluded_origin?: 'manual' | null
 }
 
 /** 后端核对内容哈希后的字段来源，仅供展示，不能提交到内容 PATCH。 */

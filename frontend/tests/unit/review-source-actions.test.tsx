@@ -1602,4 +1602,74 @@ describe('第二次审核动作', () => {
     expect(body.stem_text).toBe('已知集合 A…第一处第二处')
   })
 
+  it('未分类多余配图可在编辑中移除并撤销，保存时不带只读归因且支持保存后恢复', async () => {
+    const user = userEvent.setup()
+    const artifactId = '11111111-1111-4111-8111-111111111111'
+    const fig = {
+      artifact_id: artifactId,
+      path: `/api/v1/question-candidates/candidate-1/figures/${artifactId}`,
+      role: null as null,
+    }
+    let currentCandidate = candidate({
+      figures: [fig],
+      split_evidence: {
+        pipeline_version: 'zjw-question-llm-v1',
+        source_type: 'zjw_question',
+        problems: ['figure_asset_uncertain'],
+      },
+    })
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json({ ...reviewContext(), candidate: currentCandidate })),
+      http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, () => new HttpResponse(new Blob(['watermark'], { type: 'image/png' }))),
+      http.patch(`${BASE}/question-candidates/:id`, async ({ request }) => {
+        const body = await request.json() as { figures?: Array<Record<string, unknown>>; version?: number }
+        calls.push({ method: 'PATCH', url: request.url, body })
+        contentHash = NEXT
+        const savedFigures = (body.figures ?? []).map((item) => (
+          item.excluded === true
+            ? { ...item, excluded: true, excluded_origin: 'manual', excluded_reason: item.excluded_reason ?? '多余配图' }
+            : { artifact_id: item.artifact_id, path: item.path, role: item.role ?? null }
+        ))
+        currentCandidate = candidate({
+          ...currentCandidate,
+          version: (body.version ?? 1) + 1,
+          content_hash: NEXT,
+          figures: savedFigures,
+        })
+        return HttpResponse.json(currentCandidate)
+      }),
+    )
+
+    render(<ReviewWorkbench />)
+    expect(await screen.findByText(/未分类配图 1 张/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '编辑题目' }))
+
+    const removeBtn = await screen.findByRole('button', { name: '移除题图 1' })
+    await user.click(removeBtn)
+    expect(screen.queryByText(/未分类配图 1 张/)).not.toBeInTheDocument()
+    expect(screen.getByText(/已移除的多余配图/)).toBeInTheDocument()
+    expect(screen.getByText(/人工移除 · 尚未保存/)).toBeInTheDocument()
+
+    // 保存前撤销移除，恢复未分类提示且可重新编辑。
+    await user.click(screen.getByRole('button', { name: '撤销移除题图 1' }))
+    expect(screen.getByText(/未分类配图 1 张/)).toBeInTheDocument()
+    expect(screen.queryByText(/已移除的多余配图/)).not.toBeInTheDocument()
+
+    // 再次移除并保存：发送 excluded: true，不带只读 excluded_origin。
+    await user.click(screen.getByRole('button', { name: '移除题图 1' }))
+    await user.click(screen.getByRole('button', { name: '保存修改' }))
+
+    await waitFor(() => expect(calls.filter((call) => call.method === 'PATCH')).toHaveLength(1))
+    const patchBody = calls.find((call) => call.method === 'PATCH')?.body as { figures: Array<Record<string, unknown>> }
+    expect(patchBody.figures).toHaveLength(1)
+    expect(patchBody.figures[0]).toMatchObject({ artifact_id: artifactId, excluded: true, excluded_reason: '多余配图' })
+    expect(patchBody.figures[0]).not.toHaveProperty('excluded_origin')
+
+    // 保存后按钮变为“恢复此图”，点击并通过审核。
+    expect(await screen.findByRole('button', { name: '恢复题图 1' })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: '恢复题图 1' }))
+    expect(screen.getByText(/未分类配图 1 张/)).toBeInTheDocument()
+  })
+
 })

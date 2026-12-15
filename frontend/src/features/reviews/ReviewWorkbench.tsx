@@ -1453,6 +1453,7 @@ function toPatch(draft: CandidateDraft, candidate: CandidateDto): CandidatePatch
       figures: draft.figures.map((figure) => {
         const writable = { ...figure }
         delete writable.duplicate_origin
+        delete writable.excluded_origin
         return writable
       }),
     } : {}),

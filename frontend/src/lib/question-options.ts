@@ -62,6 +62,7 @@ export interface OptionDraft {
 /** 配图与选项的关联视图：只需要 option_label 与 role。 */
 export interface OptionFigureBinding {
   duplicate_of?: string | null
+  excluded?: boolean | null
   option_label?: string | null
   role?: 'stem' | 'solution' | null
 }
@@ -86,11 +87,12 @@ export function optionBindingProblem(options: OptionDraft[], figures: OptionFigu
   }
   for (const option of options) {
     if (option.label === null) continue
-    if (!option.text.trim() && !figures.some((figure) => !figure.duplicate_of && figure.role === 'stem' && figure.option_label === option.label)) {
+    if (!option.text.trim() && !figures.some((figure) => !figure.duplicate_of && figure.excluded !== true && figure.role === 'stem' && figure.option_label === option.label)) {
       return `选项 ${option.label} 是纯图选项，还没有关联配图：请先绑定配图或补充文字，再保存或通过。`
     }
   }
   for (const figure of figures) {
+    if (figure.excluded === true || figure.duplicate_of) continue
     if (figure.option_label && !labels.has(figure.option_label)) {
       return `配图关联的选项 ${figure.option_label} 不存在：请重新绑定或解除关联。`
     }
