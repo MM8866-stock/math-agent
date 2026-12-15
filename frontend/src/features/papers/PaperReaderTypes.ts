@@ -34,7 +34,10 @@ interface PaperPilotSolution {
   figures: QuestionFigureDto[]
 }
 
-export type ReaderRow = PaperQuestionDto & { pilot_solution?: PaperPilotSolution | null }
+export type ReaderRow = PaperQuestionDto & {
+  pilot_solution?: PaperPilotSolution | null
+  pilot_reading?: Pick<ReaderData, 'courseScope' | 'provenance'> | null
+}
 
 export type ReaderData = Omit<PaperPilotSolution, 'batch' | 'n' | 'version'> & {
   provenance?: QuestionDto['content_provenance']

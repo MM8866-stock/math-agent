@@ -172,5 +172,7 @@ export function usePaperReadingData(row: ReaderRow, paperId: string): ReaderData
     return () => controller.abort()
   }, [id, order, paperId, sourceId])
 
-  return { ...(pilot ?? detail), ...image }
+  if (!pilot) return { ...detail, ...image }
+  const note = row.pilot_reading
+  return { ...pilot, courseScope: note?.courseScope, provenance: note?.provenance, ...image }
 }

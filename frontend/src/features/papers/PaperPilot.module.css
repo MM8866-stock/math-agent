@@ -1,0 +1,126 @@
+/* 仅试卷详情页使用。类名保持局部作用域，避免与 KaTeX 的定位节点冲突。 */
+.toolbar, .controls, .pager, .badges, .answer, .expand, .topic {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  min-width: 0;
+}
+.toolbar, .answer { justify-content: space-between; flex-wrap: wrap; }
+.toolbar {
+  color: #17453e;
+  padding: .75rem;
+  background: #eff8f6;
+  border: 1px solid #cde4de;
+  border-radius: .85rem;
+  margin-bottom: 1rem;
+  scroll-margin-top: 5rem;
+}
+.controls, .pager { flex-wrap: wrap; font-size: .875rem; }
+.controls { flex: 1; }
+.toolbar button, .toolbar select, .expand {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  border-radius: .55rem;
+  font-weight: 600;
+  cursor: pointer;
+  min-height: 2.5rem;
+  padding: .4rem .7rem;
+}
+.toolbar select, .pager button { background: white; border: 1px solid #c5d9d5; min-width: 0; max-width: 100%; }
+.toolbar select { max-width: min(100%, 20rem); text-overflow: ellipsis; }
+.toolbar button:disabled { cursor: default; opacity: .4; }
+.toolbar button:not(:disabled):hover, .expand:hover { filter: brightness(.95); }
+.mode { background: #00695d; color: white; }
+.pager { font-variant-numeric: tabular-nums; }
+.card {
+  min-width: 0;
+  border: 1px solid #c8ded9;
+  border-radius: 1rem;
+  padding: clamp(.85rem, 2vw, 1.4rem);
+  background: white;
+  color: #142f40;
+  font-size: .94rem;
+  line-height: 1.85;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.card :global(.katex), .card :global(.math-phrase) {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  vertical-align: middle;
+  white-space: nowrap;
+  scrollbar-width: thin;
+  line-height: 1.45;
+}
+.card :global(.katex-display) { max-width: 100%; overflow-x: auto; }
+.card figure, .card img { background-color: white; }
+.banner { margin-top: 1.15rem; border-radius: .85rem; background: #eaf6f1; padding: 1rem; }
+.badges { flex-wrap: wrap; font-size: .8rem; color: #005b50; }
+.badges small, .hint { font-size: .8rem; font-weight: 400; line-height: 1.7; color: #536878; }
+.badges small { margin-left: auto; }
+.badges span, .topic > span { font-size: .75rem; line-height: 1.4; border-radius: .45rem; font-weight: 600; padding: .25rem .45rem; }
+.badges span, .topic > span { color: #065b50; background: #d0ede4; }
+.badges .warn, .alert { color: #793d0a; background: #fff2d9; }
+.badges .info, .notice { color: #214e8a; background: #e4edfc; }
+.alert, .notice { padding: .75rem 1rem; margin-top: .75rem; border-radius: .625rem; font-size: .9rem; }
+.answer { margin: .9rem 0; font-size: 1.05rem; color: #09463f; }
+.answer > :first-child { flex: 1 1 13rem; min-width: 0; }
+.pilot h3 { font-size: 1rem; font-weight: 650; line-height: 1.65; }
+.answer h3 { font-size: .82rem; color: #00695d; margin-bottom: .25rem; }
+.score { display: grid; text-align: right; white-space: nowrap; }
+.score strong { font-size: 1.55rem; font-weight: 650; line-height: 1.25; }
+.score small { font-weight: 500; font-size: .75rem; color: #405f5a; }
+.expand { width: 100%; background: #fff; border: 1px solid #cae0d9; font-size: .875rem; color: #00695d; }
+.expand[aria-expanded=true] svg { transform: rotate(180deg); }
+.columns, .stack { display: grid; min-width: 0; gap: 1rem; align-items: start; grid-template-columns: minmax(0,1fr); }
+.columns { margin-top: 1rem; grid-template-columns: minmax(0,1fr) minmax(19rem,32%); }
+.panel, .revised, .original {
+  border: 1px solid #d9e3e7;
+  border-radius: .8rem;
+  padding: 1rem;
+  min-width: 0;
+}
+.revised { border-color: #7fbfac; }
+.revised h3 { color: #00695d; }
+.original summary { cursor: pointer; font-weight: 600; font-size: .94rem; }
+.note { margin-top: .8rem; border-radius: .625rem; padding: .7rem .9rem; font-size: .92rem; background: #f2f6f8; }
+.note h4 { font-weight: 650; font-size: .8rem; color: #385c72; margin-bottom: .2rem; }
+.steps li { display: flex; align-items: start; gap: .7rem; margin: 1rem 0; scroll-margin-top: 6rem; }
+.steps li:target { outline: 4px solid #e3f4ed; border-radius: .5rem; background: #e3f4ed; }
+.steps li > span { flex: none; background: #e3f4ed; color: #00695d; font-size: .8rem; font-weight: 650; min-width: 1.65rem; text-align: center; border-radius: .45rem; line-height: 1.65rem; }
+.metric, .topic { border-top: 1px solid #e1e8eb; padding-top: .75rem; margin-top: .75rem; }
+.metric { font-size: .81rem; color: #526879; line-height: 1.65; }
+.metricHead { display: grid; grid-template-columns: auto minmax(1.8rem,1fr) auto auto; align-items: center; gap: .55rem; font-size: .84rem; color: #173041; margin-bottom: .3rem; }
+.metricHead strong { font-weight: 600; }
+.metricHead meter { width: 100%; min-width: 0; height: .9rem; accent-color: #147c6c; }
+.metricHead meter::-webkit-meter-optimum-value { background: #147c6c; }
+.metricHead meter::-moz-meter-bar { background: #147c6c; }
+.metric a, .metric small { color: #00695d; font-size: .78rem; font-weight: 600; }
+.metric a:hover { text-decoration: underline; }
+.topic { align-items: flex-start; font-size: .875rem; }
+.topic > span { flex: none; }
+.topic > div { min-width: 0; }
+@container (max-width: 46rem) {
+  .columns { grid-template-columns: minmax(0,1fr); }
+  .panel, .revised, .original, .banner { padding: .8rem; }
+  .badges small { margin-left: 0; }
+}
+@container (max-width: 28rem) {
+  .score { display: flex; align-items: baseline; gap: .5rem; }
+  .score strong { font-size: 1.15rem; }
+  .answer { flex-direction: column; align-items: flex-start; }
+  .answer > :first-child { flex: none; width: 100%; }
+  .pilot :is(ol, section, figure) { min-width: 0; }
+  .pilot [aria-label="题目选项"] { padding: .65rem; }
+}
+@media (max-width: 40rem) {
+  .controls, .pager { flex: 1 1 100%; justify-content: space-between; }
+  .controls select { flex: 1 1 6rem; width: 0; }
+  .controls button, .controls select, .pager button { font-size: .8rem; padding: .4rem .5rem; }
+}
+@media print {
+  .toolbar, .pilot { display: none !important; }
+  .card { border-color: #e2e8f0; container-type: normal; }
+}

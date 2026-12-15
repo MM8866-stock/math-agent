@@ -39,6 +39,7 @@ import { questionTypeLabel } from '@/lib/view-models/questions'
 import { PaperMetadataForm } from './PaperMetadataForm'
 import { PaperReader } from './PaperReader'
 import { ProcessingHistory } from './ProcessingHistory'
+import { PaperPilotList } from './PaperPilot'
 
 
 /** 详情页标签页：题目、来源、处理历史与审计事件。 */
@@ -304,15 +305,19 @@ function questionLink(paperId: string, item: PaperQuestionDto, solutionView?: st
 function QuestionRelations({ items, paperId }: { items: PaperQuestionDto[]; paperId: string }) {
   if (items.length === 0) return <p className="py-8 text-center text-sm text-slate-500">暂无题目</p>
   return (
-    <ol className="space-y-3">
-      {items.map((item) => (
-        <li key={item.candidate_id ?? `${item.question_id}:${item.source_order}`} className="rounded-lg border border-slate-200 p-4">
+    <PaperPilotList items={items}>
+      {(item) => (
+        <>
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
             <span className="rounded bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">{questionTypeLabel(item.question_type)}</span>
             {item.question_no ? <span>原卷题号 {item.question_no}</span> : null}
           </div>
           <Link href={questionLink(paperId, item)} className="mt-2 block text-sm leading-7 text-slate-900 hover:underline">
-            <QuestionContent text={questionPreview(item.stem_text)} className="max-h-28 overflow-hidden" />
+            {item.pilot_solution ? (
+              <QuestionContent text={item.stem_text} className="text-base leading-8 print:max-h-28 print:overflow-hidden" />
+            ) : (
+              <QuestionContent text={questionPreview(item.stem_text)} className="max-h-28 overflow-hidden" />
+            )}
           </Link>
           {item.has_zjw_annotated_source ? (
             <div className="mt-3 flex flex-wrap gap-2">
@@ -327,9 +332,9 @@ function QuestionRelations({ items, paperId }: { items: PaperQuestionDto[]; pape
               ))}
             </div>
           ) : null}
-        </li>
-      ))}
-    </ol>
+        </>
+      )}
+    </PaperPilotList>
   )
 }
 
