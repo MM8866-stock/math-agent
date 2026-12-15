@@ -5,6 +5,7 @@
 
 import type { Metadata } from 'next'
 import { ReviewPolicySettings } from '@/features/settings/ReviewPolicySettings'
+import { ZjwImportConcurrencySettings } from '@/features/settings/ZjwImportConcurrencySettings'
 import { ZjwSessionSettings } from '@/features/settings/ZjwSessionSettings'
 import { ZjwSolutionBackfillSettings } from '@/features/settings/ZjwSolutionBackfillSettings'
 
@@ -17,6 +18,7 @@ export default function SettingsPage() {
     <>
       <ReviewPolicySettings />
       <ZjwSessionSettings />
+      <ZjwImportConcurrencySettings />
       <ZjwSolutionBackfillSettings />
     </>
   )

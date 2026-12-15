@@ -29,6 +29,8 @@ import type {
   ProcessPolicyDto,
   ProcessPolicyUpdateDto,
   ZjwCredentialsUpsertDto,
+  ZjwImportConcurrencyDto,
+  ZjwImportConcurrencyUpdateDto,
   ZjwSessionDto,
   ZjwSolutionBackfillConfigPatchDto,
   ZjwSolutionBackfillRunOnceDto,
@@ -506,5 +508,17 @@ export async function runOnceZjwSolutionBackfill() {
     undefined,
     { timeout: ZJW_BACKFILL_RUN_ONCE_TIMEOUT_MS },
   )
+  return data
+}
+
+/** 读取组卷网整卷导入并发上限及实时运行、排队任务数。 */
+export async function getZjwImportConcurrency(signal?: AbortSignal) {
+  const { data } = await api.get<ZjwImportConcurrencyDto>('/settings/zjw-import-concurrency', { signal })
+  return data
+}
+
+/** 更新组卷网整卷导入并发上限（1..4）并立即生效。 */
+export async function updateZjwImportConcurrency(payload: ZjwImportConcurrencyUpdateDto) {
+  const { data } = await api.put<ZjwImportConcurrencyDto>('/settings/zjw-import-concurrency', payload)
   return data
 }

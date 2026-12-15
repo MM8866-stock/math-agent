@@ -1310,6 +1310,20 @@ export interface ZjwSolutionBackfillRunOnceDto {
   status: ZjwSolutionBackfillStatusDto
 }
 
+export interface ZjwImportConcurrencyDto {
+  max_concurrency: number
+  min_concurrency: number
+  max_allowed_concurrency: number
+  default_concurrency: number
+  active_running_count: number
+  active_queued_count: number
+  updated_at: ISODateTime | null
+}
+
+export interface ZjwImportConcurrencyUpdateDto {
+  max_concurrency: number
+}
+
 /** 模型服务商的接口协议风格，决定请求体与鉴权方式。 */
 export type ProviderApiStyle = 'chat_completions' | 'responses' | 'anthropic_messages' | 'google_generative_ai'
 
