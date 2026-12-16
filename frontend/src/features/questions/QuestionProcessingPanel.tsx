@@ -9,6 +9,7 @@ import { getQuestionProcessing, requestQuestionProcessing, type QuestionDto, typ
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
 import { solutionEntry } from '@/lib/view-models/solution-entry'
+import { metadataScopeLabels } from '@/lib/view-models/question-metadata'
 import { scopeLabel } from '@/lib/view-models/question-processing'
 
 const BUTTON = 'rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50'
@@ -293,7 +294,7 @@ function FeatureCard({ card, showAnswer }: { card: ProcessingSolutionCardDto | P
       <summary className="w-fit cursor-pointer text-sm font-medium text-slate-600">知识点、方法与依据</summary>
       <div className="grid gap-4 sm:grid-cols-2"><div><h3 className="text-sm font-semibold">知识点</h3><ul className="mt-2 space-y-2">{card.knowledge.map((entry) => <li key={entry.stable_id} className="text-sm">{entry.name} · {roles[entry.role]}<p className="text-xs text-slate-500">{entry.stable_id} · {scopeLabel(entry.course_scope)}</p><Evidence refs={entry.evidence_refs} /></li>)}</ul></div><div><h3 className="text-sm font-semibold">方法</h3><ul className="mt-2 space-y-2">{card.methods.map((entry) => <li key={entry.stable_id} className="text-sm">{entry.name}<p className="text-xs text-slate-500">{entry.stable_id} · {scopeLabel(entry.course_scope)}</p><Evidence refs={entry.evidence_refs} /></li>)}</ul></div></div>
       <TextList title="未匹配概念" items={card.unmapped_concepts.map((entry) => `${entry.name}（${entry.evidence_refs.join('、')}）`)} />
-      <div><h3 className="text-sm font-semibold">课程适用范围{card.course_scope.uncertain ? ' · 尚不确定' : ''}</h3><p className="mt-1 text-sm">{card.course_scope.applicable.map(scopeLabel).join('、') || '未确认'}；{card.course_scope.explanation}</p></div>
+      <div><h3 className="text-sm font-semibold">课程适用范围</h3><p className="mt-1 text-sm">{card.course_scope.uncertain ? '待确定' : card.assessment_scope ? metadataScopeLabels[card.assessment_scope] : card.course_scope.applicable.map(scopeLabel).join('、') || '未确认'}</p></div>
     </details>}
     <TextList title="仍需人工确认" items={card.uncertainties} />
     <div className="rounded-lg bg-indigo-50/60 p-3"><h3 className="text-xs font-semibold text-indigo-800">检索摘要</h3><QuestionContent text={card.retrieval_summary} className="mt-1 text-sm" /></div>

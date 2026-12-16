@@ -63,13 +63,14 @@ function BatchSession({ questions, disabled }: { questions: QuestionDto[]; disab
         if (!view.latest_run || view.latest_run.status !== 'succeeded') throw new Error('尚无成功的分析结果')
         const result = await getQuestionMetadataRun(q.id, view.latest_run.id, signal())
         if (result.status !== 'succeeded' || !result.assessment) throw new Error('分析评估不可用')
+        const assessment = result.assessment
+        const matrixV2 = isMatrixV2Scheme(assessment.difficulty_scheme, assessment.difficulty_dimensions)
         const eligible = (['knowledge', 'difficulty'] as const).filter((key) => {
+          if (key === 'difficulty' && !matrixV2) return false
           const state = view.dimensions[key]
           return !state.stale && state.applicability === 'current' && state.review_status !== 'confirmed' && state.current_assessment?.id === result.assessment?.assessment_id
         })
         if (!eligible.length) throw new Error('已确认、已过期或当前评估不一致，请在详情中复核')
-        const assessment = result.assessment
-        const matrixV2 = isMatrixV2Scheme(assessment.difficulty_scheme, assessment.difficulty_dimensions)
         const dimLevels = matrixV2 && assessment.difficulty_dimensions?.length
           ? `（${assessment.difficulty_dimensions.map((item) => `${item.name || item.key} ${item.uncertain ? '不确定' : item.level ?? '待定'}`).join(' / ')}）`
           : ''
@@ -77,7 +78,7 @@ function BatchSession({ questions, disabled }: { questions: QuestionDto[]; disab
           summary: `${assessment.knowledge_entries?.map((entry) => entry.stable_id).join('、') || '无知识点'}；${metadataDifficultySummary(assessment, assessment.difficulty_dimensions)}${dimLevels}` })
       } catch (cause) { failures.push({ id: q.id, message: cause instanceof Error && !('response' in cause) ? cause.message : metadataErrorMessage(cause) }) }
     }
-    if (alive()) { setCandidates(next); setOutcomes(failures) }
+    if (alive()) { setCandidates(next); setDimension('knowledge'); setOutcomes(failures) }
   })
   const confirm = () => run(async () => {
     const results: Outcome[] = []
@@ -107,7 +108,7 @@ function BatchSession({ questions, disabled }: { questions: QuestionDto[]; disab
     {busy ? <p role="status">正在逐题处理…</p> : null}
     {error ? <p role="alert" className="text-red-700">{error}</p> : null}
     {candidates.length ? <div className="space-y-2">
-      <label>确认维度 <select className={button} value={dimension} disabled={busy} onChange={(event) => { setDimension(event.target.value as Dimension); setSelected([]) }}><option value="knowledge">知识点</option><option value="difficulty">难度</option></select></label>
+      <label>确认维度 <select className={button} value={dimension} disabled={busy} onChange={(event) => { setDimension(event.target.value as Dimension); setSelected([]) }}><option value="knowledge">知识点</option>{candidates.some(item => item.eligible.includes('difficulty')) && <option value="difficulty">难度</option>}</select></label>
       <p className="text-sm">请逐项核对后勾选；证据和详细维度可在题目详情查看。</p>
       {candidates.map((item) => <div key={item.id} className="rounded border border-slate-200 p-3 text-sm">
         <label><input type="checkbox" disabled={busy || !item.eligible.includes(dimension)} checked={selected.includes(item.id)} onChange={(event) => setSelected((old) => event.target.checked ? [...old, item.id] : old.filter((id) => id !== item.id))} /> 确认题目 {item.number}</label>

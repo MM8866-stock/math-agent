@@ -174,13 +174,9 @@ function PilotCard({ questionId, pilot, focused }: {
             <h3>{owner && !catalogGap ? '试评答案 · 原题待核' : '试评答案'}</h3>
             <QuestionContent text={pilot.answer.trim() || '材料不足，暂不能确定答案。'} />
           </div>
-          <div className={styles.score}>
-            <small>未校准估计分</small>
-            {pilot.score == null ? <strong>待核分</strong> : <strong>{pilot.score}<small> / 100</small></strong>}
-          </div>
         </div>
         <button type="button" className={styles.expand} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
-          {open ? '收起试评详情' : correction ? '查看修订解析与八维依据' : '查看分步解析与八维依据'}
+          {open ? '收起试评详情' : correction ? '查看修订解析' : '查看分步解析'}
           <ChevronDown aria-hidden size={17} />
         </button>
       </div>
@@ -191,7 +187,7 @@ function PilotCard({ questionId, pilot, focused }: {
               <PilotExplanation pilot={pilot} id={id} />
               <Original pilot={pilot} figures={figures} resolveUrl={resolveUrl} />
             </div>
-            <Evidence pilot={pilot} id={id} />
+            <Evidence pilot={pilot} />
           </div>
         )}
       </div>
@@ -260,31 +256,10 @@ function Original({ pilot, figures, resolveUrl }: {
 
 const roles: Record<string, string> = { core: '核心', auxiliary: '辅助', tool: '工具' }
 
-function Evidence({ pilot, id }: { pilot: PaperPilotSolution; id: string }) {
+function Evidence({ pilot }: { pilot: PaperPilotSolution }) {
   const topics = [...pilot.knowledge, ...pilot.methods.map((item) => ({ ...item, role: '方法' }))]
   return (
     <aside className={styles.stack} aria-label="试评依据">
-      <section className={styles.panel}>
-        <h3>旧版八维难度</h3>
-        <p className={styles.hint}>{pilot.score == null ? '证据不足，未知项不计零分，不给出总分。' : '未校准估计分，不代表实际得分率。'}</p>
-        {pilot.difficulty.map((dim) => {
-          const step = Number(/^step:(\d+)$/.exec(dim.evidence_ref)?.[1])
-          return (
-            <div className={styles.metric} key={dim.key}>
-              <div className={styles.metricHead}>
-                <strong>{dim.name}</strong>
-                {dim.score != null && dim.max_score > 0 ? <meter aria-label={dim.name} min={0} max={dim.max_score} value={dim.score} /> : <span />}
-                <span>{dim.level ?? '待定'}</span>
-                <span>{dim.score ?? '—'} / {dim.max_score}</span>
-              </div>
-              {step > 0 && step <= pilot.steps.length
-                ? <a href={`#${id}-step-${step}`}>步骤 {step} ↗</a>
-                : dim.evidence_ref && <small>{dim.evidence_ref}</small>}
-              <QuestionContent text={dim.note} />
-            </div>
-          )
-        })}
-      </section>
       <section className={styles.panel}>
         <h3>知识点与方法</h3>
         {topics.length ? topics.map((item, i) => (

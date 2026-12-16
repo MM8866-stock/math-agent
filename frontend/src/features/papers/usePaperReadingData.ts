@@ -6,13 +6,13 @@ import {
   type ProcessingFeatureCardDto, type ProcessingSolutionCardDto,
   type MetadataDimensionView, type MetadataRunDto, type QuestionDto, type QuestionMetadataDto, type QuestionProcessingDto,
 } from '@/lib/api'
-import { scopeLabel } from '@/lib/view-models/question-processing'
+import { isMatrixV2Scheme, metadataScopeLabels } from '@/lib/view-models/question-metadata'
 import type { ReaderData, ReaderRow } from './PaperReaderTypes'
 
 const empty: ReaderData = {
   options_json: null, figures: [], answer_text: null, solution_text: null,
-  answer: '', entry: '', steps: [], verification: '', pitfall: '', recheck: '',
-  knowledge: [], methods: [], difficulty: [], score: null, correction: null, review_owner: null, review_reasons: [],
+  answer: '', entry: '', steps: [], verification: '', pitfall: '',
+  knowledge: [], methods: [], difficulty: [], correction: null, review_owner: null, review_reasons: [],
 }
 
 function isFeatureCard(card: ProcessingSolutionCardDto): card is ProcessingFeatureCardDto {
@@ -44,7 +44,8 @@ function projectQuestion(question: QuestionDto, processing?: QuestionProcessingD
       data.knowledge = card.knowledge.map(({ name, role, evidence_refs }) => ({ name, role, note: evidence_refs.join('、') }))
       data.methods = card.methods.map(({ name, evidence_refs }) => ({ name, note: evidence_refs.join('、') }))
       const scope = card.course_scope
-      data.courseScope = [scope.uncertain && '尚不确定', scope.applicable.map(scopeLabel).join('、'), scope.explanation].filter(Boolean).join('；')
+      data.courseScope = scope.uncertain ? '待确定' : card.assessment_scope ? metadataScopeLabels[card.assessment_scope]
+        : scope.applicable.map(key => metadataScopeLabels[key as keyof typeof metadataScopeLabels]).filter(Boolean).join('、')
     }
   }
 
@@ -65,15 +66,18 @@ function projectQuestion(question: QuestionDto, processing?: QuestionProcessingD
 
 function projectMetadata(data: ReaderData, metadata: QuestionMetadataDto, run?: MetadataRunDto) {
   const { knowledge, difficulty } = metadata.dimensions
+  if ('generated_course_scope' in metadata) {
+    data.courseScope = metadata.generated_course_scope ? metadataScopeLabels[metadata.generated_course_scope] : '待确定'
+  }
   const assessment = run?.status === 'succeeded' ? run.assessment : null
-  function projection(state: MetadataDimensionView, label: string) {
+  function projection(state: MetadataDimensionView, label: string, allowCurrent = true, allowSuggestion = true) {
     const stale = state.stale || state.applicability === 'stale'
-    if (!stale && !state.legacy && state.current_assessment && state.review_status === 'confirmed') return 'current'
+    if (allowCurrent && !stale && !state.legacy && state.current_assessment && state.review_status === 'confirmed') return 'current'
     const suggestion = state.latest_suggestion
-    if (!suggestion || suggestion.legacy || (stale && !state.fresh_suggestion) || state.review_status === 'skipped') return
+    if (!allowSuggestion || !suggestion || suggestion.legacy || (stale && !state.fresh_suggestion) || state.review_status === 'skipped') return
     data.review_reasons.push(`${label}待复核`)
     if (suggestion.id === assessment?.assessment_id) return 'suggestion'
-    if (!stale && suggestion.id === state.current_assessment?.id) return 'current'
+    if (allowCurrent && !stale && suggestion.id === state.current_assessment?.id) return 'current'
   }
   const topics = projection(knowledge, '知识点')
   const entries = topics === 'suggestion' ? assessment?.knowledge_entries : topics === 'current' ? knowledge.entries : null
@@ -89,7 +93,6 @@ function projectMetadata(data: ReaderData, metadata: QuestionMetadataDto, run?: 
   }
   const evidence = assessment?.evidence
   if (topics && run && run.run_id === (topics === 'suggestion' ? knowledge.latest_suggestion : knowledge.current_assessment)?.run_id) {
-    data.courseScope = scopeLabel(run.course_scope)
     if (evidence && typeof evidence === 'object' && 'methods' in evidence && Array.isArray(evidence.methods)) {
       for (const method of evidence.methods) {
         const name = method?.name || method?.stable_id
@@ -97,20 +100,22 @@ function projectMetadata(data: ReaderData, metadata: QuestionMetadataDto, run?: 
       }
     }
   }
-  const scores = projection(difficulty, '难度')
-  if (!scores) return
   const detail = difficulty.difficulty
+  const currentScheme = detail?.scheme ?? difficulty.current_assessment?.difficulty_scheme
+  const latest = difficulty.latest_suggestion
+  const suggested = latest && latest.id === assessment?.assessment_id ? assessment : null
+  const projected = latest && latest.id === difficulty.current_assessment?.id ? detail : null
+  const suggestionScheme = latest?.difficulty_scheme ?? suggested?.difficulty_scheme ?? projected?.scheme
+  const scores = projection(difficulty, '难度', isMatrixV2Scheme(currentScheme, detail?.dimensions),
+    isMatrixV2Scheme(suggestionScheme, suggested?.difficulty_dimensions ?? projected?.dimensions))
+  if (!scores) return
   const dimensions = scores === 'suggestion' ? assessment?.difficulty_dimensions : detail?.dimensions
-  data.formalDifficulty = true
-  data.difficultyScheme = scores === 'suggestion' ? assessment?.difficulty_scheme : detail?.scheme ?? difficulty.current_assessment?.difficulty_scheme
+  data.difficultyScheme = scores === 'suggestion' ? suggestionScheme : currentScheme
   data.difficultyLabel = scores === 'suggestion' ? assessment?.difficulty_label : detail ? detail.label : difficulty.current_assessment?.difficulty_label
   data.difficulty = (dimensions ?? []).map(row => ({
     key: row.key, name: row.name || row.key, level: row.uncertain ? null : row.level,
-    score: row.uncertain || row.score == null || !String(row.score).trim() ? null : Number(row.score), max_score: Number(row.max_score),
     note: row.note ?? '', evidence_ref: row.evidence_ref ?? '',
   }))
-  data.score = scores === 'suggestion' ? assessment?.difficulty_final_score ?? null
-    : detail ? detail.final_score : difficulty.current_assessment?.difficulty_final_score ?? null
 }
 
 async function loadQuestion(id: string, signal: AbortSignal, pilot?: ReaderData & { version: number }): Promise<ReaderData> {
@@ -129,7 +134,7 @@ async function loadQuestion(id: string, signal: AbortSignal, pilot?: ReaderData 
   let data = projectQuestion(question, current(processing, 'AI 解答'))
   // 同版本的试评可保留解答。正式难度独立取自题库，证据不能跳到试评步骤。
   if (pilot && pilot.version === question.version && !data.steps.length) {
-    data = { ...pilot, review_reasons: [...pilot.review_reasons], methods: [...pilot.methods] }
+    data = { ...pilot, courseScope: data.courseScope ?? pilot.courseScope, review_reasons: [...pilot.review_reasons], methods: [...pilot.methods] }
   }
   const view = current(metadata, '知识点与难度')
   if (view) {
@@ -152,6 +157,7 @@ async function loadQuestion(id: string, signal: AbortSignal, pilot?: ReaderData 
 /** 调用组件按卷内题次重挂载。试评只可回显到原题次、原版本。 */
 export function usePaperReadingData(row: ReaderRow, paperId: string): ReaderData {
   const { question_id: id, pilot_solution: pilot, source_order: order, solution_source_id, has_zjw_annotated_source } = row
+  const pilotScope = pilot?.assessment_scope ? metadataScopeLabels[pilot.assessment_scope] : undefined
   const sourceId = has_zjw_annotated_source && solution_source_id
   const [detail, setDetail] = useState<ReaderData>({ ...empty, loading: true })
   const [image, setImage] = useState<Pick<ReaderData, 'originalImage' | 'originalError' | 'originalLoading'>>({ originalLoading: !!sourceId })
@@ -159,13 +165,13 @@ export function usePaperReadingData(row: ReaderRow, paperId: string): ReaderData
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    void loadQuestion(id, signal, pilot ? { ...pilot, ...row.pilot_reading } : undefined).then(data => {
+    void loadQuestion(id, signal, pilot ? { ...pilot, ...row.pilot_reading, courseScope: pilotScope, difficulty: [] } : undefined).then(data => {
       if (!signal.aborted) setDetail(data)
     }).catch(() => {
       if (!signal.aborted) setDetail({ ...empty, error: '题目详情读取失败' })
     })
     return () => controller.abort()
-  }, [id, pilot, row.pilot_reading])
+  }, [id, pilot, pilotScope, row.pilot_reading])
 
   useEffect(() => {
     if (!sourceId) return
@@ -184,5 +190,5 @@ export function usePaperReadingData(row: ReaderRow, paperId: string): ReaderData
 
   if (!pilot || !detail.loading) return { ...detail, ...image }
   const note = row.pilot_reading
-  return { ...pilot, courseScope: note?.courseScope, provenance: note?.provenance, ...image }
+  return { ...pilot, difficulty: [], courseScope: pilotScope, provenance: note?.provenance, ...image }
 }

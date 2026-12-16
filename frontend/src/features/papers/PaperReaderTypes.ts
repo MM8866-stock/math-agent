@@ -4,10 +4,10 @@ export type { PaperPilotSolution }
 
 export type ReaderRow = PaperQuestionDto & {
   pilot_solution?: PaperPilotSolution | null
-  pilot_reading?: Pick<ReaderData, 'courseScope' | 'provenance'> | null
+  pilot_reading?: Pick<ReaderData, 'provenance'> | null
 }
 
-export type ReaderData = Omit<PaperPilotSolution, 'batch' | 'n' | 'version'> & {
+export type ReaderData = Omit<PaperPilotSolution, 'batch' | 'n' | 'version' | 'difficulty' | 'score' | 'recheck'> & {
   provenance?: QuestionDto['content_provenance']
   originalLoading?: boolean
   analysis_text?: string | null
@@ -15,7 +15,7 @@ export type ReaderData = Omit<PaperPilotSolution, 'batch' | 'n' | 'version'> & {
   courseScope?: string
   difficultyScheme?: string | null
   difficultyLabel?: string | null
-  formalDifficulty?: boolean
+  difficulty: Omit<PaperPilotSolution['difficulty'][number], 'score' | 'max_score'>[]
   aiSolution?: string
   originalImage?: string
   originalError?: string

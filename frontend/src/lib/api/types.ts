@@ -406,6 +406,7 @@ export interface PaperPilotCorrection {
 
 /** 试卷与单题详情共用的导入 AI（试评）解析结构。 */
 export interface PaperPilotSolution {
+  assessment_scope?: MetadataCourseScope
   n: number
   batch: string
   version: number
@@ -909,6 +910,7 @@ export interface ProcessingSolutionCardDto {
   input_missing_fields: string[]
 }
 export interface ProcessingFeatureCardDto extends ProcessingSolutionCardDto {
+  assessment_scope?: MetadataCourseScope
   knowledge: { stable_id: string; name: string; role: 'core' | 'auxiliary' | 'tool'; course_scope: string; evidence_refs: string[] }[]
   methods: { stable_id: string; name: string; course_scope: string; evidence_refs: string[] }[]
   unmapped_concepts: { name: string; evidence_refs: string[] }[]

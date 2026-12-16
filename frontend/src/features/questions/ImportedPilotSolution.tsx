@@ -30,18 +30,9 @@ export function ImportedPilotSolution({ pilot }: { pilot: PaperPilotSolution }) 
   const steps = pilot.steps ?? []
   const knowledge = pilot.knowledge ?? []
   const methods = pilot.methods ?? []
-  const difficulty = pilot.difficulty ?? []
   const catalogGap = pilot.review_owner === '目录缺项'
   const pendingReview = !catalogGap && Boolean(pilot.review_owner || reviewReasons.length)
-  const unknownDimensions = difficulty.filter((dim) => dim.score == null || !dim.level).length
-  const hasMetadataSummary = Boolean(knowledge.length || methods.length || difficulty.length)
   const topics = [...knowledge, ...methods.map((item) => ({ ...item, role: '方法' }))]
-
-  function jumpToStep(step: number) {
-    const target = document.getElementById(`${id}-step-${step}`)
-    target?.focus({ preventScroll: true })
-    target?.scrollIntoView?.({ block: 'center' })
-  }
 
   return (
     <section
@@ -130,82 +121,27 @@ export function ImportedPilotSolution({ pilot }: { pilot: PaperPilotSolution }) 
       <NoteBlock title="验算" text={pilot.verification} />
       <NoteBlock title="易错点" text={pilot.pitfall} />
 
-      {hasMetadataSummary && (
+      {topics.length > 0 && (
         <details className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 text-sm">
           <summary className="w-fit cursor-pointer font-medium text-slate-700 hover:text-slate-950">
-            导入 AI 知识点、方法与旧版八维难度
-            {difficulty.length > 0 && (
-              <span className="ml-2 text-xs font-normal text-slate-500">
-                {pilot.score == null || unknownDimensions > 0 ? '难度待定' : `估计难度 ${pilot.score} / 100`}
-              </span>
-            )}
+            导入 AI 知识点与方法
             <span className="ml-1 text-xs font-normal text-slate-500">（仅供参考）</span>
           </summary>
-          <div className="mt-3 space-y-4">
-            {topics.length > 0 && (
-              <div className="space-y-2">
-                <h4 className="text-xs font-semibold text-slate-500">知识点与方法</h4>
-                <ul className="space-y-2">
-                  {topics.map((item, index) => (
-                    <li key={index} className="flex items-start gap-2 text-sm">
-                      <span className="mt-0.5 shrink-0 rounded bg-slate-200/80 px-1.5 py-0.5 text-xs font-medium text-slate-700">
-                        {KNOWLEDGE_ROLES[item.role] ?? item.role}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <QuestionContent text={item.name} className="font-medium text-slate-900" />
-                        {item.note?.trim() ? <QuestionContent text={item.note} className="text-xs text-slate-600" /> : null}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            {difficulty.length > 0 && (
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-xs font-semibold text-slate-500">旧版八维难度</h4>
-                  <span className="text-xs text-slate-500">
-                    {unknownDimensions > 0
-                      ? `${unknownDimensions} 个维度待核对，暂不计算总分`
-                      : pilot.score == null
-                        ? '暂无可用总分'
-                        : '未校准估计分，不代表实际得分率'}
+          <div className="mt-3 space-y-2">
+            <h4 className="text-xs font-semibold text-slate-500">知识点与方法</h4>
+            <ul className="space-y-2">
+              {topics.map((item, index) => (
+                <li key={index} className="flex items-start gap-2 text-sm">
+                  <span className="mt-0.5 shrink-0 rounded bg-slate-200/80 px-1.5 py-0.5 text-xs font-medium text-slate-700">
+                    {KNOWLEDGE_ROLES[item.role] ?? item.role}
                   </span>
-                </div>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {difficulty.map((dim) => {
-                    const step = Number(/^step:(\d+)$/.exec(dim.evidence_ref)?.[1])
-                    const level = dim.score != null ? dim.level : null
-                    const canJump = step > 0 && step <= steps.length
-                    return (
-                      <div key={dim.key} className="space-y-1 rounded-lg border border-slate-200 bg-white p-3">
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <strong className="text-slate-800">{dim.name}</strong>
-                          <span className="text-slate-600">
-                            {level ?? '待定'} · {dim.score ?? '—'} / {dim.max_score}
-                          </span>
-                        </div>
-                        {canJump ? (
-                          <a
-                            href={`#${id}-step-${step}`}
-                            onClick={(event) => {
-                              event.preventDefault()
-                              jumpToStep(step)
-                            }}
-                            className="inline-block text-xs font-medium text-teal-700 hover:underline"
-                          >
-                            步骤 {step} ↗
-                          </a>
-                        ) : dim.evidence_ref ? (
-                          <p className="text-xs text-slate-500">依据：{dim.evidence_ref}</p>
-                        ) : null}
-                        {dim.note?.trim() ? <QuestionContent text={dim.note} className="text-xs leading-6 text-slate-600" /> : null}
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
+                  <div className="min-w-0 flex-1">
+                    <QuestionContent text={item.name} className="font-medium text-slate-900" />
+                    {item.note?.trim() ? <QuestionContent text={item.note} className="text-xs text-slate-600" /> : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
           </div>
         </details>
       )}

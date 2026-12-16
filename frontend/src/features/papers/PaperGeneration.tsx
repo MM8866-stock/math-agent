@@ -72,7 +72,7 @@ export function PaperGeneration({ row, kind, onClose }: Props) {
     ) : (
       <div className="mt-4 space-y-3">
         <div ref={setActions} className="space-y-2 text-sm" />
-        <QuestionMetadataPanel question={question} onQuestionChanged={refresh} actions={actions} onActiveChange={activity} />
+        <QuestionMetadataPanel initialScope={row.pilot_solution?.version === question.version ? row.pilot_solution.assessment_scope : undefined} question={question} onQuestionChanged={refresh} actions={actions} onActiveChange={activity} />
       </div>
     )}
     <ConfirmDialog open={confirmClose && active} title="生成任务仍在进行" description="关闭后任务会继续在后台进行，稍后可重新打开查看状态。"

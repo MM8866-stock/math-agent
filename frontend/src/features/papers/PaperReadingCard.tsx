@@ -25,7 +25,7 @@ function difficultyText(data: ReaderData) {
   if (isMatrixV2Scheme(data.difficultyScheme, data.difficulty)) {
     return isMatrixV2Dimensions(data.difficulty) && data.difficulty.every(dim => dim.level) ? data.difficultyLabel : null
   }
-  return data.difficulty.some(dim => dim.score == null || !dim.level) ? null : data.score
+  return null
 }
 
 function splitFigures(data: ReaderData) {
@@ -80,15 +80,6 @@ export function PaperReadingCard({ row, data, paperTitle, detailHref, onGenerate
     } catch {
       toast.error('复制失败，请手动选择题目文字复制')
     }
-  }
-
-  function jump(step: number) {
-    if (mode === 'original') setSelection('ai')
-    requestAnimationFrame(() => {
-      const target = document.getElementById(`${id}-step-${step}`)
-      target?.focus({ preventScroll: true })
-      target?.scrollIntoView?.({ block: 'center' })
-    })
   }
 
   return (
@@ -178,7 +169,7 @@ export function PaperReadingCard({ row, data, paperTitle, detailHref, onGenerate
         </section>
 
       </div>
-      <Evidence data={data} id={id} jump={row.pilot_solution && !data.formalDifficulty ? jump : undefined} onGenerate={onGenerate} />
+      <Evidence data={data} id={id} onGenerate={onGenerate} />
       <dialog ref={dialog} aria-label="查看大图" className={styles.dialog} onClose={() => setZoom(undefined)}>
         <button type="button" onClick={() => dialog.current?.close()}><X size={18} />关闭</button>
         {zoom && <FigureImage {...zoom} className="w-full" />}
@@ -226,17 +217,16 @@ function Explanation({ pilot, id, pending }: { pilot: ReaderData; id: string; pe
   )
 }
 
-function Evidence({ data, id, jump, onGenerate }: { data: ReaderData; id: string; jump?: (step: number) => void; onGenerate: Props['onGenerate'] }) {
+function Evidence({ data, id, onGenerate }: { data: ReaderData; id: string; onGenerate: Props['onGenerate'] }) {
   const groups = [
     { label: '核心知识', items: data.knowledge.filter((item) => item.role === 'core'), tone: styles.core },
     { label: '辅助知识', items: data.knowledge.filter((item) => item.role === 'auxiliary'), tone: styles.secondary },
     { label: '其他知识', items: data.knowledge.filter((item) => !['core', 'auxiliary'].includes(item.role)), tone: styles.secondary },
     { label: '解题方法', items: data.methods, tone: styles.method },
   ]
-  const matrix = isMatrixV2Scheme(data.difficultyScheme, data.difficulty)
+  const matrix = isMatrixV2Scheme(data.difficultyScheme, data.difficulty) && isMatrixV2Dimensions(data.difficulty)
   const grade = difficultyText(data)
-  const unknown = data.difficulty.filter(dim => !dim.level || (!matrix && dim.score == null)).length
-  const hasMetadata = Boolean(data.knowledge.length || data.methods.length || data.difficulty.length || data.courseScope)
+  const hasMetadata = Boolean(data.knowledge.length || data.methods.length || matrix || data.courseScope)
   return (
     <aside className={styles.stack} aria-label="知识与难度">
       <section id={`${id}-topics`} className={styles.asideCard}>
@@ -260,19 +250,16 @@ function Evidence({ data, id, jump, onGenerate }: { data: ReaderData; id: string
       </section>
       <section id={`${id}-difficulty`} className={styles.asideCard}>
         <div className={styles.heading}>
-          <h2><ChartNoAxesColumnIncreasing size={18} />{matrix ? '三维难度' : data.difficulty.length ? '旧版八维难度' : '难度'}</h2>
-          {grade == null ? <span className={styles.pending}>待定</span> : <strong className={styles.score}>{grade}{!matrix && ' / 100'}</strong>}
+          <h2><ChartNoAxesColumnIncreasing size={18} />三维难度</h2>
+          {matrix && (grade == null ? <span className={styles.pending}>待定</span> : <strong className={styles.score}>{grade}</strong>)}
         </div>
-        <p className={styles.hint}>{data.difficulty.length
-          ? matrix ? grade == null ? '维度尚未确定，暂不定级' : '按思维与运算查表，再按知识广度调整等级。尚未用作答数据校准。'
-            : unknown ? `${unknown} 个维度待核对，暂不计算总分` : data.score == null ? '暂无可用总分' : '估计难度分，不代表实际得分率'
-          : data.loading ? '正在加载难度…' : data.error ? '无法加载难度' : '暂无难度标注'}</p>
+        <p className={styles.hint}>{matrix
+          ? grade == null ? '维度尚未确定，暂不定级' : '按思维与运算查表，再按知识广度调整等级。尚未用作答数据校准。'
+          : data.loading ? '正在加载难度…' : data.error ? '无法加载难度' : '暂无三维评估'}</p>
         <div className={styles.metrics}>
-          {data.difficulty.map((dim) => {
-            const step = Number(/^step:(\d+)$/.exec(dim.evidence_ref)?.[1])
-            const level = matrix || dim.score != null ? dim.level : null
+          {matrix && data.difficulty.map((dim) => {
+            const level = dim.level
             const count = Number(/^L([0-4])$/i.exec(level ?? '')?.[1] ?? 0)
-            const canJump = jump && step > 0 && step <= data.steps.length
             return (
               <details className={styles.metric} key={dim.key}>
                 <summary>
@@ -282,11 +269,9 @@ function Evidence({ data, id, jump, onGenerate }: { data: ReaderData; id: string
                   <ChevronDown size={15} />
                 </summary>
                 <div className={styles.metricDetail}>
-                  {!matrix && dim.score != null && dim.max_score > 0 && <p>{dim.score} / {dim.max_score}</p>}
-                  {canJump ? <a href={`#${id}-step-${step}`} onClick={(e) => { e.preventDefault(); jump?.(step) }}>查看步骤 {step} ↗</a>
-                    : dim.evidence_ref && <div>依据：{dim.evidence_ref}</div>}
+                  {dim.evidence_ref && <div>依据：{dim.evidence_ref}</div>}
                   {dim.note.trim() && <QuestionContent text={dim.note} />}
-                  {dim.score == null && !dim.note.trim() && !dim.evidence_ref && <p>暂无可用依据。</p>}
+                  {!dim.note.trim() && !dim.evidence_ref && <p>暂无可用依据。</p>}
                 </div>
               </details>
             )

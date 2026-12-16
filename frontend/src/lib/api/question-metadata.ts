@@ -90,6 +90,7 @@ export interface QuestionMetadataDto {
   dimensions: { knowledge: MetadataDimensionView; difficulty: MetadataDimensionView }
   latest_run: MetadataRunSummary | null
   generated_with_solution?: boolean
+  generated_course_scope?: MetadataCourseScope | null
   assessment_history?: AssessmentSummary[]
   decision_history?: DecisionSummary[]
 }

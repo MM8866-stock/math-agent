@@ -69,9 +69,6 @@
 .answer > :first-child { flex: 1 1 13rem; min-width: 0; }
 .pilot h3 { font-size: 1rem; font-weight: 650; line-height: 1.65; }
 .answer h3 { font-size: .82rem; color: #00695d; margin-bottom: .25rem; }
-.score { display: grid; text-align: right; white-space: nowrap; }
-.score strong { font-size: 1.55rem; font-weight: 650; line-height: 1.25; }
-.score small { font-weight: 500; font-size: .75rem; color: #405f5a; }
 .expand { width: 100%; background: #fff; border: 1px solid #cae0d9; font-size: .875rem; color: #00695d; }
 .expand[aria-expanded=true] svg { transform: rotate(180deg); }
 .columns, .stack { display: grid; min-width: 0; gap: 1rem; align-items: start; grid-template-columns: minmax(0,1fr); }
@@ -90,16 +87,7 @@
 .steps li { display: flex; align-items: start; gap: .7rem; margin: 1rem 0; scroll-margin-top: 6rem; }
 .steps li:target { outline: 4px solid #e3f4ed; border-radius: .5rem; background: #e3f4ed; }
 .steps li > span { flex: none; background: #e3f4ed; color: #00695d; font-size: .8rem; font-weight: 650; min-width: 1.65rem; text-align: center; border-radius: .45rem; line-height: 1.65rem; }
-.metric, .topic { border-top: 1px solid #e1e8eb; padding-top: .75rem; margin-top: .75rem; }
-.metric { font-size: .81rem; color: #526879; line-height: 1.65; }
-.metricHead { display: grid; grid-template-columns: auto minmax(1.8rem,1fr) auto auto; align-items: center; gap: .55rem; font-size: .84rem; color: #173041; margin-bottom: .3rem; }
-.metricHead strong { font-weight: 600; }
-.metricHead meter { width: 100%; min-width: 0; height: .9rem; accent-color: #147c6c; }
-.metricHead meter::-webkit-meter-optimum-value { background: #147c6c; }
-.metricHead meter::-moz-meter-bar { background: #147c6c; }
-.metric a, .metric small { color: #00695d; font-size: .78rem; font-weight: 600; }
-.metric a:hover { text-decoration: underline; }
-.topic { align-items: flex-start; font-size: .875rem; }
+.topic { border-top: 1px solid #e1e8eb; padding-top: .75rem; margin-top: .75rem; align-items: flex-start; font-size: .875rem; }
 .topic > span { flex: none; }
 .topic > div { min-width: 0; }
 @container (max-width: 46rem) {
@@ -108,8 +96,6 @@
   .badges small { margin-left: 0; }
 }
 @container (max-width: 28rem) {
-  .score { display: flex; align-items: baseline; gap: .5rem; }
-  .score strong { font-size: 1.15rem; }
   .answer { flex-direction: column; align-items: flex-start; }
   .answer > :first-child { flex: none; width: 100%; }
   .pilot :is(ol, section, figure) { min-width: 0; }

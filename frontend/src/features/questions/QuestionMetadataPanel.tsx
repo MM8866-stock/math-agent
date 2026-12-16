@@ -12,7 +12,7 @@ import {
 } from '@/lib/api/question-metadata'
 import { usePolling } from '@/lib/hooks/usePolling'
 import {
-  metadataDecisionLabel, metadataDifficultySummary, metadataErrorMessage, metadataFailureLabel,
+  isMatrixV2Scheme, metadataDecisionLabel, metadataDifficultySummary, metadataErrorMessage, metadataFailureLabel,
   metadataRunActive, metadataScopeLabels, metadataSourceLabel, metadataStatusLabel,
 } from '@/lib/view-models/question-metadata'
 import { MetadataSummary, metadataDescription } from './MetadataSummary'
@@ -20,6 +20,7 @@ import { AnalysisPanel } from './AnalysisPanel'
 import { MetadataReviewForm, reviewDimensions } from './MetadataReviewForm'
 
 interface Props {
+  initialScope?: MetadataCourseScope
   question: QuestionDto; onQuestionChanged: () => Promise<void>
   actions?: HTMLDivElement | null; processingActive?: boolean; onActiveChange?: (active: boolean) => void
 }
@@ -32,14 +33,18 @@ export function QuestionMetadataPanel(props: Props) {
     open={openId === props.question.id} setOpen={(open) => setOpenId(open ? props.question.id : null)} />
 }
 
-function MetadataSession({ question, onQuestionChanged, actions, processingActive, onActiveChange, open, setOpen }: Props & {
+function MetadataSession({ initialScope, question, onQuestionChanged, actions, processingActive, onActiveChange, open, setOpen }: Props & {
   open: boolean; setOpen: (open: boolean) => void
 }) {
   const scopeSelect = useRef<HTMLSelectElement>(null)
   const [view, setView] = useState<QuestionMetadataDto | null>(null)
   const [run, setRun] = useState<MetadataRunDto | null>(null)
   const [target, setTarget] = useState<{ id: string; status: MetadataRunStatus } | null>(null)
-  const [scope, setScope] = useState<MetadataCourseScope | ''>('')
+  const [chosenScope, setScope] = useState<MetadataCourseScope | ''>()
+  const pilotScope = question.pilot_solution?.version === question.version ? question.pilot_solution.assessment_scope : undefined
+  const generatedScope = view && 'generated_course_scope' in view
+    ? view.generated_course_scope : initialScope ?? pilotScope
+  const scope = chosenScope ?? generatedScope ?? ''
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -78,6 +83,9 @@ function MetadataSession({ question, onQuestionChanged, actions, processingActiv
         const metadata = await getQuestionMetadata(question.id, signal)
         if (!current()) return false
         setView(metadata)
+        if (data.status === 'succeeded' && metadata.latest_run?.id === id && 'generated_course_scope' in metadata) {
+          setScope(undefined)
+        }
       }
       setRun(data)
       setTarget({ id: data.run_id, status: data.status })
@@ -171,9 +179,18 @@ function MetadataSession({ question, onQuestionChanged, actions, processingActiv
     }
   }
 
-  const states = view && Object.values(view.dimensions)
+  const assessment = run?.status === 'succeeded' && run.run_id === targetId ? run.assessment : null
+  const pendingDimensions = view ? reviewDimensions(view, assessment) : []
+  const difficulty = view?.dimensions.difficulty
+  const showDifficulty = pendingDimensions.includes('difficulty') || isMatrixV2Scheme(
+    difficulty?.difficulty?.scheme ?? difficulty?.current_assessment?.difficulty_scheme, difficulty?.difficulty?.dimensions,
+  )
+  const states = view && (showDifficulty ? Object.values(view.dimensions) : [view.dimensions.knowledge])
+  const decisions = view?.decision_history?.filter(item => item.dimension === 'knowledge' || view.assessment_history?.some(
+    row => row.id === item.assessment_id && isMatrixV2Scheme(row.difficulty_scheme),
+  ))
   const expired = states?.some((state) => state.stale || state.applicability === 'stale')
-  const pending = view && reviewDimensions(view).length > 0
+  const pending = pendingDimensions.length > 0
   const failed = target?.status === 'failed' || target?.status === 'cancelled'
   function status() {
     if (error) return '读取或操作失败'
@@ -195,14 +212,14 @@ function MetadataSession({ question, onQuestionChanged, actions, processingActiv
       {disabled && <p className="text-amber-800">独立评分尚未开启，请启用 METADATA_ANALYSIS_ENABLED。</p>}
       {active && target ? <p role="status" className="text-indigo-700">{metadataStatusLabel(target.status)}<GenerationElapsed key={target.id} created={run?.created_at ?? (target.id === view?.latest_run?.id ? view.latest_run.created_at : undefined)} active /></p>
         : processingActive ? <p>答案与解析生成中，请等待任务结束后再分析。</p>
-        : !disabled && <p>{loading ? '正在读取分析状态…' : failed && target ? metadataStatusLabel(target.status) : '选择课程范围后生成建议，供人工复核。'}</p>}
+        : !disabled && <p>{loading ? '正在读取分析状态…' : failed && target ? metadataStatusLabel(target.status) : '核对课程范围后生成建议，供人工复核。'}</p>}
       {error && !open && <p role="alert" className="text-rose-700">{error} 请展开知识点与难度面板刷新。</p>
       }
     </>, actions)}
     <AnalysisPanel expanded={open} onExpandedChange={setOpen} label="题目元数据分析" title="知识点与难度" description={metadataDescription(view)}
       status={status()} attention={Boolean(error || expired || pending || failed)}>
-      {view && <MetadataSummary view={view} assessment={run?.status === 'succeeded' && run.run_id === targetId ? run.assessment : null} />}
-      <p className="text-sm text-slate-600">选择高中数学课程范围，确认后将调用模型，可能产生费用。仅生成建议，保留人工确认结果。</p>
+      {view && <MetadataSummary view={view} assessment={assessment} />}
+      <p className="text-sm text-slate-600">请核对课程范围。发起分析将调用模型，可能产生费用。仅生成建议，保留人工确认结果。</p>
       {disabled && !actions && <p className="text-amber-800">独立评分尚未开启，请启用 METADATA_ANALYSIS_ENABLED。</p>}
       {processingActive && <p className="text-amber-800">请等待答案与解析生成结束后再分析。</p>}
       <div className="flex flex-wrap items-end gap-3">
@@ -241,18 +258,18 @@ function MetadataSession({ question, onQuestionChanged, actions, processingActiv
         key={`${question.id}:${run?.assessment?.assessment_id ?? 'none'}:${view.dimensions.knowledge.latest_suggestion?.id ?? ''}:${view.dimensions.difficulty.latest_suggestion?.id ?? ''}`}
         questionId={question.id}
         view={view}
-        assessment={run?.assessment ?? null}
+        assessment={assessment}
         runStatus={target?.status ?? view.latest_run?.status ?? null}
         onApplied={reload}
       /> : null}
-      {view && (Boolean(view.assessment_history?.length) || Boolean(view.decision_history?.length)) ? <section aria-label="元数据历史" className="space-y-2 border-t border-slate-200 pt-4">
+      {view && (Boolean(view.assessment_history?.length) || Boolean(decisions?.length)) ? <section aria-label="元数据历史" className="space-y-2 border-t border-slate-200 pt-4">
         <h3 className="font-medium">历史记录摘要</h3>
         {view.assessment_history?.length ? <ul className="space-y-2 text-sm">{view.assessment_history.map((item) => <li key={item.id} className="break-all">
           {metadataSourceLabel(item.source)} · 题目版本 {item.question_version} · {new Date(item.created_at).toLocaleString('zh-CN')} · 评估 {item.id}
-          <span> · {metadataDifficultySummary(item)}</span>
+          {isMatrixV2Scheme(item.difficulty_scheme) && <span> · {metadataDifficultySummary(item)}</span>}
           {item.legacy ? <span> · 未按新规则验证</span> : null}
         </li>)}</ul> : null}
-        {view.decision_history?.length ? <ul className="space-y-2 text-sm">{view.decision_history.map((item) => <li key={item.id}>
+        {decisions?.length ? <ul className="space-y-2 text-sm">{decisions.map((item) => <li key={item.id}>
           {item.dimension === 'knowledge' ? '知识点' : '难度'}{metadataDecisionLabel(item.action)} · {new Date(item.created_at).toLocaleString('zh-CN')} · {item.reason || '未填写理由'}
         </li>)}</ul> : null}
       </section> : null}

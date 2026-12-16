@@ -68,7 +68,7 @@ export function isMatrixV2Scheme(
   scheme?: string | null,
   rows?: ReadonlyArray<{ key: string }> | null,
 ): boolean {
-  if (scheme === MATRIX_V2_SCHEME) return true
+  if (scheme === MATRIX_V2_SCHEME) return !rows?.length || isMatrixV2Dimensions(rows)
   if (scheme != null && scheme !== '') return false
   return isMatrixV2Dimensions(rows)
 }
@@ -82,14 +82,11 @@ export function metadataDifficultySummary(
   result: {
     difficulty_scheme?: string | null
     difficulty_label?: string | null
-    difficulty_final_score?: number | null
-    calibration_status?: string | null
   },
   rows?: ReadonlyArray<{ key: string }> | null,
 ): string {
   if (isMatrixV2Scheme(result.difficulty_scheme, rows)) {
     return `难度档位（未校准）：${metadataDifficultyTierLabel(result.difficulty_label)}`
   }
-  const prefix = result.calibration_status === 'calibrated' ? '难度分' : '未校准估计分'
-  return `${prefix}：${result.difficulty_final_score ?? '未知'}`
+  return '暂无三维评估'
 }
