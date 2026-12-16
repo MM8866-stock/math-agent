@@ -25,10 +25,12 @@ from app.services.metadata.jobs import ACTIVE_RUN_STATUSES
 from app.services.metadata.catalog import LEVEL_ORDER
 from app.services.metadata.matrix import MATRIX_VERSION, load_matrix_seed, matrix_snapshot
 from app.services.questions.content_provenance import field_content_hash, question_content_provenance
-from app.services.question_processing.schemas import allowed_source_refs, card_schema, dimension_keys, needs_review, validate_card
+from app.services.question_processing.schemas import (
+    SolutionPreview, allowed_source_refs, card_schema, dimension_keys, needs_review, validate_card,
+)
 from app.services.metadata.application import mark_metadata_stale
 from app.services.metadata.snapshot import MetadataRunFailure, assert_question_supported, canonical_hash
-from app.utils.errors import BusinessError
+from app.utils.errors import BusinessError, ErrorCode
 from app.services.metadata.pipeline import _build_images, _content_of
 from app.services.imports.llm_question_split import _decrypt_text, _decrypt_headers
 from app.services.questions.embeddings import TRUSTED_EMBEDDING_NAMESPACE
@@ -287,6 +289,71 @@ async def save_generation(db, question, run, card):
     await save_generated_metadata(db, question=question, run=run, card=card)
 
 
+async def publish_generation(db, question, run, card, vector, index_error):
+    await save_generation(db, question, run, card)
+    run.result = card
+    document = search_document(run.input_snapshot, card)
+    space = None
+    if vector is not None:
+        frozen_space = run.config_snapshot["embedding"]["embedding_space"]
+        current = await db.run_sync(lambda sync: jobs.freeze_binding_sync(sync, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE))
+        if current is not None and current["embedding_space"] == frozen_space:
+            space = frozen_space
+        else:
+            vector = None
+            index_error = "初加工期间派生索引空间已变更，请显式重新分析"
+    projection = await db.get(QuestionProcessingResult, question.id)
+    if projection is None:
+        projection = QuestionProcessingResult(question_id=question.id)
+        db.add(projection)
+    projection.run_id, projection.input_hash, projection.valid = run.id, run.input_hash, True
+    projection.search_text, projection.content_hash = document, canonical_hash(document)
+    projection.embedding, projection.index_error = vector, index_error
+    projection.embedding_space = space
+
+
+async def decide_preview(db, question, *, run_id, requested_by, action, version, input_hash):
+    """调用方先锁定题目。只发布当前发起人看过的那份候选，不再次出站。"""
+    run = await db.scalar(select(QuestionProcessingRun).where(
+        QuestionProcessingRun.id == run_id, QuestionProcessingRun.question_id == question.id,
+        QuestionProcessingRun.requested_by == requested_by,
+    ).with_for_update().execution_options(populate_existing=True))
+    if run is None or "preview_version" not in run.config_snapshot:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "未找到解答预览")
+    # 保存可能使题目版本递增。响应丢失时原请求仍可重放，但不能重复刷新来源或投影。
+    if (action == "save" and run.status == "ready" and version == run.config_snapshot["preview_version"]
+            and input_hash == run.input_hash):
+        return
+    if version != question.version or input_hash != canonical_hash(await db.run_sync(jobs.snapshot_sync, question)):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "题目内容已变化，请刷新后重试")
+    if (action == "save" and run.status == "ready") or (action == "discard" and run.status == "discarded"):
+        return
+    if action == "discard" and run.status in jobs.DECIDABLE:
+        run.status, run.result = "discarded", None
+        await db.flush()
+        return
+    own_preview = jobs.latest_preview_query(question.id, requested_by).with_only_columns(QuestionProcessingRun.id)
+    if (action != "save" or run.status != jobs.AWAITING_DECISION or run.input_hash != input_hash
+            or run.config_snapshot["preview_version"] != question.version or await db.scalar(own_preview) != run.id):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "解答预览已失效或已处理，请刷新后重试")
+    if await db.scalar(select(QuestionProcessingRun.id).where(
+        QuestionProcessingRun.question_id == question.id, QuestionProcessingRun.status.in_(jobs.ACTIVE),
+    )):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "本题还有生成任务在进行，请等待任务结束后再保存")
+    preview = SolutionPreview.model_validate(run.result)
+    card = preview.card.model_dump(mode="json", exclude_unset=True)
+    if needs_review(card):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "解答存在不确定内容，不能保存，请重新生成")
+    try:
+        await publish_generation(db, question, run, card, preview.vector, preview.index_error)
+    except MetadataRunFailure as exc:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, exc.message) from exc
+    run.status = "ready"
+    await db.flush()
+    # 本题原答案或人工编辑可能已占用全部字段，保存不一定递增版本，仍须阻止旧候选覆盖。
+    await db.execute(jobs.supersede_previews(question.id))
+
+
 async def finish_run(db, run_id, generation, *, card=None, vector=None, index_error=None, failure=None):
     question_id = await db.scalar(select(QuestionProcessingRun.question_id).where(QuestionProcessingRun.id == run_id))
     if question_id is None:
@@ -299,34 +366,24 @@ async def finish_run(db, run_id, generation, *, card=None, vector=None, index_er
     if question is None or run is None or run.status != "running" or run.generation != generation:
         return "ignored"
     payload = await db.run_sync(lambda sync: jobs.snapshot_sync(sync, question))
-    if canonical_hash(payload) != run.input_hash:
+    if (canonical_hash(payload) != run.input_hash
+            or run.config_snapshot.get("preview_version", question.version) != question.version):
         run.status, run.error_code, run.error_message = "stale", "input_changed", "输入已改变，请显式重新分析"
     elif failure:
         run.status, run.error_code, run.error_message = "failed", failure.error_code, failure.message
     else:
         run.status = "needs_review" if needs_review(card) else "ready"
-        await save_generation(db, question, run, card)
-        run.result = card
-        document = search_document(run.input_snapshot, card)
-        space = None
-        if vector is not None:
-            frozen_space = run.config_snapshot["embedding"]["embedding_space"]
-            current = await db.run_sync(lambda sync: jobs.freeze_binding_sync(sync, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE))
-            if current is not None and current["embedding_space"] == frozen_space:
-                space = frozen_space
-            else:
-                vector = None
-                index_error = "初加工期间派生索引空间已变更，请显式重新分析"
-        projection = await db.get(QuestionProcessingResult, question_id)
-        if projection is None:
-            projection = QuestionProcessingResult(question_id=question_id)
-            db.add(projection)
-        projection.run_id, projection.input_hash, projection.valid = run.id, run.input_hash, True
-        projection.search_text, projection.content_hash = document, canonical_hash(document)
-        projection.embedding, projection.index_error = vector, index_error
-        projection.embedding_space = space
+        if "preview_version" in run.config_snapshot:
+            run.status = jobs.AWAITING_DECISION
+            run.result = SolutionPreview(card=card, vector=vector, index_error=index_error).model_dump(
+                mode="json", exclude_unset=True,
+            )
+        else:
+            await publish_generation(db, question, run, card, vector, index_error)
     run.finished_at, run.lease_expires_at = jobs.now(), None
     await db.commit()
+    if run.status == jobs.AWAITING_DECISION:
+        return "needs_review" if needs_review(card) else "ready"
     return run.status
 
 

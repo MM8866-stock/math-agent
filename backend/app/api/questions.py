@@ -13,6 +13,7 @@ from app.schemas.question import QuestionPatch
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.services.papers.pilot import attach_question_pilot_solution
 from app.services.question_processing import jobs as processing_jobs
+from app.services.question_processing.pipeline import decide_preview
 from app.tasks.question_processing_tasks import try_dispatch
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.questions.editing import assert_version, update_question
@@ -184,6 +185,7 @@ async def patch_question(
 class ProcessingRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["full", "solution"] = "full"
+    preview: bool = Field(default=False, strict=True)
     solution_thinking_level: Literal["medium"] | None = None
     version: int = Field(ge=1, strict=True)
     input_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -191,6 +193,8 @@ class ProcessingRequest(BaseModel):
 
     @model_validator(mode="after")
     def check_solution_override(self):
+        if self.preview and self.mode != "solution":
+            raise ValueError("仅解答模式可预览")
         if self.mode != "solution" and self.solution_thinking_level is not None:
             raise ValueError("仅解答模式可指定本次思考强度")
         return self
@@ -200,7 +204,7 @@ class ProcessingRequest(BaseModel):
 async def get_processing(question_id: uuid.UUID,
     identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     question = await question_or_404(db, question_id)
-    return await processing_jobs.detail(db, question)
+    return await processing_jobs.detail(db, question, requested_by=identity.user_id)
 
 
 @router.post("/{question_id}/processing", status_code=202)
@@ -212,11 +216,30 @@ async def post_processing(question_id: uuid.UUID, body: ProcessingRequest,
     if state["input_hash"] != body.input_hash:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "题目内容已变化，请刷新后重试")
     run = await db.run_sync(lambda sync: processing_jobs.enqueue_sync(sync, question,
-        mode=body.mode, solution_thinking_level=body.solution_thinking_level,
+        mode=body.mode, solution_thinking_level=body.solution_thinking_level, preview=body.preview,
         idempotency_key=body.idempotency_key, requested_by=identity.user_id))
     await db.commit()
     queued = try_dispatch(run.id, run.trace_id) if run.status == "queued" else False
-    return {**await processing_jobs.detail(db, question, run=run), "dispatch_pending": run.status == "queued" and not queued}
+    return {**await processing_jobs.detail(db, question, run=run, requested_by=identity.user_id),
+            "dispatch_pending": run.status == "queued" and not queued}
+
+
+class PreviewDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["save", "discard"]
+    version: int = Field(ge=1, strict=True)
+    input_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/{question_id}/processing/{run_id}/decision")
+async def decide_solution_preview(question_id: uuid.UUID, run_id: uuid.UUID, body: PreviewDecision,
+    identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    question = await question_or_404(db, question_id, for_update=True)
+    await decide_preview(db, question, run_id=run_id, requested_by=identity.user_id,
+                         action=body.action, version=body.version, input_hash=body.input_hash)
+    result = await processing_jobs.detail(db, question, requested_by=identity.user_id)
+    await db.commit()
+    return result
 
 
 @router.get("/{question_id}/papers")

@@ -4,7 +4,7 @@ from sqlalchemy import select, case, and_, or_
 
 from app.clients.split_constants import QUESTION_RETRIEVAL_EMBEDDING_PURPOSE
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult
-from app.services.question_processing.jobs import SCHEMA_VERSION, freeze_binding_sync
+from app.services.question_processing.jobs import SCHEMA_VERSION, freeze_binding_sync, published_run
 from app.services.question_processing.pipeline import embed_text
 from app.services.metadata.snapshot import MetadataRunFailure
 from app.utils.errors import BusinessError, ErrorCode
@@ -27,7 +27,7 @@ def latest_status(question_id):
         QuestionProcessingResult.valid.is_(False)).correlate(QuestionProcessingRun).exists())
     status = case((or_(~current_protocol(), and_(QuestionProcessingRun.status.in_(("ready", "needs_review")), invalid_projection)), "stale"),
                   else_=QuestionProcessingRun.status)
-    return (select(status).where(QuestionProcessingRun.question_id == question_id)
+    return (select(status).where(QuestionProcessingRun.question_id == question_id, published_run())
         .order_by(QuestionProcessingRun.created_at.desc(), QuestionProcessingRun.id.desc()).limit(1)
         .correlate_except(QuestionProcessingRun).scalar_subquery())
 

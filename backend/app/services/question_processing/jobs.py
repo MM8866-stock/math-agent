@@ -4,7 +4,7 @@ import hashlib
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_, update
 
 from app.models import (ModelBinding, ModelBindingStatus, ModelProvider,
                         ModelProviderModel, ModelProviderRevision)
@@ -15,7 +15,7 @@ from app.clients.split_constants import (QUESTION_ENRICHMENT_PURPOSE, QUESTION_E
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.config import settings
 from app.schemas.process_policy import fixed_parameters
-from app.services.question_processing.schemas import CARD_VERSION
+from app.services.question_processing.schemas import CARD_VERSION, SolutionPreview, needs_review
 from app.services.metadata.snapshot import preferred_rubric_query, canonical_hash, figure_snapshot_query, rubric_snapshot_sync
 from app.services.questions.content_provenance import question_content_provenance
 from app.services.questions.embeddings import EmbeddingBindingSnapshot, EmbeddingRepositoryError
@@ -25,6 +25,8 @@ from app.utils.errors import BusinessError, ErrorCode
 from app.utils.tracing import get_trace_id, new_trace_id
 
 ACTIVE = ("queued", "running")
+AWAITING_DECISION = "awaiting_decision"
+DECIDABLE = (AWAITING_DECISION, "failed", "stale")
 SCHEMA_VERSION = QUESTION_ENRICHMENT_VERSION
 
 
@@ -172,10 +174,18 @@ def enqueue_sync(
     automatic: bool = False,
     mode="full",
     solution_thinking_level=None,
+    preview=False,
 ):
     """调用者先锁题目；发布的新题尚无竞争。同事务持久化，不接触 broker。"""
+    if preview and (mode != "solution" or requested_by is None or automatic):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "仅手动生成解答可预览")
+
     def check_options(run):
         frozen = run.config_snapshot or {}
+        if ("preview_version" in frozen) != preview or (
+            preview and (run.requested_by != requested_by or frozen["preview_version"] != question.version)
+        ):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "已有任务与本次预览请求不一致，请刷新后重试")
         if frozen.get("mode", "full") != mode or frozen.get("solution_thinking_level") != solution_thinking_level:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "已有任务的处理模式或思考强度不同，请刷新后重试")
 
@@ -212,15 +222,22 @@ def enqueue_sync(
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "正在分析知识点与难度，请等待任务完成")
     if config is None:
         config = freeze_config_sync(db, question, mode=mode, solution_thinking_level=solution_thinking_level)
+    if preview:
+        config["preview_version"] = question.version
+    # 只有真正创建新任务才替代旧候选。请求重放或合并活跃任务不会清理任何结果。
+    db.execute(supersede_previews(question.id, requested_by=requested_by if preview else None))
+    # 同题任务已在题目锁内串行，使用取锁后的时间，避免排队事务的开始时间颠倒任务顺序。
     run = QuestionProcessingRun(id=uuid.uuid4(), question_id=question.id, idempotency_key=idempotency_key,
         trace_id=get_trace_id() or new_trace_id(), input_hash=input_hash, input_snapshot=payload,
-        config_snapshot=config, status="queued", generation=0, attempts=0, requested_by=requested_by)
+        config_snapshot=config, status="queued", generation=0, attempts=0, requested_by=requested_by,
+        created_at=func.clock_timestamp())
     db.add(run)
     db.flush()
     db.add(QuestionProcessingIdempotencyKey(idempotency_key=idempotency_key, run_id=run.id))
-    projection = db.get(QuestionProcessingResult, question.id)
-    if projection:
-        projection.valid = False
+    if not preview:
+        projection = db.get(QuestionProcessingResult, question.id)
+        if projection:
+            projection.valid = False
     db.flush()
     return run
 
@@ -247,29 +264,77 @@ async def invalidate(db, question_id):
         run.error_message = "题目内容已改变，请显式重新分析"
 
 
+def published_run():
+    """普通任务沿用原状态，预览任务仅在明确保存后进入题库和检索列表。"""
+    return or_(QuestionProcessingRun.config_snapshot["preview_version"].astext.is_(None),
+               QuestionProcessingRun.status == "ready")
+
+
+def latest_run_query(question_id):
+    return (select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question_id)
+            .order_by(QuestionProcessingRun.created_at.desc(), QuestionProcessingRun.id.desc()).limit(1))
+
+
+def latest_preview_query(question_id, requested_by):
+    return latest_run_query(question_id).where(
+        QuestionProcessingRun.requested_by == requested_by,
+        QuestionProcessingRun.config_snapshot["preview_version"].astext.is_not(None),
+        QuestionProcessingRun.status.in_((*ACTIVE, *DECIDABLE)),
+    )
+
+
+def supersede_previews(question_id, *, requested_by=None):
+    """题目锁内清理未发布的私有候选，保留任务和幂等键，绝不重写已保存的解答。"""
+    statement = update(QuestionProcessingRun).where(
+        QuestionProcessingRun.question_id == question_id,
+        QuestionProcessingRun.config_snapshot["preview_version"].astext.is_not(None),
+        QuestionProcessingRun.status.in_(DECIDABLE),
+    )
+    if requested_by is not None:
+        statement = statement.where(QuestionProcessingRun.requested_by == requested_by)
+    return statement.values(status="superseded", result=None).execution_options(synchronize_session="fetch")
+
+
 def run_view(run):
     if run is None:
         return None
     config = run.config_snapshot or {}
     model = config.get("model")
     parameters = (model or {}).get("parameters") or {}
-    return {"id": str(run.id), "status": run.status, "input_hash": run.input_hash,
+    status, result = run.status, run.result
+    if status == AWAITING_DECISION:
+        result = SolutionPreview.model_validate(result).card.model_dump(mode="json", exclude_unset=True)
+        status = "needs_review" if needs_review(result) else "ready"
+    return {"id": str(run.id), "status": status, "input_hash": run.input_hash,
             "mode": config.get("mode", "full"),
             "created_at": run.created_at, "started_at": run.started_at, "finished_at": run.finished_at,
             "attempts": run.attempts, "error_code": run.error_code, "error_message": run.error_message,
             "protocol_version": config.get("protocol_version"), "catalog_version": config.get("catalog_version"),
             "model": {**{key: model.get(key) for key in ("model_name", "config_version", "process_policy_version")},
                       **{key: parameters.get(key) for key in ("timeout_seconds", "thinking_level")}}
-                     if model else None, "result": run.result}
+                     if model else None, "result": result}
 
 
-async def detail(db, question, *, run=None):
+async def detail(db, question, *, run=None, requested_by=None):
     payload = await db.run_sync(lambda sync: snapshot_sync(sync, question))
     current_hash = canonical_hash(payload)
     projection = await db.get(QuestionProcessingResult, question.id)
-    if run is None:
-        run = await db.scalar(select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question.id)
-                              .order_by(QuestionProcessingRun.created_at.desc(), QuestionProcessingRun.id.desc()).limit(1))
+    preview_run = None
+    if run is None or "preview_version" in run.config_snapshot:
+        run = await db.scalar(latest_run_query(question.id).where(published_run()).execution_options(populate_existing=True))
+        candidate = await db.scalar(latest_preview_query(question.id, requested_by).execution_options(
+            populate_existing=True,
+        )) if requested_by is not None else None
+        if candidate is not None:
+            preview_run = run_view(candidate)
+            if candidate.status not in ACTIVE and (
+                candidate.input_hash != current_hash or candidate.config_snapshot["preview_version"] != question.version
+            ):
+                preview_run.update(status="stale", result=None, error_message="题目已更新，请重新生成")
+            elif candidate.status == AWAITING_DECISION:
+                metadata = await db.run_sync(latest_metadata, question.id)
+                if (str(metadata.id) if metadata else None) != candidate.config_snapshot["prior_metadata_run_id"]:
+                    preview_run.update(status="stale", result=None, error_message="知识点或难度已更新，请重新生成")
     elif projection and projection.run_id != run.id:
         # POST 重放历史幂等键时，不能展示另一代任务的索引。
         projection = None
@@ -291,6 +356,6 @@ async def detail(db, question, *, run=None):
             else:
                 index_status, index_error = "ready", None
     return {"question_id": str(question.id), "version": question.version, "input_hash": current_hash,
-            "status": state, "run": run_view(run),
+            "status": state, "run": run_view(run), "preview_run": preview_run,
             "index_status": index_status, "index_error": index_error,
             "settings_url": "/settings/models"}

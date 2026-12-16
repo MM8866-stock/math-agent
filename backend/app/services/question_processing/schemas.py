@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.clients.embedding_constants import EMBEDDING_DIMENSION
 from app.services.metadata.catalog import REQUIRED_DIMENSION_MAX_SCORES
 from app.services.metadata.matrix import MATRIX_KEYS, MATRIX_VERSION
 from app.services.metadata.schemas import _check_step_graph
@@ -150,6 +151,19 @@ class TeachingNotes(Strict):
 
 class TeachingSolutionCard(SolutionCard, TeachingNotes):
     pass
+
+
+class PreviewCard(TeachingSolutionCard):
+    input_missing_fields: list[Literal["answer_text", "solution_text"]]
+
+
+class SolutionPreview(Strict):
+    """已通过模型输出校验的候选与预生成索引；仅在用户保存时发布。"""
+    card: PreviewCard
+    vector: list[Annotated[float, Field(allow_inf_nan=False)]] | None = Field(
+        min_length=EMBEDDING_DIMENSION, max_length=EMBEDDING_DIMENSION,
+    )
+    index_error: str | None
 
 
 class TeachingFeatureCard(FeatureCard, TeachingNotes):
