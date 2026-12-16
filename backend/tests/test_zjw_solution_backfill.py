@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -677,7 +678,7 @@ def _seed_zjw_candidate(
         )
         db.add(published)
         db.flush()
-        db.add(PaperQuestion(paper_id=paper.id, question_id=published.id, candidate_id=cand.id, sort_order=1))
+        db.add(PaperQuestion(paper_id=paper.id, question_id=published.id, candidate_id=cand.id, source_order=1))
         db.flush()
     db.commit()
     return job, paper, cand, published
@@ -1040,11 +1041,19 @@ def test_integration_priority_backfill_preserves_stem_syncs_published_and_handle
 
 
 @pytest.mark.asyncio
-async def test_integration_zjw_backfill_settings_api_endpoints(client, unauthenticated_client, monkeypatch):
-    """Settings 4 个管理接口正确校验权限、配置边界并触发单题试跑与解除熔断。"""
+async def test_integration_zjw_backfill_settings_api_requires_authentication(
+    clean_business_tables, unauthenticated_client, monkeypatch,
+):
+    """未认证调用慢补管理接口必须返回 401，独立于已认证 client 避免依赖覆盖冲突。"""
+    monkeypatch.setattr(settings, "AUTH_BYPASS_FOR_TEST", "0")
+    monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
     anon = await unauthenticated_client.get("/api/v1/settings/zjw-solution-backfill")
     assert anon.status_code == 401
 
+
+@pytest.mark.asyncio
+async def test_integration_zjw_backfill_settings_api_endpoints(clean_business_tables, client, monkeypatch):
+    """Settings 4 个管理接口正确校验权限、配置边界并触发单题试跑与解除熔断。"""
     get_resp = await client.get("/api/v1/settings/zjw-solution-backfill")
     assert get_resp.status_code == 200
     payload = get_resp.json()
@@ -1104,7 +1113,8 @@ async def test_integration_human_approval_of_backfilled_published_question_updat
             assert detail_url == DETAIL_456
             return _png(400, 400, shade=(0.95, 0.95, 0.95))
 
-    res = run_backfill_tick(
+    res = await asyncio.to_thread(
+        run_backfill_tick,
         db,
         force_once=True,
         fetcher=_SuccessFetcher(),

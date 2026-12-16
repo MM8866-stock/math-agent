@@ -70,7 +70,21 @@ async def test_invalid_trace_header_is_replaced_not_propagated(raw_client, bad_v
 
 async def test_validation_error_keeps_detail_and_adds_trace(raw_client):
     """422 保留 FastAPI detail 结构，同时在 body 顶层与响应头补编号。"""
-    response = await raw_client.get("/api/v1/imports/not-a-uuid")
+    import uuid
+    from app.api.dependencies import Identity, UserRole, get_current_identity
+
+    previous = app.dependency_overrides.get(get_current_identity)
+    app.dependency_overrides[get_current_identity] = lambda: Identity(
+        user_id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
+        role=UserRole.admin,
+    )
+    try:
+        response = await raw_client.get("/api/v1/imports/not-a-uuid")
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(get_current_identity, None)
+        else:
+            app.dependency_overrides[get_current_identity] = previous
     assert response.status_code == 422
     trace_id = _assert_trace_pair(response)
     body = response.json()

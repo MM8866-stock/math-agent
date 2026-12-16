@@ -579,11 +579,12 @@ def test_embedding_stale_scan_does_not_share_scanner_trace(sync_session_factory)
 
 def _rebuild_bindings(session):
     """种子：同一用途的 active 旧绑定与 ready 新绑定，供重建任务创建。"""
+    from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
     from app.models.model_binding import ModelBinding, ModelBindingStatus
     from app.models.model_provider_revision import ModelProviderRevision
     from app.models.model_provider import ModelProvider
 
-    purpose = f"question_embedding_{uuid.uuid4().hex[:8]}"
+    purpose = QUESTION_EMBEDDING_PURPOSE
     provider = ModelProvider(
         display_name=f"trace-rebuild-{uuid.uuid4().hex[:8]}",
         provider_type="siliconflow",
@@ -672,7 +673,11 @@ def test_embedding_rebuild_job_keeps_its_own_trace(sync_session_factory):
             )
             session.flush()
             rebuild = create_embedding_rebuild(
-                session, new.id, expected_version=new.config_version, actor=identity
+                session,
+                new.id,
+                expected_version=new.config_version,
+                actor=identity,
+                confirm_rebuild=True,
             )
             assert rebuild is not None
             rebuild_id = rebuild.id
@@ -739,7 +744,11 @@ def test_rebuild_trace_restore_preserves_updated_at_but_real_changes_advance_it(
             )
             session.flush()
             rebuild = create_embedding_rebuild(
-                session, new.id, expected_version=new.config_version, actor=identity
+                session,
+                new.id,
+                expected_version=new.config_version,
+                actor=identity,
+                confirm_rebuild=True,
             )
             rebuild_id = rebuild.id
 
@@ -860,7 +869,7 @@ async def test_real_create_reprocess_job_issues_new_trace_and_persists(
     from app.services.imports import execution_config
     from app.services.imports.reprocessing import create_reprocess_job
 
-    async def inherit(_db, inputs, _target, *, requested_pipeline=None):
+    async def inherit(_db, inputs, _target, *, requested_pipeline=None, **_kwargs):
         # 配置继承与重跑准入无关；不引入真实模型或网络。
         return {"pipeline_version": inputs["pipeline_version"]}
 
@@ -913,7 +922,11 @@ async def test_real_create_reprocess_job_issues_new_trace_and_persists(
     async with TestSessionLocal() as db:
         with trace_context(TRACE_B):
             child = await create_reprocess_job(
-                db, job_id=parent_id, mode="reparse", identity=identity
+                db,
+                job_id=parent_id,
+                mode="reparse",
+                identity=identity,
+                configuration_mode="inherit",
             )
         assert child.parent_job_id == parent_id
         assert child.status is ImportJobStatus.queued

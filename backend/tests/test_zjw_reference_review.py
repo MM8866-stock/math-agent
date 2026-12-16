@@ -153,6 +153,9 @@ def verified_formula_and_crop(db, frozen, monkeypatch):
         return {**_zjw_v7_response(request), "confirmed_formula_figure_ids": [formula_id]}
 
     ai_review.run_ai_review(db, job.id, reviewer=reviewer, post_repair_verifier=_verified)
+    # 4befb1b1 起开启 ai_review 的任务需进入 routing（awaiting_human_review）才纳入待审集合。
+    job.stage_states = {**dict(job.stage_states or {}), "routing": {"status": "awaiting_human_review"}}
+    db.commit()
     db.refresh(candidate)
     review = candidate.split_evidence["ai_review"]
     assert ai_review.current_ai_review_passed(candidate, job), review["issues"]
@@ -162,7 +165,7 @@ def verified_formula_and_crop(db, frozen, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_crop_edit_carries_only_stem_formula_and_requires_fresh_human_approval(
-    client, db, verified_formula_and_crop,
+    db, client, verified_formula_and_crop,
 ):
     job, candidate = verified_formula_and_crop
     prefix = f"/api/v1/question-candidates/{candidate.id}"
@@ -183,6 +186,8 @@ async def test_crop_edit_carries_only_stem_formula_and_requires_fresh_human_appr
 
 def _observation(field, **value):
     image = "part:answer" if field in ("solution_text", "answer_text", "notes_text") else "part:stem"
+    if "value" in value:
+        value = {"issue_type": "text_incorrect", "action": "replace", **value}
     return {field: {**value, "evidence": {"image_ids": [image], "observation": "原图末行与转写内容有差异"}}}
 
 

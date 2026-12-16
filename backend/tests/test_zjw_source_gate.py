@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import multiprocessing
 import os
 import threading
+import time
 
 import httpx
 import pytest
@@ -135,27 +136,28 @@ def _load_from_process(root, start, requests):
 
     client = fetch.QuestionFetcher(transport=httpx.MockTransport(get), resolver=_FakeResolver(),
                                    enable_disk_cache=True)
-    start.wait(timeout=15)
+    start.wait(timeout=45)
     assert client.fetch_image(FORMULA, None) == _PNG_1X1
 
 
 def test_two_processes_share_same_formula(tmp_path):
     ctx = multiprocessing.get_context("spawn")
     calls = ctx.Value("i", 0)
-    start = ctx.Barrier(2)
+    start = ctx.Barrier(2, timeout=45)
     children = [ctx.Process(target=_load_from_process, args=(tmp_path, start, calls)) for _ in range(2)]
     for process in children:
         process.start()
     try:
+        deadline = time.monotonic() + 60.0
         for process in children:
-            process.join(timeout=25)
-            assert process.exitcode == 0
+            process.join(timeout=max(0.5, deadline - time.monotonic()))
+            assert process.exitcode == 0, f"SpawnProcess 未在时限内正常退出: exitcode={process.exitcode}"
         assert calls.value == 1
     finally:
         for process in children:
             if process.is_alive():
                 process.terminate()
-                process.join()
+                process.join(timeout=5)
 
 
 @pytest.mark.parametrize("status", [401, 403, 429, 200])

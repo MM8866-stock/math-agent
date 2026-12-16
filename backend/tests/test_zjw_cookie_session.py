@@ -963,6 +963,8 @@ async def test_interactive_login_lifecycle_auth_and_single_flight(
     monkeypatch.setattr(settings, "AUTH_BYPASS_FOR_TEST", "0")
     monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
     monkeypatch.setattr(settings, "JWT_SECRET", "cookie-session-test-signing-key-" * 3)
+    monkeypatch.setattr(settings, "BROWSER_AUTH_ORIGIN", "http://127.0.0.1:3000")
+    monkeypatch.setattr(settings, "BROWSER_AUTH_ALLOW_LOCAL_HTTP", True)
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_RENEW_ENABLED", True)
 
     # 先制造一个带有 captcha_required 熔断标记的失效状态，验证网页登录成功后会自动清除。
@@ -1534,6 +1536,32 @@ async def test_codex_backend_fixes_locks_cleanup_validation_and_paths(
     ) is True
 
     python_bin = shutil.which("python3") or "python3"
+    if shutil.which("ps") is None and os.path.isdir("/proc"):
+        # 精简 Linux 容器未预装 procps 时，提供仅基于 /proc 的最小 ps 替身，保持真实进程组匹配与清理断言。
+        shim_dir = tmp_path / "shim-bin"
+        shim_dir.mkdir(exist_ok=True)
+        ps_shim = shim_dir / "ps"
+        ps_shim.write_text(
+            f"#!{python_bin}\n"
+            "import os\n"
+            "from pathlib import Path\n"
+            "for entry in Path('/proc').iterdir():\n"
+            "    if not entry.name.isdigit():\n"
+            "        continue\n"
+            "    try:\n"
+            "        stat_text = (entry / 'stat').read_text(encoding='utf-8', errors='replace')\n"
+            "        rest = stat_text[stat_text.rfind(')') + 2:].split()\n"
+            "        pgid = int(rest[2])\n"
+            "        raw = (entry / 'cmdline').read_bytes()\n"
+            "    except (OSError, ValueError, IndexError):\n"
+            "        continue\n"
+            "    args = ' '.join(p.decode('utf-8', errors='replace') for p in raw.split(b'\\x00') if p)\n"
+            "    if args:\n"
+            "        print(f'{entry.name} {pgid} {args}')\n",
+            encoding="utf-8",
+        )
+        ps_shim.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     target_profile = tmp_path / "profile"
     neighbor_profile = tmp_path / "profile2"
     spaced_neighbor_profile = tmp_path / "profile backup"

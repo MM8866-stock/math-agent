@@ -224,6 +224,8 @@ def test_resume_after_upload(db, monkeypatch, sync_session_factory):
     assert _record(job)["poll_count"] == 1 and _record(job)["submit_attempt_count"] == 1
     assert db.scalar(select(QuestionCandidate.id)) is None
     monkeypatch.setattr(pipeline, "_cookie_for", lambda *_: pytest.fail("已封存的转写不再需要来源 Cookie"))
+    job.status = ImportJobStatus.queued
+    db.commit()
     run()
     assert job.current_stage == ImportJobStage.embedding, job.error_detail
     assert calls["submit"] == [1] and calls["extract"] == ["q0001"]
@@ -311,8 +313,20 @@ def test_cached_budget_and_changed_boxes(db, monkeypatch, protected):
     assert result["input_fingerprint"] == cached["input_fingerprint"]
     current = db.scalars(select(QuestionCandidate).where(QuestionCandidate.status != CandidateStatus.superseded)).one()
     if protected:
-        assert job.error_code == "ZJW_SOURCE_CHANGED" and current.id == first_id
+        # eb5b832d：人工编辑候选以同源材料（bundle_hash）受保护，仅定位框变化时保留人工候选。
+        assert job.current_stage == ImportJobStage.embedding and job.error_code is None
+        assert current.id == first_id
         assert current.split_evidence["input_fingerprint"] == fingerprint
+        assert current.split_evidence[SOLUTION_FIGURE_FIELD]["regions"][0]["rect"] == [0, 20, 700, 900]
+        # 若封存材料 bundle_hash 实际变更，仍必须拒绝覆盖并报 ZJW_SOURCE_CHANGED。
+        current.split_evidence = {**current.split_evidence, "bundle_hash": "0" * 64}
+        job.current_stage = ImportJobStage.extracting_questions
+        job.status = ImportJobStatus.queued
+        db.commit()
+        run()
+        assert job.status == ImportJobStatus.failed and job.error_code == "ZJW_SOURCE_CHANGED"
+        kept = db.scalars(select(QuestionCandidate).where(QuestionCandidate.status != CandidateStatus.superseded)).one()
+        assert kept.id == first_id and kept.split_evidence["input_fingerprint"] == fingerprint
     else:
         assert job.current_stage == ImportJobStage.embedding and current.id != first_id
         assert current.split_evidence["input_fingerprint"] != fingerprint
@@ -379,12 +393,16 @@ def test_confirmed_missing_receipt_uses_remaining_budget_only(db, monkeypatch, s
     with pytest.raises(SystemExit) as repeated:
         cli.main()
     assert repeated.value.code != 0
+    job.status = ImportJobStatus.queued
+    db.commit()
     run()
     assert _record(job)["submit_attempt_count"] == 2 and _record(job)["status"] == "reserved"
     monkeypatch.setattr(cli.sys, "argv", [*argv[:-1], "2", "--confirm-not-submitted"])
     with pytest.raises(SystemExit) as exhausted:
         cli.main()
     assert exhausted.value.code != 0
+    job.status = ImportJobStatus.queued
+    db.commit()
     run()
     assert calls["submit"] == ["timeout", "timeout"]
     assert db.scalars(select(AuditEvent.evidence).where(
@@ -409,7 +427,7 @@ async def test_manifest_retry_refuses_unfinished_ai_review_recovery(manifest, sy
         await db.commit()
         with pytest.raises(BusinessError) as denied:
             await retry_batch_item(db, item_id=item.id, identity=identity)
-        assert denied.value.code == ErrorCode.TASK_NOT_RETRYABLE and "原任务" in denied.value.message
+        assert denied.value.code == ErrorCode.TASK_NOT_RETRYABLE and "original job" in denied.value.message
         assert item.job_id == job_id and item.status == ImportBatchItemStatus.failed
         assert not db.dirty
     assert advance(sync_session_factory, manifest) is None
