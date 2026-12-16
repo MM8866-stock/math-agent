@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from ipaddress import ip_address
 import os
 import socket
+import time
 from uuid import uuid4
 
 from sqlalchemy import event, text
@@ -93,9 +94,24 @@ def _verify(connection, marker):
         raise SlotError("TEST_SLOT_LOST_OR_MISMATCHED")
 
 
-def _exclusive_only(connection):
-    if connection.scalar(_BUSY):
-        raise SlotError("TEST_SLOT_BUSY")
+_EXCLUSIVE_DRAIN_SECONDS = 1.5
+
+
+def _exclusive_only(connection, *, wait_seconds: float = _EXCLUSIVE_DRAIN_SECONDS):
+    if not connection.scalar(_BUSY):
+        return
+    if wait_seconds > 0:
+        # 刚关闭的 NullPool/Alembic 连接在 Linux 高并发下可能尚未完成后端 proc_exit；
+        # 仅在命中忙碌时短暂轮询并刷新本事务 stats 快照，避免误报同时仍拦截真实泄漏/并发占用。
+        deadline = time.monotonic() + wait_seconds
+        delay = 0.01
+        while time.monotonic() < deadline:
+            time.sleep(delay)
+            connection.execute(text("SELECT pg_stat_clear_snapshot()"))
+            if not connection.scalar(_BUSY):
+                return
+            delay = min(delay * 2, 0.05)
+    raise SlotError("TEST_SLOT_BUSY")
 
 
 @contextmanager

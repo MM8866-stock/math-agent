@@ -579,7 +579,7 @@ def test_hybrid_cleanup_matches_full_baseline_across_cycles_triggers_and_sequenc
         )
         assert policies == expected_policies
 
-        # 确认 BEFORE DELETE 触发器始终处于启用状态，且 synchronous_commit 未外泄。
+        # 确认 BEFORE DELETE 触发器始终处于启用状态。
         trig_states = db.execute(
             text(
                 "SELECT c.relname, t.tgenabled FROM pg_trigger t "
@@ -589,12 +589,26 @@ def test_hybrid_cleanup_matches_full_baseline_across_cycles_triggers_and_sequenc
             )
         ).all()
         assert dict(trig_states) == {"audit_events": "O", "model_call_attempts": "O"}
-        assert db.scalar(text("SHOW synchronous_commit")) == "on"
 
         last_value, is_called = db.execute(
             text("SELECT last_value, is_called FROM public.questions_question_number_seq")
         ).one()
         assert (last_value, is_called) == (1, False)
+
+    # 确认清理事务内的 SET LOCAL synchronous_commit = off 不会外泄到锁连接会话（兼容服务端默认 off/on）。
+    with setup_database.begin():
+        original_sync_commit = setup_database.scalar(text("SHOW synchronous_commit"))
+        setup_database.execute(text("SET synchronous_commit = on"))
+    try:
+        conftest._truncate_business_tables(setup_database)
+        with setup_database.begin():
+            assert setup_database.scalar(text("SHOW synchronous_commit")) == "on"
+    finally:
+        with setup_database.begin():
+            setup_database.execute(
+                text("SELECT set_config('synchronous_commit', :val, false)"),
+                {"val": original_sync_commit},
+            )
 
     # 2) 验证回滚事务中的 nextval() 使表仍为空但 is_called=True 时，L1 仍能正确复位序列。
     with sync_session_factory() as db:
