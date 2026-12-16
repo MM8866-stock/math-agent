@@ -3,14 +3,16 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 import uuid
 import pytest
 
-
 from app.schemas.settings import ModelBindingResponse, QuestionSplitParameters
+from app.services.imports import execution_config, recognition
 from app.services.settings.model_capabilities import model_request_parameters
 from app.services.questions.duplicate_matcher import decide_duplicate
 from app.services.questions.quality_router import ReviewPolicySnapshot
+from app.utils.errors import BusinessError
 
 
 def test_sparse_response_is_selected_by_purpose_not_timeout():
@@ -158,3 +160,18 @@ def test_page_configuration_can_only_tighten_the_hard_limit():
     with pytest.raises(ValidationError, match="MAX_PAGES"):
         Settings(MAX_PAGES=41)
     assert Settings(MAX_PAGES=20).MAX_PAGES == 20
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pipeline", ["mineru-region-v1", "zjw-question-llm-v1"])
+async def test_current_without_explicit_new_pdf_selection_preserves_parent_route(
+    pipeline, monkeypatch
+):
+    freeze = AsyncMock(return_value={"pipeline_version": pipeline})
+    monkeypatch.setattr(recognition, "freeze_region_selection", freeze)
+    monkeypatch.setattr(execution_config, "inherit_config", AsyncMock())
+    with pytest.raises(BusinessError, match="显式选择"):
+        await execution_config.current_config(
+            None, {"recognition_mode": recognition.MODE_VISION, "source_edition": "annotated"}, pipeline
+        )
+    freeze.assert_not_called()

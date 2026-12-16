@@ -9,12 +9,16 @@ from copy import deepcopy
 from types import SimpleNamespace
 import uuid
 
+import fitz
 import pytest
+import pytest_asyncio
 from sqlalchemy import func, select
 
 from app.config import settings
 from app.models import (
     ImportBatch,
+    ImportJob,
+    ImportJobStatus,
     ModelBinding,
     ModelBindingStatus,
     ModelProvider,
@@ -22,14 +26,18 @@ from app.models import (
     ModelProviderRevision,
 )
 from app.models.process_policy import ProcessPolicy
+from app.services.imports import execution_config, recognition
 from app.services.imports.recognition import (
+    LAYOUT_PURPOSE,
     MODE_MINERU,
     MODE_VISION,
     PIPELINE_LEGACY,
     PIPELINE_MINERU_REGION,
     PIPELINE_ZJW_QUESTION,
     SINGLE_VISION_STRATEGY,
+    VISION_PURPOSE,
     ZJW_WHOLE_PAPER_DEPRECATION,
+    recognition_fields,
     single_vision_enabled,
 )
 from app.services.imports.ai_review_config import (
@@ -37,12 +45,31 @@ from app.services.imports.ai_review_config import (
     AI_REVIEW_SCHEMA,
     RECOGNITION_STRATEGY,
     REVIEW_POLICY,
+    RULE_ASSEMBLY_STRATEGY,
     ai_review_enabled,
     requires_mineru,
+    rule_assembly_enabled,
 )
-from app.services.imports.review_mode import automatic_review_enabled
+from app.services.imports.review_mode import automatic_review_enabled, recognition_requires_human
 from app.utils.errors import BusinessError
+from tests import conftest
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import USER_ID
+from tests.test_execution_config import seed_chat
+
+
+@pytest_asyncio.fixture
+async def active_embedding_binding(committed_case):
+    """覆盖 conftest 默认夹具，复用本模块 committed_case 基线避免每例双清。"""
+    generator = conftest.active_embedding_binding.__wrapped__(committed_case)
+    binding_id = await anext(generator)
+    try:
+        yield binding_id
+    finally:
+        await generator.aclose()
 
 
 def _binding(**overrides) -> dict:
@@ -212,6 +239,43 @@ def test_automatic_review_enabled_accepts_new_policy_and_keeps_history():
     ) is True
     assert automatic_review_enabled(Job({"pipeline_version": "mineru-region-v1"})) is False
     assert automatic_review_enabled(Job({"recognition_review": {}, "review_mode": "automatic"})) is False
+
+
+def _rule_inputs() -> dict:
+    return _inputs(
+        recognition_strategy=RULE_ASSEMBLY_STRATEGY, recognition_mode="mineru",
+        reuse_policy="whole-mineru-reuse-v1", reuse_extraction_version="confirmed-block-fields-v2",
+        layout_binding=_binding(purpose=VISION_PURPOSE, requested_purpose=LAYOUT_PURPOSE),
+        mineru_config={}, layout_config={},
+    )
+
+
+def test_rule_snapshot_is_strict_copyable_and_not_forced_to_manual_review():
+    inputs = _rule_inputs()
+    before = deepcopy(inputs)
+    assert ai_review_enabled(inputs)
+    assert rule_assembly_enabled(inputs)
+    assert automatic_review_enabled(type("Job", (), {"stage_inputs": inputs})())
+    assert not recognition_requires_human(inputs)
+    copied = recognition_fields(inputs)
+    assert copied["recognition_mode"] == "mineru"
+    assert copied["reuse_extraction_version"] == "confirmed-block-fields-v2"
+    assert "extract_binding" not in copied
+    copied["layout_config"]["changed"] = True
+    assert inputs == before
+    with pytest.raises(BusinessError):
+        recognition_fields({**inputs, "layout_binding": {}})  # 缺失冻结的角色/用途不能恢复执行。
+    assert recognition_requires_human({"reuse_policy": "whole-mineru-reuse-v1"})
+
+
+@pytest.mark.parametrize("change", [
+    {"pipeline_version": "zjw-question-llm-v1"}, {"recognition_mode": "vision_llm"},
+    {"reuse_extraction_version": "confirmed-spans-v1"}, {"review_mode": "manual"},
+    {"extract_binding": {}}, {"recognition_review": {}}, {"layout_binding": None},
+])
+def test_rule_strategy_never_silently_falls_back(change):
+    with pytest.raises(BusinessError):
+        rule_assembly_enabled({**_rule_inputs(), **change})
 
 
 # ------------------------------------------------- 真实数据库冻结与历史不升级
@@ -752,6 +816,161 @@ async def test_zjw_whole_paper_batch_entry_is_retired(
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
     assert ZJW_WHOLE_PAPER_DEPRECATION in response.text
     assert await db_session.scalar(select(func.count()).select_from(ImportBatch)) == 0
+
+
+# ------------------------------------------------- 配置预览、角色上限与策略快照回归
+
+
+def _local_credentials(monkeypatch):
+    monkeypatch.setattr(settings, "MINERU_TOKEN", "offline-test-placeholder")
+    monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
+    monkeypatch.setattr(
+        recognition, "_decrypt_text", lambda _: "offline-test-placeholder"
+    )
+    monkeypatch.setattr(recognition, "_decrypt_headers", lambda _: {})
+    monkeypatch.setattr(execution_config, "_check_vector_credentials", lambda *_: None)
+    monkeypatch.setattr("app.api.imports.dispatch_import_job.delay", lambda *_: None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    # region-v1 定位已退役、不再能冻结（拒绝行为由 test_recognition_eval 覆盖）。
+    "parent_pipeline", ["legacy_markdown", "mineru-region-v1"]
+)
+async def test_explicit_pdf_current_preview_and_post_select_reuse(
+    parent_pipeline, active_embedding_binding, db_session, client, monkeypatch, tmp_path
+):
+    await seed_chat(db_session)
+    await db_session.commit()
+    _local_credentials(monkeypatch)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    with fitz.open() as pdf:
+        pdf.new_page().insert_text((60, 100), "1. Solve x+1=2.")
+        content = pdf.tobytes()
+    uploaded = await client.post(
+        "/api/v1/imports/file",
+        files={"file": ("test.pdf", content, "application/pdf")},
+        data={"pipeline_version": "legacy_markdown"},
+    )
+    assert uploaded.status_code == 202, uploaded.text
+    parent = await db_session.get(ImportJob, uuid.UUID(uploaded.json()["job_id"]))
+    if parent_pipeline == "legacy_markdown":
+        parent.stage_inputs = await recognition.freeze_region_selection(
+            db_session, None, version=parent_pipeline
+        )
+    else:
+        # 历史双路快照：新单路标识出现之前冻结的形态（有双路绑定、无识别策略标识）。
+        legacy_dual = await recognition.freeze_region_selection(
+            db_session, recognition.MODE_VISION, version=parent_pipeline
+        )
+        legacy_dual.pop("recognition_strategy")
+        legacy_dual.pop("ai_review", None)
+        legacy_dual["recognition_review"] = {"schema": "recognition-review-v1", "bindings": {}}
+        parent.stage_inputs = legacy_dual
+    parent.status = ImportJobStatus.failed
+    await db_session.commit()
+    original = deepcopy(parent.stage_inputs)
+    preview = await client.get(
+        f"/api/v1/imports/{parent.id}/reprocess-config",
+        params={"mode": "reparse", "pipeline_version": "mineru-region-v1"},
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["can_inherit"] is False
+    if parent_pipeline == "legacy_markdown":
+        refused = await client.post(
+            f"/api/v1/imports/{parent.id}/reprocess",
+            json={
+                "mode": "reparse",
+                "pipeline_version": "mineru-region-v1",
+                "configuration_mode": "inherit",
+            },
+        )
+        assert refused.status_code == 400, refused.text
+        assert (
+            refused.json()["error"]["code"] == "VALIDATION_ERROR"
+            and "current" in refused.text
+        )
+        # The refused request rolls back the shared test session.
+        await db_session.refresh(parent)
+    current = preview.json()["current"]
+    assert current is not None, preview.text
+    values = {row["key"]: row["value"] for row in current["values"]}
+    assert values["recognition_strategy"] == recognition.RULE_ASSEMBLY_STRATEGY
+    posted = await client.post(
+        f"/api/v1/imports/{parent.id}/reprocess",
+        json={
+            "mode": "reparse",
+            "pipeline_version": "mineru-region-v1",
+            "configuration_mode": "current",
+            "recognition_mode": recognition.MODE_VISION,
+        },
+    )
+    assert posted.status_code == 202, posted.text
+    child = await db_session.get(ImportJob, uuid.UUID(posted.json()["id"]))
+    assert child.stage_inputs["recognition_strategy"] == recognition.RULE_ASSEMBLY_STRATEGY
+    assert "extract_binding" not in child.stage_inputs and "recognition_review" not in child.stage_inputs
+    assert execution_config.execution_summary(child.stage_inputs)["complete"] is True
+    await db_session.refresh(parent)
+    assert parent.stage_inputs == original
+
+
+@pytest.mark.asyncio
+async def test_layout_and_text_share_the_visual_role_output_limit(
+    active_embedding_binding, db_session, client, monkeypatch
+):
+    vision = await seed_chat(db_session)
+    model = await db_session.scalar(select(ModelProviderModel).where(
+        ModelProviderModel.provider_id == vision.provider_id, ModelProviderModel.model_id == vision.model_name
+    ))
+    model.max_output_tokens = 8192
+    await db_session.commit()
+    _local_credentials(monkeypatch)
+    response = await client.get("/api/v1/imports/recognition-options")
+    assert response.status_code == 200
+    assert response.json()["mineru_region"]["available"] is True
+    for action in ("question_layout", "question_extract_text", "question_extract_vision"):
+        snapshot = await recognition._freeze_binding(db_session, action, images=action == "question_extract_vision")
+        assert snapshot["binding_id"] == str(vision.id) and snapshot["requested_purpose"] == action
+        assert snapshot["request_parameters"]["max_output_tokens"] == 8192
+
+
+@pytest.mark.asyncio
+async def test_persisted_review_policy_snapshot_round_trips_without_relaxing_requests(
+    active_embedding_binding, db_session, monkeypatch
+):
+    from app.models import ReviewPolicy
+    from app.schemas.settings import ReviewPolicyValues
+    from app.services.settings.review_policy import DEFAULT_REVIEW_POLICY
+    from pydantic import ValidationError
+
+    await seed_chat(db_session)
+    db_session.add(
+        ReviewPolicy(
+            version=7, created_by=USER_ID, **DEFAULT_REVIEW_POLICY.model_dump()
+        )
+    )
+    await db_session.commit()
+    _local_credentials(monkeypatch)
+    frozen = await recognition.freeze_region_selection(
+        db_session, None, version="mineru-region-v1"
+    )
+    assert frozen["recognition_strategy"] == recognition.RULE_ASSEMBLY_STRATEGY
+    policy = frozen["review_policy_snapshot"]
+    assert policy["version"] == 7 and isinstance(policy["random_sample_rate"], str)
+    assert execution_config.execution_summary(frozen)["complete"] is True
+    preview = await execution_config.reprocess_preview(
+        db_session, frozen, pipeline_version="mineru-region-v1"
+    )
+    assert preview["can_inherit"] and preview["current"]["complete"], preview
+    with pytest.raises(ValidationError, match="string values"):
+        ReviewPolicyValues.model_validate(
+            {k: v for k, v in policy.items() if k != "version"}
+        )
+    for invalid in ("not-a-ratio", "NaN", "Infinity"):
+        broken = deepcopy(frozen)
+        broken["review_policy_snapshot"]["random_sample_rate"] = invalid
+        assert "审核策略无效" in execution_config.incomplete_reason(broken)
+    assert frozen["review_policy_snapshot"] == policy
 
 
 # ------------------------------------------------- 历史单视觉快照兼容

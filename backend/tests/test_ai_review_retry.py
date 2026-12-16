@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from copy import deepcopy
 import json
 import time as real_time
 import uuid
@@ -29,17 +31,28 @@ from app.services.imports.ai_review import is_ai_review_retryable, run_ai_review
 from app.services.imports.ai_review_config import AI_REVIEW_PROMPT_VERSION
 from app.services.imports.ai_review_contract import SYSTEM_PROMPT
 from app.services.imports.ai_review_safeguards import POST_REPAIR_VERIFY_SCHEMA
-from tests import mineru_region_fixtures
-from tests.test_ai_review_current_model_recovery import _v6_response
+from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
+from tests import conftest, mineru_region_fixtures
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
+from tests.test_ai_review_current_model_recovery import _v6_pass, _v6_response
 from tests.test_ai_review_engine import (
     _confirmed_candidates,
     _seed_review_binding,
-    sessions as _sessions,
 )
+from tests.test_ai_review_recovery import _build_recoverable, _submit
+from tests.test_transcription_v6_contract import token_response
 
-sessions = _sessions
 
-# 数据库用例由 ``sessions`` fixture 自行依赖 ``clean_business_tables``；纯提示词
+@pytest.fixture
+def sessions(committed_case):
+    """同步会话工厂：模块基线 + 每例结束后独占清理（N+1），每会话独立连接。"""
+    del committed_case
+    return conftest._get_sync_session_factory()
+
+# 数据库用例由 ``sessions`` fixture 自行依赖 ``committed_case``；纯提示词
 # 契约用例不连库，因此这里不放模块级 usefixtures，避免把不依赖数据库的断言也拖进
 # 迁移引导。
 
@@ -636,3 +649,154 @@ def test_prompt_requires_latex_and_strict_json_self_check():
     assert "不依赖宽松解析" in SYSTEM_PROMPT
     assert "修复JSON" in SYSTEM_PROMPT
     assert AI_REVIEW_PROMPT_VERSION == "question-ai-review-v1"
+
+
+# ---------------------------------------------- 失败间隔取消/CAS 与重审断点预算
+
+
+@pytest.mark.parametrize("change", ["cancel", "attempt_token"])
+def test_retry_wait_revalidates_job_before_another_paid_call(sessions, tmp_path, monkeypatch, change):
+    """另一真实连接在等待时取消/换 token，第二次模型调用不得发生。"""
+    with sessions() as db:
+        _, job_id, candidates, _ = _confirmed_candidates(db, tmp_path, monkeypatch)
+        _seed_review_binding(db, db.get(ImportJob, job_id))
+        _set_review_parameters(db, db.get(ImportJob, job_id), max_attempts=5, retry_delay_seconds=10)
+        calls = []
+
+        def change_job(_seconds):
+            assert not db.in_transaction()
+            with sessions() as other:
+                job = other.get(ImportJob, job_id, with_for_update=True)
+                if change == "cancel":
+                    job.cancel_requested = True
+                else:
+                    states = deepcopy(job.stage_states)
+                    states["ai_review"]["attempt_token"] = str(uuid.uuid4())
+                    job.stage_states = states
+                other.commit()
+
+        monkeypatch.setattr(ai_review_module, "time", _RecordingClock(probe=change_job))
+
+        def timeout(request):
+            calls.append(request["candidate_id"])
+            raise TimeoutError("failure before concurrent change")
+
+        with pytest.raises(ImportStageSuperseded):
+            ai_review_module.run_ai_review(db, job_id, reviewer=timeout)
+        assert len(calls) == 1
+        db.expire_all()
+        for row in candidates:
+            current = db.get(QuestionCandidate, row.id)
+            assert not current.answer_text
+            assert not current.solution_text
+        assert db.get(ImportJob, job_id).stage_states["ai_review"]["questions"][calls[0]]["model_calls"] == 1
+
+
+def test_retry_wait_preserves_concurrent_human_edit(sessions, tmp_path, monkeypatch):
+    """等待中人工改正文升版，旧 claim 不再付费或覆盖新正文；其他题继续。"""
+    with sessions() as db:
+        _, job_id, candidates, _ = _confirmed_candidates(db, tmp_path, monkeypatch)
+        _seed_review_binding(db, db.get(ImportJob, job_id))
+        _set_review_parameters(db, db.get(ImportJob, job_id), max_attempts=5, retry_delay_seconds=10)
+        target = str(candidates[0].id)
+        calls = []
+
+        def edit(_seconds):
+            assert not db.in_transaction()
+            with sessions() as other:
+                row = other.get(QuestionCandidate, uuid.UUID(target), with_for_update=True)
+                row.stem_text = "人工修订后的题干，不允许旧审核覆盖"
+                other.commit()
+
+        monkeypatch.setattr(ai_review_module, "time", _RecordingClock(probe=edit))
+
+        def reviewer(request):
+            calls.append(request["candidate_id"])
+            if request["candidate_id"] == target:
+                raise TimeoutError("failure before human edit")
+            return token_response(_v6_pass(request), request)
+
+        ai_review_module.run_ai_review(db, job_id, reviewer=reviewer)
+        db.expire_all()
+        row = db.get(QuestionCandidate, uuid.UUID(target))
+        assert row.stem_text == "人工修订后的题干，不允许旧审核覆盖"
+        assert not row.answer_text and not row.solution_text
+        assert calls.count(target) == 1
+        assert len(calls) == len(candidates)
+        job = db.get(ImportJob, job_id)
+        assert job.stage_states["ai_review"]["questions"][target]["status"] == "stale"
+        assert all(
+            ai_review_module.current_ai_review_passed(candidate, job)
+            for candidate in candidates
+            if str(candidate.id) != target
+        )
+
+
+class _WorkerInterrupted(BaseException):
+    """模拟 run 异常退出，不由单题 Exception 分类吞掉。"""
+
+
+def test_same_operation_resume_keeps_spent_budget_logical_id_and_deadline(sessions, tmp_path, monkeypatch):
+    """失败后的等待中断，重提同 op 不刷新预算，恢复仍共五次而非重新五次。"""
+    with sessions() as db:
+        job_id, candidates, _ = _build_recoverable(db, tmp_path, monkeypatch)
+        operation = uuid.uuid4()
+        _, dispatch = asyncio.run(_submit(job_id, operation))
+        assert dispatch is True
+        db.expire_all()
+        target = str(candidates[0].id)
+        frozen_inputs = deepcopy(db.get(ImportJob, job_id).stage_inputs)
+        db.commit()
+        calls = []
+        interrupted = {}
+
+        def interrupt(_seconds):
+            assert not db.in_transaction()
+            with sessions() as other:
+                state = other.get(ImportJob, job_id).stage_states["ai_review"]
+                interrupted.update(deepcopy(state["questions"][target]))
+            raise _WorkerInterrupted()
+
+        monkeypatch.setattr(ai_review_module, "time", _RecordingClock(probe=interrupt))
+
+        def reviewer(request):
+            calls.append(request["candidate_id"])
+            if request["candidate_id"] == target:
+                raise TimeoutError("recoverable transport timeout")
+            return token_response(_v6_pass(request), request)
+
+        with pytest.raises(_WorkerInterrupted):
+            ai_review_module.run_ai_review(db, job_id, reviewer=reviewer)
+        assert calls == [target]
+        assert interrupted["model_calls"] == 1
+        assert interrupted["retry_not_before"]
+        _, replay_dispatch = asyncio.run(_submit(job_id, operation))
+        assert replay_dispatch is False
+        db.expire_all()
+        pending = db.get(ImportJob, job_id).stage_states["ai_review"]
+        assert pending["status"] == "pending"
+        assert pending["questions"][target]["retry_not_before"] == interrupted["retry_not_before"]
+        db.commit()
+        resumed_entries = []
+
+        def inspect_resume(_seconds):
+            assert not db.in_transaction()
+            with sessions() as other:
+                entry = other.get(ImportJob, job_id).stage_states["ai_review"]["questions"][target]
+                resumed_entries.append(deepcopy(entry))
+
+        clock = _RecordingClock(probe=inspect_resume)
+        monkeypatch.setattr(ai_review_module, "time", clock)
+        ai_review_module.run_ai_review(db, job_id, reviewer=reviewer)
+        db.expire_all()
+        first_resume = resumed_entries[0]
+        assert first_resume["retry_not_before"] == interrupted["retry_not_before"]
+        assert first_resume["logical_call_id"] == interrupted["logical_call_id"]
+        assert first_resume["model_calls"] == 1
+        assert calls.count(target) == 5
+        record = db.get(QuestionCandidate, uuid.UUID(target)).split_evidence["ai_review"]
+        assert record["status"] == "failed" and record["model_calls"] == 5
+        assert record["logical_call_id"] == interrupted["logical_call_id"]
+        assert len(record["_attempts"]) == 5
+        assert len(clock.waits) == 4
+        assert db.get(ImportJob, job_id).stage_inputs == frozen_inputs

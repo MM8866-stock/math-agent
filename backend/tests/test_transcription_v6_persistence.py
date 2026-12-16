@@ -27,6 +27,7 @@ from app.services.imports.ai_review import (
     current_ai_review_passed,
     run_ai_review,
 )
+from app.services.imports.ai_review_contract import ReviewFailure, evaluate_response
 from app.services.imports.ai_review_materials import prepare_request
 from app.services.imports.ai_review_transcription import TRANSCRIPTION_SCHEMA
 from app.services.imports.ai_review_transcription_v4 import TRANSCRIPTION_V4_SCHEMA
@@ -52,10 +53,11 @@ from tests.committed_support import (  # noqa: F401
     committed_module_baseline,
 )
 from tests.mineru_region_fixtures import ADMIN, confirm_kwargs
-from tests.test_ai_review_compact_contract import _legacy_review_cache
+from tests.test_ai_review_contract import _compact, _legacy_review_cache
 from tests.test_ai_review_engine import (
     _FakeEmbeddingClient,
     _confirmed_candidates,
+    _review_response,
     _seed_review_binding,
     _seed_secondary_review_binding,
     _verify_ok,
@@ -905,3 +907,79 @@ def test_honest_missing_with_uncertain_correction_stays_needs_review(
         assert {item["code"] for item in record["issues"]} >= {"ai_review_repair_unresolved"}
         assert row.status is CandidateStatus.review_required
         assert current_ai_review_passed(row, job) is False
+
+
+def _compact_response(request: dict) -> dict:
+    """真实请求（图片由引擎读取）对应的 compact 响应：缺答案/解析时补全。"""
+
+    return _compact(
+        request,
+        candidate_id=request["candidate_id"],
+        bundle_hash=request["bundle_hash"],
+        input_content_hash=request["input_content_hash"],
+        inspected_image_ids=[image["image_id"] for image in request["images"]],
+    )
+
+
+def test_legacy_v2_cache_with_generation_still_replays(sessions, tmp_path, monkeypatch):
+    """历史 compact-v2 缓存（含已生成答案/解析与来源）重放仍成立，无追溯撤销。"""
+
+    with sessions() as session:
+        _seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        job = session.get(ImportJob, job_id)
+        target = candidates[0]
+
+        legacy_request = prepare_request(
+            session, job, target, binding=job.stage_inputs["ai_review"]["binding"],
+        )
+        legacy_request.pop("response_schema", None)
+        payload = _compact_response(legacy_request)
+        _legacy_review_cache(session, job, target, payload=payload)
+        session.commit()
+
+        session.expire_all()
+        job = session.get(ImportJob, job_id)
+        row = session.get(QuestionCandidate, target.id)
+        record = row.split_evidence["ai_review"]
+        assert "response_schema" not in record, "历史缓存没有 v3 标记"
+        assert record["status"] == "passed"
+        assert row.answer_text == "42" and row.solution_text == "因为 6×7=42"
+        assert current_ai_review_passed(row, job) is True
+        assert row.split_evidence["content_provenance"]["answer"]["source"] == "ai_generated"
+        public = serialize_ai_review(record)
+        assert public["result"]["generated_content"]["answer_text"]["text"] == "42"
+        # 新 v3 请求不能把旧 compact 响应当作降级通过。
+        with pytest.raises(ReviewFailure):
+            evaluate_response(
+                payload, {**legacy_request, "response_schema": TRANSCRIPTION_SCHEMA}, blockers=[],
+            )
+
+
+def test_legacy_v1_cache_with_generation_still_replays(sessions, tmp_path, monkeypatch):
+    """历史 v1 缓存（无 schema_version）重放仍成立，旧结果不被新契约作废。"""
+
+    with sessions() as session:
+        _seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        job = session.get(ImportJob, job_id)
+        target = candidates[0]
+
+        legacy_request = prepare_request(
+            session, job, target, binding=job.stage_inputs["ai_review"]["binding"],
+        )
+        legacy_request.pop("response_schema", None)
+        payload = _review_response(legacy_request, generated_answer="42",
+                                   generated_solution="因为 6×7=42")
+        _legacy_review_cache(session, job, target, payload=payload)
+        session.commit()
+
+        session.expire_all()
+        job = session.get(ImportJob, job_id)
+        row = session.get(QuestionCandidate, target.id)
+        record = row.split_evidence["ai_review"]
+        assert record["status"] == "passed"
+        assert "result" not in record
+        assert row.answer_text == "42" and row.solution_text == "因为 6×7=42"
+        assert current_ai_review_passed(row, job) is True
+        assert "result" not in (serialize_ai_review(record) or {})
