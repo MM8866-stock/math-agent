@@ -8,7 +8,7 @@
 import { useEffect, useState } from 'react'
 
 import type { ImportJobDto } from '@/lib/api'
-import { aiReviewProgress, isAiExceptionReview, isBatchRetryQueued, RULE_ASSEMBLY_STRATEGY, questionProgressLabel, retainedRetryProgressLabel, stageTimeLabel } from '@/lib/view-models/imports'
+import { aiReviewProgress, isAiExceptionReview, isBatchRetryQueued, RULE_ASSEMBLY_STRATEGY, questionProgressLabel, questionReviewPending, retainedRetryProgressLabel, stageTimeLabel } from '@/lib/view-models/imports'
 import { toStatusView, type StatusTone } from '@/lib/view-models/status'
 
 
@@ -81,6 +81,15 @@ function stagesFor(job: ImportJobDto): ReadonlyArray<readonly [string, string]> 
 
 const laterStages = ['extracting_questions', 'embedding', 'deduplicating', 'routing']
 
+/** 定稿时才会把归档题计入分流统计，不能提前展示分流初值 0。 */
+function publishedDuplicateCount(job: ImportJobDto): number | null {
+  const published = job.published_at === undefined
+    ? job.status === 'succeeded' && !questionReviewPending(job)
+    : Boolean(job.published_at)
+  const count = job.stage_states.routing?.duplicate_count
+  return published && typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : null
+}
+
 /**
  * 裁剪校对是人工门禁，后端不写它的阶段状态：确认裁剪后它会直接消失。
  * 后面的阶段已经出现就说明这道门已经过了，不能一直显示「未开始」。
@@ -136,6 +145,7 @@ export function JobTimeline({ job }: { job: ImportJobDto }) {
   const retryQueued = isBatchRetryQueued(job)
   const questionProgress = questionProgressLabel(job)
   const reviewProgress = aiReviewProgress(job)
+  const duplicateCount = publishedDuplicateCount(job)
   // 只在有阶段真正在跑时计时，否则每秒重渲染没有意义。
   const ticking = !retryQueued && visible.some(([key]) => job.stage_states[key]?.status === 'running')
   const now = useStageClock(ticking)
@@ -169,6 +179,9 @@ export function JobTimeline({ job }: { job: ImportJobDto }) {
               <span className="inline-flex items-center gap-2 text-sm font-medium text-slate-800">
                 <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${dot}`} />
                 {job.recognition_evaluation && key === 'extracting_questions' ? '双路识别评估' : label}
+                {key === 'deduplicating' && duplicateCount !== null ? (
+                  <span className="text-xs tabular-nums text-slate-600">重复 {duplicateCount} 道</span>
+                ) : null}
               </span>
               <span className={`rounded-full px-2 py-0.5 text-xs font-medium tabular-nums ${badge}`}>
                 {status.label}

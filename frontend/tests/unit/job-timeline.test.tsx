@@ -429,3 +429,36 @@ describe('JobTimeline AI 审核进度', () => {
     expect(screen.getByText('AI 图文一致性审核').closest('li')?.textContent).toContain('已完成 · 1分')
   })
 })
+
+
+describe('JobTimeline 重复判断计数', () => {
+  const dedupJob = (
+    phase: 'finalized' | 'question_review',
+    duplicateCount?: number,
+  ) => job({
+    status: 'succeeded',
+    stage: 'routing',
+    workflow: { phase, manual_content_required: false },
+    stage_states: {
+      deduplicating: { status: 'succeeded' },
+      routing: duplicateCount === undefined ? { status: 'succeeded' } : { status: 'succeeded', duplicate_count: duplicateCount },
+      question_review: { status: phase === 'finalized' ? 'succeeded' : 'pending' },
+    },
+  })
+
+  it('已成功定稿时在重复判断同一项内显示重复 2 道与重复 0 道', () => {
+    const { rerender } = render(<JobTimeline job={dedupJob('finalized', 2)} />)
+    expect(screen.getByText('重复判断').closest('li')?.textContent).toContain('重复 2 道')
+
+    rerender(<JobTimeline job={dedupJob('finalized', 0)} />)
+    expect(screen.getByText('重复判断').closest('li')?.textContent).toContain('重复 0 道')
+  })
+
+  it('未定稿的临时 0 或缺失计数时不显示重复道数', () => {
+    const { rerender } = render(<JobTimeline job={dedupJob('question_review', 0)} />)
+    expect(screen.getByText('重复判断').closest('li')?.textContent).not.toMatch(/重复\s*\d+\s*道/)
+
+    rerender(<JobTimeline job={dedupJob('finalized', undefined)} />)
+    expect(screen.getByText('重复判断').closest('li')?.textContent).not.toMatch(/重复\s*\d+\s*道/)
+  })
+})
