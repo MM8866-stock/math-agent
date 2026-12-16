@@ -853,6 +853,8 @@ export interface TextbookDecision {
 /** 题目详情，用于题目列表、详情页与编辑器。 */
 export interface QuestionDto {
   merged_from_id?: UUID
+  paper_original?: Pick<QuestionDto, 'id' | 'stem_text' | 'options_json' | 'figures' | 'content_provenance' |
+    'answer_text' | 'solution_text' | 'analysis_text' | 'key_point_text'>
   textbook?: TextbookView
   content_provenance?: ContentProvenanceDto | null
   id: UUID

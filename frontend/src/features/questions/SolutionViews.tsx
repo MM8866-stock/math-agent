@@ -41,7 +41,7 @@ function initialSource(entry: SolutionEntry, items: Sources) {
   if (!entry.fromPaperId && entry.solutionSourceId === undefined && entry.sourceOrder === undefined) {
     return items[0]
   }
-  return items.find((item) => item.id === entry.solutionSourceId &&
+  return items.find((item) => (entry.solutionSourceId === undefined || item.id === entry.solutionSourceId) &&
     item.paper_id === entry.fromPaperId && String(item.source_order) === entry.sourceOrder)
 }
 
@@ -86,7 +86,12 @@ function SolutionViewsSession({ question, entry, onQuestionChanged, metadataActi
     return () => controller.abort()
   }, [showOriginal, sources, failed, question.id])
 
-  const originalFields = solutionFields(question).filter(({ group }) => group !== 'ai')
+  const original = question.paper_original ?? question
+  const selected = sources && (selectedId ? sources.items.find((item) => item.id === selectedId) : initialSource(entry, sources.items))
+  const matchesEntry = selected
+    ? selected.paper_id === entry.fromPaperId && String(selected.source_order) === entry.sourceOrder
+    : !selectedId
+  const originalFields = solutionFields(original).filter(({ group }) => group !== 'ai')
   const originalTabLabel = originalFields.some(({ group }) => group === 'other') ? '题库解析' : '原卷解析'
 
   return (
@@ -175,7 +180,9 @@ function SolutionViewsSession({ question, entry, onQuestionChanged, metadataActi
                 onSelect={setSelectedId}
               />
             ) : null}
-            <StructuredSolution question={question} view="original" sources={sources} />
+            {(!selected || matchesEntry || (question.paper_count === 1 && !entry.fromPaperId)) && (
+              <StructuredSolution question={original} view="original" sources={sources} />
+            )}
           </section>
         )}
       </div>
@@ -265,7 +272,9 @@ const fields = [
   ['key_point', 'key_point_text', '点睛'],
 ] as const
 
-function solutionFields(question: QuestionDto) {
+type SolutionContent = NonNullable<QuestionDto['paper_original']>
+
+function solutionFields(question: SolutionContent) {
   return fields.flatMap(([key, field, label]) => {
     if (!question[field]?.trim()) return []
     const entry = question.content_provenance?.[key]
@@ -278,7 +287,7 @@ function solutionFields(question: QuestionDto) {
 }
 
 function StructuredSolution({ question, view, sources, exclude }: {
-  question: QuestionDto
+  question: SolutionContent
   view: NonNullable<SolutionEntry['solutionView']>
   sources: QuestionSolutionSourcesDto | null
   exclude?: string[]
