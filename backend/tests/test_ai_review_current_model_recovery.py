@@ -1793,7 +1793,28 @@ def _start_submit(job_id, operation):
 
 
 def _wait_blocked(thread, *, seconds=2.5):
-    thread.join(seconds)
+    """通过 PostgreSQL 锁等待队列实时确认恢复线程已被目标锁阻塞，避免盲等固定 2.5 秒。"""
+    deadline = time.monotonic() + seconds
+    factory = conftest._get_sync_session_factory()
+    while time.monotonic() < deadline:
+        if not thread.is_alive():
+            break
+        with factory() as probe:
+            waiting = probe.scalar(
+                text(
+                    "SELECT EXISTS ("
+                    "  SELECT 1 FROM pg_catalog.pg_stat_activity"
+                    "  WHERE datname = current_database()"
+                    "    AND pid <> pg_backend_pid()"
+                    "    AND wait_event_type = 'Lock'"
+                    ")"
+                )
+            )
+        if waiting:
+            thread.join(0.05)
+            assert thread.is_alive(), "恢复请求未被预期的锁阻塞，锁未生效"
+            return
+        thread.join(0.02)
     assert thread.is_alive(), "恢复请求未被预期的锁阻塞，锁未生效"
 
 

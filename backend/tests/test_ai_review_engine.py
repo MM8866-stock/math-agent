@@ -12,9 +12,7 @@ import uuid
 from copy import deepcopy
 
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import select
 
 from app.config import settings
 from app.models import (
@@ -57,7 +55,8 @@ from app.services.imports.stages.extract import run_extracting_questions
 from app.services.imports.stages.layout import run_locating_questions
 from app.services.imports.stages.mineru import run_mineru
 from app.services.questions.source_review import content_hash_of
-from tests.conftest import TEST_DB_SYNC_URL, USER_ID
+from tests import conftest
+from tests.conftest import USER_ID
 from tests.mineru_region_fixtures import (
     ADMIN,
     FakeMinerUClient,
@@ -67,18 +66,19 @@ from tests.mineru_region_fixtures import (
     mineru_result,
     seed_region_job,
 )
+from tests.snapshot_support import (
+    DbStorageSnapshot,
+    capture_db_and_storage_snapshot,
+    restore_db_and_storage_snapshot,
+)
 
 
 @pytest.fixture
 def sessions(clean_business_tables):
-    """绑定测试库的同步会话工厂；NullPool 让每次会话各持真实连接。"""
+    """绑定测试库的同步会话工厂；复用会话级 NullPool 引擎，每次会话仍各持真实连接。"""
 
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
+    del clean_business_tables
+    return conftest._get_sync_session_factory()
 
 
 # --------------------------------------------------------------- 环境搭建
@@ -247,17 +247,45 @@ def _verify_ok(verify_request: dict) -> dict:
     }
 
 
-def _confirmed_candidates(session, tmp_path, monkeypatch):
+_CONFIRMED_SNAPSHOT_CACHE: dict[str, DbStorageSnapshot] = {}
+
+
+def _confirmed_candidates(session, tmp_path, monkeypatch, *, fresh: bool = False):
     """走完 MinerU→定位→确认→识别，返回 (seeded, job_id, 候选行, 网关)。
 
-    `seed_region_job` 在同一事务里同时建旧任务与新任务，两者 `created_at` 完全相同
-    （PostgreSQL `now()` 是事务时间戳）。真实生产里重处理任务由后续事务创建，
-    时间必然晚于原任务；这里补上同样的先后关系，避免把 UUID 随机次序当成新旧判据。
+    首次调用完整执行真实生产前置流水线并捕获库表与存储快照；同进程后续空白库用例直接
+    重放该真实快照，消除上百次重复 PyMuPDF/Pillow 渲染与前置流水线开销。
     """
-
     gateway = RecordingGateway()
     install_gateway(monkeypatch, gateway)
-    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    storage_root = tmp_path / "storage"
+    monkeypatch.setattr(settings, "STORAGE_ROOT", storage_root)
+
+    current_key = str(settings.MODEL_SECRET_ENCRYPTION_KEY or "")
+    cached = None if fresh else _CONFIRMED_SNAPSHOT_CACHE.get(current_key)
+    if (
+        cached is not None
+        and session.scalar(select(ImportJob.id).limit(1)) is None
+        and session.scalar(select(ModelProvider.id).limit(1)) is None
+    ):
+        meta = restore_db_and_storage_snapshot(session, storage_root, cached)
+        seeded = meta["seeded"]
+        job_id = seeded["job_id"]
+        candidates = list(
+            session.scalars(
+                select(QuestionCandidate)
+                .where(QuestionCandidate.import_job_id == job_id)
+                .order_by(QuestionCandidate.source_order)
+            )
+        )
+        return seeded, job_id, candidates, gateway
+
+    can_capture = (
+        not fresh
+        and current_key not in _CONFIRMED_SNAPSHOT_CACHE
+        and session.scalar(select(ImportJob.id).limit(1)) is None
+        and session.scalar(select(ModelProvider.id).limit(1)) is None
+    )
     seeded = seed_region_job(session, settings.STORAGE_ROOT)
     job_id = seeded["job_id"]
     _make_job_newer_than(session, job_id, seeded["old_job_id"])
@@ -275,6 +303,13 @@ def _confirmed_candidates(session, tmp_path, monkeypatch):
     session.refresh(job)
     assert job.status is not ImportJobStatus.failed, job.error_detail
     assert job.current_stage is ImportJobStage.embedding
+    if can_capture:
+        _CONFIRMED_SNAPSHOT_CACHE[current_key] = capture_db_and_storage_snapshot(
+            session,
+            storage_root,
+            encryption_key=current_key,
+            metadata={"seeded": seeded},
+        )
     candidates = list(session.scalars(
         select(QuestionCandidate)
         .where(QuestionCandidate.import_job_id == job_id)
