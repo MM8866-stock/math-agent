@@ -6,7 +6,7 @@ import uuid
 import fitz
 import pytest
 
-from app.models import CandidateStatus
+from app.models import CandidateStatus, ImportJobStatus
 from app.services.imports.mineru_reuse_content import ReuseUnavailable, extract_content, prepare_layout
 from app.services.imports.recognition import REUSE_POLICY
 from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, REUSE_VERSION
@@ -43,14 +43,22 @@ def test_unlocated_formula_survives_row_split_as_unavailable_source():
 def _candidate():
     return SimpleNamespace(
         id=uuid.uuid4(), import_job_id=uuid.uuid4(), status=CandidateStatus.rejected,
-        stem_text="原题", answer_text="", solution_text="", version=4,
-        reviewed_by=uuid.uuid4(), split_evidence={"reuse": {"status": "needs_recrop"}},
+        source_order=1, stem_text="原题", answer_text="", solution_text="", version=4,
+        reviewed_by=uuid.uuid4(), split_evidence={
+            "bundle_hash": "bundle-hash",
+            "content_hash": "content-hash",
+            "reuse": {"status": "needs_recrop"},
+        },
     )
 
 
 def _job(version):
-    return SimpleNamespace(stage_inputs={"pipeline_version": "mineru-region-v1", "reuse_policy": REUSE_POLICY,
-                                         "reuse_extraction_version": version})
+    return SimpleNamespace(
+        status=ImportJobStatus.succeeded,
+        stage_states={"routing": {"status": "awaiting_human_review"}},
+        stage_inputs={"pipeline_version": "mineru-region-v1", "reuse_policy": REUSE_POLICY,
+                      "reuse_extraction_version": version},
+    )
 
 
 @pytest.mark.asyncio

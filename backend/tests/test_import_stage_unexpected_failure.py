@@ -276,7 +276,7 @@ def test_unexpected_stage_error_keeps_cancel_semantics(
 def test_unexpected_stage_error_stops_at_the_stage_that_failed(
     clean_business_tables, sync_factory, dispatch_probe, monkeypatch
 ):
-    """阶段先把 current_stage 拨到下一段才抛错时，任务停回本段，界面才读得到原因。"""
+    """9e0e48fc 迟到 worker 防护：任务已推进到下一段后，旧段抛错不得把任务改写成失败。"""
 
     batch_id, job_id = seed_running_batch(sync_factory)
 
@@ -294,7 +294,11 @@ def test_unexpected_stage_error_stops_at_the_stage_that_failed(
 
     run_wrapper(job_id)
 
-    _, _, job = read(sync_factory, batch_id, job_id)
-    assert job.status == ImportJobStatus.failed
-    assert job.current_stage == ImportJobStage.extracting_questions
-    assert job.stage_states[STAGE]["error"]["code"] == UNEXPECTED_CODE
+    batch, item, job = read(sync_factory, batch_id, job_id)
+    assert job.status == ImportJobStatus.running
+    assert job.current_stage == ImportJobStage.embedding
+    assert job.error_code is None
+    assert "error" not in job.stage_states[STAGE]
+    assert item.status == ItemStatus.running
+    assert batch.execution_status == Execution.running
+    assert unexpected_audit_count(sync_factory, job_id) == 0

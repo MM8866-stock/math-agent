@@ -57,6 +57,10 @@ from app.services.imports.deletion import delete_papers
 from app.services.metadata.snapshot import canonical_hash
 from app.services.paper_composer.repository import reference_knowledge_basis
 from app.utils.errors import BusinessError, ErrorCode
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import TestSessionLocal, USER_ID, engine
 from tests.paper_composer_support import (
     MAX_IMAGE_BYTES,
@@ -74,7 +78,9 @@ WHITELIST = {
     "stem_text",
     "options",
     "answer_text",
+    "analysis_text",
     "solution_text",
+    "key_point_text",
     "notes_text",
     "formulas",
     "figures",
@@ -86,8 +92,8 @@ STRANGER_ADMIN = Identity(uuid.uuid4(), UserRole.admin)
 
 
 @pytest.fixture(autouse=True)
-def reference_sets_test_db(clean_business_tables):
-    """每个用例前后截断业务表，并拒绝非 questionbank_test / 非本机数据库。"""
+def reference_sets_test_db(committed_case):
+    """每例结束后由 committed_case 清理业务表，并拒绝非 questionbank_test / 非本机数据库。"""
 
     url = engine.url
     assert url.database == "questionbank_test", (

@@ -26,6 +26,8 @@ from tests.test_import_batch_execution import (
 async def test_fix1_late_failed_and_superseded_delivery_never_runs(
     manifest, sync_factory, monkeypatch
 ):
+    from app.models import ImportJobType
+
     await start(manifest)
     old = advance(sync_factory, manifest)
     calls = []
@@ -38,15 +40,52 @@ async def test_fix1_late_failed_and_superseded_delivery_never_runs(
         db.commit()
     # Failed job still owns the item: do not run, but do synchronize its failure.
     parse_tasks.dispatch_import_job(str(old))
+    assert calls == []
     with sync_factory() as db:
         assert db.get(ImportBatch, manifest).execution_status == Execution.paused
         item_id = db.scalar(
             select(ImportBatchItem.id).where(ImportBatchItem.job_id == old)
         )
+    # 05efbeb0: 配置未变化时重试优先原地复用原任务，派发当前任务正常执行。
+    async with TestSessionLocal() as db:
+        await batch_execution.retry_batch_item(db, item_id=item_id, identity=identity)
+    reused = advance(sync_factory, manifest)
+    assert reused == old
+    parse_tasks.dispatch_import_job(str(reused))
+    assert calls == [old]
+
+    # 当原失败任务配置已漂移无法原地复用时，重试生成替代任务（current != old），
+    # 旧任务与任何已被替代的滞留任务的迟到投递仍必须被彻底拦截。
+    calls.clear()
+    with sync_factory() as db:
+        old_job = db.get(ImportJob, old)
+        old_job.status = ImportJobStatus.failed
+        old_job.stage_inputs = {**(old_job.stage_inputs or {}), "legacy_marker": True}
+        paper_id = old_job.paper_id
+        db.commit()
+    parse_tasks.dispatch_import_job(str(old))
+    assert calls == []
     async with TestSessionLocal() as db:
         await batch_execution.retry_batch_item(db, item_id=item_id, identity=identity)
     current = advance(sync_factory, manifest)
-    parse_tasks.dispatch_import_job(str(old))
+    assert current is not None and current != old
+    with sync_factory() as db:
+        # 05efbeb0: 新建替代任务时顺带清理已被取代的旧失败记录。
+        assert db.get(ImportJob, old) is None
+
+    # 即使同批次同试卷上仍残留已被替代的旧失败/取消任务（例如 prune 时因行锁跳过），迟到投递仍被彻底拦截。
+    for stale_status in (ImportJobStatus.failed, ImportJobStatus.cancelled):
+        with sync_factory() as db:
+            stale_superseded = ImportJob(
+                batch_id=manifest,
+                paper_id=paper_id,
+                job_type=ImportJobType.initial_import,
+                status=stale_status,
+            )
+            db.add(stale_superseded)
+            db.commit()
+            stale_id = stale_superseded.id
+        parse_tasks.dispatch_import_job(str(stale_id))
     assert calls == []
     with sync_factory() as db:
         assert (

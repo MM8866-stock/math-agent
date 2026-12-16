@@ -40,9 +40,13 @@ from app.services.settings.model_providers import (
 )
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.security import create_jwt_token
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import TestSessionLocal
 
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
+_uses_committed_db = pytest.mark.usefixtures("committed_case")
 
 ADMIN_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
 ADMIN = Identity(user_id=ADMIN_ID, role=UserRole.admin)
@@ -91,6 +95,29 @@ async def http_client(monkeypatch):
             await session.commit()
 
     app.dependency_overrides[get_async_session] = independent_session
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
+    app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture
+async def pure_http_client(monkeypatch):
+    """不连接测试库的轻量 JWT HTTP 客户端，供纯路由校验/无库探测用例使用。"""
+    from app.main import app
+
+    monkeypatch.setitem(settings.__dict__, "AUTH_BYPASS_FOR_TEST", "0")
+    monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
+    monkeypatch.setattr(
+        settings,
+        "JWT_SECRET",
+        "test-jwt-secret-at-least-64-bytes-long-for-all-hmac-algorithms-1234",
+    )
+
+    async def no_db_session():
+        yield None
+
+    app.dependency_overrides[get_async_session] = no_db_session
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
@@ -208,6 +235,7 @@ async def provider(db_session) -> ModelProvider:
     return await _seed_provider(db_session)
 
 
+@_uses_committed_db
 async def test_late_probe_cannot_finish_or_cancel_a_new_probe(db_session, provider):
     binding = await _seed_binding(db_session, provider, purpose=VISION_PURPOSE,
                                   status=ModelBindingStatus.draft, config_version=7)
@@ -229,6 +257,7 @@ async def test_late_probe_cannot_finish_or_cancel_a_new_probe(db_session, provid
     assert binding.test_run_id is None
 
 
+@_uses_committed_db
 async def test_list_model_bindings_reports_required_roles_and_optional_secondary_review(
     http_client, provider, db_session
 ):
@@ -254,6 +283,7 @@ async def test_list_model_bindings_reports_required_roles_and_optional_secondary
     assert legacy.status is ModelBindingStatus.active
 
 
+@_uses_committed_db
 @pytest.mark.parametrize("purpose", CHAT_ROLES)
 async def test_chat_draft_uses_the_requested_role(http_client, provider, purpose):
     response = await http_client.post(
@@ -270,6 +300,7 @@ async def test_chat_draft_uses_the_requested_role(http_client, provider, purpose
     assert body["model_name"] == CHAT_MODEL
 
 
+@_uses_committed_db
 async def test_chat_draft_numbers_versions_per_role(http_client, provider):
     """校验草稿配置版本按用途各自递增。"""
     first = await http_client.post(
@@ -292,6 +323,7 @@ async def test_chat_draft_numbers_versions_per_role(http_client, provider):
     assert other.json()["config_version"] == 1
 
 
+@_uses_committed_db
 async def test_chat_draft_response_hides_capability_snapshot(
     http_client, provider, db_session
 ):
@@ -310,6 +342,7 @@ async def test_chat_draft_response_hides_capability_snapshot(
     assert stored == {"api_path": "/chat/completions"}
 
 
+@_uses_committed_db
 async def test_chat_draft_requires_configured_chat_model(http_client, provider):
     """校验用非对话模型创建草稿返回 400 校验错误。"""
     response = await http_client.post(
@@ -322,18 +355,19 @@ async def test_chat_draft_requires_configured_chat_model(http_client, provider):
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
-async def test_chat_draft_rejects_unknown_purpose(http_client, provider):
+async def test_chat_draft_rejects_unknown_purpose(pure_http_client):
     """校验未知用途返回 404 资源不存在。"""
-    response = await http_client.post(
+    response = await pure_http_client.post(
         DRAFT_URL.format(purpose="question_unknown"),
         headers=_headers(),
-        json={"provider_id": str(provider.id), "model_name": CHAT_MODEL},
+        json={"provider_id": str(uuid.uuid4()), "model_name": CHAT_MODEL},
     )
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "RESOURCE_NOT_FOUND"
 
 
+@_uses_committed_db
 @pytest.mark.parametrize("purpose", RETIRED_DRAFT_PURPOSES)
 async def test_retired_purpose_cannot_create_a_draft(
     http_client, provider, db_session, purpose
@@ -349,6 +383,7 @@ async def test_retired_purpose_cannot_create_a_draft(
     assert await db_session.scalar(select(func.count()).select_from(ModelBinding)) == 0
 
 
+@_uses_committed_db
 async def test_existing_retired_role_binding_cannot_be_managed_by_id(
     http_client, db_session, provider, monkeypatch
 ):
@@ -389,6 +424,7 @@ async def test_existing_retired_role_binding_cannot_be_managed_by_id(
     assert gateway.calls == []
 
 
+@_uses_committed_db
 @pytest.mark.parametrize("purpose", ["question_embedding"])
 async def test_embedding_draft_route_accepts_core_role(
     http_client, provider, purpose
@@ -403,6 +439,7 @@ async def test_embedding_draft_route_accepts_core_role(
     assert response.json()["purpose"] == "question_embedding"
 
 
+@_uses_committed_db
 async def test_activate_chat_binding_overwrites_only_its_own_role(
     http_client, provider, db_session
 ):
@@ -477,6 +514,7 @@ class _RecordingGateway:
         )
 
 
+@_uses_committed_db
 @pytest.mark.parametrize(
     ("role", "thinking_field"),
     [(VISION_PURPOSE, "thinking_level"), (REVIEW_PURPOSE, "pdf_thinking_level"),
@@ -537,6 +575,7 @@ async def test_chat_binding_test_uses_image_probe_and_role_thinking(
     assert call["supports_reasoning"] is True
 
 
+@_uses_committed_db
 async def test_provider_probe_prefers_chat_for_region_bindings(db_session, provider):
     """校验供应商探针的目标选择：已保存配置优先，旧绑定契约按用途优先级。"""
     await _seed_binding(
@@ -584,6 +623,7 @@ async def test_provider_probe_prefers_chat_for_region_bindings(db_session, provi
     )
 
 
+@_uses_committed_db
 async def test_chat_binding_failure_returns_safe_reason(http_client, provider):
     """校验 chat 绑定失败返回安全原因且不回显上游响应体。"""
     import httpx
@@ -633,6 +673,7 @@ def _install_unavailable_provider_gateway():
     )
 
 
+@_uses_committed_db
 async def test_failed_provider_test_returns_version_for_retry_and_save(http_client, provider):
     """校验供应商测试失败后仍返回可重试保存的版本号。"""
     _install_unavailable_provider_gateway()
@@ -659,6 +700,7 @@ async def test_failed_provider_test_returns_version_for_retry_and_save(http_clie
     assert stale.status_code == 409
 
 
+@_uses_committed_db
 async def test_failed_key_replacement_returns_persisted_version(http_client, provider):
     """校验换 Key 失败后返回已持久化的新版本且不泄露密钥。"""
     _install_unavailable_provider_gateway()
@@ -757,7 +799,17 @@ async def _active_count(purpose: str) -> int:
 
 async def _runtime_binding_id(purpose: str) -> str | None:
     async with TestSessionLocal() as session:
-        resolved, _reason = await _resolve_binding(session, purpose, images=True, review_pipeline="mineru-region-v1")
+        if purpose == SOLUTION_GENERATION_PURPOSE:
+            from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE
+            from app.services.question_processing.jobs import freeze_binding_sync
+
+            resolved = await session.run_sync(
+                lambda sync_db: freeze_binding_sync(sync_db, QUESTION_ENRICHMENT_PURPOSE)
+            )
+        else:
+            resolved, _reason = await _resolve_binding(
+                session, purpose, images=True, review_pipeline="mineru-region-v1"
+            )
     return None if resolved is None else str(resolved["binding_id"])
 
 
@@ -781,6 +833,7 @@ async def _set_enabled_in_own_session(
         )
 
 
+@_uses_committed_db
 @pytest.mark.parametrize("purpose", CHAT_ROLES)
 async def test_chat_binding_activation_overwrites_active_and_retired_versions(
     http_client, db_session, provider, purpose
@@ -831,6 +884,7 @@ async def test_chat_binding_activation_overwrites_active_and_retired_versions(
     assert rows[second.id]["created_at"] == before[second.id]["created_at"]
 
 
+@_uses_committed_db
 async def test_activating_the_current_binding_twice_has_no_extra_side_effect(
     http_client, db_session, provider
 ):
@@ -874,6 +928,7 @@ async def test_activating_the_current_binding_twice_has_no_extra_side_effect(
     assert first.id not in second_rows
 
 
+@_uses_committed_db
 async def test_chat_activation_is_isolated_per_purpose(
     http_client, db_session, provider
 ):
@@ -937,6 +992,7 @@ async def test_chat_activation_is_isolated_per_purpose(
     assert await _active_count(VISION_PURPOSE) == 1
 
 
+@_uses_committed_db
 @pytest.mark.parametrize(
     "status", [ModelBindingStatus.draft, ModelBindingStatus.failed]
 )
@@ -964,6 +1020,7 @@ async def test_activation_rejects_unfinished_bindings(
     # 行本身没有被改动：状态仍是未测试通过的原状态。
 
 
+@_uses_committed_db
 async def test_activation_rejects_a_stale_config_version(
     http_client, db_session, provider
 ):
@@ -985,6 +1042,7 @@ async def test_activation_rejects_a_stale_config_version(
     assert rows[binding.id]["status"] is ModelBindingStatus.ready
 
 
+@_uses_committed_db
 async def test_activation_service_keeps_embedding_purpose_on_the_rebuild_path(
     db_session, provider
 ):
@@ -1012,6 +1070,7 @@ async def test_activation_service_keeps_embedding_purpose_on_the_rebuild_path(
     assert rows[binding.id]["status"] is ModelBindingStatus.ready
 
 
+@_uses_committed_db
 @pytest.mark.parametrize("purpose", CHAT_ROLES)
 async def test_concurrent_switches_in_one_purpose_keep_one_active(
     db_session, provider, purpose
@@ -1061,6 +1120,7 @@ async def test_concurrent_switches_in_one_purpose_keep_one_active(
     assert await _active_count(purpose) == 1
 
 
+@_uses_committed_db
 async def test_concurrent_duplicate_activation_stays_idempotent(db_session, provider):
     """同一个目标的并发重复请求都成功，且只发生一次真正的切换。"""
 
@@ -1095,6 +1155,7 @@ async def test_concurrent_duplicate_activation_stays_idempotent(db_session, prov
     assert await _activated_events(second.id) == []
 
 
+@_uses_committed_db
 async def test_concurrent_pause_and_switch_leave_a_consistent_state(
     db_session, provider
 ):
@@ -1139,6 +1200,7 @@ def test_core_role_advisory_locks_keep_their_numbers():
     assert model_bindings._QUESTION_EMBEDDING_VERSION_LOCK == 6_210_024_001
 
 
+@_uses_committed_db
 async def test_provider_test_accepts_explicit_model_name_and_rejects_unconfigured(
     http_client, provider
 ):
@@ -1188,7 +1250,7 @@ async def test_provider_test_accepts_explicit_model_name_and_rejects_unconfigure
     assert bad_resp.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
-async def test_provider_draft_probe_supports_chat_without_persisting(http_client):
+async def test_provider_draft_probe_supports_chat_without_persisting(pure_http_client):
     """校验保存前草稿探测支持对话模型且不落库。"""
     import httpx
     from app.main import app
@@ -1210,7 +1272,7 @@ async def test_provider_draft_probe_supports_chat_without_persisting(http_client
             )
         ),
     )
-    resp = await http_client.post(
+    resp = await pure_http_client.post(
         "/api/v1/settings/model-providers/probe",
         headers=_headers(),
         json={
@@ -1228,6 +1290,7 @@ async def test_provider_draft_probe_supports_chat_without_persisting(http_client
     assert body["response_model"] == "draft-chat"
 
 
+@_uses_committed_db
 async def test_model_binding_fallback_crud_and_provider_model_list(
     http_client, db_session, provider
 ):
@@ -1314,6 +1377,7 @@ async def test_model_binding_fallback_crud_and_provider_model_list(
     assert after_resp.json() is None
 
 
+@_uses_committed_db
 async def test_fallback_get_and_delete_reject_non_chat_purpose(
     http_client, db_session, provider
 ):
@@ -1341,6 +1405,7 @@ async def test_fallback_get_and_delete_reject_non_chat_purpose(
     assert del_resp.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
+@_uses_committed_db
 async def test_delete_provider_rejects_when_referenced_only_by_fallback(
     http_client, db_session, provider
 ):
@@ -1378,6 +1443,7 @@ async def test_delete_provider_rejects_when_referenced_only_by_fallback(
     assert VISION_PURPOSE in error["details"]["affected_purposes"]
 
 
+@_uses_committed_db
 async def test_delete_binding_rejects_stale_expected_status_after_concurrent_activation(
     http_client, db_session, provider
 ):
