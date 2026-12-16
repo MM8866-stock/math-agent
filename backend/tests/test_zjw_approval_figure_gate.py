@@ -1,10 +1,14 @@
 """组卷网人工批准与正式发布的逐图处置门禁（纯单测，不连库）。"""
+import hashlib
 from types import SimpleNamespace
 
+import pymupdf
 import pytest
 
 from app.services.questions.publishing import unresolved_zjw_content_assets
 from app.services.questions.source_review import approval_blockers, content_hash_of
+from app.services.zjw import question_llm as pipeline
+from app.services.zjw.solution_figure_detection import SOLUTION_FIGURE_FIELD
 
 HASH = "h" * 64
 
@@ -242,4 +246,64 @@ def test_publish_gate_accepts_human_confirmed_formula_asset_only_for_formula_kin
     assert unresolved_zjw_content_assets(
         _bundle(), candidate, non_formula_evidence, human_confirmed_formula_ids=frozenset({"f1"}),
     ) == ["f1"]
+
+
+def _option_figure_png() -> bytes:
+    with pymupdf.open() as document:
+        page = document.new_page(width=100, height=100)
+        for index in range(5):
+            top = 20 * index
+            page.draw_rect(pymupdf.Rect(0, top, 100, top + 20), color=None, fill=((index + 1) / 5, 0, 0))
+        return page.get_pixmap().tobytes("png")
+
+
+def _prepared_option_figure_response(question_no: int, image_labels: str) -> tuple[dict, dict]:
+    question_key = f"q{question_no:04d}"
+    question = {"question_key": question_key, "question_no": str(question_no)}
+    png = _option_figure_png()
+    assets = [
+        {
+            "figure_id": f"{question_key}-f{index:04d}",
+            "source_part_id": "stem",
+            "sha256": hashlib.sha256(png).hexdigest(),
+            "kind": "content_asset",
+            "image": png,
+        }
+        for index, _ in enumerate(image_labels, start=1)
+    ]
+    bundle = pipeline._bundle(
+        question,
+        [pipeline._part("stem", "question", png), pipeline._part("answer", "answer_solution", png)],
+        assets,
+        "selected",
+        "selected",
+    )
+    raw = {
+        **question,
+        "stem_markdown": "选择满足条件的图形。",
+        "options": [{"label": label, "text": ""} for label in "ABCD"],
+        "answer": "A",
+        "solution": "根据坐标关系判断。",
+        "formulas": [],
+        "problems": [],
+        "source_refs": {"stem_markdown": ["stem"], "options": ["stem"], "answer": ["answer"], "solution": ["answer"]},
+        "figure_refs": [
+            {"figure_id": asset["figure_id"], "source_part_id": "stem", "role": "stem", "option_label": label}
+            for label, asset in zip(image_labels, assets, strict=True)
+        ],
+        "asset_decisions": [{"figure_id": asset["figure_id"], "kind": "figure"} for asset in assets],
+        SOLUTION_FIGURE_FIELD: {"status": "none", "regions": []},
+    }
+    return {"bundle": bundle, "assets": assets, "images": [png, png], "content_hash": "fixture"}, raw
+
+
+@pytest.mark.parametrize("image_labels", ["ABCD", "ABC"])
+def test_zjw_does_not_mark_option_images_missing_during_recognition(image_labels):
+    prepared, raw = _prepared_option_figure_response(18, image_labels)
+    result = pipeline._validate_parsed_response(
+        prepared["bundle"], raw, source_order=18, edition="annotated", locate_solution_figures=True,
+    )
+    assert [ref["option_label"] for ref in result["figure_refs"]] == list(image_labels)
+    assert all(ref["artifact_id"] is None for ref in result["figure_refs"])
+    assert "option_figure_missing" not in result["problems"]
 

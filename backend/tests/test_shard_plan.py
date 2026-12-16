@@ -412,22 +412,36 @@ def test_verify_handles_only_verified_dynamic_param_ids():
         "[paper.pdf-application/pdf-/Title(broken-xref)/ID[<CCCC3333><DDDD4444>]-INVALID_FILE]"
     )
     jwt_col = (
-        "tests/test_security_shared_bank.py::test_decode_rejects_none_and_algorithm_downgrade"
+        "tests/test_security.py::test_decode_rejects_none_and_algorithm_downgrade"
         f"[{_fake_jwt({'alg': 'HS384', 'typ': 'JWT'}, {'user_id': 'u1', 'role': 'admin', 'exp': 1000}, 'sigA')}]"
     )
     jwt_exe = (
+        "tests/test_security.py::test_decode_rejects_none_and_algorithm_downgrade"
+        f"[{_fake_jwt({'alg': 'HS384', 'typ': 'JWT'}, {'user_id': 'u1', 'role': 'admin', 'exp': 1060}, 'sigB')}]"
+    )
+    legacy_jwt_col = (
+        "tests/test_security_shared_bank.py::test_decode_rejects_none_and_algorithm_downgrade"
+        f"[{_fake_jwt({'alg': 'HS384', 'typ': 'JWT'}, {'user_id': 'u1', 'role': 'admin', 'exp': 1000}, 'sigA')}]"
+    )
+    legacy_jwt_exe = (
         "tests/test_security_shared_bank.py::test_decode_rejects_none_and_algorithm_downgrade"
         f"[{_fake_jwt({'alg': 'HS384', 'typ': 'JWT'}, {'user_id': 'u1', 'role': 'admin', 'exp': 1060}, 'sigB')}]"
     )
 
-    ok_res = verify_execution([pdf_col, jwt_col], [pdf_exe, jwt_exe])
+    ok_res = verify_execution([pdf_col, jwt_col, legacy_jwt_col], [pdf_exe, jwt_exe, legacy_jwt_exe])
     assert ok_res.ok is True
     assert ok_res.exact_matches == 0
-    assert len(ok_res.dynamic_id_matches) == 2
+    assert len(ok_res.dynamic_id_matches) == 3
+
+    # 跨模块路径差异（合并前后路径混用）绝不误判为匹配
+    cross_module = verify_execution([jwt_col], [legacy_jwt_exe])
+    assert cross_module.ok is False
+    assert cross_module.missing == {jwt_col: 1}
+    assert cross_module.extra == {legacy_jwt_exe: 1}
 
     # 算法字段变化（如 HS384 -> none）绝不误判为匹配
     jwt_wrong_alg = (
-        "tests/test_security_shared_bank.py::test_decode_rejects_none_and_algorithm_downgrade"
+        "tests/test_security.py::test_decode_rejects_none_and_algorithm_downgrade"
         f"[{_fake_jwt({'alg': 'none', 'typ': 'JWT'}, {'user_id': 'u1', 'role': 'admin', 'exp': 1060}, '')}]"
     )
     bad_alg = verify_execution([jwt_col], [jwt_wrong_alg])

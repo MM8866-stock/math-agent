@@ -29,7 +29,7 @@ from httpx import ASGITransport, AsyncClient
 from app.main import app
 from app.services.settings.purpose_controls import PurposeSelection
 from app.services.settings.runtime_selection import RuntimeSelectionCache
-from app.utils.errors import BusinessError, ErrorCode
+from app.utils.errors import BusinessError, ErrorCode, error_response
 from app.utils.tracing import get_trace_id, trace_context
 from app.utils.tracing_logging import install_trace_logging
 
@@ -309,6 +309,56 @@ async def test_context_is_cleared_after_every_http_outcome(raw_client, temp_rout
         assert response.status_code == expected
         assert _assert_trace_pair(response) == TRACE_C
         assert get_trace_id() is None
+
+
+async def test_validation_error_keeps_detail_and_adds_trace(raw_client):
+    """真实业务端点 422 保留 FastAPI detail 结构，同时在 body 顶层与响应头补编号。"""
+    from app.api.dependencies import Identity, UserRole, get_current_identity
+
+    previous = app.dependency_overrides.get(get_current_identity)
+    app.dependency_overrides[get_current_identity] = lambda: Identity(
+        user_id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
+        role=UserRole.admin,
+    )
+    try:
+        response = await raw_client.get("/api/v1/imports/not-a-uuid")
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(get_current_identity, None)
+        else:
+            app.dependency_overrides[get_current_identity] = previous
+    assert response.status_code == 422
+    trace_id = _assert_trace_pair(response)
+    body = response.json()
+    assert body["trace_id"] == trace_id
+    assert body["request_id"] == trace_id
+    assert isinstance(body["detail"], list) and body["detail"]
+
+
+async def test_cors_exposes_trace_headers_for_browser_clients(raw_client):
+    """浏览器跨域请求要能读到 trace 头，否则前端无法上报编号。"""
+    response = await raw_client.get(
+        "/api/v1/health",
+        headers={"Origin": "http://localhost:3000"},
+    )
+    assert response.status_code == 200
+    exposed = {
+        item.strip().lower()
+        for item in response.headers.get("access-control-expose-headers", "").split(",")
+        if item.strip()
+    }
+    assert {"x-trace-id", "x-request-id"} <= exposed
+
+
+async def test_error_response_falls_back_to_context_without_request():
+    """脱离 HTTP 的调用（如任务内构造错误）用当前上下文编号，不返回空值。"""
+    with trace_context(TRACE_A):
+        response = error_response(None, ErrorCode.VALIDATION_ERROR, "bad input")
+    body = response.body.decode()
+    assert TRACE_A in body
+
+    response = error_response(None, ErrorCode.VALIDATION_ERROR, "bad input")
+    assert '"trace_id":null' in response.body.decode().replace(" ", "")
 
 
 # ---------------------------------------------------------------------------

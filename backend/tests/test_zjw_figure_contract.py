@@ -1,9 +1,11 @@
 """编号单图输入与完整配图去向的反例。"""
+import fitz
 import pytest
 
 from app.services.zjw.question_figures import FIGURE_CONTRACT, source_image_kind, validate_asset_decisions, vision_content
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.zjw import question_llm as pipeline
+from app.services.zjw.question_llm import normalize_png
 
 
 def bundle():
@@ -29,26 +31,37 @@ def test_complete_geometry_is_accepted():
 def test_invalid_asset_mapping_is_rejected(change):
     """验证决策缺失、编号错配、重复、空公式转写或公式图误入配图引用一律拒绝。"""
     raw = result()
-    if change == "missing_decision": raw["asset_decisions"] = []
-    if change == "missing_figure": raw["figure_refs"] = []
-    if change == "formula_replaces_figure": raw["figure_refs"][0]["figure_id"] = "q0018-f0001"
-    if change == "wrong_id": raw["figure_refs"][0]["figure_id"] = "missing"
-    if change == "cross_question": raw["figure_refs"][0]["figure_id"] = "q0017-f0010"
-    if change == "duplicate": raw["figure_refs"] *= 2
-    if change == "wrong_part": raw["figure_refs"][0]["source_part_id"] = "answer"
-    if change == "wrong_role": raw["figure_refs"][0]["role"] = "solution"
+    if change == "missing_decision":
+        raw["asset_decisions"] = []
+    if change == "missing_figure":
+        raw["figure_refs"] = []
+    if change == "formula_replaces_figure":
+        raw["figure_refs"][0]["figure_id"] = "q0018-f0001"
+    if change == "wrong_id":
+        raw["figure_refs"][0]["figure_id"] = "missing"
+    if change == "cross_question":
+        raw["figure_refs"][0]["figure_id"] = "q0017-f0010"
+    if change == "duplicate":
+        raw["figure_refs"] *= 2
+    if change == "wrong_part":
+        raw["figure_refs"][0]["source_part_id"] = "answer"
+    if change == "wrong_role":
+        raw["figure_refs"][0]["role"] = "solution"
     if change == "formula_without_text":
         raw["figure_refs"] = []
         raw["asset_decisions"][0].update(kind="formula", transcription="   ")
     if change == "formula_in_refs":
         raw["asset_decisions"][0].update(kind="formula", transcription="\\alpha")
-    with pytest.raises(ImportStageError): validate_asset_decisions(bundle(), raw)
+    with pytest.raises(ImportStageError):
+        validate_asset_decisions(bundle(), raw)
 
 
 def test_uncertain_blocks_publication_without_retry_loop():
     """验证配图去向不确定时报不可重试的发布阻断错误，不进入重试循环。"""
-    raw = result(); raw["asset_decisions"][0]["kind"] = "uncertain"
-    with pytest.raises(ImportStageError) as exc: validate_asset_decisions(bundle(), raw)
+    raw = result()
+    raw["asset_decisions"][0]["kind"] = "uncertain"
+    with pytest.raises(ImportStageError) as exc:
+        validate_asset_decisions(bundle(), raw)
     assert exc.value.code == "ZJW_FIGURE_UNCERTAIN" and not exc.value.retryable
 
 
@@ -169,11 +182,14 @@ def test_runtime_contract_invalidates_old_prompt_snapshot_cache():
 
 def test_prepare_deduplicates_bytes_but_preserves_all_dom_images():
     """验证准备阶段按字节去重图片资产，同时保留 DOM 中全部重复图片标签。"""
-    import fitz
-    document = fitz.open(); page = document.new_page(width=10, height=10)
-    png = page.get_pixmap().tobytes("png"); document.close()
+    document = fitz.open()
+    page = document.new_page(width=10, height=10)
+    png = page.get_pixmap().tobytes("png")
+    document.close()
+
     class Fetcher:
-        def fetch_image(self, *_): return png
+        def fetch_image(self, *_):
+            return png
     rendered = []
     def renderer(html, **_):
         rendered.append(html)
@@ -185,3 +201,59 @@ def test_prepare_deduplicates_bytes_but_preserves_all_dom_images():
     assert prepared["assets"][0]["figure_id"] == "q0007-f0001"
     assert rendered[0].count("<img") == 2
     assert prepared["bundle"]["figure_contract"] == FIGURE_CONTRACT
+
+
+def test_valid_png_is_returned_without_reencoding():
+    source = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 20, 20), False)
+    source.clear_with(127)
+    raw = source.tobytes("png")
+
+    result = normalize_png(raw)
+
+    assert result is raw
+
+
+@pytest.mark.parametrize("damage", ["truncated", "crc"])
+def test_damaged_png_is_rejected_even_when_decoder_is_lenient(damage):
+    source = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 20, 20), False)
+    source.clear_with(127)
+    raw = source.tobytes("png")
+    broken = raw[:-12] if damage == "truncated" else raw[:-1] + bytes([raw[-1] ^ 1])
+
+    with pytest.raises(ImportStageError, match="题目图片无效或过大"):
+        normalize_png(broken)
+
+
+def test_non_png_bitmap_and_svg_are_still_transcoded_to_png():
+    source = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 20, 20), False)
+    source.clear_with(127)
+    jpeg = source.tobytes("jpeg")
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>'
+
+    assert normalize_png(jpeg).startswith(b"\x89PNG\r\n\x1a\n")
+    assert normalize_png(svg).startswith(b"\x89PNG\r\n\x1a\n")
+
+
+@pytest.mark.parametrize("width,height", [(1768, 4818), (2000, 5001), (2000, 10000)])
+def test_long_bitmap_is_normalized_at_original_dimensions(width, height):
+    source = fitz.Pixmap(fitz.csGRAY, fitz.IRect(0, 0, width, height), False)
+    source.clear_with(255)
+
+    result = fitz.Pixmap(normalize_png(source.tobytes("png")))
+
+    assert (result.width, result.height) == (width, height)
+
+
+def test_bitmap_above_normalization_pixel_limit_is_rejected():
+    source = fitz.Pixmap(fitz.csGRAY, fitz.IRect(0, 0, 2000, 10001), False)
+    source.clear_with(255)
+
+    with pytest.raises(ImportStageError, match="题目图片无效或过大"):
+        normalize_png(source.tobytes("png"))
+
+
+def test_svg_above_normalization_pixel_limit_is_rejected():
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="10001"></svg>'
+
+    with pytest.raises(ImportStageError, match="题目图片无效或过大"):
+        normalize_png(svg)

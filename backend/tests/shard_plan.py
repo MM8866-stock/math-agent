@@ -30,7 +30,12 @@ DEFAULT_FALLBACK_SECONDS_PER_ITEM = 1.0
 
 _PDF_TRAILER_ID_RE = re.compile(r"/ID\[<[0-9A-Fa-f]+><[0-9A-Fa-f]+>\]")
 _DYNAMIC_PDF_FUNC = "tests/test_import_file_api.py::test_invalid_pdf_creates_no_business_rows"
-_DYNAMIC_JWT_FUNC = "tests/test_security_shared_bank.py::test_decode_rejects_none_and_algorithm_downgrade"
+_DYNAMIC_JWT_FUNCS = frozenset(
+    {
+        "tests/test_security.py::test_decode_rejects_none_and_algorithm_downgrade",
+        "tests/test_security_shared_bank.py::test_decode_rejects_none_and_algorithm_downgrade",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -576,7 +581,7 @@ def _canonicalize_verified_dynamic_nodeid(nodeid: str) -> str | None:
         normalized_param = _PDF_TRAILER_ID_RE.sub("/ID[<DYNAMIC_PDF_ID>]", param)
         return f"{base_name}[{normalized_param}]"
 
-    if base_name == _DYNAMIC_JWT_FUNC:
+    if base_name in _DYNAMIC_JWT_FUNCS:
         parts = param.split(".")
         if len(parts) != 3:
             return None
