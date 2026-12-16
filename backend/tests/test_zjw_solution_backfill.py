@@ -721,6 +721,21 @@ def _fake_v7_reviewer(*, mutate_stem: bool = False):
     return _review
 
 
+def _fake_v7_verifier(request: dict) -> dict:
+    ids = request.get("expected_solution_figure_ids", [])
+    return {
+        "schema_version": request["schema"],
+        "echo_token": request["echo_token"],
+        "verified": True,
+        "issues": [],
+        "checked_fields": request["checked_fields"],
+        "inspected_image_ids": [img["image_id"] for img in request["images"]],
+        "solution_figure_ids": ids,
+        "solution_figures": "complete" if ids else "none",
+        "reference_equivalences": [],
+    }
+
+
 class _FakeVisionGateway:
     def __init__(self, payload_obj: dict):
         self.payload_obj = payload_obj
@@ -905,6 +920,9 @@ def test_integration_priority_backfill_preserves_stem_syncs_published_and_handle
     """优先补风控受损题（含原已误通过空题）→ 保留原题干与题干配图 → AI 审核同步已发布题库。"""
     _seed_model_binding(db, purpose=VISION_PURPOSE, model_id="test/vision")
     review_binding = _seed_model_binding(db, purpose="question_review", model_id="test/review")
+    secondary_binding = _seed_model_binding(
+        db, purpose="question_secondary_review", model_id="test/secondary-review",
+    )
 
     dispatched: list[uuid.UUID] = []
     monkeypatch.setattr("app.services.zjw.solution_backfill._dispatch_question_embedding", dispatched.append)
@@ -960,8 +978,9 @@ def test_integration_priority_backfill_preserves_stem_syncs_published_and_handle
         gateway=gateway,
         mineru_locator=_mineru_locator,
         reviewer=_fake_v7_reviewer(mutate_stem=False),
+        post_repair_verifier=_fake_v7_verifier,
         review_binding=review_binding,
-        secondary_skip_reason="disabled",
+        secondary_binding=secondary_binding,
         cookie_header_override="user_token=ok; bankId=11",
     )
     assert res1["executed"] is True

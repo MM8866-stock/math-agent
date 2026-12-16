@@ -1182,10 +1182,10 @@ async def test_concurrent_pause_and_switch_leave_a_consistent_state(
         return_exceptions=True,
     )
 
-    # 后执行的一方会看到对方的结果：停用可能因「已不是当前配置」被拒绝，这是预期行为。
+    # 后执行的一方会看到对方的结果：停用可能因「已不是当前配置」或「已被切换删除」被拒绝，这是预期行为。
     for failure in (result for result in results if isinstance(result, BaseException)):
         assert isinstance(failure, BusinessError)
-        assert failure.code == ErrorCode.VERSION_CONFLICT
+        assert failure.code in {ErrorCode.VERSION_CONFLICT, ErrorCode.RESOURCE_NOT_FOUND}
     rows = await _binding_rows([first.id, second.id])
     assert rows[second.id]["status"] is ModelBindingStatus.active
     assert rows[second.id]["is_enabled"] is True
