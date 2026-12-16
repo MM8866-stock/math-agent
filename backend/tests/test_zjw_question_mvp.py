@@ -425,6 +425,7 @@ def test_student_retry_reuses_persisted_paper_html_deduplicates_images_and_skips
     assert sleeps == []
 
 
+@pytest.mark.offline_e2e
 def test_real_question_renderer_keeps_javascript_disabled():
     """验证真实渲染器在关闭 JavaScript 时仍能输出完整宽度的题目图片。"""
     from app.services.zjw.question_render import render_question_png
@@ -435,6 +436,7 @@ def test_real_question_renderer_keeps_javascript_disabled():
     assert pixmap.height > 0
 
 
+@pytest.mark.offline_e2e
 def test_real_question_renderer_downscales_tall_question_within_pixel_limit():
     """验证超长合法题（如含大表格的统计大题）自适应降 DPR，完整渲染且总像素不超上限。"""
     from app.services.zjw.question_render import render_question_png
@@ -447,6 +449,7 @@ def test_real_question_renderer_downscales_tall_question_within_pixel_limit():
     assert pixmap.width * pixmap.height <= 8_000_000
 
 
+@pytest.mark.offline_e2e
 def test_real_question_renderer_still_rejects_excessive_css_area():
     """验证即使降到 1x 仍超像素上限的异常长页面仍会被拒绝。"""
     from app.services.zjw.question_render import ZjwQuestionRenderError, render_question_png

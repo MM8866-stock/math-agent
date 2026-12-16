@@ -233,6 +233,7 @@ def test_formula_disk_cache_reuses_across_fetchers_and_skips_content_or_query_ur
     assert len(requested_urls) == 5
 
 
+@pytest.mark.offline_e2e
 def test_batch_question_render_session_reuses_single_browser_and_enforces_limits():
     """单卷批量渲染会话复用同一个浏览器进程渲染多题（含长题降 DPR 与超限拒绝）并在退出时彻底清理。"""
     import fitz
@@ -264,6 +265,7 @@ def test_batch_question_render_session_reuses_single_browser_and_enforces_limits
     assert session._browser_pid is None
 
 
+@pytest.mark.offline_e2e
 def test_batch_question_render_cancel_closes_process_and_clears_browser_pid():
     """批量协议在写入前响应取消时关闭 Node 进程并清空 browser_pid，不留下未读管道。"""
     from app.services.zjw.question_render import QuestionRenderSession, ZjwQuestionRenderError
@@ -282,6 +284,7 @@ def test_batch_question_render_cancel_closes_process_and_clears_browser_pid():
     session.close()
 
 
+@pytest.mark.offline_e2e
 def test_question_render_batch_uses_file_protocol_and_preserves_input_order():
     """真实 Node 批量协议按输入顺序返回并通过临时文件交付 PNG。"""
     from app.services.zjw.question_render import QuestionRenderSession

@@ -303,6 +303,7 @@ def test_document_preserves_sanitized_option_and_nested_data_markup():
     assert document.count('class="question-preview"') == 1
 
 
+@pytest.mark.offline_e2e
 def test_real_chromium_fd_renderer_preserves_full_question():
     """验证真实 Chromium 渲染整题 HTML 时输出完整尺寸的 PNG。"""
     import fitz

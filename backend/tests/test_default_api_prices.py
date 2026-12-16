@@ -39,6 +39,7 @@ def test_public_price_card(sync_session_factory, model, tokens, local_time, curr
                         Decimal("6.674357") if currency == "USD" else Decimal(1))
 
 
+@pytest.mark.migration
 def test_upgrade_tags_only_new_estimates_and_drops_user_overrides():
     with _temporary_database("readonly_prices", upgrade_to="0059_model_usage_rates") as (config, engine):
         provider = uuid.uuid4()
