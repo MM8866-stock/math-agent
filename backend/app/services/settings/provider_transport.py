@@ -10,7 +10,7 @@ import httpcore
 import httpx
 from httpx._transports.default import map_httpcore_exceptions
 
-from app.services.safe_http import CloudflareDohPublicResolver, SystemPublicResolver
+from app.services.safe_http import CloudflareDohPublicResolver, SystemIntranetResolver
 from app.utils.errors import BusinessError, ErrorCode
 
 _MAX_RESPONSE_BYTES = 1024 * 1024
@@ -38,8 +38,8 @@ class CloudflareDohProviderResolver(CloudflareDohPublicResolver):
     """Provider-compatible name for the shared trusted DoH resolver."""
 
 
-class SystemProviderResolver(SystemPublicResolver):
-    """Provider-compatible name for the shared system resolver."""
+class SystemProviderResolver(SystemIntranetResolver):
+    """管理员配置的模型服务沿用系统 DNS，保留本机代理的域名映射。"""
 
 
 def _validated_provider_address(value: str) -> str:

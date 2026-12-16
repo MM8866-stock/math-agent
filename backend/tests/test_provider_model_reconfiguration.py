@@ -1134,3 +1134,250 @@ async def test_discovery_preserves_explicit_specs_and_missing_fields(http_client
     assert all(unknown[key] is None for key in ("context_window", "max_output_tokens", "supports_chat", "supports_embeddings", "supports_images"))
     assert (gemini["context_window"], gemini["max_output_tokens"], gemini["supports_chat"], gemini["supports_embeddings"]) == (250000, 12345, True, False)
     assert (router["context_window"], router["max_output_tokens"], router["supports_images"]) == (300000, 32000, True)
+
+
+@pytest.mark.asyncio
+async def test_changed_endpoint_probe_and_discovery_reject_saved_key_by_default(http_client):
+    """换址未显式确认复用：草稿探测与模型发现默认拒绝使用已保存密钥，不发上游请求。"""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _chat_response()
+
+    _install_model_http_mock(handler)
+    provider = await _create_provider(http_client)
+
+    probe_resp = await http_client.post(
+        f"{PROVIDERS_URL}/probe",
+        headers=_authorization(),
+        json={
+            "provider_id": provider["id"],
+            "api_url": NEW_URL,
+            "model_name": OLD_MODEL,
+            "probe_kind": "chat",
+            "api_style": "chat_completions",
+        },
+    )
+    assert probe_resp.status_code == 200
+    assert probe_resp.json()["status"] == "failed"
+    assert probe_resp.json()["failure_reason"] == "api_key_required_for_changed_endpoint"
+
+    discover_resp = await http_client.post(
+        f"{PROVIDERS_URL}/discover-models",
+        headers=_authorization(),
+        json={
+            "provider_id": provider["id"],
+            "api_url": NEW_URL,
+            "api_style": "chat_completions",
+        },
+    )
+    assert discover_resp.status_code == 200
+    assert discover_resp.json()["status"] == "failed"
+    assert discover_resp.json()["failure_reason"] == "api_key_required_for_changed_endpoint"
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_changed_endpoint_confirm_reuse_api_key_probes_and_discovers_with_saved_key(http_client):
+    """显式确认复用后，换址的探测与模型发现复用已保存密钥并请求新地址。"""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": NEW_MODEL}]})
+        return _chat_response()
+
+    _install_model_http_mock(handler)
+    provider = await _create_provider(http_client)
+
+    probe_resp = await http_client.post(
+        f"{PROVIDERS_URL}/probe",
+        headers=_authorization(),
+        json={
+            "provider_id": provider["id"],
+            "api_url": NEW_URL,
+            "confirm_reuse_api_key": True,
+            "model_name": OLD_MODEL,
+            "probe_kind": "chat",
+            "api_style": "chat_completions",
+        },
+    )
+    assert probe_resp.status_code == 200, probe_resp.text
+    assert probe_resp.json()["status"] == "success"
+    assert requests[-1].url.host == "new-gateway.example"
+    assert requests[-1].headers["authorization"] == f"Bearer {OLD_KEY}"
+
+    discover_resp = await http_client.post(
+        f"{PROVIDERS_URL}/discover-models",
+        headers=_authorization(),
+        json={
+            "provider_id": provider["id"],
+            "api_url": NEW_URL,
+            "confirm_reuse_api_key": True,
+            "api_style": "chat_completions",
+        },
+    )
+    assert discover_resp.status_code == 200, discover_resp.text
+    assert discover_resp.json()["status"] == "success"
+    assert [model["id"] for model in discover_resp.json()["models"]] == [NEW_MODEL]
+    assert requests[-1].url.host == "new-gateway.example"
+    assert requests[-1].headers["authorization"] == f"Bearer {OLD_KEY}"
+    assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_discovery_returns_api_key_unreadable_when_saved_key_cannot_be_decrypted(
+    http_client, monkeypatch
+):
+    """已保存密钥无法解密时，模型发现返回可处理失败且不请求上游。"""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        pytest.fail(f"Unexpected upstream request: {request.method} {request.url}")
+
+    _install_model_http_mock(handler)
+    provider = await _create_provider(http_client)
+
+    from app.services.settings import model_providers
+
+    monkeypatch.setattr(
+        model_providers,
+        "_decrypt_provider_secret",
+        lambda ciphertext: (_ for _ in ()).throw(
+            model_providers.ModelSecretDecryptionError("cannot decrypt")
+        ),
+    )
+
+    response = await http_client.post(
+        f"{PROVIDERS_URL}/discover-models",
+        headers=_authorization(),
+        json={
+            "provider_id": provider["id"],
+            "api_url": provider["api_url"],
+            "confirm_reuse_api_key": True,
+            "api_style": "chat_completions",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "failed"
+    assert response.json()["failure_reason"] == "api_key_unreadable"
+    assert response.json()["latency_ms"] == 0
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_changed_endpoint_confirm_reuse_api_key_keeps_header_protection(http_client):
+    """确认复用密钥不放开请求头保护：掩码或省略旧请求头换址仍被拒绝且不发请求。"""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _chat_response()
+
+    _install_model_http_mock(handler)
+    provider = await _create_provider(
+        http_client, headers={"X-Tenant-Secret": "old-secret-header"}
+    )
+
+    probe_resp = await http_client.post(
+        f"{PROVIDERS_URL}/probe",
+        headers=_authorization(),
+        json={
+            "provider_id": provider["id"],
+            "api_url": NEW_URL,
+            "confirm_reuse_api_key": True,
+            "model_name": OLD_MODEL,
+            "probe_kind": "chat",
+            "api_style": "chat_completions",
+            "headers": {"X-Tenant-Secret": "****"},
+        },
+    )
+    assert probe_resp.status_code == 200
+    assert probe_resp.json()["status"] == "failed"
+    assert probe_resp.json()["failure_reason"] == "headers_required_for_changed_endpoint"
+
+    discover_resp = await http_client.post(
+        f"{PROVIDERS_URL}/discover-models",
+        headers=_authorization(),
+        json={
+            "provider_id": provider["id"],
+            "api_url": NEW_URL,
+            "confirm_reuse_api_key": True,
+            "api_style": "chat_completions",
+            "headers": {"X-Tenant-Secret": "****"},
+        },
+    )
+    assert discover_resp.status_code == 200
+    assert discover_resp.json()["status"] == "failed"
+    assert discover_resp.json()["failure_reason"] == "headers_required_for_changed_endpoint"
+
+    omitted = await http_client.patch(
+        f"{PROVIDERS_URL}/{provider['id']}",
+        headers=_authorization(),
+        json={
+            "version": provider["version"],
+            "api_url": NEW_URL,
+            "confirm_reuse_api_key": True,
+        },
+    )
+    assert omitted.status_code == 400
+    assert omitted.json()["error"]["details"]["reason"] == "headers_required_for_changed_endpoint"
+
+    masked = await http_client.patch(
+        f"{PROVIDERS_URL}/{provider['id']}",
+        headers=_authorization(),
+        json={
+            "version": provider["version"],
+            "api_url": NEW_URL,
+            "confirm_reuse_api_key": True,
+            "headers": {"X-Tenant-Secret": "****"},
+        },
+    )
+    assert masked.status_code == 400
+    assert masked.json()["error"]["details"]["reason"] == "headers_required_for_changed_endpoint"
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_changed_endpoint_confirm_reuse_api_key_patch_keeps_saved_key_with_new_headers(http_client):
+    """确认复用密钥换址保存成功：地址更新、密钥不变、请求头须重填并覆写旧密文。"""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _chat_response()
+
+    _install_model_http_mock(handler)
+    provider = await _create_provider(
+        http_client, headers={"X-Tenant-Secret": "old-secret-header"}
+    )
+    provider_id = uuid.UUID(provider["id"])
+
+    updated = await http_client.patch(
+        f"{PROVIDERS_URL}/{provider['id']}",
+        headers=_authorization(),
+        json={
+            "version": provider["version"],
+            "api_url": NEW_URL,
+            "confirm_reuse_api_key": True,
+            "headers": {"X-Tenant-Secret": "new-secret-header"},
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    body = updated.json()
+    assert body["api_url"] == NEW_URL
+    assert body["key_mask"] == provider["key_mask"]
+    assert body["header_names"] == ["X-Tenant-Secret"]
+    assert requests == []
+
+    async with TestSessionLocal() as session:
+        saved = await session.get(ModelProvider, provider_id)
+    assert saved is not None
+    assert decrypt_secret(saved.api_key_ciphertext) == OLD_KEY
+    assert json.loads(decrypt_secret(saved.headers_ciphertext)) == {
+        "X-Tenant-Secret": "new-secret-header"
+    }

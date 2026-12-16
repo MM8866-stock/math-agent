@@ -16,11 +16,14 @@ import {
   updateModelProvider,
   type ModelProviderDto,
   type ModelProviderModelInputDto,
+  type ModelProviderProbeRequestDto,
+  type ModelProviderUpdateDto,
   type ProviderApiStyle,
 } from '@/lib/api'
 import { connectionFailureText, toErrorView, versionFromFailureDetails } from '@/lib/view-models/errors'
 
 import { assignmentSpec, isChatPurpose } from './assignmentSettings'
+import { MaskedApiKeyInput } from './MaskedApiKeyInput'
 import { isModelTokenLimit, PROVIDER_PRESETS, supportsEmbeddingRequests } from './modelDefaults'
 import { ModelSelectionPanes, publicModels } from './ModelSelectionPanes'
 import {
@@ -172,6 +175,7 @@ export function ProviderSetupDialog({
   const [name, setName] = useState(provider?.name || '')
   const [apiUrl, setApiUrl] = useState(provider?.api_url || '')
   const [apiKey, setApiKey] = useState('')
+  const [draftKeyOriginUrl, setDraftKeyOriginUrl] = useState<string | null>(null)
   const [apiStyle, setApiStyle] = useState<ProviderApiStyle>(provider?.api_style || 'chat_completions')
   const [savedModels] = useState(() => publicModels(provider?.models || []))
   const [models, setModels] = useState(savedModels)
@@ -223,16 +227,28 @@ export function ProviderSetupDialog({
   const requiresFreshHeaders = endpointChanged && (
     headerPairs.some((pair) => pair.preserved && !pair.value) || Object.values(headers).includes('****')
   )
-  const canUseSavedSecret = Boolean(provider && normalizedUrl === provider.api_url)
+  const hasSavedApiKey = Boolean(provider?.has_api_key)
+  const hasEnteredApiKey = Boolean(apiKey.trim())
+  const usingSavedApiKey = hasSavedApiKey && !hasEnteredApiKey
+  const usingSavedKeyOnChangedEndpoint = Boolean(usingSavedApiKey && endpointChanged)
+  const usingEnteredKeyOnChangedEndpoint = Boolean(
+    hasEnteredApiKey && normalizedUrl && draftKeyOriginUrl !== normalizedUrl,
+  )
+  const retainedKeyOnChangedEndpoint = usingSavedKeyOnChangedEndpoint || usingEnteredKeyOnChangedEndpoint
+  const hasUsableCredentialForSubmit = hasEnteredApiKey ? apiKey.trim().length >= 8 : hasSavedApiKey
   const discoveryActive = !listStale && !headerIssue
     && !currentUrlIssue
     && Boolean(normalizedUrl)
-    && (Boolean(apiKey.trim()) || canUseSavedSecret)
+    && (hasEnteredApiKey || hasSavedApiKey)
     && !requiresFreshHeaders
   const discovery = useProviderModels(
     discoveryActive,
     { apiUrl: normalizedUrl, apiKey, apiStyle, headers },
     provider,
+    {
+      autoDiscover: !retainedKeyOnChangedEndpoint,
+      confirmReuseApiKey: retainedKeyOnChangedEndpoint,
+    },
   )
 
   useEffect(() => {
@@ -275,12 +291,18 @@ export function ProviderSetupDialog({
     [impactedBindings],
   )
 
+  const handleApiKeyChange = (nextValue: string) => {
+    setApiKey(nextValue)
+    setDraftKeyOriginUrl(nextValue.trim() ? normalizedUrl : null)
+    setError('')
+  }
+
   const changeEndpoint = (nextUrl: string, nextStyle: ProviderApiStyle) => {
     if (normalizeBaseUrl(nextUrl, nextStyle) !== normalizedUrl) {
-      setApiKey('')
+      const hadDraftHeaderValues = headerPairs.some((pair) => Boolean(pair.value))
       setHeaderPairs((pairs) => pairs.map((pair) => ({ ...pair, value: '' })))
       setTestResult(null)
-      if (apiKey || headerPairs.length) setNotice('接口地址已更换，请重新填写 API Key 和所需的自定义请求头。')
+      setNotice(hadDraftHeaderValues ? '接口地址已更换，已清空原自定义请求头的值，请重新填写或移除。' : '')
     }
     setApiUrl(nextUrl)
   }
@@ -315,17 +337,13 @@ export function ProviderSetupDialog({
     const providerName = name.trim()
     const providerUrl = normalizeBaseUrl(apiUrl, apiStyle)
     const issue = urlIssue(providerUrl)
-    if (!providerName || issue || headerIssue || models.length === 0 || (!editing && apiKey.trim().length < 8)) {
+    if (!providerName || issue || headerIssue || models.length === 0 || !hasUsableCredentialForSubmit) {
       setUrlTouched(true)
       setError(
         !providerName
           ? '请填写名称。'
           : issue || headerIssue || (!models.length ? '请至少添加一个模型。' : 'API Key 至少需要 8 个字符。'),
       )
-      return
-    }
-    if (endpointChanged && apiKey.trim().length < 8) {
-      setError('接口地址变化后需要重新填写 API Key（至少 8 个字符）。')
       return
     }
     if (requiresFreshHeaders) {
@@ -354,7 +372,7 @@ export function ProviderSetupDialog({
     let mutationCompleted = false
     try {
       if (provider) {
-        const saved = await updateModelProvider(provider.id, {
+        const payload: ModelProviderUpdateDto = {
           // 连接测试（无论成功还是失败）都会推进后端版本，这里始终用采用到的最新版本保存。
           version: version ?? provider.version,
           name: providerName,
@@ -362,12 +380,17 @@ export function ProviderSetupDialog({
           api_style: apiStyle,
           headers,
           models: publicModels(models),
-          ...(apiKey.trim() ? {
-            api_key: apiKey.trim(),
-            replace_api_key: true,
-            confirm_replace_api_key: true,
-          } : {}),
-        })
+          ...(apiKey.trim()
+            ? {
+                api_key: apiKey.trim(),
+                replace_api_key: true,
+                confirm_replace_api_key: true,
+              }
+            : usingSavedKeyOnChangedEndpoint
+              ? { confirm_reuse_api_key: true }
+              : {}),
+        }
+        const saved = await updateModelProvider(provider.id, payload)
         setVersion(saved.version)
       } else {
         await createModelProvider({
@@ -511,7 +534,7 @@ export function ProviderSetupDialog({
     && !missingModelType
     && !requiresFreshHeaders
     && models.length > 0
-    && (apiKey.trim().length >= 8 || canUseSavedSecret),
+    && hasUsableCredentialForSubmit,
   )
 
   /** 保存前用当前草稿直接探测，不落库也不修改服务端版本；结果仅绑定发起时的表单快照。 */
@@ -529,7 +552,7 @@ export function ProviderSetupDialog({
     setNotice('')
     try {
       const probeKind = targetModel.supports_chat ? 'chat' : 'embedding'
-      const result = await probeModelProviderDraft({
+      const payload: ModelProviderProbeRequestDto = {
         api_url: normalizedUrl,
         api_key: apiKey.trim() || undefined,
         model_name: targetModel.id,
@@ -537,7 +560,9 @@ export function ProviderSetupDialog({
         api_style: apiStyle,
         headers,
         provider_id: provider?.id,
-      })
+        ...(retainedKeyOnChangedEndpoint ? { confirm_reuse_api_key: true } : {}),
+      }
+      const result = await probeModelProviderDraft(payload)
       if (probeSeqRef.current !== seq) return
       if (result.status === 'success') {
         setTestResult({
@@ -627,6 +652,11 @@ export function ProviderSetupDialog({
           {notice ? <p role="status" className="provider-model-notice">{notice}</p> : null}
           {listStale ? <button type="button" className="provider-icon-text-button self-start" disabled={saving} onClick={() => void reloadList()}>重新读取</button> : null}
           {provider && dirty && !savedNeedsRefresh ? <p role="status" className="provider-model-notice">存在未保存修改，请先保存后再测试已保存配置，或点击「测试草稿连接」验证当前表单。</p> : null}
+          {retainedKeyOnChangedEndpoint && !currentUrlIssue ? (
+            <p role="status" className="provider-model-notice">
+              接口地址已变更，已保留 API Key。仅在手动获取或刷新模型列表、测试草稿连接或保存服务时使用。
+            </p>
+          ) : null}
           {requiresFreshHeaders ? <p role="alert" className="provider-setup-error">接口地址已变更，为防止旧凭据发往新端点，请在「高级设置」中重新填写或移除已保存的自定义请求头。</p> : null}
           {capabilityConflict ? <p role="alert" className="provider-setup-error">当前接口格式不支持向量请求。请为相关模型选择其他类型，或更换接口格式。</p> : null}
           {missingModelType ? <p role="alert" className="provider-setup-error">有模型未声明对话或向量能力，请为它选择一种类型。</p> : null}
@@ -649,7 +679,7 @@ export function ProviderSetupDialog({
               </ul>
             </div>
           ) : null}
-          {editing && apiKey ? <p className="provider-model-notice">保存新 API Key 将替换原密钥，并按现有安全流程验证连接；可能产生测试请求。</p> : null}
+          {editing && hasEnteredApiKey ? <p className="provider-model-notice">保存新 API Key 将替换原密钥，并按现有安全流程验证连接；可能产生测试请求。</p> : null}
           <div className="provider-credentials">
             {editing ? null : (
               <label className="provider-service-field">
@@ -664,7 +694,15 @@ export function ProviderSetupDialog({
               <label><span>接口地址</span><input type="url" inputMode="url" value={apiUrl} placeholder="http://localhost:11434/v1 或 https://api.example.com/v1" aria-invalid={urlTouched && Boolean(currentUrlIssue)} disabled={fieldsDisabled} onChange={(event) => { setPresetId('custom'); changeEndpoint(event.target.value, apiStyle); setError('') }} onBlur={() => { setUrlTouched(true); setApiUrl(normalizedUrl) }} />{urlTouched && currentUrlIssue ? <small>{currentUrlIssue}</small> : <small>支持本机、局域网和公网 http(s) 服务。</small>}</label>
             </div>
             <div className="provider-field-row provider-auth-row">
-              <label><span>API Key {editing ? <em>留空则保持原密钥</em> : null}</span><input type="password" autoComplete="new-password" value={apiKey} placeholder="sk-..." disabled={fieldsDisabled} onChange={(event) => { setApiKey(event.target.value); setError('') }} /></label>
+              <label>
+                <span>API Key {hasSavedApiKey ? <em>留空则保持原密钥</em> : null}</span>
+                <MaskedApiKeyInput
+                  value={apiKey}
+                  hasSavedValue={hasSavedApiKey}
+                  disabled={fieldsDisabled}
+                  onChange={handleApiKeyChange}
+                />
+              </label>
               <label><span>接口格式</span><select value={apiStyle} disabled={fieldsDisabled} onChange={(event) => chooseApiStyle(event.target.value as ProviderApiStyle)}>{API_STYLES.map((style) => <option key={style.value} value={style.value}>{style.label}</option>)}</select><small>{styleHint}</small></label>
             </div>
             {models.length > 1 ? (

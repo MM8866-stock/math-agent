@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   discoverModelProviderModels,
   type ModelProviderDto,
+  type ModelProviderModelDiscoveryRequestDto,
   type ModelProviderModelItemDto,
   type ProviderApiStyle,
 } from '@/lib/api'
@@ -32,11 +33,18 @@ interface DiscoveryForm {
   headers: Record<string, string>
 }
 
+interface DiscoveryOptions {
+  /** 是否在目标变更时自动拉取模型列表；换址保留密钥时关闭，仅允许用户显式点击获取。 */
+  autoDiscover?: boolean
+  /** 仅在用户显式点击获取列表且换址复用已保存密钥时置 true。 */
+  confirmReuseApiKey?: boolean
+}
+
 const IDLE: ProviderModelsState = { status: 'idle', models: [] }
 const DEBOUNCE_MS = 600
 
 const DISCOVERY_FAILURE_TEXT: Record<string, string> = {
-  api_key_required_for_changed_endpoint: '接口地址变化后需要重新填写 API Key。',
+  api_key_required_for_changed_endpoint: '请替换 API Key，或在模型发现、连接测试或保存时确认复用已保存的密钥。',
   api_key_unreadable: '已保存的 API Key 无法读取，请替换密钥后重试。',
   headers_required_for_changed_endpoint: '接口地址变化后需要重新填写或移除已保存的自定义请求头。',
   connection_error: '无法连接到服务，请检查网络、域名和端口。',
@@ -77,7 +85,10 @@ export function useProviderModels(
   active: boolean,
   form: DiscoveryForm,
   provider?: ModelProviderDto | null,
+  options?: DiscoveryOptions,
 ) {
+  const autoDiscover = options?.autoDiscover ?? true
+  const confirmReuseApiKey = Boolean(options?.confirmReuseApiKey)
   const target = useMemo(
     () => ({
       apiUrl: form.apiUrl,
@@ -85,8 +96,9 @@ export function useProviderModels(
       apiStyle: form.apiStyle,
       headers: form.headers,
       providerId: provider?.id,
+      confirmReuseApiKey,
     }),
-    [form.apiKey, form.apiStyle, form.apiUrl, form.headers, provider?.id],
+    [confirmReuseApiKey, form.apiKey, form.apiStyle, form.apiUrl, form.headers, provider?.id],
   )
   type TargetResult = { target: typeof target; state: ProviderModelsState }
   const [initial] = useState<TargetResult>(() => ({
@@ -99,7 +111,7 @@ export function useProviderModels(
   const canRequest = active && canDiscover(target.apiUrl)
   const state = canRequest ? (result?.target === target ? result.state : cached) : IDLE
 
-  const run = useCallback(async (requestId: number) => {
+  const run = useCallback(async (requestId: number, explicit: boolean) => {
     if (requestId !== requestSequence.current) return
     setResult((current) => ({
       target,
@@ -112,13 +124,15 @@ export function useProviderModels(
       }))
     }
     try {
-      const result = await discoverModelProviderModels({
+      const payload: ModelProviderModelDiscoveryRequestDto = {
         api_url: target.apiUrl.trim(),
         api_key: target.apiKey.trim() || undefined,
         api_style: target.apiStyle,
         headers: target.headers,
         provider_id: target.providerId,
-      })
+        ...(explicit && target.confirmReuseApiKey ? { confirm_reuse_api_key: true } : {}),
+      }
+      const result = await discoverModelProviderModels(payload)
       if (requestId !== requestSequence.current) return
       if (result.status === 'success' && result.models.length) {
         setResult({
@@ -141,18 +155,22 @@ export function useProviderModels(
 
   const immediate = target === initial.target && Boolean(target.providerId && !target.apiKey)
   useEffect(() => {
-    if (!canRequest) return
+    if (!canRequest || !autoDiscover) {
+      return () => {
+        requestSequence.current += 1
+      }
+    }
     const requestId = ++requestSequence.current
-    const timer = window.setTimeout(() => void run(requestId), immediate ? 0 : DEBOUNCE_MS)
+    const timer = window.setTimeout(() => void run(requestId, false), immediate ? 0 : DEBOUNCE_MS)
     return () => {
       window.clearTimeout(timer)
       requestSequence.current += 1
     }
-  }, [canRequest, immediate, run])
+  }, [autoDiscover, canRequest, immediate, run])
 
   const reload = () => {
     if (!canRequest) return
-    void run(++requestSequence.current)
+    void run(++requestSequence.current, true)
   }
 
   return {

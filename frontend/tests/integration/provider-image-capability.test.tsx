@@ -108,7 +108,7 @@ describe('provider setup image capability', () => {
     await user.selectOptions(preset, 'ollama')
     expect(screen.getByLabelText(/^接口地址/)).toHaveValue('http://localhost:11434/v1')
     expect(screen.getByLabelText(/^接口格式/)).toHaveValue('chat_completions')
-    expect(screen.getByLabelText(/^API Key/)).toHaveValue('')
+    expect(screen.getByLabelText(/^API Key/)).toHaveValue('*'.repeat('draft-key'.length))
 
     await user.selectOptions(preset, 'custom')
     await user.clear(screen.getByLabelText(/^接口地址/))
@@ -120,7 +120,7 @@ describe('provider setup image capability', () => {
     expect(screen.queryByRole('combobox', { name: '服务商预设' })).not.toBeInTheDocument()
   })
 
-  it('requires fresh draft credentials when a preset URL is manually replaced', async () => {
+  it('retains and masks a draft key, then reuses it only after explicit model discovery', async () => {
     const user = userEvent.setup()
     const discovered = vi.fn()
     server.use(http.post(BASE + '/settings/model-providers/discover-models', async ({ request }) => {
@@ -139,21 +139,25 @@ describe('provider setup image capability', () => {
     const url = 'https://other.example/v1'
     fireEvent.change(screen.getByLabelText(/^接口地址/), { target: { value: url } })
     expect(screen.getByLabelText('服务商预设')).toHaveValue('custom')
-    expect(key).toHaveValue('')
+    expect(key).toHaveValue('*'.repeat('first-test-key'.length))
+    expect(discovered).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: '高级设置' }))
     expect(screen.getByPlaceholderText('请求头值')).toHaveValue('')
     await user.type(screen.getByPlaceholderText('请求头值'), 'second-header')
     await user.click(screen.getByRole('button', { name: '关闭' }))
-    await user.type(key, 'second-test-key')
+    await user.click(screen.getByRole('button', { name: '获取列表' }))
     await waitFor(() => expect(discovered).toHaveBeenCalledWith(expect.objectContaining({
-      api_url: url, api_key: 'second-test-key', headers: { 'X-Tenant': 'second-header' },
+      api_url: url, api_key: 'first-test-key', headers: { 'X-Tenant': 'second-header' }, confirm_reuse_api_key: true,
     })))
     for (const [body] of discovered.mock.calls) {
-      if (body.api_url === url) expect(JSON.stringify(body)).not.toContain('first-')
+      if (body.api_url === url) {
+        expect(JSON.stringify(body)).not.toContain('*')
+        expect(JSON.stringify(body)).not.toContain('first-header')
+      }
     }
   })
 
-  it('requires both a fresh key and fresh saved headers before sending a request to a replacement endpoint', async () => {
+  it('retains a saved key behind a mask and explicitly confirms reuse at a replacement endpoint', async () => {
     const user = userEvent.setup()
     const url = 'https://replacement.example/v1'
     const discovered = vi.fn()
@@ -181,11 +185,11 @@ describe('provider setup image capability', () => {
     fireEvent.change(screen.getByLabelText(/^接口地址/), { target: { value: url } })
     const key = screen.getByLabelText(/^API Key/)
     expect(key).toHaveValue('')
+    expect(key).toHaveAttribute('placeholder', '********')
+    expect(discovered).not.toHaveBeenCalled()
     const probe = screen.getByRole('button', { name: '测试草稿连接' })
     expect(probe).toBeDisabled()
-    await user.type(key, 'replacement-key')
     expect(screen.getByText(/重新填写或移除已保存的自定义请求头/)).toBeVisible()
-    expect(probe).toBeDisabled()
     await user.click(screen.getByRole('button', { name: '保存服务' }))
     expect(probed).not.toHaveBeenCalled()
     expect(saved).not.toHaveBeenCalled()
@@ -195,16 +199,19 @@ describe('provider setup image capability', () => {
     expect(header).toHaveValue('')
     await user.type(header, 'replacement-header')
     await user.click(screen.getByRole('button', { name: '关闭' }))
-    const fresh = { api_url: url, api_key: 'replacement-key', headers: { 'X-Tenant': 'replacement-header' } }
+    const fresh = { api_url: url, headers: { 'X-Tenant': 'replacement-header' }, confirm_reuse_api_key: true }
+    await user.click(screen.getByRole('button', { name: '刷新列表' }))
+    await waitFor(() => expect(discovered).toHaveBeenCalledWith(expect.objectContaining(fresh)))
     await user.click(probe)
     await waitFor(() => expect(probed).toHaveBeenCalledWith(expect.objectContaining(fresh)))
     const save = screen.getByRole('button', { name: '保存服务' })
     await waitFor(() => expect(save).toBeEnabled())
     await user.click(save)
     await waitFor(() => expect(saved).toHaveBeenCalledWith(expect.objectContaining({ ...fresh, version: 1 })))
-    await waitFor(() => expect(discovered).toHaveBeenCalledWith(expect.objectContaining(fresh)))
-    for (const [body] of discovered.mock.calls) {
-      if (body.api_url === url) expect(body).toMatchObject(fresh)
+    for (const calls of [discovered.mock.calls, probed.mock.calls, saved.mock.calls]) {
+      for (const [body] of calls) {
+        if (body.api_url === url) expect(JSON.stringify(body)).not.toContain('*')
+      }
     }
   })
 

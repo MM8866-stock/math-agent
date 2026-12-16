@@ -883,7 +883,7 @@ async def probe_provider_draft(
     """用表单里的地址、密钥、协议与模型名发起真实探测，不写入任何数据。
 
     支持对话（chat）与向量（embedding）两种探测类型。向量探测仍校验维度一致性；
-    编辑已有服务商时可复用已保存密钥（仅限接口地址未变化，避免把旧密钥发往新地址）。
+    编辑已有服务商时可复用已保存密钥，换址后需用户明确确认。
     """
 
     started_at = time.perf_counter()
@@ -894,7 +894,7 @@ async def probe_provider_draft(
         if provider is None:
             raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model provider not found")
         endpoint_changed = provider.api_base_url != body.api_url
-        if endpoint_changed:
+        if endpoint_changed and not body.confirm_reuse_api_key:
             if not api_key:
                 await db.commit()
                 return ModelProviderProbeResponse(
@@ -992,7 +992,7 @@ async def discover_provider_models(
         if provider is None:
             raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model provider not found")
         endpoint_changed = provider.api_base_url != body.api_url
-        if endpoint_changed:
+        if endpoint_changed and not body.confirm_reuse_api_key:
             if not api_key:
                 return _to_models_response(
                     ProviderModelListResult(
@@ -1003,7 +1003,18 @@ async def discover_provider_models(
                     )
                 )
         elif not api_key:
-            api_key = _decrypt_provider_secret(provider.api_key_ciphertext).plaintext
+            try:
+                api_key = _decrypt_provider_secret(provider.api_key_ciphertext).plaintext
+            except (ModelSecretConfigurationError, ModelSecretDecryptionError):
+                # 历史密钥无法解密时不能 500：界面据此提示先替换密钥。
+                return _to_models_response(
+                    ProviderModelListResult(
+                        status="failed",
+                        latency_ms=0,
+                        fetched_at=datetime.now(timezone.utc),
+                        failure_reason="api_key_unreadable",
+                    )
+                )
         previous_headers = decrypt_provider_headers(provider.headers_ciphertext)
         resolved_headers, header_failure = _resolve_masked_headers(
             headers,
@@ -1107,10 +1118,10 @@ async def update_model_provider(
     )
     effective_url = body.api_url if body.api_url is not None else snapshot.api_base_url
     endpoint_changed = effective_url != snapshot.api_base_url
-    if endpoint_changed and not body.replace_api_key:
+    if endpoint_changed and not (body.replace_api_key or body.confirm_reuse_api_key):
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
-            "Changing api_url requires a new api_key",
+            "Changing api_url requires a new api_key or explicit confirmation to reuse it",
             details={"reason": "api_key_required_for_changed_endpoint"},
         )
     effective_style = body.api_style if body.api_style is not None else snapshot.api_style

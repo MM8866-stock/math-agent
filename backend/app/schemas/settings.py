@@ -343,6 +343,7 @@ class ModelProviderUpdate(_StrictSettingsModel):
     replace_api_key: bool = False
     confirm_replace_api_key: bool = False
     api_style: Literal["chat_completions", "responses", "anthropic_messages", "google_generative_ai"] | None = None
+    confirm_reuse_api_key: bool = Field(default=False, strict=True)
     headers: dict[str, str] | None = None
     models: list[ModelProviderModelInput] | None = Field(default=None, max_length=500)
     clear_headers: bool = False
@@ -483,6 +484,7 @@ class ModelProviderProbeRequest(_StrictSettingsModel):
     api_url: str = Field(max_length=2048, strict=True)
     api_key: str | None = Field(default=None, max_length=4096, strict=True)
     model_name: str = Field(max_length=256, strict=True)
+    confirm_reuse_api_key: bool = Field(default=False, strict=True)
     probe_kind: Literal["embedding", "chat"] = "embedding"
     api_style: Literal["chat_completions", "responses", "anthropic_messages", "google_generative_ai"] = "chat_completions"
     headers: dict[str, str] | None = None
@@ -542,6 +544,7 @@ class ModelProviderModelDiscoveryRequest(_StrictSettingsModel):
     api_url: str = Field(max_length=2048, strict=True)
     api_key: str | None = Field(default=None, max_length=4096, strict=True)
     api_style: Literal["chat_completions", "responses", "anthropic_messages", "google_generative_ai"] = "chat_completions"
+    confirm_reuse_api_key: bool = Field(default=False, strict=True)
     headers: dict[str, str] | None = None
     provider_id: uuid.UUID | None = None
 

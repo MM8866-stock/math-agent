@@ -811,8 +811,47 @@ export interface QuestionSolutionSourcesDto {
   }[]
 }
 
+export type TextbookRole = 'primary' | 'supporting' | 'prerequisite'
+export type TextbookScope = 'primary' | 'supporting' | 'all'
+export type TextbookState = 'unlinked' | 'linked' | 'skipped'
+export interface TextbookNode {
+  id: string
+  parent_id: string | null
+  type: 'volume' | 'chapter' | 'section' | 'modeling_group' | 'activity'
+  title: string
+  sort_order: number
+  printed_page: number | null
+}
+export interface TextbookCatalog {
+  catalog_version: string
+  nodes: TextbookNode[]
+}
+export interface TextbookLinkInput {
+  node_id: string
+  scope_key: string
+  role: TextbookRole
+  evidence: string
+}
+export interface TextbookView {
+  catalog_version: string
+  revision: number
+  state: TextbookState
+  source: 'manual' | 'ai' | null
+  reason: string | null
+  links: (TextbookLinkInput & { display_path: string[]; printed_page: number | null })[]
+}
+export interface TextbookDecision {
+  version: number
+  catalog_version: string
+  revision: number
+  action: 'replace' | 'skip'
+  links?: TextbookLinkInput[]
+  reason?: string
+}
+
 /** 题目详情，用于题目列表、详情页与编辑器。 */
 export interface QuestionDto {
+  textbook?: TextbookView
   content_provenance?: ContentProvenanceDto | null
   id: UUID
   question_number: number
@@ -897,6 +936,10 @@ export type QuestionMetadataState = 'confirmed_current' | 'pending_review' | 'st
 
 /** 题目列表的查询条件、排序与分页。 */
 export interface QuestionListParams extends LibrarySortParams {
+  textbook_node?: string[]
+  textbook_scope?: TextbookScope
+  textbook_state?: TextbookState
+  include_textbook_counts?: boolean
   q?: string
   search_mode?: 'keyword' | 'semantic'
   processing_status?: ProcessingStatus | ''
@@ -1473,6 +1516,7 @@ export interface ModelProviderCreateDto {
 export interface ModelProviderProbeRequestDto {
   api_url: string
   api_key?: string
+  confirm_reuse_api_key?: boolean
   model_name: string
   probe_kind?: 'embedding' | 'chat'
   api_style?: ProviderApiStyle
@@ -1496,6 +1540,7 @@ export interface ModelProviderProbeDto {
 export interface ModelProviderModelDiscoveryRequestDto {
   api_url: string
   api_key?: string
+  confirm_reuse_api_key?: boolean
   api_style?: ProviderApiStyle
   headers?: Record<string, string>
   provider_id?: string
@@ -1534,6 +1579,7 @@ export interface ModelProviderUpdateDto {
   api_key?: string
   replace_api_key?: boolean
   confirm_replace_api_key?: boolean
+  confirm_reuse_api_key?: boolean
   api_style?: ProviderApiStyle
   headers?: Record<string, string>
   models?: ModelProviderModelInputDto[]
