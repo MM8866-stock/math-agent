@@ -1,13 +1,18 @@
+import contextlib
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 
+from httpx import ASGITransport, AsyncClient
 import pytest
 import pytest_asyncio
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
-from app.api.dependencies import Identity, UserRole
+from app.api.dependencies import Identity, UserRole, get_current_identity
+from app.database import get_async_session
 from app.models import (
     ImportBatch,
     ImportBatchDiscoveryStatus,
@@ -19,6 +24,7 @@ from app.models import (
     ImportJobType,
     Paper,
 )
+from app.services.imports import batch_execution, deletion
 from app.services.imports.batch_execution import (
     advance_batch,
     sync_item_from_job,
@@ -27,8 +33,15 @@ from app.services.imports.batch_execution import (
     cancel_batch_execution,
     retry_batch_item,
 )
+from app.services.imports.submission import persist_zjw_discovered_papers
+from app.services.imports.zjw_discovery import DiscoveredPaper
+from app.tasks import batch_tasks, parse_tasks
 from app.tasks.batch_tasks import reconcile_import_batch_executions
-from tests.conftest import TestSessionLocal, TEST_DB_SYNC_URL, USER_ID
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
+from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal, USER_ID, _make_session_override
 
 identity = Identity(user_id=USER_ID, role=UserRole.admin)
 
@@ -735,3 +748,553 @@ async def test_rejected_retry_requires_current_failure_ack(manifest, sync_factor
             AuditEvent.action == "import.batch_item_failure_acknowledged", AuditEvent.entity_id == item.id,
         ))
         assert evidence is not None and evidence.evidence["error_code"] == "ZJW_ASSET_UNAVAILABLE"
+
+
+@pytest.mark.asyncio
+async def test_manifest_persists_order_duplicate_and_no_jobs(committed_case):
+    del committed_case
+    papers = [
+        DiscoveredPaper(
+            source_url=f"https://zujuan.xkw.com/gzsx/shijuan/{n}p1.html",
+            canonical_url=f"https://zujuan.xkw.com/gzsx/shijuan/{n}p1.html",
+            source_external_id=str(n),
+            source_title=f"Paper {n}",
+            discovered_from_url=None,
+        )
+        for n in (880001, 880002)
+    ]
+    async with TestSessionLocal() as db:
+        first = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
+        db.add(first)
+        await db.flush()
+        summary = await persist_zjw_discovered_papers(
+            db,
+            batch_id=first.id,
+            papers=papers,
+            normalized_subject="math",
+            identity=None,
+        )
+        assert len(summary.created_item_ids) == 2
+        again = await persist_zjw_discovered_papers(
+            db,
+            batch_id=first.id,
+            papers=papers,
+            normalized_subject="math",
+            identity=None,
+        )
+        assert again.already_recorded_count == 2
+        second = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
+        db.add(second)
+        await db.flush()
+        duplicate = await persist_zjw_discovered_papers(
+            db,
+            batch_id=second.id,
+            papers=papers,
+            normalized_subject="math",
+            identity=None,
+        )
+        assert duplicate.skipped_count == 2
+        items = list(
+            await db.scalars(
+                select(ImportBatchItem)
+                .where(ImportBatchItem.batch_id == first.id)
+                .order_by(ImportBatchItem.source_order)
+            )
+        )
+        assert [item.source_order for item in items] == [1, 2]
+        assert all(
+            item.job_id is None and item.status == ItemStatus.discovered
+            for item in items
+        )
+        assert await db.scalar(select(func.count(ImportJob.id))) == 0
+        assert all(
+            paper.created_by_job_id is None for paper in await db.scalars(select(Paper))
+        )
+        assert set(
+            await db.scalars(
+                select(ImportBatchItem.status).where(
+                    ImportBatchItem.batch_id == second.id
+                )
+            )
+        ) == {ItemStatus.duplicate}
+        with pytest.raises(IntegrityError):
+            async with db.begin_nested():
+                db.add(
+                    ImportBatchItem(
+                        batch_id=first.id,
+                        source_order=1,
+                        source_url="duplicate-order",
+                        status=ItemStatus.restricted,
+                    )
+                )
+                await db.flush()
+        db.add(
+            ImportBatchItem(
+                batch_id=first.id,
+                source_order=3,
+                source_url="restricted",
+                status=ItemStatus.restricted,
+                error_code="access_restricted",
+            )
+        )
+        await db.commit()
+        assert await db.scalar(select(func.count(ImportJob.id))) == 0
+
+
+_PERM_OTHER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
+_PERM_OWNER = Identity(user_id=USER_ID, role=UserRole.user)
+_PERM_ADMIN = Identity(user_id=USER_ID, role=UserRole.admin)
+_PERM_STRANGER = Identity(user_id=_PERM_OTHER_ID, role=UserRole.user)
+
+
+@contextlib.asynccontextmanager
+async def _batch_client_as(db_session, actor):
+    from app.main import app
+
+    app.dependency_overrides[get_async_session] = _make_session_override(db_session)
+    app.dependency_overrides[get_current_identity] = lambda: actor
+    transport = ASGITransport(app=app)
+    try:
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+
+
+async def _seed_two_permission_batches():
+    async with TestSessionLocal() as db:
+        batch_ids = {}
+        for label, created_by, item_status in (
+            ("mine", USER_ID, ItemStatus.failed),
+            ("theirs", _PERM_OTHER_ID, ItemStatus.failed),
+        ):
+            batch = ImportBatch(
+                created_by=created_by,
+                source="zjw",
+                input_payload={},
+                discovery_status=ImportBatchDiscoveryStatus.completed,
+            )
+            db.add(batch)
+            await db.flush()
+            for order in range(1, 3):
+                paper = Paper(
+                    paper_title=f"{label}-{order}",
+                    subject="math",
+                    source_provider="zjw",
+                )
+                db.add(paper)
+                await db.flush()
+                db.add(
+                    ImportBatchItem(
+                        batch_id=batch.id,
+                        source_order=order,
+                        source_url=f"https://zujuan.xkw.com/gzsx/shijuan/{order}p1.html",
+                        paper_id=paper.id,
+                        status=item_status,
+                    )
+                )
+            batch_ids[label] = batch.id
+        await db.commit()
+        return batch_ids
+
+
+@pytest.mark.asyncio
+async def test_read_scope_for_owner_admin_and_stranger(
+    committed_case, db_session
+):
+    del committed_case
+    batch_ids = await _seed_two_permission_batches()
+    async with TestSessionLocal() as db:
+        item_id = await db.scalar(
+            select(ImportBatchItem.id).where(
+                ImportBatchItem.batch_id == batch_ids["theirs"]
+            )
+        )
+
+    async with _batch_client_as(db_session, _PERM_OWNER) as client:
+        listed = await client.get("/api/v1/imports/batches")
+        assert listed.status_code == 200
+        assert {row["batch_id"] for row in listed.json()["items"]} == {
+            str(batch_ids["mine"])
+        }
+        assert (
+            await client.get(f"/api/v1/imports/batches/{batch_ids['mine']}")
+        ).status_code == 200
+        assert (
+            await client.get(f"/api/v1/imports/batches/{batch_ids['theirs']}")
+        ).status_code == 404
+        assert (
+            await client.post(f"/api/v1/imports/batches/{batch_ids['theirs']}/start")
+        ).status_code == 403
+        assert (
+            await client.post(f"/api/v1/imports/batches/{batch_ids['theirs']}/resume")
+        ).status_code == 403
+        assert (
+            await client.post(
+                f"/api/v1/imports/batches/{batch_ids['theirs']}/cancel-execution"
+            )
+        ).status_code == 403
+        assert (
+            await client.post(f"/api/v1/imports/batch-items/{item_id}/retry")
+        ).status_code == 403
+
+    async with _batch_client_as(db_session, _PERM_ADMIN) as client:
+        listed = await client.get("/api/v1/imports/batches")
+        assert {row["batch_id"] for row in listed.json()["items"]} == {
+            str(batch_ids["mine"]),
+            str(batch_ids["theirs"]),
+        }
+        assert (
+            await client.get(f"/api/v1/imports/batches/{batch_ids['theirs']}")
+        ).status_code == 200
+        started = await client.post(
+            f"/api/v1/imports/batches/{batch_ids['theirs']}/start"
+        )
+        assert started.status_code == 202, started.text
+        assert started.json()["execution_status"] == "running"
+        resumed = await client.post(
+            f"/api/v1/imports/batches/{batch_ids['theirs']}/resume"
+        )
+        assert resumed.status_code == 202
+        retried = await client.post(f"/api/v1/imports/batch-items/{item_id}/retry")
+        assert retried.status_code == 202, retried.text
+        cancelled = await client.post(
+            f"/api/v1/imports/batches/{batch_ids['theirs']}/cancel-execution"
+        )
+        assert cancelled.status_code == 200
+        assert cancelled.json()["execution_status"] == "cancelled"
+
+    async with _batch_client_as(db_session, _PERM_STRANGER) as client:
+        assert (
+            await client.get(f"/api/v1/imports/batches/{batch_ids['mine']}")
+        ).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_legacy_batch_without_manifest_still_reads_and_controls(
+    committed_case, db_session
+):
+    del committed_case
+    async with TestSessionLocal() as db:
+        batch = ImportBatch(
+            created_by=USER_ID,
+            source="zjw",
+            input_payload={},
+            discovery_status=ImportBatchDiscoveryStatus.completed,
+        )
+        paper = Paper(paper_title="legacy", subject="math", source_provider="zjw")
+        db.add_all([batch, paper])
+        await db.flush()
+        db.add(
+            ImportJob(
+                batch_id=batch.id,
+                paper_id=paper.id,
+                job_type=ImportJobType.initial_import,
+                status=ImportJobStatus.succeeded,
+            )
+        )
+        await db.commit()
+        batch_id = batch.id
+
+    async with _batch_client_as(db_session, _PERM_OWNER) as client:
+        response = await client.get(f"/api/v1/imports/batches/{batch_id}")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["items"] == []
+        assert body["counts"] == {"awaiting_review": 1}
+        assert body["execution_status"] == "idle"
+        listed = await client.get("/api/v1/imports/batches")
+        assert listed.status_code == 200
+        assert str(batch_id) in {row["batch_id"] for row in listed.json()["items"]}
+
+
+@pytest.mark.asyncio
+async def test_fix1_late_failed_and_superseded_delivery_never_runs(
+    manifest, sync_factory, monkeypatch
+):
+    await start(manifest)
+    old = advance(sync_factory, manifest)
+    calls = []
+    monkeypatch.setattr(parse_tasks, "SyncSessionLocal", sync_factory)
+    monkeypatch.setattr(
+        parse_tasks, "run_import_job", lambda db, job_id: calls.append(job_id)
+    )
+    with sync_factory() as db:
+        db.get(ImportJob, old).status = ImportJobStatus.failed
+        db.commit()
+    parse_tasks.dispatch_import_job(str(old))
+    assert calls == []
+    with sync_factory() as db:
+        assert db.get(ImportBatch, manifest).execution_status == Execution.paused
+        item_id = db.scalar(
+            select(ImportBatchItem.id).where(ImportBatchItem.job_id == old)
+        )
+    async with TestSessionLocal() as db:
+        await batch_execution.retry_batch_item(db, item_id=item_id, identity=identity)
+    reused = advance(sync_factory, manifest)
+    assert reused == old
+    parse_tasks.dispatch_import_job(str(reused))
+    assert calls == [old]
+
+    calls.clear()
+    with sync_factory() as db:
+        old_job = db.get(ImportJob, old)
+        old_job.status = ImportJobStatus.failed
+        old_job.stage_inputs = {**(old_job.stage_inputs or {}), "legacy_marker": True}
+        paper_id = old_job.paper_id
+        db.commit()
+    parse_tasks.dispatch_import_job(str(old))
+    assert calls == []
+    async with TestSessionLocal() as db:
+        await batch_execution.retry_batch_item(db, item_id=item_id, identity=identity)
+    current = advance(sync_factory, manifest)
+    assert current is not None and current != old
+    with sync_factory() as db:
+        assert db.get(ImportJob, old) is None
+
+    for stale_status in (ImportJobStatus.failed, ImportJobStatus.cancelled):
+        with sync_factory() as db:
+            stale_superseded = ImportJob(
+                batch_id=manifest,
+                paper_id=paper_id,
+                job_type=ImportJobType.initial_import,
+                status=stale_status,
+            )
+            db.add(stale_superseded)
+            db.commit()
+            stale_id = stale_superseded.id
+        parse_tasks.dispatch_import_job(str(stale_id))
+    assert calls == []
+    with sync_factory() as db:
+        assert (
+            db.scalar(
+                select(ImportBatchItem.job_id).where(
+                    ImportBatchItem.status == ItemStatus.running
+                )
+            )
+            == current
+        )
+
+
+@pytest.mark.asyncio
+async def test_fix2_deleting_only_job_keeps_manifest(manifest, sync_factory):
+    await start(manifest)
+    job_id = advance(sync_factory, manifest)
+    finish(sync_factory, job_id, ImportJobStatus.failed)
+    async with TestSessionLocal() as db:
+        await deletion.delete_import(db, job_id, actor=identity)
+    with sync_factory() as db:
+        assert db.get(ImportBatch, manifest) is not None
+        assert (
+            db.scalar(
+                select(func.count(ImportBatchItem.id)).where(
+                    ImportBatchItem.batch_id == manifest
+                )
+            )
+            == 3
+        )
+        assert db.get(ImportJob, job_id) is None
+
+
+@pytest.mark.asyncio
+async def test_fix3_deleted_result_releases_slot_and_pauses(manifest, sync_factory):
+    await start(manifest)
+    job_id = advance(sync_factory, manifest)
+    with sync_factory() as db:
+        db.get(ImportJob, job_id).status = ImportJobStatus.succeeded
+        db.commit()
+    async with TestSessionLocal() as db:
+        await deletion.delete_job_result(db, job_id, actor=identity)
+    with sync_factory() as db:
+        assert db.get(ImportJob, job_id).status == ImportJobStatus.result_deleted
+        calls = []
+        batch_tasks.reconcile_import_batch_executions(db, dispatcher=calls.append)
+        item = db.scalar(
+            select(ImportBatchItem).where(ImportBatchItem.job_id == job_id)
+        )
+        assert item.status == ItemStatus.failed
+        assert item.error_code == "BATCH_ITEM_UNEXPECTED_JOB_STATUS"
+        assert db.get(ImportBatch, manifest).execution_status == Execution.paused
+        assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_fix4_cancel_releases_batch_before_job_phase(
+    manifest, sync_factory, monkeypatch
+):
+    await start(manifest)
+    advance(sync_factory, manifest)
+    original = batch_execution.finish_batch_cancellation
+    checked = []
+
+    async def phase_two(db, batch_id):
+        with sync_factory() as other:
+            other.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            batch = other.get(ImportBatch, batch_id, with_for_update=True)
+            assert batch.execution_status == Execution.cancelled
+            checked.append(True)
+        await original(db, batch_id)
+
+    monkeypatch.setattr(batch_execution, "finish_batch_cancellation", phase_two)
+    async with TestSessionLocal() as db:
+        await batch_execution.cancel_batch_execution(
+            db, batch_id=manifest, identity=identity
+        )
+        await batch_execution.cancel_batch_execution(
+            db, batch_id=manifest, identity=identity
+        )
+    assert checked == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_fix5_reconciler_rotates_beyond_fifty_active_batches(
+    manifest, sync_factory
+):
+    await start(manifest)
+    job_id = advance(sync_factory, manifest)
+    old = datetime.now(timezone.utc) - timedelta(days=1)
+    with sync_factory() as db:
+        for n in range(50):
+            batch = ImportBatch(
+                created_by=USER_ID,
+                source="zjw",
+                input_payload={},
+                execution_status=Execution.running,
+                updated_at=old,
+            )
+            db.add(batch)
+            db.flush()
+            db.add(
+                ImportBatchItem(
+                    batch_id=batch.id,
+                    source_order=1,
+                    source_url=f"active-{n}",
+                    status=ItemStatus.running,
+                    job_id=job_id,
+                )
+            )
+        db.commit()
+        calls = []
+        batch_tasks.reconcile_import_batch_executions(db, dispatcher=calls.append)
+        first_touch = db.get(ImportBatch, manifest).updated_at
+        batch_tasks.reconcile_import_batch_executions(db, dispatcher=calls.append)
+        db.refresh(db.get(ImportBatch, manifest))
+        assert db.get(ImportBatch, manifest).updated_at > first_touch
+
+
+@pytest.mark.asyncio
+async def test_fix6_failed_item_beyond_window_is_current(
+    client, manifest, sync_factory
+):
+    with sync_factory() as db:
+        failed_id = uuid.uuid4()
+        for n in range(4, 202):
+            db.add(
+                ImportBatchItem(
+                    id=failed_id if n == 201 else uuid.uuid4(),
+                    batch_id=manifest,
+                    source_order=n,
+                    source_url=str(n),
+                    status=ItemStatus.failed if n == 201 else ItemStatus.duplicate,
+                )
+            )
+        batch = db.get(ImportBatch, manifest)
+        batch.execution_status = Execution.paused
+        batch.execution_error = {"item_id": str(failed_id)}
+        db.commit()
+    response = await client.get(f"/api/v1/imports/batches/{manifest}")
+    assert response.status_code == 200
+    assert response.json()["items_truncated"]
+    assert response.json()["current_item"]["id"] == str(failed_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recover", [False, True])
+async def test_fix7_cancel_waiting_review_and_recover_interrupted_phase(
+    manifest, sync_factory, recover
+):
+    await start(manifest)
+    job_id = advance(sync_factory, manifest)
+    with sync_factory() as db:
+        db.get(ImportJob, job_id).status = ImportJobStatus.awaiting_region_review
+        if recover:
+            db.get(ImportBatch, manifest).execution_status = Execution.cancelled
+        db.commit()
+    if recover:
+        with sync_factory() as db:
+            batch_tasks.reconcile_import_batch_executions(
+                db, dispatcher=lambda _: pytest.fail("must not advance")
+            )
+    else:
+        async with TestSessionLocal() as db:
+            await batch_execution.cancel_batch_execution(
+                db, batch_id=manifest, identity=identity
+            )
+    with sync_factory() as db:
+        assert db.get(ImportJob, job_id).status == ImportJobStatus.cancelled
+        assert db.get(ImportJob, job_id).finished_at is not None
+        assert (
+            db.scalar(
+                select(ImportBatchItem.status).where(ImportBatchItem.job_id == job_id)
+            )
+            == ItemStatus.cancelled
+        )
+
+
+@pytest.mark.asyncio
+async def test_fix1_unclaimed_queued_job_rejected_but_reprocess_unaffected(
+    manifest, sync_factory, monkeypatch
+):
+    await start(manifest)
+    job_id = advance(sync_factory, manifest)
+    calls = []
+    monkeypatch.setattr(parse_tasks, "SyncSessionLocal", sync_factory)
+    monkeypatch.setattr(
+        parse_tasks, "run_import_job", lambda db, job_id: calls.append(job_id)
+    )
+    with sync_factory() as db:
+        item = db.scalar(
+            select(ImportBatchItem).where(ImportBatchItem.job_id == job_id)
+        )
+        item.status = ItemStatus.queued
+        db.commit()
+    parse_tasks.dispatch_import_job(str(job_id))
+    assert calls == []
+    with sync_factory() as db:
+        job = db.get(ImportJob, job_id)
+        job.job_type = next(
+            value for value in ImportJobType if value != ImportJobType.initial_import
+        )
+        db.commit()
+    parse_tasks.dispatch_import_job(str(job_id))
+    assert calls == [job_id]
+
+
+@pytest.mark.asyncio
+async def test_fix1_historical_failed_job_keeps_original_dispatch(
+    committed_case, sync_factory, monkeypatch
+):
+    del committed_case
+    with sync_factory() as db:
+        batch = ImportBatch(created_by=USER_ID, source="local_upload", input_payload={})
+        paper = Paper(
+            paper_title="local", source_provider="local_upload", subject="math"
+        )
+        db.add_all([batch, paper])
+        db.flush()
+        job = ImportJob(
+            batch_id=batch.id,
+            paper_id=paper.id,
+            job_type=ImportJobType.initial_import,
+            status=ImportJobStatus.failed,
+        )
+        db.add(job)
+        db.commit()
+        job_id = job.id
+    calls = []
+    monkeypatch.setattr(parse_tasks, "SyncSessionLocal", sync_factory)
+    monkeypatch.setattr(
+        parse_tasks, "run_import_job", lambda db, job_id: calls.append(job_id)
+    )
+    parse_tasks.dispatch_import_job(str(job_id))
+    assert calls == [job_id]

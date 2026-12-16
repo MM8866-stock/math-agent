@@ -307,3 +307,39 @@ def test_route_skips_duplicate_matching_when_duplicate_detection_disabled(routin
         assert candidate.duplicate_evidence["reason"] == "auto_approved"
         assert "similar_matches" not in candidate.duplicate_evidence
         assert "suggested_question_id" not in candidate.duplicate_evidence
+
+
+def test_route_preserves_quarantined_namespace_error(monkeypatch):
+    """校验路由保留隔离命名空间错误并标记为不可重试。"""
+    from app.services.imports.stages.prepare_pdf import ImportStageError
+    from app.services.questions.embeddings import (
+        EMBEDDING_NAMESPACE_QUARANTINED,
+        EmbeddingRepositoryError,
+    )
+
+    attempt = SimpleNamespace(job_id="job-id")
+    failed = []
+    monkeypatch.setattr(route, "_claim", lambda _db, _job_id: attempt)
+    monkeypatch.setattr(
+        route,
+        "_publish",
+        lambda _db, _attempt: (_ for _ in ()).throw(
+            EmbeddingRepositoryError(
+                "embedding namespace is quarantined; reprocess after repair completes",
+                code=EMBEDDING_NAMESPACE_QUARANTINED,
+                retryable=False,
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        route,
+        "_fail_current",
+        lambda _db, _attempt, error: failed.append(error),
+    )
+
+    with pytest.raises(ImportStageError) as raised:
+        route.run_route(object(), "job-id")
+
+    assert raised.value.code == EMBEDDING_NAMESPACE_QUARANTINED
+    assert raised.value.retryable is False
+    assert failed == [raised.value]

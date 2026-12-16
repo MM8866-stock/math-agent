@@ -720,3 +720,48 @@ async def test_concurrent_dual_requests_one_wins(client, db_session, monkeypatch
     assert winner.json()["version"] == initial + 1
     loser = next(response for response in responses if response.status_code == 409)
     assert _error_code(loser) == ErrorCode.VERSION_CONFLICT.value
+
+
+async def test_legacy_free_json_projection_is_readable(client, db_session, monkeypatch):
+    """存量 legacy 自由 JSON 投影必须在详情接口下可读，而不是抛异常。"""
+    from app.models.question_metadata import QuestionMetadataAssessment
+    from app.services.metadata.application import (
+        _APPLICABILITY_FIELD,
+        _CURRENT_FIELD,
+        _STATUS_FIELD,
+    )
+
+    legacy_knowledge = ["函数", "定义域"]
+    enable_metadata(monkeypatch)
+    question = await make_question(
+        db_session, knowledge_points=legacy_knowledge, difficulty_score=70
+    )
+    legacy = QuestionMetadataAssessment(
+        question_id=question.id,
+        run_id=None,
+        source="legacy",
+        question_version=question.version,
+        knowledge_result=question.knowledge_points,
+        difficulty_final_score=question.difficulty_score,
+        difficulty_label=question.difficulty_label,
+    )
+    db_session.add(legacy)
+    await db_session.flush()
+    for dimension in ("knowledge", "difficulty"):
+        setattr(question, _CURRENT_FIELD[dimension], legacy.id)
+        setattr(question, _STATUS_FIELD[dimension], "confirmed")
+        setattr(question, _APPLICABILITY_FIELD[dimension], "current")
+    await db_session.commit()
+
+    response = await client.get(f"/api/v1/questions/{question.id}/metadata")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["legacy"] is True
+    knowledge = body["dimensions"]["knowledge"]
+    assert knowledge["entries"] is None
+    assert knowledge["review_status"] == "confirmed"
+    assert knowledge["current_source"] == "legacy"
+    assert body["projection"]["knowledge_points"] == legacy_knowledge
+    assert body["projection"]["difficulty_score"] == 70
+    assert body["dimensions"]["difficulty"]["difficulty"]["dimensions"] is None
+    assert body["dimensions"]["difficulty"]["difficulty"]["final_score"] == 70

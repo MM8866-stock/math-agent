@@ -706,3 +706,169 @@ def _job_snapshot(session, job_id) -> dict:
             default=str,
         )
     )
+
+
+@pytest.mark.asyncio
+async def test_relocate_reuses_verified_mineru_artifacts_and_skips_to_locating(
+    committed_case, db_session, monkeypatch
+):
+    """mineru-region-v1 relocate 复用已校验 MinerU 产物并跳过解析直达定位。"""
+    from copy import deepcopy
+    from datetime import datetime, timezone
+    import uuid
+
+    from app.api.dependencies import Identity, UserRole
+    from app.models import ImportBatch, ImportJobType
+    from app.services.imports.artifact_versions import (
+        MINERU_ARTIFACT_VERSION,
+        STANDARD_PDF_ARTIFACT_VERSION,
+    )
+    from app.services.imports.mineru_snapshot import (
+        mineru_config_snapshot,
+        mineru_fingerprint,
+    )
+    from app.services.imports.recognition import PIPELINE_MINERU_REGION
+    from app.services.imports.reprocessing import (
+        _load_reusable_mineru_artifacts,
+        create_reprocess_job,
+    )
+
+    del committed_case
+    admin = Identity(user_id=uuid.UUID("00000000-0000-0000-0000-000000000001"), role=UserRole.admin)
+    mineru_cfg = mineru_config_snapshot()
+    pdf_sha = hashlib.sha256(b"fake-standard-pdf").hexdigest()
+    fp = mineru_fingerprint(pdf_sha, mineru_cfg)
+
+    batch = ImportBatch(created_by=admin.user_id, source="local_upload", input_payload={})
+    paper = Paper(paper_title="指数函数讲义", source_provider="local_upload")
+    db_session.add_all([batch, paper])
+    await db_session.flush()
+
+    def make_file(name: str, payload: bytes, ftype: str) -> File:
+        return File(
+            storage_key=f"test/{uuid.uuid4()}-{name}",
+            original_filename=name,
+            mime_type="application/octet-stream",
+            size_bytes=len(payload),
+            sha256=hashlib.sha256(payload).hexdigest(),
+            file_type=ftype,
+        )
+
+    f_pdf = make_file("std.pdf", b"fake-standard-pdf", "standard_pdf")
+    f_md = make_file("full.md", b"# math", "mineru_markdown")
+    f_cl = make_file("content_list.json", b"[]", "mineru_content_list")
+    f_layout = make_file("layout.json", b'{"pdf_info":[]}', "mineru_raw_json")
+    f_img = make_file("fig1.jpg", b"\xff\xd8\xff\xd9", "mineru_image")
+    db_session.add_all([f_pdf, f_md, f_cl, f_layout, f_img])
+    await db_session.flush()
+
+    parent = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.failed,
+        current_stage=ImportJobStage.locating_questions,
+        stage_inputs={
+            "pipeline_version": PIPELINE_MINERU_REGION,
+            "mineru_config": mineru_cfg,
+        },
+        stage_states={},
+        stage_outputs={},
+    )
+    db_session.add(parent)
+    await db_session.flush()
+
+    art_pdf = ProcessingArtifact(
+        import_job_id=parent.id, file_id=f_pdf.id, stage="preparing_pdf",
+        artifact_type="standard_pdf", artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
+        checksum=f_pdf.sha256, artifact_metadata={"size_bytes": f_pdf.size_bytes},
+    )
+    art_md = ProcessingArtifact(
+        import_job_id=parent.id, file_id=f_md.id, stage="mineru",
+        artifact_type="mineru_markdown", artifact_version=MINERU_ARTIFACT_VERSION,
+        checksum=f_md.sha256, artifact_metadata={"mineru_fingerprint": fp},
+    )
+    art_cl = ProcessingArtifact(
+        import_job_id=parent.id, file_id=f_cl.id, stage="mineru",
+        artifact_type="mineru_content_list", artifact_version=MINERU_ARTIFACT_VERSION,
+        checksum=f_cl.sha256, artifact_metadata={"relative_path": "content_list.json"},
+    )
+    art_layout = ProcessingArtifact(
+        import_job_id=parent.id, file_id=f_layout.id, stage="mineru",
+        artifact_type="mineru_raw_json", artifact_version=f"{MINERU_ARTIFACT_VERSION}:layout",
+        checksum=f_layout.sha256, artifact_metadata={"relative_path": "layout.json"},
+    )
+    art_img = ProcessingArtifact(
+        import_job_id=parent.id, file_id=f_img.id, stage="mineru",
+        artifact_type="mineru_image", artifact_version=f"{MINERU_ARTIFACT_VERSION}:img1",
+        checksum=f_img.sha256, artifact_metadata={"relative_path": "images/fig1.jpg"},
+    )
+    db_session.add_all([art_pdf, art_md, art_cl, art_layout, art_img])
+    await db_session.flush()
+
+    parent.stage_states = {
+        "mineru": {
+            "status": "succeeded",
+            "progress": 1.0,
+            "standard_pdf_checksum": f_pdf.sha256,
+            "mineru_fingerprint": fp,
+            "batch_id": "mineru-batch-1",
+            "quality": {"contract": "mineru-layout-3.4.4-v1"},
+            "artifact_ids": {
+                "markdown": str(art_md.id),
+                "content_list": str(art_cl.id),
+                "raw_json": [str(art_layout.id)],
+                "images": [str(art_img.id)],
+            },
+            "finished_at": datetime.now(timezone.utc).isoformat(),
+        }
+    }
+    await db_session.commit()
+
+    mismatched_cfg = deepcopy(mineru_cfg)
+    mismatched_cfg["request_parameters"]["model_version"] = "other"
+    with pytest.raises(BusinessError):
+        await _load_reusable_mineru_artifacts(
+            db_session,
+            artifact_job=parent,
+            standard=art_pdf,
+            selection={"mineru_config": mismatched_cfg},
+        )
+
+    async def fake_inherit_config(db, inputs, target_pipeline, *, requested_pipeline=None, require_mineru_token=True):
+        assert require_mineru_token is False
+        return {
+            "pipeline_version": PIPELINE_MINERU_REGION,
+            "mineru_config": mineru_cfg,
+            "configuration_mode": "inherit",
+        }
+
+    monkeypatch.setattr("app.services.imports.execution_config.inherit_config", fake_inherit_config)
+    child = await create_reprocess_job(
+        db_session,
+        job_id=parent.id,
+        mode="relocate",
+        identity=admin,
+        pipeline_version=PIPELINE_MINERU_REGION,
+        configuration_mode="inherit",
+    )
+    child_id = child.id
+    parent_id = str(parent.id)
+    pdf_file_id = str(f_pdf.id)
+    pdf_sha = f_pdf.sha256
+    art_md_id = str(art_md.id)
+    db_session.expire_all()
+    persisted = await db_session.get(ImportJob, child_id)
+    assert persisted is not None
+    assert persisted.current_stage == ImportJobStage.locating_questions
+    assert persisted.stage_states["preparing_pdf"]["status"] == "succeeded"
+    assert persisted.stage_states["preparing_pdf"]["reused_from_job_id"] == parent_id
+    assert persisted.stage_states["mineru"]["status"] == "succeeded"
+    assert persisted.stage_states["mineru"]["reused_from_job_id"] == parent_id
+    assert persisted.stage_states["mineru"]["mineru_fingerprint"] == fp
+    assert persisted.stage_inputs["source_job_id"] == parent_id
+    assert persisted.stage_inputs["standard_file_id"] == pdf_file_id
+    assert persisted.stage_outputs["mineru"]["markdown"] != art_md_id
+    assert len(persisted.stage_outputs["mineru"]["raw_json"]) == 1
+    assert len(persisted.stage_outputs["mineru"]["images"]) == 1
+    assert persisted.stage_outputs["preparing_pdf"]["checksum"] == pdf_sha
