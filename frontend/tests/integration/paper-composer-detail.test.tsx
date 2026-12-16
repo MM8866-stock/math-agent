@@ -84,7 +84,7 @@ describe('PaperDetail (saved papers only)', () => {
     serveSaved(savedEstimated)
     render(<PaperDetail paperId={savedEstimated.id} />)
 
-    expect(await screen.findByText('难度条件：估计较难（67–100 分） · 估计难度·未校准，非正式难度')).toBeInTheDocument()
+    expect(await screen.findByText('难度条件：估计较难 · 历史组卷条件，未校准')).toBeInTheDocument()
   })
 
   it('shows explicit empty answer/solution placeholders instead of inventing content', async () => {

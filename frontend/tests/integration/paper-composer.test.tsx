@@ -355,7 +355,7 @@ describe('ComposerPage estimated difficulty', () => {
 
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0].conditions.difficulty).toBe('estimated_medium')
-    expect(await screen.findByText('难度条件：估计中等（34–66 分） · 估计难度·未校准，非正式难度')).toBeInTheDocument()
+    expect(await screen.findByText('难度条件：估计中等 · 历史组卷条件，未校准')).toBeInTheDocument()
   })
 
   it('keeps an unavailable estimated draft and refuses a new generation on a legacy any-only server', async () => {
@@ -371,7 +371,7 @@ describe('ComposerPage estimated difficulty', () => {
 
     const difficulty = await screen.findByRole('combobox', { name: '难度' })
     expect(difficulty).toHaveValue('estimated_medium')
-    expect(within(difficulty).getByRole('option', { name: '估计中等（34–66 分）（当前服务不可用）' })).toBeInTheDocument()
+    expect(within(difficulty).getByRole('option', { name: '估计中等（当前服务不可用）' })).toBeInTheDocument()
     expect(screen.getByText('当前服务仅支持难度不限。')).toBeInTheDocument()
     expect(screen.getByText(/已保留原难度条件/)).toBeInTheDocument()
 
@@ -403,7 +403,7 @@ describe('ComposerPage estimated difficulty', () => {
 
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).toEqual(generation)
-    expect(await screen.findByText('难度条件：估计中等（34–66 分） · 估计难度·未校准，非正式难度')).toBeInTheDocument()
+    expect(await screen.findByText('难度条件：估计中等 · 历史组卷条件，未校准')).toBeInTheDocument()
   })
 })
 

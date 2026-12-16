@@ -11,15 +11,15 @@ describe('difficulty labels', () => {
   it('labels every option and marks only estimated values as uncalibrated', () => {
     expect(COMPOSER_DIFFICULTY_LABELS).toEqual({
       any: '难度不限',
-      estimated_easy: '估计较易（0–33 分）',
-      estimated_medium: '估计中等（34–66 分）',
-      estimated_hard: '估计较难（67–100 分）',
+      estimated_easy: '估计较易',
+      estimated_medium: '估计中等',
+      estimated_hard: '估计较难',
     })
     expect(difficultyConditionText('any')).toBe('难度不限')
     for (const difficulty of COMPOSER_DIFFICULTIES) {
       if (difficulty === 'any') continue
       expect(difficultyConditionText(difficulty)).toBe(
-        `${COMPOSER_DIFFICULTY_LABELS[difficulty]} · 估计难度·未校准，非正式难度`,
+        `${COMPOSER_DIFFICULTY_LABELS[difficulty]} · 历史组卷条件，未校准`,
       )
     }
   })
