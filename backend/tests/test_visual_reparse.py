@@ -1,14 +1,26 @@
 """人工视觉重解析：隔离 DB、真实裁片、外部模型替身。"""
 import asyncio
 from copy import deepcopy
+from dataclasses import dataclass
 import hashlib
 import uuid
 
 import pytest
-from sqlalchemy import select
+from cryptography.fernet import Fernet
+from sqlalchemy import select, update
 
 from app.api import reviews as api
-from app.models import CandidateStatus, ImportJob, ModelBinding, ModelProvider, ModelProviderRevision, QuestionCandidate
+from app.config import settings
+from app.database import Base
+from app.models import (
+    CandidateStatus,
+    ImportJob,
+    ModelBinding,
+    ModelProvider,
+    ModelProviderRevision,
+    Paper,
+    QuestionCandidate,
+)
 from app.schemas.candidates import ReparseCandidate
 from app.services.imports.recognition import SECONDARY_REVIEW_PURPOSE, VISION_PURPOSE
 from app.services.imports.stages.extract import run_extracting_questions
@@ -17,10 +29,48 @@ from app.services.imports.stages.route import run_route
 from app.services.questions import regeneration
 from app.services.questions.visual_reparse import check_snapshot, digest
 from tests.conftest import TestSessionLocal
-from tests.mineru_region_fixtures import ADMIN, _binding
-from tests.test_mineru_reuse_integration import sessions as _reuse_sessions, ready, active
+from tests.mineru_region_fixtures import ADMIN, _binding, ensure_provider_model, install_gateway
+from tests.test_mineru_reuse_integration import Gateway, active, ready
 
-sessions = _reuse_sessions
+
+_SESSIONS_BASELINE_MODULE: object = None
+_SKIP_SNAPSHOT_TABLES = frozenset({"model_purpose_controls", "process_policies"})
+_FALLBACK_FERNET_KEY = Fernet.generate_key().decode()
+
+
+@dataclass
+class _PreparedSnapshot:
+    job_id: uuid.UUID
+    vision_id: uuid.UUID
+    encryption_key: str
+    files: dict[str, bytes]
+    table_rows: list[tuple[object, list[dict]]]
+    deferred_paper_updates: list[tuple[uuid.UUID, uuid.UUID | None, uuid.UUID | None]]
+
+
+_PREPARED_SNAPSHOT: _PreparedSnapshot | None = None
+
+
+@pytest.fixture
+def sessions(setup_database, sync_session_factory, request):
+    """复用共享同步会话工厂并按模块建立一次基线、每例结束后独占清理（2N→N+1）。
+
+    仅绑定 DB 用例；模块内纯单测不请求 ``sessions``，保持零数据库依赖。
+    """
+    global _SESSIONS_BASELINE_MODULE
+    from tests.committed_support import _clean
+
+    if _SESSIONS_BASELINE_MODULE is not request.module:
+        _clean(setup_database, request)
+        _SESSIONS_BASELINE_MODULE = request.module
+    try:
+        yield sync_session_factory
+    finally:
+        try:
+            _clean(setup_database, request)
+        except Exception:
+            _SESSIONS_BASELINE_MODULE = None
+            raise
 
 
 def seed_secondary_review(session, job=None, *, source_binding=None):
@@ -65,7 +115,83 @@ def seed_vision(session, job):
     return seed_secondary_review(session, job, source_binding=vision)
 
 
+def _capture_prepared_snapshot(session, storage_root, job, vision, encryption_key: str) -> _PreparedSnapshot:
+    """捕获首次完整 MinerU→定位→裁剪→转写→向量→分流后的库表与文件基线，供后续用例快速重放。"""
+    files = {
+        str(path.relative_to(storage_root)): path.read_bytes()
+        for path in sorted(storage_root.rglob("*"))
+        if path.is_file()
+    }
+    table_rows: list[tuple[object, list[dict]]] = []
+    deferred_paper_updates: list[tuple[uuid.UUID, uuid.UUID | None, uuid.UUID | None]] = []
+    for table in Base.metadata.sorted_tables:
+        if table.name in _SKIP_SNAPSHOT_TABLES:
+            continue
+        cols = [col for col in table.columns if col.computed is None and col.identity is None]
+        rows = [dict(row) for row in session.execute(select(*cols)).mappings().all()]
+        if not rows:
+            continue
+        if table.name == "papers":
+            for row in rows:
+                created_by_job_id = row.get("created_by_job_id")
+                current_result_job_id = row.get("current_result_job_id")
+                if created_by_job_id is not None or current_result_job_id is not None:
+                    deferred_paper_updates.append((row["id"], created_by_job_id, current_result_job_id))
+                    row["created_by_job_id"] = None
+                    row["current_result_job_id"] = None
+        table_rows.append((table, rows))
+    return _PreparedSnapshot(
+        job_id=job.id,
+        vision_id=vision.id,
+        encryption_key=encryption_key,
+        files=files,
+        table_rows=table_rows,
+        deferred_paper_updates=deferred_paper_updates,
+    )
+
+
+def _restore_prepared_snapshot(session, tmp_path, monkeypatch, snapshot: _PreparedSnapshot):
+    """在空库上单事务回放预置库表与独立临时存储目录，避免重复执行整套 MinerU 与 PyMuPDF 裁剪。"""
+    storage_root = tmp_path / "storage"
+    monkeypatch.setattr(settings, "STORAGE_ROOT", storage_root)
+    for rel_path, payload in snapshot.files.items():
+        target = storage_root / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+    gateway = Gateway()
+    install_gateway(monkeypatch, gateway)
+    monkeypatch.setattr("app.services.imports.recognition_execution.get_model_http_gateway", lambda: gateway)
+    monkeypatch.setattr(api, "dispatch_regeneration", lambda *a: None)
+    for table, rows in snapshot.table_rows:
+        session.execute(table.insert(), deepcopy(rows))
+    for paper_id, created_by_job_id, current_result_job_id in snapshot.deferred_paper_updates:
+        session.execute(
+            update(Paper)
+            .where(Paper.id == paper_id)
+            .values(
+                created_by_job_id=created_by_job_id,
+                current_result_job_id=current_result_job_id,
+            )
+        )
+    session.commit()
+    job = session.get(ImportJob, snapshot.job_id)
+    vision = session.get(ModelBinding, snapshot.vision_id)
+    assert job is not None and vision is not None
+    row = active(session, job)[0]
+    return job, row, gateway, vision
+
+
 def prepared(session, tmp_path, monkeypatch):
+    global _PREPARED_SNAPSHOT
+    if not (settings.MODEL_SECRET_ENCRYPTION_KEY or "").strip():
+        monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", _FALLBACK_FERNET_KEY)
+    current_key = settings.MODEL_SECRET_ENCRYPTION_KEY
+    if (
+        _PREPARED_SNAPSHOT is not None
+        and _PREPARED_SNAPSHOT.encryption_key == current_key
+        and session.scalar(select(ImportJob.id).limit(1)) is None
+    ):
+        return _restore_prepared_snapshot(session, tmp_path, monkeypatch, _PREPARED_SNAPSHOT)
     job, _, gateway, _ = ready(session, tmp_path, monkeypatch)
     vision = seed_vision(session, job)
     run_extracting_questions(session, job.id)
@@ -73,6 +199,10 @@ def prepared(session, tmp_path, monkeypatch):
     run_route(session, job.id)
     row = active(session, job)[0]
     monkeypatch.setattr(api, 'dispatch_regeneration', lambda *a: None)
+    if _PREPARED_SNAPSHOT is None:
+        _PREPARED_SNAPSHOT = _capture_prepared_snapshot(
+            session, tmp_path / "storage", job, vision, current_key,
+        )
     return job, row, gateway, vision
 
 
@@ -258,15 +388,11 @@ def test_preview_and_outbound_reject_unavailable_model_or_budget(sessions, tmp_p
                     configuration_hash='0'*64)
         assert http_request('POST', f'/api/v1/question-candidates/{peer.id}/reparse', body).status_code == 409
         outcome = regeneration.run_regeneration(db, row.id, operation)
-        if unavailable == 'missing-policy':
-            # Later process/model switches must not mutate queued snapshots.
-            assert outcome['status'] == 'completed', outcome
-            assert gateway.vision_calls == 1
-        else:
-            assert outcome['status'] == 'failed', outcome
-            assert gateway.vision_calls == 0
-            db.refresh(row)
-            assert row.split_evidence['regeneration']['outbound']['used'] is False
+        # 4befb1b1 改为热读取当前流程策略与活跃绑定：排队后策略缺失同样在出站前拦截且不消耗调用权。
+        assert outcome['status'] == 'failed', outcome
+        assert gateway.vision_calls == 0
+        db.refresh(row)
+        assert row.split_evidence['regeneration']['outbound']['used'] is False
 
 
 def valid_raw(bundle):
@@ -397,7 +523,14 @@ def test_current_switch_does_not_change_frozen_model_or_process(sessions, tmp_pa
         policy.version += 1
         vision.status = ModelBindingStatus.retired
         db.flush()
-        new = _binding(db.get(ModelProvider, vision.provider_id), db.get(ModelProviderRevision, vision.provider_revision_id), SECONDARY_REVIEW_PURPOSE, 3201, images=True)
+        provider = db.get(ModelProvider, vision.provider_id)
+        revision = db.get(ModelProviderRevision, vision.provider_revision_id)
+        ensure_provider_model(db, provider, 'test/new-vision', supports_images=True)
+        revision.model_configs = [
+            *list(revision.model_configs or []),
+            {'id': 'test/new-vision', 'supports_images': True, 'supports_chat': True, 'max_output_tokens': 32768},
+        ]
+        new = _binding(provider, revision, SECONDARY_REVIEW_PURPOSE, 3201, images=True)
         new.model_name = 'test/new-vision'
         db.add(new)
         db.commit()
@@ -413,7 +546,9 @@ def test_current_switch_does_not_change_frozen_model_or_process(sessions, tmp_pa
         assert outcome['status'] == 'completed', outcome
         model, purpose = calls[0]
         assert len(calls) == 1 and purpose == SECONDARY_REVIEW_PURPOSE
-        assert model.binding_id == vision.id and model.model_name == vision.model_name
+        # 4befb1b1 支持排队与运行中任务热切换至当前活跃绑定与最新流程策略。
+        assert model.binding_id == new.id and model.model_name == 'test/new-vision'
+        assert model.thinking_level == 'off'
         assert model.timeout_seconds == p['parameters']['timeout_seconds']
         assert model.max_input_chars == p['parameters']['max_input_chars']
         assert model.max_output_tokens == p['parameters']['max_output_tokens']

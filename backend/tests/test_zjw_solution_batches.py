@@ -24,14 +24,36 @@ from tests.test_zjw_solution_figures import _png
 from tests.test_zjw_solution_mineru import _block, _result, _rgb_png
 
 
+_DB_BASELINE_MODULE: object = None
+
+
 @pytest.fixture
-def db(sync_session_factory, clean_business_tables, monkeypatch, tmp_path, no_outbound_model_calls):
+def db(setup_database, sync_session_factory, request, monkeypatch, tmp_path, no_outbound_model_calls):
+    """复用共享同步会话工厂并按模块建立一次基线、每例结束后独占清理（2N→N+1）。
+
+    多个组卷网测试模块直接 ``from tests.test_zjw_solution_batches import db``；
+    在夹具内部复用 ``committed_support._clean`` 可使全部复用方自动获得 ``2N→N+1``
+    清理语义，无需每个外部模块重复注册 ``committed_case``。
+    """
+    global _DB_BASELINE_MODULE
+    from tests.committed_support import _clean
+
+    if _DB_BASELINE_MODULE is not request.module:
+        _clean(setup_database, request)
+        _DB_BASELINE_MODULE = request.module
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     monkeypatch.setattr(settings, "MINERU_MODEL_VERSION", "vlm")
     monkeypatch.setattr(settings, "MINERU_TOKEN", "offline-test-token")
     monkeypatch.setattr(settings, "MINERU_MAX_POLLS", 3)
-    with sync_session_factory() as session:
-        yield session
+    try:
+        with sync_session_factory() as session:
+            yield session
+    finally:
+        try:
+            _clean(setup_database, request)
+        except Exception:
+            _DB_BASELINE_MODULE = None
+            raise
 
 
 def _setup(db, monkeypatch, count=1, version=6, *, flat_blocks=None):

@@ -23,6 +23,10 @@ from app.models.question import Question, QuestionQuality, QuestionType
 from app.models.question_metadata import QuestionMetadataRun
 from app.services.imports.worker_leases import restore_import_trace
 from app.utils.tracing import get_trace_id, trace_context
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import TestSessionLocal, USER_ID
 
 TRACE_A = "a" * 32
@@ -30,7 +34,71 @@ TRACE_B = "b" * 32
 identity = Identity(user_id=USER_ID, role=UserRole.admin)
 
 
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
+pytestmark = pytest.mark.usefixtures("committed_case")
+
+
+@pytest.fixture
+def active_embedding_binding(committed_case, sync_session_factory):
+    """在 committed_case 基线上补种最小活跃向量绑定，避免回退至每例双清。"""
+    from app.models import (
+        ModelBinding,
+        ModelBindingStatus,
+        ModelProvider,
+        ModelProviderRevision,
+    )
+
+    provider = ModelProvider(
+        display_name=f"trace-embedding-{uuid.uuid4()}",
+        provider_type="siliconflow",
+        api_base_url="https://api.siliconflow.cn/v1",
+        api_key_ciphertext=b"test-ciphertext",
+        api_key_mask="***-test",
+        is_enabled=True,
+        version=1,
+        created_by=USER_ID,
+        updated_by=USER_ID,
+    )
+    with sync_session_factory() as session:
+        session.add(provider)
+        session.flush()
+        revision = ModelProviderRevision(
+            provider_id=provider.id,
+            provider_version=provider.version,
+            provider_type=provider.provider_type,
+            api_base_url=provider.api_base_url,
+            api_key_ciphertext=provider.api_key_ciphertext,
+            api_key_mask=provider.api_key_mask,
+            created_by=USER_ID,
+        )
+        session.add(revision)
+        session.flush()
+        binding = ModelBinding(
+            purpose="question_embedding",
+            provider_id=provider.id,
+            provider_revision_id=revision.id,
+            model_name="Qwen/Qwen3-Embedding-8B",
+            parameters={
+                "dimension": 1024,
+                "encoding_format": "float",
+                "batch_size": 16,
+                "max_concurrency": 1,
+                "timeout_seconds": 60,
+                "max_attempts": 3,
+                "max_input_tokens": 8192,
+                "batch_token_budget": 32768,
+                "vector_text_version": "question-v1",
+                "api_path": "/embeddings",
+            },
+            embedding_version="question-v1",
+            config_version=1,
+            status=ModelBindingStatus.active,
+            is_enabled=True,
+            created_by=USER_ID,
+            updated_by=USER_ID,
+        )
+        session.add(binding)
+        session.commit()
+        return binding.id
 
 
 def _batch_job(session, *, trace_id=None, batch_trace=None, status=ImportJobStatus.failed):
