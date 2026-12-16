@@ -37,6 +37,9 @@ function projectQuestion(question: QuestionDto, processing?: QuestionProcessingD
       else data.review_reasons.push('答案缺少可核对的解题步骤')
     }
     data.steps = card.steps.map(step => step.action)
+    data.entry = card.entry ?? ''
+    data.verification = card.verification ?? ''
+    data.pitfall = card.pitfall ?? ''
     if (isFeatureCard(card)) {
       data.knowledge = card.knowledge.map(({ name, role, evidence_refs }) => ({ name, role, note: evidence_refs.join('、') }))
       data.methods = card.methods.map(({ name, evidence_refs }) => ({ name, note: evidence_refs.join('、') }))
@@ -76,6 +79,7 @@ function projectMetadata(data: ReaderData, metadata: QuestionMetadataDto, run?: 
   const entries = topics === 'suggestion' ? assessment?.knowledge_entries : topics === 'current' ? knowledge.entries : null
   if (entries) {
     data.knowledge = []
+    data.methods = []
     for (const entry of entries) {
       const name = ('name' in entry && typeof entry.name === 'string' && entry.name.trim()) || entry.stable_id
       const note = entry.evidence?.map(item => item.ref).join('、') ?? ''
@@ -97,6 +101,9 @@ function projectMetadata(data: ReaderData, metadata: QuestionMetadataDto, run?: 
   if (!scores) return
   const detail = difficulty.difficulty
   const dimensions = scores === 'suggestion' ? assessment?.difficulty_dimensions : detail?.dimensions
+  data.formalDifficulty = true
+  data.difficultyScheme = scores === 'suggestion' ? assessment?.difficulty_scheme : detail?.scheme ?? difficulty.current_assessment?.difficulty_scheme
+  data.difficultyLabel = scores === 'suggestion' ? assessment?.difficulty_label : detail ? detail.label : difficulty.current_assessment?.difficulty_label
   data.difficulty = (dimensions ?? []).map(row => ({
     key: row.key, name: row.name || row.key, level: row.uncertain ? null : row.level,
     score: row.uncertain || row.score == null || !String(row.score).trim() ? null : Number(row.score), max_score: Number(row.max_score),
@@ -106,12 +113,12 @@ function projectMetadata(data: ReaderData, metadata: QuestionMetadataDto, run?: 
     : detail ? detail.final_score : difficulty.current_assessment?.difficulty_final_score ?? null
 }
 
-async function loadQuestion(id: string, signal: AbortSignal): Promise<ReaderData> {
+async function loadQuestion(id: string, signal: AbortSignal, pilot?: ReaderData & { version: number }): Promise<ReaderData> {
   const [detail, processing, metadata] = await Promise.allSettled([
     getQuestion(id), getQuestionProcessing(id, signal), getQuestionMetadata(id, signal),
   ])
   if (signal.aborted) return empty
-  if (detail.status === 'rejected' || detail.value.id !== id) return { ...empty, error: '题目详情加载失败' }
+  if (detail.status === 'rejected' || detail.value.id !== id) return { ...(pilot ?? empty), error: '题目详情加载失败' }
   const question = detail.value
   const errors: string[] = []
   const current = <T extends { question_id: string; version: number }>(result: PromiseSettledResult<T>, name: string) => {
@@ -119,7 +126,11 @@ async function loadQuestion(id: string, signal: AbortSignal): Promise<ReaderData
     else if (result.value.question_id !== id || result.value.version !== question.version) errors.push(`${name}版本已变化，请刷新`)
     else return result.value
   }
-  const data = projectQuestion(question, current(processing, 'AI 解答'))
+  let data = projectQuestion(question, current(processing, 'AI 解答'))
+  // 同版本的试评可保留解答。正式难度独立取自题库，证据不能跳到试评步骤。
+  if (pilot && pilot.version === question.version && !data.steps.length) {
+    data = { ...pilot, review_reasons: [...pilot.review_reasons], methods: [...pilot.methods] }
+  }
   const view = current(metadata, '知识点与难度')
   if (view) {
     let run: MetadataRunDto | undefined
@@ -138,7 +149,7 @@ async function loadQuestion(id: string, signal: AbortSignal): Promise<ReaderData
   return data
 }
 
-/** 调用组件按卷内题次重挂载。试评内容绑定该题次，不与正式题的分析结果混用。 */
+/** 调用组件按卷内题次重挂载。试评只可回显到原题次、原版本。 */
 export function usePaperReadingData(row: ReaderRow, paperId: string): ReaderData {
   const { question_id: id, pilot_solution: pilot, source_order: order, solution_source_id, has_zjw_annotated_source } = row
   const sourceId = has_zjw_annotated_source && solution_source_id
@@ -146,16 +157,15 @@ export function usePaperReadingData(row: ReaderRow, paperId: string): ReaderData
   const [image, setImage] = useState<Pick<ReaderData, 'originalImage' | 'originalError' | 'originalLoading'>>({ originalLoading: !!sourceId })
 
   useEffect(() => {
-    if (pilot) return
     const controller = new AbortController()
     const { signal } = controller
-    void loadQuestion(id, signal).then(data => {
+    void loadQuestion(id, signal, pilot ? { ...pilot, ...row.pilot_reading } : undefined).then(data => {
       if (!signal.aborted) setDetail(data)
     }).catch(() => {
       if (!signal.aborted) setDetail({ ...empty, error: '题目详情读取失败' })
     })
     return () => controller.abort()
-  }, [id, pilot])
+  }, [id, pilot, row.pilot_reading])
 
   useEffect(() => {
     if (!sourceId) return
@@ -172,7 +182,7 @@ export function usePaperReadingData(row: ReaderRow, paperId: string): ReaderData
     return () => controller.abort()
   }, [id, order, paperId, sourceId])
 
-  if (!pilot) return { ...detail, ...image }
+  if (!pilot || !detail.loading) return { ...detail, ...image }
   const note = row.pilot_reading
   return { ...pilot, courseScope: note?.courseScope, provenance: note?.provenance, ...image }
 }

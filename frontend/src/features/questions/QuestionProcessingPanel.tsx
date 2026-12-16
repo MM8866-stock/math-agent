@@ -8,6 +8,7 @@ import { QuestionContent } from '@/components/QuestionContent'
 import { getQuestionProcessing, requestQuestionProcessing, type QuestionDto, type QuestionProcessingDto, type ProcessingFeatureCardDto, type ProcessingSolutionCardDto } from '@/lib/api'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
+import { solutionEntry } from '@/lib/view-models/solution-entry'
 import { scopeLabel } from '@/lib/view-models/question-processing'
 
 const BUTTON = 'rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50'
@@ -211,6 +212,18 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
 function TextList({ title, items }: { title: string; items: string[] }) {
   return items.length ? <div><h4 className="text-xs font-semibold text-slate-500">{title}</h4><ul className="mt-1 list-inside list-disc space-y-1 text-sm">{items.map((text, i) => <li key={i}><QuestionContent text={text} className="inline" /></li>)}</ul></div> : null
 }
+function NoteBlock({ title, text, tone = 'slate' }: { title: string; text?: string | null; tone?: 'slate' | 'indigo' | 'amber' }) {
+  if (!text?.trim()) return null
+  const styles = {
+    slate: { box: 'bg-slate-50', title: 'text-slate-900' },
+    indigo: { box: 'bg-indigo-50/70', title: 'text-indigo-900' },
+    amber: { box: 'bg-amber-50/70', title: 'text-amber-900' },
+  }[tone]
+  return <section aria-label={title} className={`space-y-1.5 rounded-xl p-4 ${styles.box}`}>
+    <h3 className={`text-sm font-semibold ${styles.title}`}>{title}</h3>
+    <QuestionContent text={text} className="text-sm leading-7 text-slate-800" />
+  </section>
+}
 function Evidence({ refs }: { refs: string[] }) { return <span className="ml-2 break-all font-mono text-xs text-slate-400">证据 {refs.join('、')}</span> }
 function FinalAnswer({ card }: { card: ProcessingSolutionCardDto }) {
   const answer = card.final_answer
@@ -234,6 +247,7 @@ function FeatureCard({ card, showAnswer }: { card: ProcessingSolutionCardDto | P
     <div className="grid gap-4 sm:grid-cols-2"><h3 className="text-sm font-semibold sm:col-span-2">理解题意</h3>
       <TextList title="对象" items={card.meaning.objects} /><TextList title="表征" items={card.meaning.representations} /><TextList title="变量与范围" items={card.meaning.variables} /><TextList title="量词" items={card.meaning.quantifiers} /><TextList title="条件" items={card.meaning.conditions} /><TextList title="目标" items={[card.meaning.goal]} /><TextList title="固定关系" items={card.meaning.fixed_relations} /><TextList title="变化关系" items={card.meaning.varying_relations} />
     </div>
+    <NoteBlock title="思路点睛" text={solutionEntry(card.entry, card.steps.map(step => step.action))} tone="indigo" />
     {card.steps.length > 0 && (
       <section aria-label="解题步骤">
         <h3 className="text-sm font-semibold">解题步骤</h3>
@@ -272,6 +286,8 @@ function FeatureCard({ card, showAnswer }: { card: ProcessingSolutionCardDto | P
         <QuestionContent text={point.description} /><Evidence refs={point.evidence_refs} />
       </div>
     ))}
+    <NoteBlock title="验算" text={card.verification} tone="slate" />
+    <NoteBlock title="易错点" text={card.pitfall} tone="amber" />
     {showAnswer && <FinalAnswer card={card} />}
     {'knowledge' in card && <details className="space-y-3">
       <summary className="w-fit cursor-pointer text-sm font-medium text-slate-600">知识点、方法与依据</summary>

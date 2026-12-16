@@ -897,6 +897,9 @@ export type ProcessingStatus = 'pending' | 'queued' | 'running' | 'ready' | 'nee
 export interface ProcessingSolutionCardDto {
   applied_fields?: string[]
   final_answer?: { text: string; step_ids: string[] } | null
+  entry?: string | null
+  verification?: string | null
+  pitfall?: string | null
   completeness: { status: 'analyzable' | 'missing' | 'needs_review'; reasons: string[]; missing: string[]; conflicts: string[] }
   meaning: { objects: string[]; representations: string[]; variables: string[]; quantifiers: string[]; conditions: string[]; goal: string; fixed_relations: string[]; varying_relations: string[] }
   steps: { id: string; action: string; depends_on: string[]; prerequisites: string[]; evidence_type: 'source' | 'derived'; evidence_refs: string[] }[]

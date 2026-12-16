@@ -2,6 +2,7 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
 
+import { solutionEntry } from '@/lib/view-models/solution-entry'
 import { QuestionContent, QuestionFigures, QuestionOptions, optionEntries, questionFigures } from '@/components/QuestionContent'
 import { API_BASE_URL, type PaperQuestionDto, type QuestionFigureDto } from '@/lib/api'
 import { isOptionLabel } from '@/lib/question-options'
@@ -203,7 +204,7 @@ function Note({ title, text }: { title: string; text: string }) {
 }
 
 function PilotExplanation({ pilot, id }: { pilot: PaperPilotSolution; id: string }) {
-  const { correction, entry, steps, verification, pitfall, recheck } = pilot
+  const { correction, entry, steps, verification, pitfall } = pilot
   return (
     <>
       {correction && (
@@ -218,7 +219,8 @@ function PilotExplanation({ pilot, id }: { pilot: PaperPilotSolution; id: string
       )}
       <section className={styles.panel} aria-label="独立解答与验算">
         <h3>独立解答与验算</h3>
-        <Note title="切入点" text={entry} />
+        <Note title="思路点睛" text={solutionEntry(entry, steps)} />
+        {steps.length > 0 && <h4 className="mt-4 text-sm font-semibold">解题步骤</h4>}
         {steps.length ? (
           <ol className={styles.steps}>
             {steps.map((text, i) => (
@@ -231,12 +233,6 @@ function PilotExplanation({ pilot, id }: { pilot: PaperPilotSolution; id: string
         ) : <p className={styles.hint}>暂无完整推导，不能据此确认答案。</p>}
         <Note title="验算" text={verification} />
         <Note title="易错点" text={pitfall} />
-        {correction ? (
-          <details className="mt-4 text-sm">
-            <summary className="cursor-pointer font-medium text-teal-800">二次复核记录 · 解析问题已修正</summary>
-            <Note title="历史记录，仅供对照" text={recheck} />
-          </details>
-        ) : <Note title="二次复核" text={recheck} />}
       </section>
     </>
   )
@@ -269,7 +265,7 @@ function Evidence({ pilot, id }: { pilot: PaperPilotSolution; id: string }) {
   return (
     <aside className={styles.stack} aria-label="试评依据">
       <section className={styles.panel}>
-        <h3>八维难度</h3>
+        <h3>旧版八维难度</h3>
         <p className={styles.hint}>{pilot.score == null ? '证据不足，未知项不计零分，不给出总分。' : '未校准估计分，不代表实际得分率。'}</p>
         {pilot.difficulty.map((dim) => {
           const step = Number(/^step:(\d+)$/.exec(dim.evidence_ref)?.[1])

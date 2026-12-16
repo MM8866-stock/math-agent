@@ -53,3 +53,43 @@ export function metadataEvidenceSteps(evidence: unknown): Array<{ id: string; ac
     return [{ id: step.id, action: step.action, type: 'evidence_type' in step && typeof step.evidence_type === 'string' ? step.evidence_type : null }]
   })
 }
+
+export const MATRIX_V2_SCHEME = 'matrix_v2'
+export const MATRIX_V2_DIMENSION_KEYS = ['knowledge', 'computation', 'thinking'] as const
+const MATRIX_V2_DIMENSION_KEY_SET = new Set<string>(MATRIX_V2_DIMENSION_KEYS)
+
+export function isMatrixV2Dimensions(rows?: ReadonlyArray<{ key: string }> | null): boolean {
+  if (!rows || rows.length !== MATRIX_V2_DIMENSION_KEYS.length) return false
+  const keys = new Set(rows.map((row) => row.key))
+  return keys.size === MATRIX_V2_DIMENSION_KEYS.length && rows.every((row) => MATRIX_V2_DIMENSION_KEY_SET.has(row.key))
+}
+
+export function isMatrixV2Scheme(
+  scheme?: string | null,
+  rows?: ReadonlyArray<{ key: string }> | null,
+): boolean {
+  if (scheme === MATRIX_V2_SCHEME) return true
+  if (scheme != null && scheme !== '') return false
+  return isMatrixV2Dimensions(rows)
+}
+
+export function metadataDifficultyTierLabel(label?: string | null): string {
+  const text = label?.trim()
+  return text ? text : '待定'
+}
+
+export function metadataDifficultySummary(
+  result: {
+    difficulty_scheme?: string | null
+    difficulty_label?: string | null
+    difficulty_final_score?: number | null
+    calibration_status?: string | null
+  },
+  rows?: ReadonlyArray<{ key: string }> | null,
+): string {
+  if (isMatrixV2Scheme(result.difficulty_scheme, rows)) {
+    return `难度档位（未校准）：${metadataDifficultyTierLabel(result.difficulty_label)}`
+  }
+  const prefix = result.calibration_status === 'calibrated' ? '难度分' : '未校准估计分'
+  return `${prefix}：${result.difficulty_final_score ?? '未知'}`
+}

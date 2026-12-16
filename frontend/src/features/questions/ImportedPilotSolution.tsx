@@ -3,6 +3,7 @@
 
 import { useId } from 'react'
 
+import { solutionEntry } from '@/lib/view-models/solution-entry'
 import { QuestionContent } from '@/components/QuestionContent'
 import type { PaperPilotSolution } from '@/lib/api'
 
@@ -22,7 +23,7 @@ function NoteBlock({ title, text }: { title: string; text?: string | null }) {
   )
 }
 
-/** 展示单题命中的导入 AI 解析（答案、切入点、步骤、验算、易错、修正与复核），不重复原文。 */
+/** 展示单题命中的导入 AI 解析（答案、思路点睛、步骤、验算、易错点与修订），不重复原文。 */
 export function ImportedPilotSolution({ pilot }: { pilot: PaperPilotSolution }) {
   const id = useId()
   const reviewReasons = pilot.review_reasons ?? []
@@ -99,7 +100,7 @@ export function ImportedPilotSolution({ pilot }: { pilot: PaperPilotSolution }) 
         />
       </div>
 
-      <NoteBlock title="切入点" text={pilot.entry} />
+      <NoteBlock title="思路点睛" text={solutionEntry(pilot.entry, steps)} />
 
       <div className="space-y-2">
         <h4 className="text-xs font-semibold text-slate-500">解题步骤</h4>
@@ -129,25 +130,10 @@ export function ImportedPilotSolution({ pilot }: { pilot: PaperPilotSolution }) 
       <NoteBlock title="验算" text={pilot.verification} />
       <NoteBlock title="易错点" text={pilot.pitfall} />
 
-      {pilot.recheck?.trim() ? (
-        pilot.correction ? (
-          <details className="text-sm">
-            <summary className="w-fit cursor-pointer font-medium text-teal-800 hover:text-teal-950">
-              二次复核记录 · 解析问题已修正
-            </summary>
-            <div className="mt-2 rounded-lg bg-slate-50 p-3">
-              <NoteBlock title="历史记录，仅供对照" text={pilot.recheck} />
-            </div>
-          </details>
-        ) : (
-          <NoteBlock title="二次复核" text={pilot.recheck} />
-        )
-      ) : null}
-
       {hasMetadataSummary && (
         <details className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 text-sm">
           <summary className="w-fit cursor-pointer font-medium text-slate-700 hover:text-slate-950">
-            导入 AI 知识点、方法与八维难度
+            导入 AI 知识点、方法与旧版八维难度
             {difficulty.length > 0 && (
               <span className="ml-2 text-xs font-normal text-slate-500">
                 {pilot.score == null || unknownDimensions > 0 ? '难度待定' : `估计难度 ${pilot.score} / 100`}
@@ -177,7 +163,7 @@ export function ImportedPilotSolution({ pilot }: { pilot: PaperPilotSolution }) 
             {difficulty.length > 0 && (
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-xs font-semibold text-slate-500">八维难度</h4>
+                  <h4 className="text-xs font-semibold text-slate-500">旧版八维难度</h4>
                   <span className="text-xs text-slate-500">
                     {unknownDimensions > 0
                       ? `${unknownDimensions} 个维度待核对，暂不计算总分`

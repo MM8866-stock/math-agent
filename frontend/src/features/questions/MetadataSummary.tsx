@@ -2,7 +2,10 @@ import type {
   AssessmentSummary, MetadataAssessmentDto, MetadataDimensionScore, MetadataDimensionView,
   MetadataKnowledgeEntry, QuestionMetadataDto,
 } from '@/lib/api/question-metadata'
-import { metadataEvidenceLabel, metadataEvidenceSteps, metadataRoleLabel } from '@/lib/view-models/question-metadata'
+import {
+  isMatrixV2Scheme, metadataDifficultySummary, metadataDifficultyTierLabel,
+  metadataEvidenceLabel, metadataEvidenceSteps, metadataRoleLabel,
+} from '@/lib/view-models/question-metadata'
 import { reviewDimensions } from './MetadataReviewForm'
 
 const expired = (state: MetadataDimensionView) => state.stale || state.applicability === 'stale'
@@ -19,8 +22,16 @@ export function metadataDescription(view: QuestionMetadataDto | null) {
       parts.push(count ? `已确认 ${count} 项核心知识` : '知识点已确认')
     }
     if (confirmed(difficulty)) {
-      const score = difficulty.difficulty ? difficulty.difficulty.final_score : difficulty.current_assessment?.difficulty_final_score
-      parts.push(score == null ? '难度已确认' : `已确认难度 ${score}${difficulty.calibration_status === 'calibrated' ? '' : '（未校准）'}`)
+      const detail = difficulty.difficulty
+      const current = difficulty.current_assessment
+      const scheme = detail?.scheme ?? current?.difficulty_scheme ?? null
+      if (isMatrixV2Scheme(scheme, detail?.dimensions)) {
+        const label = metadataDifficultyTierLabel(detail ? detail.label : current?.difficulty_label)
+        parts.push(`已确认难度 ${label}（未校准）`)
+      } else {
+        const score = detail ? detail.final_score : current?.difficulty_final_score
+        parts.push(score == null ? '难度已确认' : `已确认难度 ${score}${difficulty.calibration_status === 'calibrated' ? '' : '（未校准）'}`)
+      }
     }
   }
   return parts.join(' · ') || (view?.latest_run ? '查看知识点、难度明细与复核记录' : '选择课程范围后生成难度与知识点建议')
@@ -40,7 +51,24 @@ function Knowledge({ entries }: { entries?: MetadataKnowledgeEntry[] | null }) {
   })}</ul>
 }
 
-function Scores({ rows }: { rows: MetadataDimensionScore[] }) {
+function Scores({ rows, matrixV2 }: { rows: MetadataDimensionScore[]; matrixV2: boolean }) {
+  if (matrixV2) {
+    return <table className="w-full table-fixed text-left text-sm">
+      <caption className="pb-2 text-left font-medium">三维难度明细</caption>
+      <thead className="text-xs text-slate-500"><tr className="max-sm:grid max-sm:grid-cols-[60%_40%]">
+        <th scope="col" className="sm:w-1/4">维度</th><th scope="col" className="sm:w-[16%]">等级</th>
+        <th scope="col" className="hidden sm:table-cell">依据</th>
+      </tr></thead>
+      <tbody>{rows.map((row) => <tr key={row.key} className="border-t border-slate-200 max-sm:grid max-sm:grid-cols-[60%_40%]">
+        <th scope="row" className="py-2 font-medium">{row.name || row.key}</th>
+        <td className="py-2">{row.uncertain ? '不确定' : row.level ?? '待定'}</td>
+        <td className="col-span-full pb-2 text-xs leading-5 text-slate-600 sm:pt-2">
+          {row.note && <p>{row.note}</p>}
+          {row.evidence_ref ? <p>{metadataEvidenceLabel(row.evidence_type)}：{row.evidence_ref}</p> : !row.note && '未提供依据'}
+        </td>
+      </tr>)}</tbody>
+    </table>
+  }
   return <table className="w-full table-fixed text-left text-sm">
     <caption className="pb-2 text-left font-medium">八维难度明细</caption>
     <thead className="text-xs text-slate-500"><tr className="max-sm:grid max-sm:grid-cols-[36%_24%_40%]">
@@ -50,7 +78,7 @@ function Scores({ rows }: { rows: MetadataDimensionScore[] }) {
     <tbody>{rows.map((row) => <tr key={row.key} className="border-t border-slate-200 max-sm:grid max-sm:grid-cols-[36%_24%_40%]">
       <th scope="row" className="py-2 font-medium">{row.name || row.key}</th>
       <td className="py-2">{row.uncertain ? '不确定' : row.level ?? '未知'}</td>
-      <td className="py-2 tabular-nums">{row.uncertain || row.score == null ? '未知' : row.score} / {row.max_score}</td>
+      <td className="py-2 tabular-nums">{row.uncertain || row.score == null ? '未知' : row.score} / {row.max_score ?? '未知'}</td>
       <td className="col-span-full pb-2 text-xs leading-5 text-slate-600 sm:pt-2">
         {row.note && <p>{row.note}</p>}
         {row.evidence_ref ? <p>{metadataEvidenceLabel(row.evidence_type)}：{row.evidence_ref}</p> : !row.note && '未提供依据'}
@@ -60,10 +88,20 @@ function Scores({ rows }: { rows: MetadataDimensionScore[] }) {
 }
 
 function Difficulty({ result, rows, compact }: {
-  result: Pick<AssessmentSummary, 'difficulty_final_score' | 'difficulty_total_score' | 'calibration_status' | 'difficulty_label'>
+  result: Pick<AssessmentSummary, 'difficulty_final_score' | 'difficulty_total_score' | 'calibration_status' | 'difficulty_label' | 'difficulty_scheme'>
   rows?: MetadataDimensionScore[] | null
   compact?: boolean
 }) {
+  const matrixV2 = isMatrixV2Scheme(result.difficulty_scheme, rows)
+  if (matrixV2) {
+    return <div className="space-y-2">
+      <div className="flex flex-wrap items-baseline gap-x-3">
+        <strong className="text-amber-800">{metadataDifficultySummary(result, rows)}</strong>
+        <span className="text-xs text-slate-500">先按数学思维与运算复杂度查表，再按知识广度调整档位。</span>
+      </div>
+      {rows?.length ? compact ? <details><summary className="cursor-pointer">查看已确认的难度明细</summary><Scores rows={rows} matrixV2 /></details> : <Scores rows={rows} matrixV2 /> : null}
+    </div>
+  }
   const calibrated = result.calibration_status === 'calibrated'
   return <div className="space-y-2">
     <div className="flex flex-wrap items-baseline gap-x-3">
@@ -71,7 +109,7 @@ function Difficulty({ result, rows, compact }: {
       {calibrated && result.difficulty_label && <span>{result.difficulty_label}</span>}
       {result.difficulty_total_score != null && <span className="text-xs text-slate-500">原始总分：{result.difficulty_total_score}</span>}
     </div>
-    {rows?.length ? compact ? <details><summary className="cursor-pointer">查看已确认的难度明细</summary><Scores rows={rows} /></details> : <Scores rows={rows} /> : null}
+    {rows?.length ? compact ? <details><summary className="cursor-pointer">查看已确认的难度明细</summary><Scores rows={rows} matrixV2={false} /></details> : <Scores rows={rows} matrixV2={false} /> : null}
   </div>
 }
 
@@ -139,6 +177,7 @@ export function MetadataSummary({ view, assessment }: { view: QuestionMetadataDt
       {confirmed(difficulty) && current && <Difficulty result={detail ? {
         calibration_status: difficulty.calibration_status, difficulty_final_score: detail.final_score,
         difficulty_total_score: detail.total_score, difficulty_label: detail.label,
+        difficulty_scheme: detail.scheme ?? current.difficulty_scheme ?? null,
       } : current} rows={detail?.dimensions} compact={Boolean(rows?.length)} />}
     </section>}
     {(['knowledge', 'difficulty'] as const).map((key) => view.dimensions[key].review_status === 'skipped' &&
@@ -148,7 +187,10 @@ export function MetadataSummary({ view, assessment }: { view: QuestionMetadataDt
       {k && knowledge.auto_filled && <p>知识点已自动补入</p>}
       {k && <Knowledge entries={entries} />}
       {diff && difficulty.auto_filled && <p>难度评估已自动补入</p>}
-      {diff && <Difficulty result={diff.result} rows={rows} />}
+      {diff && <Difficulty result={{
+        ...diff.result,
+        difficulty_scheme: diff.result.difficulty_scheme ?? diff.run?.difficulty_scheme ?? (diff.projected ? detail?.scheme : null) ?? null,
+      }} rows={rows} />}
     </section>}
     {assessment && (!stale.length || freshSuggestion) && <RunEvidence assessment={assessment} />}
   </>

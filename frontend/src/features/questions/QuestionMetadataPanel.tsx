@@ -1,6 +1,6 @@
 'use client'
 
-// 分析仅产生建议；此面板不调用人工决策接口，也不在前端计算总分。
+// 分析仅产生建议；此面板不调用人工决策接口，也不在前端计算总分或难度档位。
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { GenerationElapsed } from './GenerationElapsed'
@@ -12,7 +12,7 @@ import {
 } from '@/lib/api/question-metadata'
 import { usePolling } from '@/lib/hooks/usePolling'
 import {
-  metadataDecisionLabel, metadataErrorMessage, metadataFailureLabel,
+  metadataDecisionLabel, metadataDifficultySummary, metadataErrorMessage, metadataFailureLabel,
   metadataRunActive, metadataScopeLabels, metadataSourceLabel, metadataStatusLabel,
 } from '@/lib/view-models/question-metadata'
 import { MetadataSummary, metadataDescription } from './MetadataSummary'
@@ -249,7 +249,7 @@ function MetadataSession({ question, onQuestionChanged, actions, processingActiv
         <h3 className="font-medium">历史记录摘要</h3>
         {view.assessment_history?.length ? <ul className="space-y-2 text-sm">{view.assessment_history.map((item) => <li key={item.id} className="break-all">
           {metadataSourceLabel(item.source)} · 题目版本 {item.question_version} · {new Date(item.created_at).toLocaleString('zh-CN')} · 评估 {item.id}
-          <span> · {item.calibration_status === 'calibrated' ? '难度分' : '未校准估计分'}：{item.difficulty_final_score ?? '未知'}</span>
+          <span> · {metadataDifficultySummary(item)}</span>
           {item.legacy ? <span> · 未按新规则验证</span> : null}
         </li>)}</ul> : null}
         {view.decision_history?.length ? <ul className="space-y-2 text-sm">{view.decision_history.map((item) => <li key={item.id}>

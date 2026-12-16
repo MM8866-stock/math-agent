@@ -1,7 +1,7 @@
 'use client'
 
 // 人工复核表单：知识点与难度分别 confirm/replace/skip。
-// 边界：不编辑总分（由后端规则重算）；replace 必须填理由；stale 或已取消的运行禁止应用；
+// 边界：不编辑总分或难度档位（由后端规则重算）；replace 必须填理由；stale 或已取消的运行禁止应用；
 // 提交前重新读取最新 question.version，409 只提示刷新，不自动覆盖。
 import { isAxiosError } from 'axios'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -12,7 +12,10 @@ import {
   type MetadataKnowledgeEntryInput, type MetadataTaxonomyDto, type MetadataTaxonomyEntryDto,
   type QuestionMetadataDto,
 } from '@/lib/api/question-metadata'
-import { metadataErrorMessage, metadataEvidenceLabel, metadataRoleLabel, metadataSourceLabel } from '@/lib/view-models/question-metadata'
+import {
+  isMatrixV2Dimensions, isMatrixV2Scheme, metadataDifficultyTierLabel,
+  metadataErrorMessage, metadataEvidenceLabel, metadataRoleLabel, metadataSourceLabel,
+} from '@/lib/view-models/question-metadata'
 
 type Dimension = 'knowledge' | 'difficulty'
 type Action = 'confirm' | 'replace' | 'skip'
@@ -63,31 +66,63 @@ export function MetadataReviewForm({ questionId, view, assessment, runStatus, on
   const [error, setError] = useState<string | null>(null)
   const [conflict, setConflict] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const initialized = useRef(false)
+  const initializedEntries = useRef(false)
+  const initializedDimensionKeys = useRef<string | null>(null)
 
   const knowledgeSuggestion = view.dimensions.knowledge.latest_suggestion
   const difficultySuggestion = view.dimensions.difficulty.latest_suggestion
+  const difficultyView = view.dimensions.difficulty
+  const suggestionAssessment = assessment?.assessment_id === difficultySuggestion?.id ? assessment : null
+  const suggestionScheme = difficultySuggestion?.difficulty_scheme ?? suggestionAssessment?.difficulty_scheme ?? null
+  const difficultyProjected = Boolean(
+    difficultyView?.difficulty && (
+      !difficultyView.current_assessment || difficultyView.current_assessment.id === difficultySuggestion?.id
+    ),
+  )
   const baseEntries = useMemo(() => {
     const { current_assessment, entries } = view.dimensions.knowledge
     if (entries && (!current_assessment || current_assessment.id === knowledgeSuggestion?.id)) return entries
     return assessment?.assessment_id === knowledgeSuggestion?.id ? assessment?.knowledge_entries ?? [] : []
   }, [view, assessment, knowledgeSuggestion])
   const baseDimensions = useMemo(() => {
-    const { current_assessment, difficulty } = view.dimensions.difficulty
-    if (difficulty?.dimensions && (!current_assessment || current_assessment.id === difficultySuggestion?.id)) return difficulty.dimensions
-    return assessment?.assessment_id === difficultySuggestion?.id ? assessment?.difficulty_dimensions ?? [] : []
-  }, [view, assessment, difficultySuggestion])
-  const difficultyView = view.dimensions.difficulty
+    const { difficulty } = view.dimensions.difficulty
+    const projectedRows = difficultyProjected ? difficulty?.dimensions : null
+    const schemeCompatible = !projectedRows?.length || !suggestionScheme || (
+      difficulty?.scheme
+        ? difficulty.scheme === suggestionScheme
+        : isMatrixV2Scheme(suggestionScheme) === isMatrixV2Dimensions(projectedRows)
+    )
+    if (projectedRows?.length && schemeCompatible) return projectedRows
+    return suggestionAssessment?.difficulty_dimensions ?? []
+  }, [view, difficultyProjected, suggestionAssessment, suggestionScheme])
+  const matrixV2 = isMatrixV2Scheme(
+    suggestionScheme ?? (difficultyProjected ? difficultyView?.difficulty?.scheme : null),
+    baseDimensions,
+  )
+  const readOnlyLabel = difficultySuggestion?.difficulty_label
+    ?? suggestionAssessment?.difficulty_label
+    ?? (difficultyProjected ? difficultyView?.difficulty?.label : null)
+    ?? null
+  const readOnlyTotal = difficultySuggestion?.difficulty_total_score
+    ?? suggestionAssessment?.difficulty_total_score
+    ?? (difficultyProjected ? difficultyView?.difficulty?.total_score : null)
+    ?? null
+  const dimensionKeySignature = useMemo(() => baseDimensions.map((item) => item.key).join(','), [baseDimensions])
 
   useEffect(() => {
-    if (initialized.current) return
-    initialized.current = true
+    if (initializedEntries.current) return
+    initializedEntries.current = true
     setEntries(baseEntries.map((entry) => ({
       stable_id: entry.stable_id,
       role: (ROLES as readonly string[]).includes(entry.role) ? entry.role as MetadataKnowledgeEntryInput['role'] : 'core',
       sub_question: entry.sub_question ?? null,
       evidence: (entry.evidence ?? []).map((item) => ({ type: item.type, ref: item.ref })),
     })))
+  }, [baseEntries])
+
+  useEffect(() => {
+    if (initializedDimensionKeys.current === dimensionKeySignature) return
+    initializedDimensionKeys.current = dimensionKeySignature
     setLevels(Object.fromEntries(baseDimensions.map((dimension) => [dimension.key, {
       level: dimension.level ?? '',
       uncertain: dimension.uncertain || !dimension.level,
@@ -95,7 +130,7 @@ export function MetadataReviewForm({ questionId, view, assessment, runStatus, on
       evidence_ref: dimension.evidence_ref ?? '',
       note: dimension.note ?? '',
     }])))
-  }, [baseEntries, baseDimensions])
+  }, [baseDimensions, dimensionKeySignature])
 
   const loadCatalog = useCallback(async (params: { keyword?: string; parent?: string } = {}) => {
     setCatalogError(null)
@@ -126,7 +161,14 @@ export function MetadataReviewForm({ questionId, view, assessment, runStatus, on
       }
       if (action === 'replace') {
         if (dimension === 'knowledge') item.knowledge_entries = entries
-        else item.difficulty_levels = levels
+        else item.difficulty_levels = Object.fromEntries(baseDimensions.map(({ key }) => {
+          const draft = levels[key]
+          if (!matrixV2) return [key, draft]
+          return [key, {
+            ...draft, level: draft.uncertain ? undefined : draft.level,
+            evidence_ref: draft.evidence_ref.trim() || null, note: draft.note.trim() || null,
+          }]
+        }))
       }
       decisions.push(item)
     }
@@ -149,10 +191,10 @@ export function MetadataReviewForm({ questionId, view, assessment, runStatus, on
       if (entries.some((entry) => !entry.stable_id.trim())) return '知识点标准 ID 不能为空。'
     }
     if (dimensions.includes('difficulty') && actions.difficulty === 'replace') {
-      if (!baseDimensions.length) return '缺少八维明细，无法修正难度，请先发起分析。'
+      if (!baseDimensions.length) return matrixV2 ? '缺少三维难度明细，无法修正难度，请先发起分析。' : '缺少八维明细，无法修正难度，请先发起分析。'
       for (const dimension of baseDimensions) {
         const draft = levels[dimension.key]
-        if (!draft || (!draft.uncertain && !draft.level)) return `维度「${dimension.name}」需要选择等级或标记不确定。`
+        if (!draft || (!draft.uncertain && !draft.level)) return `维度「${dimension.name || dimension.key}」需要选择等级或标记不确定。`
       }
     }
     return null
@@ -236,14 +278,16 @@ export function MetadataReviewForm({ questionId, view, assessment, runStatus, on
           suggestion={difficultySuggestion}
           onAction={(action) => setActions((current) => ({ ...current, difficulty: action }))}
         />
-        {difficultyView?.calibration_status !== 'calibrated' || difficultySuggestion?.calibration_status !== 'calibrated' ? (
+        {matrixV2 || difficultyView?.calibration_status !== 'calibrated' || difficultySuggestion?.calibration_status !== 'calibrated' ? (
           <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
-            难度规则尚未校准：当前分数是未校准估计分，人工确认不会使其变为已校准，该提示不可消除。
+            {matrixV2
+              ? '当前档位按三维规则评定，尚未用学生作答数据校准。'
+              : '难度规则尚未校准：当前分数是未校准估计分，人工确认不会使其变为已校准，该提示不可消除。'}
           </p>
         ) : null}
         {actions.difficulty === 'replace' ? <DifficultyEditor
           dimensions={baseDimensions} levels={levels} busy={busy}
-          readOnlyTotal={difficultyView?.difficulty?.total_score ?? difficultySuggestion?.difficulty_total_score ?? null}
+          matrixV2={matrixV2} readOnlyLabel={readOnlyLabel} readOnlyTotal={readOnlyTotal}
           onChange={setLevels}
         /> : null}
       </>}
@@ -262,7 +306,11 @@ export function MetadataReviewForm({ questionId, view, assessment, runStatus, on
       <button type="button" className={buttonClass} disabled={busy} onClick={() => void submit()}>
         {busy ? '提交中' : '应用人工复核'}
       </button>
-      <p className="text-xs text-slate-500">仅提交当前勾选的处理方式；总分由后端按规则重算，前端不提供总分编辑。</p>
+      <p className="text-xs text-slate-500">
+        {matrixV2
+          ? '调整维度并提交后，系统会重新查表确定难度档位。'
+          : '仅提交当前勾选的处理方式；总分由后端按规则重算，前端不提供总分编辑。'}
+      </p>
     </section>
   )
 }
@@ -372,47 +420,54 @@ function KnowledgeEditor({ entries, busy, catalogError, onChange, onLoadCatalog 
   )
 }
 
-function DifficultyEditor({ dimensions, levels, busy, readOnlyTotal, onChange }: {
+function DifficultyEditor({ dimensions, levels, busy, matrixV2, readOnlyLabel, readOnlyTotal, onChange }: {
   dimensions: MetadataAssessmentDto['difficulty_dimensions']; levels: Record<string, DifficultyDraft>
-  busy: boolean; readOnlyTotal: string | number | null
+  busy: boolean; matrixV2: boolean; readOnlyLabel: string | null; readOnlyTotal: string | number | null
   onChange: (levels: Record<string, DifficultyDraft>) => void
 }) {
   const patch = (key: string, change: Partial<DifficultyDraft>) =>
     onChange({ ...levels, [key]: { ...levels[key], ...change } })
   return (
     <section aria-label="修正难度" className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
-      <p className="text-slate-600">八维等级可改为 L0–L4 或标记不确定；证据类型与引用用于说明依据。</p>
-      <p className="text-amber-900">总分由后端规则重算，不可编辑（当前：{readOnlyTotal ?? '未知'}）。</p>
+      <p className="text-slate-600">{matrixV2 ? '三维等级可改为 L0–L4 或标记不确定；证据类型与引用用于说明依据。' : '八维等级可改为 L0–L4 或标记不确定；证据类型与引用用于说明依据。'}</p>
+      <p className="text-amber-900">
+        {matrixV2
+          ? `当前档位为${metadataDifficultyTierLabel(readOnlyLabel)}。修改各维等级后，系统将在提交时重新定级。`
+          : `总分由后端规则重算，不可编辑（当前：${readOnlyTotal ?? '未知'}）。`}
+      </p>
       {dimensions?.map((dimension) => {
         const draft = levels[dimension.key]
         if (!draft) return null
+        const label = dimension.name || dimension.key
         return <div key={dimension.key} className="space-y-2 rounded border border-slate-200 bg-white p-2">
-          <p className="font-medium">{dimension.name}（{dimension.key}）· 满分 {dimension.max_score}</p>
+          <p className="font-medium">
+            {label}{!matrixV2 && `（${dimension.key}）`}{!matrixV2 && dimension.max_score != null ? `· 满分 ${dimension.max_score}` : ''}
+          </p>
           <div className="flex flex-wrap items-center gap-2">
-            <select aria-label={`${dimension.name} 等级`} className={inputClass} disabled={busy || draft.uncertain}
+            <select aria-label={`${label} 等级`} className={inputClass} disabled={busy || draft.uncertain}
               value={draft.uncertain ? '' : draft.level}
               onChange={(event) => patch(dimension.key, { level: event.target.value })}>
               <option value="">请选择等级</option>
               {LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
             </select>
             <label className="inline-flex items-center gap-1">
-              <input type="checkbox" aria-label={`${dimension.name} 不确定`} checked={draft.uncertain} disabled={busy}
+              <input type="checkbox" aria-label={`${label} 不确定`} checked={draft.uncertain} disabled={busy}
                 onChange={(event) => patch(dimension.key, { uncertain: event.target.checked, level: event.target.checked ? '' : draft.level })} />
               不确定
             </label>
-            <select aria-label={`${dimension.name} 证据类型`} className={inputClass} value={draft.evidence_type} disabled={busy}
+            <select aria-label={`${label} 证据类型`} className={inputClass} value={draft.evidence_type} disabled={busy}
               onChange={(event) => patch(dimension.key, { evidence_type: event.target.value })}>
               <option value="source">{metadataEvidenceLabel('source')}</option>
               <option value="derived">{metadataEvidenceLabel('derived')}</option>
             </select>
-            <input aria-label={`${dimension.name} 证据引用`} className={inputClass} value={draft.evidence_ref} disabled={busy}
+            <input aria-label={`${label} 证据引用`} className={inputClass} value={draft.evidence_ref} disabled={busy}
               onChange={(event) => patch(dimension.key, { evidence_ref: event.target.value })} />
-            <input aria-label={`${dimension.name} 备注`} className={inputClass} value={draft.note} disabled={busy}
+            <input aria-label={`${label} 备注`} className={inputClass} value={draft.note} disabled={busy}
               onChange={(event) => patch(dimension.key, { note: event.target.value })} />
           </div>
         </div>
       })}
-      {!dimensions?.length ? <p className="text-amber-800">缺少八维明细，无法修正难度，请先发起分析。</p> : null}
+      {!dimensions?.length ? <p className="text-amber-800">{matrixV2 ? '缺少三维难度明细，无法修正难度，请先发起分析。' : '缺少八维明细，无法修正难度，请先发起分析。'}</p> : null}
     </section>
   )
 }

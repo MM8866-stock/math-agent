@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { QuestionDto } from '@/lib/api'
 import { api } from '@/lib/api/client'
 import { getQuestionMetadata, getQuestionMetadataRun, type MetadataCourseScope } from '@/lib/api/question-metadata'
-import { metadataErrorMessage } from '@/lib/view-models/question-metadata'
+import { isMatrixV2Scheme, metadataDifficultySummary, metadataErrorMessage } from '@/lib/view-models/question-metadata'
 
 type Dimension = 'knowledge' | 'difficulty'
 interface Candidate { id: string; number: number; version: number; assessmentId: string; summary: string; eligible: Dimension[] }
@@ -68,8 +68,13 @@ function BatchSession({ questions, disabled }: { questions: QuestionDto[]; disab
           return !state.stale && state.applicability === 'current' && state.review_status !== 'confirmed' && state.current_assessment?.id === result.assessment?.assessment_id
         })
         if (!eligible.length) throw new Error('已确认、已过期或当前评估不一致，请在详情中复核')
-        next.push({ id: q.id, number: q.question_number, version: view.version, assessmentId: result.assessment.assessment_id, eligible,
-          summary: `${result.assessment.knowledge_entries?.map((entry) => entry.stable_id).join('、') || '无知识点'}；${result.assessment.calibration_status === 'calibrated' ? '难度分' : '未校准估计分'}：${result.assessment.difficulty_final_score ?? '未知'}` })
+        const assessment = result.assessment
+        const matrixV2 = isMatrixV2Scheme(assessment.difficulty_scheme, assessment.difficulty_dimensions)
+        const dimLevels = matrixV2 && assessment.difficulty_dimensions?.length
+          ? `（${assessment.difficulty_dimensions.map((item) => `${item.name || item.key} ${item.uncertain ? '不确定' : item.level ?? '待定'}`).join(' / ')}）`
+          : ''
+        next.push({ id: q.id, number: q.question_number, version: view.version, assessmentId: assessment.assessment_id, eligible,
+          summary: `${assessment.knowledge_entries?.map((entry) => entry.stable_id).join('、') || '无知识点'}；${metadataDifficultySummary(assessment, assessment.difficulty_dimensions)}${dimLevels}` })
       } catch (cause) { failures.push({ id: q.id, message: cause instanceof Error && !('response' in cause) ? cause.message : metadataErrorMessage(cause) }) }
     }
     if (alive()) { setCandidates(next); setOutcomes(failures) }
@@ -90,7 +95,7 @@ function BatchSession({ questions, disabled }: { questions: QuestionDto[]; disab
   })
   return <section aria-label="批量元数据分析" className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
     <h2 className="font-semibold">批量元数据分析</h2>
-    <p className="text-sm text-slate-600">仅处理当前页所选题目，最多 20 题；分析不会自动应用。人工确认未校准估计分不代表规则已校准。</p>
+    <p className="text-sm text-slate-600">仅处理当前页所选题目，最多 20 题；分析不会自动应用。人工确认未校准难度结果不代表规则已校准。</p>
     {questions.length > 20 ? <p role="alert">最多选择 20 题。</p> : null}
     <div className="flex flex-wrap items-center gap-2">
       <label>批量课程范围 <select className={button} value={scope} disabled={blocked} onChange={(event) => { setScope(event.target.value as MetadataCourseScope | ''); requestKey.current = null }}>

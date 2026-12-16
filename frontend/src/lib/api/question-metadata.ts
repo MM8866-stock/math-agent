@@ -15,8 +15,8 @@ export interface MetadataDimensionScore {
   name: string
   level: string | null
   uncertain: boolean
-  score: string | null
-  max_score: string
+  score: string | number | null
+  max_score: string | number | null
   evidence_type: string | null
   evidence_ref: string | null
   note: string | null
@@ -32,6 +32,7 @@ export interface AssessmentSummary {
   legacy: boolean
   run_id: string | null
   parent_assessment_id: string | null
+  difficulty_scheme?: string | null
   difficulty_total_score: string | number | null
   difficulty_final_score: number | null
   difficulty_label: string | null
@@ -48,6 +49,7 @@ export interface DecisionSummary {
   created_at: string
 }
 export interface MetadataDifficultyView {
+  scheme?: string | null
   dimensions: MetadataDimensionScore[] | null
   total_score: string | number | null
   final_score: number | null
@@ -68,7 +70,7 @@ export interface MetadataDimensionView {
   latest_decision: DecisionSummary | null
   /** 仅知识点维度返回当前条目的投影。 */
   entries?: MetadataKnowledgeEntry[] | null
-  /** 仅难度维度返回当前八维明细；总分由后端计算，前端不可编辑。 */
+  /** 仅难度维度返回当前难度明细；总分或档位由后端计算，前端不可编辑。 */
   difficulty?: MetadataDifficultyView | null
 }
 export interface MetadataRunSummary {
@@ -95,6 +97,7 @@ export interface MetadataAssessmentDto {
   assessment_id: string
   source: string
   calibration_status: string | null
+  difficulty_scheme?: string | null
   difficulty_total_score: string | number | null
   difficulty_final_score: number | null
   difficulty_label: string | null
@@ -177,7 +180,7 @@ export interface MetadataKnowledgeEntryInput {
   sub_question?: string | null
   evidence: Array<{ type: string; ref: string }>
 }
-/** 难度替换按维度 key 提交等级或 uncertain；总分由后端规则重算，前端不可编辑。 */
+/** 难度替换按维度 key 提交等级或 uncertain；总分或档位由后端规则重算，前端不可编辑。 */
 export type MetadataDifficultyLevelsInput = Record<string, {
   level?: string
   uncertain?: boolean

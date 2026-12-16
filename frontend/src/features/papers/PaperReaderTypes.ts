@@ -13,6 +13,9 @@ export type ReaderData = Omit<PaperPilotSolution, 'batch' | 'n' | 'version'> & {
   analysis_text?: string | null
   key_point_text?: string | null
   courseScope?: string
+  difficultyScheme?: string | null
+  difficultyLabel?: string | null
+  formalDifficulty?: boolean
   aiSolution?: string
   originalImage?: string
   originalError?: string

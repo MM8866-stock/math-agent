@@ -3,6 +3,8 @@ import { useId, useRef, useState } from 'react'
 import { BookOpen, ChartNoAxesColumnIncreasing, ChevronDown, Copy, FileText, RefreshCw, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 
+import { isMatrixV2Dimensions, isMatrixV2Scheme } from '@/lib/view-models/question-metadata'
+import { solutionEntry } from '@/lib/view-models/solution-entry'
 import { FigureImage, QuestionContent, QuestionFigures, QuestionOptions, optionEntries, questionFigures } from '@/components/QuestionContent'
 import { API_BASE_URL, type QuestionFigureDto } from '@/lib/api'
 import { isOptionLabel } from '@/lib/question-options'
@@ -18,6 +20,13 @@ type Props = {
   onGenerate: (kind: 'solution' | 'metadata') => void
 }
 type Mode = 'ai' | 'original' | 'compare'
+
+function difficultyText(data: ReaderData) {
+  if (isMatrixV2Scheme(data.difficultyScheme, data.difficulty)) {
+    return isMatrixV2Dimensions(data.difficulty) && data.difficulty.every(dim => dim.level) ? data.difficultyLabel : null
+  }
+  return data.difficulty.some(dim => dim.score == null || !dim.level) ? null : data.score
+}
 
 function splitFigures(data: ReaderData) {
   // 与 QuestionOptions 使用相同的标签解析规则。仅显示唯一匹配的绑定，绝不按位置猜图。
@@ -47,7 +56,7 @@ export function PaperReadingCard({ row, data, paperTitle, detailHref, onGenerate
     `${API_BASE_URL}/questions/${encodeURIComponent(row.question_id)}/figures/${encodeURIComponent(artifactId)}`
   const catalogGap = data.review_owner === '目录缺项'
   const pending = !catalogGap && Boolean(data.review_owner || data.review_reasons.length)
-  const hasAI = Boolean(row.pilot_solution || data.aiSolution?.trim() || data.answer.trim() || data.steps.length || data.correction)
+  const hasAI = Boolean(data.aiSolution?.trim() || data.answer.trim() || data.steps.length || data.correction)
   const sources = ([
     ['answer', '答案'], ['analysis', '思路'], ['solution', '解析'], ['key_point', '要点'],
   ] as const).flatMap(([key, label]) => {
@@ -139,7 +148,7 @@ export function PaperReadingCard({ row, data, paperTitle, detailHref, onGenerate
           )}
           <nav className={styles.quick} aria-label="本题快捷跳转">
             <a href={`#${id}-topics`} className={styles.core}>{primary ? <QuestionContent text={primary.name} /> : '知识点与方法'}</a>
-            <a href={`#${id}-difficulty`}>难度 {data.score == null || data.difficulty.some(({ score, level }) => score == null || !level) ? '待定' : data.score}<ChevronDown size={16} /></a>
+            <a href={`#${id}-difficulty`}>难度 {difficultyText(data) ?? '待定'}<ChevronDown size={16} /></a>
           </nav>
         </section>
         <section aria-label="解答与解析">
@@ -169,7 +178,7 @@ export function PaperReadingCard({ row, data, paperTitle, detailHref, onGenerate
         </section>
 
       </div>
-      <Evidence data={data} id={id} jump={row.pilot_solution ? jump : undefined} onGenerate={onGenerate} />
+      <Evidence data={data} id={id} jump={row.pilot_solution && !data.formalDifficulty ? jump : undefined} onGenerate={onGenerate} />
       <dialog ref={dialog} aria-label="查看大图" className={styles.dialog} onClose={() => setZoom(undefined)}>
         <button type="button" onClick={() => dialog.current?.close()}><X size={18} />关闭</button>
         {zoom && <FigureImage {...zoom} className="w-full" />}
@@ -182,7 +191,7 @@ function Note({ title, text }: { title: string; text?: string | null }) {
   return text?.trim() ? <div className={styles.note}><h3>{title}</h3><QuestionContent text={text} /></div> : null
 }
 function Explanation({ pilot, id, pending }: { pilot: ReaderData; id: string; pending: boolean }) {
-  const { correction, entry, steps, verification, pitfall, recheck } = pilot
+  const { correction, entry, steps, verification, pitfall } = pilot
   return (
     <div>
       {correction && (
@@ -197,7 +206,8 @@ function Explanation({ pilot, id, pending }: { pilot: ReaderData; id: string; pe
       )}
       <section aria-label="AI 解答">
         <Note title={pending ? "参考答案 · 待核对" : "参考答案"} text={pilot.answer} />
-        <Note title="解题思路" text={entry} />
+        <Note title="思路点睛" text={solutionEntry(entry, steps)} />
+        {steps.length > 0 && <h3 className="mt-4 text-sm font-semibold">解题步骤</h3>}
         {steps.length ? (
           <ol className={styles.steps}>
             {steps.map((text, i) => (
@@ -210,12 +220,6 @@ function Explanation({ pilot, id, pending }: { pilot: ReaderData; id: string; pe
         ) : !pilot.aiSolution && <p className={styles.hint}>暂无完整推导，不能据此确认答案。</p>}
         <Note title="验算" text={verification} />
         <Note title="易错点" text={pitfall} />
-        {correction ? (
-          <details className="mt-4 text-sm">
-            <summary className="cursor-pointer font-medium text-teal-800">二次复核记录 · 解析问题已修正</summary>
-            <Note title="历史记录，仅供对照" text={recheck} />
-          </details>
-        ) : <Note title="二次复核" text={recheck} />}
         <Note title="历史 AI 解答" text={pilot.aiSolution} />
       </section>
     </div>
@@ -229,7 +233,9 @@ function Evidence({ data, id, jump, onGenerate }: { data: ReaderData; id: string
     { label: '其他知识', items: data.knowledge.filter((item) => !['core', 'auxiliary'].includes(item.role)), tone: styles.secondary },
     { label: '解题方法', items: data.methods, tone: styles.method },
   ]
-  const unknown = data.difficulty.filter((dim) => dim.score == null || !dim.level).length
+  const matrix = isMatrixV2Scheme(data.difficultyScheme, data.difficulty)
+  const grade = difficultyText(data)
+  const unknown = data.difficulty.filter(dim => !dim.level || (!matrix && dim.score == null)).length
   const hasMetadata = Boolean(data.knowledge.length || data.methods.length || data.difficulty.length || data.courseScope)
   return (
     <aside className={styles.stack} aria-label="知识与难度">
@@ -254,16 +260,17 @@ function Evidence({ data, id, jump, onGenerate }: { data: ReaderData; id: string
       </section>
       <section id={`${id}-difficulty`} className={styles.asideCard}>
         <div className={styles.heading}>
-          <h2><ChartNoAxesColumnIncreasing size={18} />八维难度</h2>
-          {data.score == null || unknown > 0 ? <span className={styles.pending}>待定</span> : <strong className={styles.score}>{data.score} / 100</strong>}
+          <h2><ChartNoAxesColumnIncreasing size={18} />{matrix ? '三维难度' : data.difficulty.length ? '旧版八维难度' : '难度'}</h2>
+          {grade == null ? <span className={styles.pending}>待定</span> : <strong className={styles.score}>{grade}{!matrix && ' / 100'}</strong>}
         </div>
         <p className={styles.hint}>{data.difficulty.length
-          ? unknown ? `${unknown} 个维度待核对，暂不计算总分` : data.score == null ? '暂无可用总分' : '估计难度分，不代表实际得分率'
+          ? matrix ? grade == null ? '维度尚未确定，暂不定级' : '按思维与运算查表，再按知识广度调整等级。尚未用作答数据校准。'
+            : unknown ? `${unknown} 个维度待核对，暂不计算总分` : data.score == null ? '暂无可用总分' : '估计难度分，不代表实际得分率'
           : data.loading ? '正在加载难度…' : data.error ? '无法加载难度' : '暂无难度标注'}</p>
         <div className={styles.metrics}>
           {data.difficulty.map((dim) => {
             const step = Number(/^step:(\d+)$/.exec(dim.evidence_ref)?.[1])
-            const level = dim.score != null ? dim.level : null
+            const level = matrix || dim.score != null ? dim.level : null
             const count = Number(/^L([0-4])$/i.exec(level ?? '')?.[1] ?? 0)
             const canJump = jump && step > 0 && step <= data.steps.length
             return (
@@ -275,7 +282,7 @@ function Evidence({ data, id, jump, onGenerate }: { data: ReaderData; id: string
                   <ChevronDown size={15} />
                 </summary>
                 <div className={styles.metricDetail}>
-                  {dim.score != null && dim.max_score > 0 && <p>{dim.score} / {dim.max_score}</p>}
+                  {!matrix && dim.score != null && dim.max_score > 0 && <p>{dim.score} / {dim.max_score}</p>}
                   {canJump ? <a href={`#${id}-step-${step}`} onClick={(e) => { e.preventDefault(); jump?.(step) }}>查看步骤 {step} ↗</a>
                     : dim.evidence_ref && <div>依据：{dim.evidence_ref}</div>}
                   {dim.note.trim() && <QuestionContent text={dim.note} />}

@@ -65,7 +65,7 @@ export function PaperGeneration({ row, kind, onClose }: Props) {
     <QuestionContent className="rounded-lg bg-slate-50 p-3 text-sm"
       text={`第 ${row.question_no || row.source_order} 题 · ${question?.stem_text ?? row.stem_text}`} />
     {row.pilot_solution && <p className="mt-3 text-sm text-teal-800">
-      卷内展示的是已有的 AI 试评结果。下方状态仅对应题库中的生成任务。
+      本题有历史试评。下方显示题库中的生成任务，完成后可回到卷内查看新结果。
     </p>}
     {error ? <p role="alert" className="mt-3 text-rose-700">{error}</p> : !question ? <p role="status">正在读取题目版本…</p> : kind === 'solution' ? (
       <QuestionProcessingPanel question={question} onQuestionChanged={refresh} onActiveChange={activity} />
