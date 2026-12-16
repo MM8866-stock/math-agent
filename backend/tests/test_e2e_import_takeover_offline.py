@@ -27,6 +27,8 @@ import tempfile
 import textwrap
 import unittest
 
+from tests.offline_fork_runner import run_isolated_python
+
 REPO = Path(__file__).resolve().parents[2]
 BACKEND = REPO / "backend"
 SCRIPTS = REPO / "scripts"
@@ -54,18 +56,24 @@ sys.addaudithook(deny_mutation_and_network)
 """
 
 
-def _child(body: str) -> dict:
+def _child(body: str, *, cold: bool = False) -> dict:
     with tempfile.TemporaryDirectory(prefix="mathagent-takeover-unit-") as directory:
         environment = {
             "PATH": "/usr/bin:/bin", "HOME": directory, "TMPDIR": directory,
             "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
             "ENV": "testing", "AUTH_BYPASS_FOR_TEST": "0", "E2E_FAKE_CASES": CASE,
         }
-        result = subprocess.run(
-            [sys.executable, "-I", "-B", "-c",
-             textwrap.dedent(_PRELUDE) + "\n" + textwrap.dedent(body)],
-            cwd=directory, env=environment, text=True, capture_output=True, timeout=60,
-        )
+        source = textwrap.dedent(_PRELUDE) + "\n" + textwrap.dedent(body)
+        if cold:
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-c", source],
+                cwd=directory, env=environment, text=True, capture_output=True, timeout=60,
+            )
+        else:
+            result = run_isolated_python(
+                source,
+                cwd=directory, env=environment, timeout=60,
+            )
         if result.returncode:
             raise AssertionError("Private unit child failed:\n" + result.stdout + result.stderr)
         return json.loads(result.stdout)
@@ -305,7 +313,7 @@ for name in ('app', 'app.config', 'app.database', 'app.models', 'app.tasks.parse
              'e2e_backend', 'e2e_control', 'httpx'):
     assert name not in sys.modules, name
 print(json.dumps({'cold': True}))
-""")
+""", cold=True)
         self.assertEqual(payload, {"cold": True})
 
 

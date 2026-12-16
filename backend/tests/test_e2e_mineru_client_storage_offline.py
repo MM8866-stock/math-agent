@@ -22,7 +22,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -416,12 +415,12 @@ class MineruClientStorageOfflineTests(unittest.TestCase):
             "MINERU_TEST_REPO": str(ROOT),
             "MINERU_TEST_ROLE": role,
         }
-        completed = subprocess.run(
-            [sys.executable, "-I", "-B", "-c", PRELUDE + body],
+        from tests.offline_fork_runner import run_isolated_python
+
+        completed = run_isolated_python(
+            PRELUDE + body,
             cwd=str(root),
             env=environment,
-            capture_output=True,
-            text=True,
             timeout=300,
         )
         self.assertEqual(
