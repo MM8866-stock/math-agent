@@ -837,3 +837,295 @@ async def test_null_assessment_scope_marks_needs_review_and_exposes_null_generat
         "course_scope": SCOPE,
         "assessment_scope": None,
     }
+
+
+def test_matrix_v2_requires_explicit_knowledge_and_methods_allows_empty_arrays():
+    catalog_categories = {"hs.set_logic.set.membership": "knowledge"}
+
+    # 1. 三维契约：首轮与复核修正必须显式给出 knowledge 和 methods
+    for omitted_key in ("knowledge", "methods"):
+        bad_payload = _matrix_payload()
+        del bad_payload[omitted_key]
+        with pytest.raises(MetadataRunFailure) as exc_info:
+            validate_analysis_payload(
+                bad_payload,
+                catalog_categories=catalog_categories,
+                dimension_keys=MATRIX_KEYS,
+                source_refs=["stem"],
+            )
+        assert exc_info.value.error_code == "metadata_output_invalid"
+
+        with pytest.raises(MetadataRunFailure) as review_exc:
+            validate_review_payload(
+                {
+                    "scope": ["knowledge", "difficulty"],
+                    "accepted": False,
+                    "corrected": bad_payload,
+                    "remaining_conflicts": [],
+                },
+                catalog_categories=catalog_categories,
+                dimension_keys=MATRIX_KEYS,
+                source_refs=["stem"],
+            )
+        assert review_exc.value.error_code == "metadata_output_invalid"
+
+    # 2. 显式空数组允许通过（knowledge 为空时标记 needs_review=True）
+    empty_topics = _matrix_payload()
+    empty_topics["knowledge"] = []
+    empty_topics["methods"] = []
+    validated = validate_analysis_payload(
+        empty_topics,
+        catalog_categories=catalog_categories,
+        dimension_keys=MATRIX_KEYS,
+        source_refs=["stem"],
+    )
+    assert validated.knowledge_entries == []
+    assert validated.payload["methods"] == []
+    assert validated.needs_review is True
+
+    _, corrected = validate_review_payload(
+        {
+            "scope": ["knowledge"],
+            "accepted": False,
+            "corrected": empty_topics,
+            "remaining_conflicts": [],
+        },
+        catalog_categories=catalog_categories,
+        dimension_keys=MATRIX_KEYS,
+        source_refs=["stem"],
+    )
+    assert corrected is not None
+    assert corrected.knowledge_entries == []
+    assert corrected.payload["methods"] == []
+    assert corrected.needs_review is True
+
+
+async def test_matrix_v2_enriches_chinese_names_and_isolates_current_methods_from_new_run(
+    client, db_session, monkeypatch
+):
+    enable_metadata(monkeypatch)
+    await _publish_all(db_session, include_v2=True)
+    await _setup_model_binding(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+
+    # 0. 无任何评估时 current_assessment 为空，GET metadata 的 entries 与 methods 均为 null
+    empty_view_resp = await client.get(f"/api/v1/questions/{question.id}/metadata")
+    assert empty_view_resp.status_code == 200
+    empty_knowledge = empty_view_resp.json()["dimensions"]["knowledge"]
+    assert empty_knowledge["current_assessment"] is None
+    assert empty_knowledge["entries"] is None
+    assert empty_knowledge["methods"] is None
+
+    run1 = await start_run(db_session, question, scope="hs_required_plus_selective")
+    await db_session.commit()
+
+    payload1 = _matrix_payload(assessment_scope="hs_required_plus_selective")
+    payload1["methods"] = [
+        {
+            "stable_id": "hs.methods.substitution",
+            "category": "method",
+            "sub_question": "1",
+            "evidence_type": "source",
+            "evidence_refs": ["stem"],
+        }
+    ]
+    result1 = await execute_metadata_run(
+        db_session,
+        run_id=run1.id,
+        worker_id="topics-worker-1",
+        gateway=FakeGateway(payload1),
+        call_loader=fake_call_loader(),
+    )
+    assert result1.status == "succeeded"
+    await db_session.commit()
+
+    # 1. GET metadata-runs 为 knowledge_entries 与 evidence.methods 补齐该版本中文 name
+    run1_resp = await client.get(f"/api/v1/questions/{question.id}/metadata-runs/{run1.id}")
+    assert run1_resp.status_code == 200
+    run1_assessment = run1_resp.json()["assessment"]
+    assert run1_assessment["knowledge_entries"][0]["stable_id"] == "hs.set_logic.set.membership"
+    assert run1_assessment["knowledge_entries"][0]["name"] == "元素与集合的关系"
+    assert len(run1_assessment["evidence"]["methods"]) == 1
+    assert {
+        k: run1_assessment["evidence"]["methods"][0][k]
+        for k in ("stable_id", "name", "sub_question", "evidence_refs")
+    } == {
+        "stable_id": "hs.methods.substitution",
+        "name": "换元法",
+        "sub_question": "1",
+        "evidence_refs": ["stem"],
+    }
+
+    # 2. 首轮模型评估（suggested）已挂到 current_assessment，GET metadata 返回同条评估的中文 entries 与 methods
+    view_before_resp = await client.get(f"/api/v1/questions/{question.id}/metadata")
+    assert view_before_resp.status_code == 200
+    view_before = view_before_resp.json()
+    assert view_before["dimensions"]["knowledge"]["review_status"] == "suggested"
+    assert view_before["dimensions"]["knowledge"]["current_assessment"]["id"] == str(result1.assessment_id)
+    assert view_before["dimensions"]["knowledge"]["entries"][0]["name"] == "元素与集合的关系"
+    assert len(view_before["dimensions"]["knowledge"]["methods"]) == 1
+    assert {
+        k: view_before["dimensions"]["knowledge"]["methods"][0][k]
+        for k in ("stable_id", "name", "sub_question", "evidence_refs")
+    } == {
+        "stable_id": "hs.methods.substitution",
+        "name": "换元法",
+        "sub_question": "1",
+        "evidence_refs": ["stem"],
+    }
+
+    # 3. 人工确认知识点后，GET metadata 返回同一 current_assessment 的中文 entries 与 methods
+    confirm_resp = await client.post(
+        f"/api/v1/questions/{question.id}/metadata-decisions",
+        json={
+            "question_version": view_before["version"],
+            "decisions": [
+                {
+                    "dimension": "knowledge",
+                    "action": "confirm",
+                    "assessment_id": str(result1.assessment_id),
+                    "reason": "确认知识点与方法",
+                }
+            ],
+        },
+    )
+    assert confirm_resp.status_code == 200
+    confirmed = confirm_resp.json()
+    assert confirmed["dimensions"]["knowledge"]["entries"][0]["name"] == "元素与集合的关系"
+    assert len(confirmed["dimensions"]["knowledge"]["methods"]) == 1
+    assert {
+        k: confirmed["dimensions"]["knowledge"]["methods"][0][k]
+        for k in ("stable_id", "name", "sub_question", "evidence_refs")
+    } == {
+        "stable_id": "hs.methods.substitution",
+        "name": "换元法",
+        "sub_question": "1",
+        "evidence_refs": ["stem"],
+    }
+
+    # 4. 再跑一次新分析（仅产生新建议，未确认），dimensions.knowledge.methods 仍只来自 current_assessment
+    run2 = await start_run(db_session, question, scope="hs_required")
+    await db_session.commit()
+    payload2 = _matrix_payload(assessment_scope="hs_required")
+    payload2["methods"] = [
+        {
+            "stable_id": "hs.methods.elimination",
+            "category": "method",
+            "sub_question": None,
+            "evidence_type": "source",
+            "evidence_refs": ["stem"],
+        }
+    ]
+    result2 = await execute_metadata_run(
+        db_session,
+        run_id=run2.id,
+        worker_id="topics-worker-2",
+        gateway=FakeGateway(payload2),
+        call_loader=fake_call_loader(),
+    )
+    assert result2.status == "succeeded"
+    await db_session.commit()
+
+    view_after_resp = await client.get(f"/api/v1/questions/{question.id}/metadata")
+    assert view_after_resp.status_code == 200
+    view_after = view_after_resp.json()
+    assert view_after["dimensions"]["knowledge"]["latest_suggestion"]["id"] == str(result2.assessment_id)
+    assert len(view_after["dimensions"]["knowledge"]["methods"]) == 1
+    assert {
+        k: view_after["dimensions"]["knowledge"]["methods"][0][k]
+        for k in ("stable_id", "name", "sub_question", "evidence_refs")
+    } == {
+        "stable_id": "hs.methods.substitution",
+        "name": "换元法",
+        "sub_question": "1",
+        "evidence_refs": ["stem"],
+    }
+
+    run2_resp = await client.get(f"/api/v1/questions/{question.id}/metadata-runs/{run2.id}")
+    assert run2_resp.status_code == 200
+    run2_methods = run2_resp.json()["assessment"]["evidence"]["methods"]
+    assert len(run2_methods) == 1
+    assert {
+        k: run2_methods[0][k]
+        for k in ("stable_id", "name", "sub_question", "evidence_refs")
+    } == {
+        "stable_id": "hs.methods.elimination",
+        "name": "消元法",
+        "sub_question": None,
+        "evidence_refs": ["stem"],
+    }
+
+
+def test_matrix_v2_rejects_wrong_method_category_missing_evidence_and_forged_solution_step():
+    catalog_categories = {
+        "hs.set_logic.set.membership": "knowledge",
+        "hs.methods.substitution": "method",
+    }
+
+    wrong_category = _matrix_payload()
+    wrong_category["methods"] = [
+        {
+            "stable_id": "hs.methods.substitution",
+            "category": "knowledge",
+            "sub_question": None,
+            "evidence_type": "source",
+            "evidence_refs": ["stem"],
+        }
+    ]
+
+    missing_evidence = _matrix_payload()
+    missing_evidence["methods"] = [
+        {
+            "stable_id": "hs.methods.substitution",
+            "category": "method",
+            "sub_question": None,
+            "evidence_type": "source",
+            "evidence_refs": [],
+        }
+    ]
+
+    forged_solution_step = _matrix_payload(
+        steps=[
+            {
+                "id": "s1",
+                "action": "伪造来自解析的步骤",
+                "depends_on": [],
+                "evidence_type": "source",
+                "evidence_refs": ["solution"],
+            }
+        ]
+    )
+    forged_solution_step["methods"] = [
+        {
+            "stable_id": "hs.methods.substitution",
+            "category": "method",
+            "sub_question": None,
+            "evidence_type": "derived",
+            "evidence_refs": ["s1"],
+        }
+    ]
+
+    for bad_payload in (wrong_category, missing_evidence, forged_solution_step):
+        with pytest.raises(MetadataRunFailure) as exc_info:
+            validate_analysis_payload(
+                bad_payload,
+                catalog_categories=catalog_categories,
+                dimension_keys=MATRIX_KEYS,
+                source_refs=["stem"],
+            )
+        assert exc_info.value.error_code == "metadata_output_invalid"
+
+        with pytest.raises(MetadataRunFailure) as review_exc:
+            validate_review_payload(
+                {
+                    "scope": ["knowledge", "difficulty"],
+                    "accepted": False,
+                    "corrected": bad_payload,
+                    "remaining_conflicts": [],
+                },
+                catalog_categories=catalog_categories,
+                dimension_keys=MATRIX_KEYS,
+                source_refs=["stem"],
+            )
+        assert review_exc.value.error_code == "metadata_output_invalid"

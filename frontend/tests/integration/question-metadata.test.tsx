@@ -395,4 +395,129 @@ describe('题目元数据分析面板', () => {
     mounted.rerender(<QuestionMetadataPanel question={{ ...pilotQuestion, id: 'q-3' }} onQuestionChanged={changed} />)
     await waitFor(() => expect(screen.getByLabelText('课程范围')).toHaveValue('hs_required'))
   })
+
+  it('保留生成难度与知识点按钮，并隔离展示已确认与新建议的中文知识点及解题方法', async () => {
+    const actions = document.createElement('div')
+    document.body.appendChild(actions)
+    try {
+      server.use(
+        http.get(`${BASE}/questions/:id/metadata`, () => HttpResponse.json({
+          ...metadata,
+          has_metadata: true,
+          latest_run: {
+            id: 'r-new',
+            status: 'succeeded',
+            course_scope: 'hs_required',
+            created_at: '2026-12-16T00:00:00Z',
+            error_code: null,
+            stop_reason: null,
+          },
+          dimensions: {
+            knowledge: {
+              ...dimension,
+              review_status: 'confirmed',
+              applicability: 'current',
+              current_assessment: {
+                id: 'a-confirmed',
+                source: 'manual',
+                calibration_status: null,
+                difficulty_label: null,
+                difficulty_total_score: null,
+                difficulty_final_score: null,
+                run_id: 'r-old',
+              },
+              entries: [
+                {
+                  stable_id: 'hs.set_logic.set.membership',
+                  name: '元素与集合的关系',
+                  role: 'core',
+                  category: 'knowledge',
+                  sub_question: '1',
+                },
+              ],
+              methods: [
+                {
+                  stable_id: 'hs.methods.substitution',
+                  name: '换元法',
+                  sub_question: '1',
+                  evidence_refs: ['stem'],
+                },
+              ],
+              latest_suggestion: {
+                id: 'a-new',
+                source: 'model',
+                calibration_status: 'uncalibrated',
+                difficulty_label: null,
+                difficulty_total_score: null,
+                difficulty_final_score: null,
+                run_id: 'r-new',
+              },
+            },
+            difficulty: { ...dimension },
+          },
+        })),
+        http.get(`${BASE}/questions/:id/metadata-runs/:run`, ({ params }) => HttpResponse.json({
+          ...baseRun,
+          run_id: String(params.run),
+          status: 'succeeded',
+          assessment: {
+            assessment_id: 'a-new',
+            source: 'model',
+            calibration_status: 'uncalibrated',
+            difficulty_scheme: 'matrix_v2',
+            difficulty_total_score: null,
+            difficulty_final_score: null,
+            difficulty_label: '中等',
+            issues: [],
+            evidence: {
+              methods: [
+                {
+                  stable_id: 'hs.methods.undetermined_coefficient',
+                  name: '待定系数法',
+                  sub_question: '2',
+                  evidence_refs: ['stem'],
+                },
+              ],
+              unmapped_concepts: [
+                {
+                  name: '柯西不等式',
+                  evidence_refs: ['stem'],
+                  candidates: [],
+                },
+              ],
+            },
+            knowledge_entries: [
+              {
+                stable_id: 'hs.function.concept',
+                name: '函数概念',
+                category: 'knowledge',
+                role: 'core',
+                evidence: [{ type: 'source', ref: 'stem' }],
+              },
+            ],
+            difficulty_dimensions: [],
+          },
+        })),
+      )
+
+      render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} actions={actions} />)
+      expect(await screen.findByRole('button', { name: '生成难度与知识点' })).toBeVisible()
+      await userEvent.click(await screen.findByRole('button', { name: /知识点与难度/ }))
+
+      const currentRegion = await screen.findByRole('region', { name: '当前确认结果' })
+      expect(currentRegion).toHaveTextContent('元素与集合的关系')
+      expect(currentRegion).toHaveTextContent('换元法')
+      expect(currentRegion).not.toHaveTextContent('函数概念')
+      expect(currentRegion).not.toHaveTextContent('待定系数法')
+
+      const suggestionRegion = screen.getByRole('region', { name: '分析建议' })
+      expect(suggestionRegion).toHaveTextContent('函数概念')
+      expect(suggestionRegion).toHaveTextContent('待定系数法')
+      expect(suggestionRegion).not.toHaveTextContent('元素与集合的关系')
+      expect(suggestionRegion).not.toHaveTextContent('换元法')
+      expect(screen.getByText(/目录未收录，待核对：柯西不等式/)).toBeVisible()
+    } finally {
+      actions.remove()
+    }
+  })
 })
