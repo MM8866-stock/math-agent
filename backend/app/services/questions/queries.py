@@ -27,12 +27,13 @@ from app.services.questions.content_provenance import question_content_provenanc
 from app.services.questions.figure_references import question_figure_values
 from app.services.questions.normalization import strip_original_question_no
 from app.utils.errors import BusinessError, ErrorCode
+from app.models.question_metadata import QuestionMetadataAssessment
 from app.models.question_processing import QuestionProcessingResult
 from app.services.question_processing.search import in_retrieval_space, latest_status, semantic_query, valid_projection
 
 
 TextPresence = Literal["present", "missing"]
-MetadataState = Literal["confirmed_current", "pending_review", "stale", "unrecorded"]
+MetadataState = Literal["ai_current", "confirmed_current", "pending_review", "stale", "unrecorded"]
 
 # Match Python str.strip() whitespace (including U+3000) independently of the PostgreSQL locale.
 _TEXT_WHITESPACE = (
@@ -50,7 +51,18 @@ def _metadata_state_predicate(
     state: MetadataState,
     review_status: InstrumentedAttribute[str | None],
     applicability: InstrumentedAttribute[str | None],
+    assessment_id: InstrumentedAttribute[uuid.UUID | None],
 ) -> ColumnElement[bool]:
+    if state == "ai_current":
+        return and_(
+            applicability == "current",
+            review_status.in_(("suggested", "needs_review")),
+            exists(select(QuestionMetadataAssessment.id).where(
+                QuestionMetadataAssessment.id == assessment_id,
+                QuestionMetadataAssessment.question_id == Question.id,
+                QuestionMetadataAssessment.source == "model",
+            )),
+        )
     if state == "confirmed_current":
         return and_(review_status == "confirmed", applicability == "current")
     if state == "pending_review":
@@ -163,13 +175,15 @@ async def list_questions(
     if knowledge_state is not None:
         statement = statement.where(
             _metadata_state_predicate(
-                knowledge_state, Question.knowledge_review_status, Question.knowledge_applicability
+                knowledge_state, Question.knowledge_review_status, Question.knowledge_applicability,
+                Question.current_knowledge_assessment_id,
             )
         )
     if difficulty_state is not None:
         statement = statement.where(
             _metadata_state_predicate(
-                difficulty_state, Question.difficulty_review_status, Question.difficulty_applicability
+                difficulty_state, Question.difficulty_review_status, Question.difficulty_applicability,
+                Question.current_difficulty_assessment_id,
             )
         )
     source_values = {

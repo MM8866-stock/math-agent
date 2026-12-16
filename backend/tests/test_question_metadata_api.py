@@ -499,8 +499,9 @@ async def test_metadata_view_reports_status_and_hides_stale_projection(
     assert knowledge["calibration_status"] is None
     assert knowledge["current_assessment"]["id"] == str(saved.assessment.id)
     assert body["latest_run"]["status"] == "running"
-    # 未确认前不写兼容投影。
-    assert body["projection"]["knowledge_points"] is None
+    # 有效模型结果直接写正式投影，且来源为 model。
+    assert body["projection"]["knowledge_points"] is not None
+    assert body["projection"]["knowledge_points"]["source"] == "model"
 
     await update_question(
         db_session,

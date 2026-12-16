@@ -448,7 +448,8 @@ async def test_skip_keeps_projection_and_marks_skipped(monkeypatch, db_session):
     )
     assert result.review_status == "skipped"
     assert question.knowledge_review_status == "skipped"
-    assert question.knowledge_points is None
+    assert question.knowledge_points is not None
+    assert question.knowledge_points["source"] == "model"
     assert question.current_knowledge_assessment_id == saved.assessment.id
     assert (
         await db_session.scalar(
@@ -491,8 +492,9 @@ async def test_metadata_view_reports_applicability_and_run(monkeypatch, db_sessi
         view["dimensions"]["knowledge"]["entries"][0]["stable_id"]
         == "hs.function.definition"
     )
-    # 未确认前不写兼容投影，stale 后也不再返回旧投影。
-    assert view["projection"]["knowledge_points"] is None
+    # 有效模型结果直接写正式投影，stale 后也不再返回旧投影。
+    assert view["projection"]["knowledge_points"] is not None
+    assert view["projection"]["knowledge_points"]["source"] == "model"
 
     await update_question(
         db_session,

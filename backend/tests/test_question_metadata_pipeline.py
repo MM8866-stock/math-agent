@@ -195,8 +195,10 @@ async def test_pipeline_saves_assessment_with_one_reservation_per_request(
     assert result.assessment_id is not None
     assert question.current_knowledge_assessment_id == result.assessment_id
     assert question.knowledge_review_status == "suggested"
-    # 模型结果不直接写兼容投影。
-    assert question.difficulty_score is None
+    # 有效模型结果直接写正式投影，且来源为 model。
+    assert question.knowledge_points is not None
+    assert question.knowledge_points["source"] == "model"
+    assert question.difficulty_score is not None
     snapshot = run.config_snapshot
     assert snapshot["catalog"]["version_key"] == CATALOG_KEY
     assert snapshot["prompt_version"] == "metadata-v1"

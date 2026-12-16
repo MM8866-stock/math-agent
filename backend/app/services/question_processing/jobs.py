@@ -165,6 +165,19 @@ def freeze_config_sync(db, question, *, mode="full", solution_thinking_level=Non
     return config
 
 
+def has_saved_ai_solution(db, question):
+    # 原卷与人工正文由 supplement_solution 单独保护。即使正文已被占用，正式卡也可能有独立答案。
+    provenance = question_content_provenance(question)
+    if any(provenance.get(key, {}).get("source") == "ai_generated" for key in ("answer", "solution")):
+        return True
+    record = db.get(QuestionProcessingResult, question.id)
+    if not record:
+        return False
+    saved = db.get(QuestionProcessingRun, record.run_id)
+    card = saved.result if saved and saved.result else {}
+    return bool(card.get("final_answer") or card.get("steps"))
+
+
 def enqueue_sync(
     db,
     question,
@@ -214,6 +227,18 @@ def enqueue_sync(
         db.add(QuestionProcessingIdempotencyKey(idempotency_key=idempotency_key, run_id=active.id))
         db.flush()
         return active
+    if not preview and (automatic or requested_by is not None):
+        # 在题目锁和幂等重放检查之后判断，避免两个页面先后把同一道题当成首次生成。
+        if has_saved_ai_solution(db, question):
+            if automatic:
+                return None
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "本题已有 AI 解答，请在题目详情中预览新解答后再选择是否保存")
+        if db.scalar(select(QuestionProcessingRun.id).where(
+            QuestionProcessingRun.question_id == question.id, QuestionProcessingRun.status == AWAITING_DECISION,
+        ).limit(1)):
+            if automatic:
+                return None
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "本题已有未处理的解答预览，请先处理预览")
     from app.services.metadata.jobs import ACTIVE_RUN_STATUSES as METADATA_ACTIVE_RUN_STATUSES
     if db.scalar(select(QuestionMetadataRun.id).where(
         QuestionMetadataRun.question_id == question.id,
@@ -356,6 +381,7 @@ async def detail(db, question, *, run=None, requested_by=None):
             else:
                 index_status, index_error = "ready", None
     return {"question_id": str(question.id), "version": question.version, "input_hash": current_hash,
+            "requires_preview": await db.run_sync(has_saved_ai_solution, question),
             "status": state, "run": run_view(run), "preview_run": preview_run,
             "index_status": index_status, "index_error": index_error,
             "settings_url": "/settings/models"}

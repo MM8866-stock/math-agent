@@ -224,9 +224,9 @@ async def question_metadata_view(db, question_id: uuid.UUID) -> dict | None:
                 and latest.input_hash == run.input_hash == snapshot_hash
             ),
             "auto_filled": bool(
-                generated
-                and current
+                run and current and current.source == "model"
                 and current.run_id == run.id
+                and getattr(question, _STATUS_FIELD[dimension]) in ("suggested", "needs_review")
                 and applicability == "current"
                 and (question.knowledge_points if dimension == "knowledge" else question.difficulty_score is not None or question.difficulty_label is not None)
             ),

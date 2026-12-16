@@ -1,4 +1,4 @@
-"""把统一生成结果写入元数据复核流程，事务和题目锁由 finish_run 持有。"""
+"""把统一生成结果写入正式题库，事务和题目锁由 finish_run 持有。"""
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -12,12 +12,11 @@ from app.services.metadata.application import (
     _check_difficulty_evidence,
     _clear_projection,
     _current_assessment,
-    _knowledge_projection,
+    _protected_metadata,
     _projection_present,
     _resolve_rubric,
     save_model_assessment,
 )
-from app.services.metadata.matrix import MATRIX_VERSION
 from app.services.metadata.schemas import allowed_evidence_refs
 from app.services.metadata.snapshot import (
     MetadataRunFailure,
@@ -28,17 +27,12 @@ from app.utils.errors import BusinessError
 
 
 async def _protected_fields(db, question, input_hash):
-    """通用保存器会切换非 confirmed 的指针，需保留跳过、人工及存量维度。"""
-    protected = {}
+    """解答变化时标记已过期的受保护维度，保存器保留其原有指针。"""
+    protected = []
     stale = []
     for dimension in ("knowledge", "difficulty"):
-        status = getattr(question, f"{dimension}_review_status")
         current = await _current_assessment(db, question, dimension)
-        if (
-            status in ("confirmed", "skipped")
-            or (current is not None and current.source != "model")
-            or (current is None and _projection_present(question, dimension))
-        ):
+        if _protected_metadata(question, dimension, current):
             # 生成输入会剔除 AI 旧文，同文重写也会标记 applied_fields，故按评估哈希判断。
             # 无指针或无哈希的存量投影无法比较，原样保留，避免新建同时间戳的历史记录。
             applicability = f"{dimension}_applicability"
@@ -49,14 +43,7 @@ async def _protected_fields(db, question, input_hash):
                 setattr(question, applicability, "stale")
                 _clear_projection(question, dimension)
                 stale.append(dimension)
-            protected[dimension] = {
-                field: getattr(question, field)
-                for field in (
-                    f"current_{dimension}_assessment_id",
-                    f"{dimension}_review_status",
-                    applicability,
-                )
-            }
+            protected.append(dimension)
     if stale:
         await append_audit_event(
             db, entity_type="question", entity_id=question.id,
@@ -189,19 +176,6 @@ async def _save(db, question, run, card, key):
     if saved.stale or saved.scope_superseded or saved.assessment.computed_result["execution_stale"]:
         raise MetadataRunFailure("metadata_stale", "生成评估已不适用于当前题目")
     assessment = saved.assessment
-    for fields in protected.values():
-        for field, value in fields.items():
-            setattr(question, field, value)
-    if "knowledge" not in protected:
-        question.knowledge_points = await _knowledge_projection(db, assessment) if entries else None
-    if "difficulty" not in protected:
-        question.difficulty_score = assessment.difficulty_final_score
-        question.difficulty_label = (
-            assessment.difficulty_label
-            if rules.version_key == MATRIX_VERSION or assessment.calibration_status == "calibrated"
-            else None
-        )
-        question.difficulty_rubric_id = rubric.id
     metadata_run.status = "succeeded"
     metadata_run.finished_at = datetime.now(timezone.utc)
     await db.flush()
@@ -212,6 +186,6 @@ async def _save(db, question, run, card, key):
         evidence={
             "processing_run_id": str(run.id), "metadata_run_id": str(metadata_run.id),
             "assessment_id": str(assessment.id), "review_status": saved.review_status,
-            "protected_dimensions": list(protected), "version": question.version,
+            "protected_dimensions": protected, "version": question.version,
         },
     )

@@ -340,9 +340,9 @@ async def test_new_run_prefers_matrix_v2_and_exposes_in_metadata_view_and_run_ap
     assert diff_dim["difficulty"]["final_score"] is None
     assert len(diff_dim["difficulty"]["dimensions"]) == 3
     assert all(d["score"] is None and d["max_score"] is None for d in diff_dim["difficulty"]["dimensions"])
-    assert view["projection"]["difficulty_label"] is None
+    assert view["projection"]["difficulty_label"] == expected_label
     assert view["projection"]["difficulty_score"] is None
-    assert view["projection"]["difficulty_rubric_id"] is None
+    assert view["projection"]["difficulty_rubric_id"] == str(matrix_rubric.id)
     assert view["latest_run"]["course_scope"] == SCOPE
     assert view["generated_course_scope"] == "hs_required_plus_selective"
 

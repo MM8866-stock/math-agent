@@ -488,10 +488,11 @@ async def test_confirm_knowledge_then_difficulty_with_same_assessment(
         rubric_version_id=rubric.id,
         taxonomy_version_id=taxonomy.id,
     )
-    # 模型结果只是建议：不直接写兼容投影。
+    # 有效模型结果直接写正式投影，但复核状态保持 suggested，不能冒充 confirmed。
     assert saved.adopted is True and saved.review_status == "suggested"
-    assert question.difficulty_score is None
+    assert question.difficulty_score == 50
     assert question.difficulty_review_status == "suggested"
+    assert question.knowledge_points["source"] == "model"
 
     original_version = question.version
     knowledge = await apply_decision(

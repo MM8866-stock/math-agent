@@ -1,9 +1,7 @@
 """元数据分析结果的保存、人工决策与失效处理。
 
 边界（计划 §3.3、§4.3）：
-- 模型结果只作为建议保存为不可变评估；已人工确认的当前指针绝不被自动切换，兼容
-  投影（knowledge_points／difficulty_score／difficulty_label／difficulty_rubric_id）
-  只在人工确认或人工替换后更新。
+- 模型评估保留独立来源。有效结果在同一事务更新当前指针和投影，保留人工决定与来源不明的存量数据。
 - 人工决策锁定题目行，依次比较 question.version、评估 input_hash 与当前快照 hash、
   适用性，然后在同一事务内写决策、指针、投影与审计事件；题目版本由乐观锁递增。
 - 内容变化时把受影响维度标为 stale 并清空当前投影，历史评估与决策全部保留；legacy
@@ -41,6 +39,7 @@ from app.services.metadata.catalog import (
     RubricDimension,
     RubricSeed,
 )
+from app.services.metadata.matrix import MATRIX_SCHEME
 from app.services.metadata.scoring import (
     ScoreSummary,
     serialize_difficulty,
@@ -288,6 +287,14 @@ async def _knowledge_projection(db, assessment: QuestionMetadataAssessment) -> d
     }
 
 
+def _protected_metadata(question: Question, dimension: str, current: QuestionMetadataAssessment | None) -> bool:
+    if getattr(question, _STATUS_FIELD[dimension]) in ("confirmed", "skipped"):
+        return True
+    if current is None:
+        return getattr(question, _CURRENT_FIELD[dimension]) is not None or _projection_present(question, dimension)
+    return current.question_id != question.id or current.source != "model"
+
+
 async def _apply_model_result(
     db,
     question: Question,
@@ -297,16 +304,37 @@ async def _apply_model_result(
     review_status: str,
     stale: bool,
 ) -> bool:
-    """模型结果的指针策略：已确认的维度只留建议。"""
+    """仅更新本题可由模型管理的维度，内部状态保留模型异议，不能冒充人工确认。"""
 
     status_field = _dimension_field(_STATUS_FIELD, dimension)
+    current = await _current_assessment(db, question, dimension)
+    if _protected_metadata(question, dimension, current):
+        return False
     if stale:
-        # 输入已变化：结果只作历史，当前投影不得被它顶替。
-        if getattr(question, _APPLICABILITY_FIELD[dimension]) != "stale":
+        # 迟到的旧结果不能使已有新结果失效。题目修改时另由 mark_metadata_stale 处理。
+        if current is None:
             setattr(question, _APPLICABILITY_FIELD[dimension], "stale")
         return False
-    if getattr(question, status_field) == "confirmed":
-        return False
+    # 相同输入重新分析时，未识别出知识点或难度待定的维度仅留在历史里，不清空原有有效值。
+    keep_current = (
+        current is not None and current.input_hash == assessment.input_hash
+        and getattr(question, _APPLICABILITY_FIELD[dimension]) == "current"
+    )
+    if dimension == "knowledge":
+        entries = (assessment.knowledge_result or {}).get("entries")
+        if not entries and keep_current and (current.knowledge_result or {}).get("entries"):
+            return False
+        question.knowledge_points = await _knowledge_projection(db, assessment) if entries else None
+    else:
+        if (keep_current and assessment.difficulty_label is None and assessment.difficulty_final_score is None
+                and (current.difficulty_label is not None or current.difficulty_final_score is not None)):
+            return False
+        matrix = (assessment.difficulty_result or {}).get("scheme") == MATRIX_SCHEME
+        question.difficulty_score = assessment.difficulty_final_score
+        question.difficulty_label = (
+            assessment.difficulty_label if matrix or assessment.calibration_status == "calibrated" else None
+        )
+        question.difficulty_rubric_id = assessment.rubric_version_id
     setattr(question, _CURRENT_FIELD[dimension], assessment.id)
     setattr(question, status_field, review_status)
     setattr(question, _APPLICABILITY_FIELD[dimension], "current")
@@ -415,27 +443,21 @@ async def save_model_assessment(
 
     review_status = "needs_review" if needs_review else "suggested"
     adopted = False
-    for dimension, present in (
-        ("knowledge", knowledge_result is not None),
-        ("difficulty", difficulty_levels is not None),
-    ):
-        if not present or execution_stale or scope_superseded:
-            # 旧代次／已终止／课程范围已被取代的迟到结果只记历史，连 applicability 也不得改写。
-            continue
-        if not run.config_snapshot.get("processing_run_id") and _projection_present(question, dimension):
-            # 独立分析只保存建议；现有投影的来源指针必须保留到人工决定时。
-            continue
-        adopted = (
-            await _apply_model_result(
-                db,
-                question,
-                assessment,
-                dimension=dimension,
-                review_status=review_status,
-                stale=stale,
-            )
-            or adopted
-        )
+    # 读取第二个维度的旧评估时避免自动刷出半套投影，题目只递增一次版本。
+    with db.no_autoflush:
+        for dimension, present in (
+            ("knowledge", knowledge_result is not None),
+            ("difficulty", difficulty_levels is not None),
+        ):
+            if not present or execution_stale or scope_superseded:
+                continue
+            if run.config_snapshot.get("import_origin") and getattr(question, _CURRENT_FIELD[dimension]):
+                # 随导入自动发起的任务仅补新题，不能替代此后用户主动生成的分析。
+                continue
+            if await _apply_model_result(
+                db, question, assessment, dimension=dimension, review_status=review_status, stale=stale,
+            ):
+                adopted = True
     await db.flush()
     return SavedAssessment(
         assessment=assessment,
