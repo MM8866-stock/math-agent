@@ -4,23 +4,20 @@ import { ChevronDown, ChevronLeft, ChevronRight, LayoutGrid, X } from 'lucide-re
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { questionTypeLabel } from '@/lib/view-models/questions'
-import { PaperReadingCard } from './PaperReadingCard'
-import { PaperGeneration } from './PaperGeneration'
+import { QuestionDetail } from '@/features/questions/QuestionDetail'
 import type { ReaderRow } from './PaperReaderTypes'
-import { usePaperReadingData } from './usePaperReadingData'
 
 interface Props {
   items: ReaderRow[]
   paperId: string
   paperTitle: string
-  detailHref: (item: ReaderRow) => string
   onRefresh?: () => Promise<void>
 }
 
 const button = 'inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 enabled:hover:border-teal-600 enabled:hover:text-teal-800 disabled:opacity-40'
 
-export function PaperReader({ items, paperId, paperTitle, detailHref, onRefresh }: Props) {
-  const [revision, setRevision] = useState(0)
+export function PaperReader({ items, paperId, paperTitle, onRefresh }: Props) {
+  const [navigationLocked, setNavigationLocked] = useState(false)
   const [index, setIndex] = useState(() => {
     const order = new URLSearchParams(window.location.search).get('order')
     return Math.max(0, items.findIndex(item => String(item.source_order) === order))
@@ -30,7 +27,7 @@ export function PaperReader({ items, paperId, paperTitle, detailHref, onRefresh 
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('')
   const move = useCallback((next: number) => {
-    if (!items[next]) return
+    if (navigationLocked || !items[next]) return
     directory.current?.close()
     setIndex(next)
     const url = new URL(window.location.href)
@@ -38,9 +35,10 @@ export function PaperReader({ items, paperId, paperTitle, detailHref, onRefresh 
     url.hash = ''
     window.history.replaceState(null, '', url)
     nav.current?.scrollIntoView?.({ block: 'nearest' })
-  }, [items])
+  }, [items, navigationLocked])
 
   useEffect(() => {
+    if (navigationLocked) return
     function onKey(event: KeyboardEvent) {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.isComposing) return
       if (document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"]')) return
@@ -51,7 +49,7 @@ export function PaperReader({ items, paperId, paperTitle, detailHref, onRefresh 
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [index, move])
+  }, [index, move, navigationLocked])
 
   const row = items[index]
   if (!row) return <p className="py-8 text-center text-sm text-slate-500">暂无题目</p>
@@ -66,12 +64,12 @@ export function PaperReader({ items, paperId, paperTitle, detailHref, onRefresh 
     <nav ref={nav} aria-label="卷内题目导航" className="flex items-center justify-between gap-1 py-3">
       <span className="hidden text-xs text-slate-500 sm:inline">全卷 {items.length} 题 · 可用 ← → 切换</span>
       <div className="flex w-full items-center justify-between gap-2 sm:w-auto">
-        <button type="button" className={button} disabled={index === 0} onClick={() => move(index - 1)}><ChevronLeft size={15} />上一题</button>
-        <button type="button" className={button} aria-label={`题目目录，当前第 ${index + 1} 题，共 ${items.length} 题`} aria-haspopup="dialog"
+        <button type="button" className={button} disabled={navigationLocked || index === 0} onClick={() => move(index - 1)}><ChevronLeft size={15} />上一题</button>
+        <button type="button" className={button} disabled={navigationLocked} aria-label={`题目目录，当前第 ${index + 1} 题，共 ${items.length} 题`} aria-haspopup="dialog"
           onClick={() => { setSearch(''); setFilter(''); directory.current?.showModal() }}>
           <LayoutGrid size={15} /><strong className="ml-1 text-teal-700" aria-live="polite">{index + 1}</strong> / {items.length} <ChevronDown size={15} />
         </button>
-        <button type="button" className={button} disabled={index === items.length - 1} onClick={() => move(index + 1)}>下一题<ChevronRight size={15} /></button>
+        <button type="button" className={button} disabled={navigationLocked || index === items.length - 1} onClick={() => move(index + 1)}>下一题<ChevronRight size={15} /></button>
       </div>
     </nav>
     <dialog ref={directory} aria-label="题目目录" className="m-auto w-[min(32rem,94vw)] rounded-2xl bg-white p-4 text-slate-800 shadow-xl backdrop:bg-slate-900/30">
@@ -96,24 +94,18 @@ export function PaperReader({ items, paperId, paperTitle, detailHref, onRefresh 
         ))}
       </div>
     </dialog>
-    <ReadingSession key={`${row.question_id}:${row.source_order}:${revision}`} row={row} paperId={paperId} paperTitle={paperTitle} detailHref={detailHref(row)}
-      onRefresh={async () => {
-        try {
-          await onRefresh?.()
-          setRevision(value => value + 1)
-        } catch { toast.error('题目更新后未能重新加载，请刷新试卷') }
-      }} />
-  </>
-}
-
-function ReadingSession(props: { row: ReaderRow; paperId: string; paperTitle: string; detailHref: string; onRefresh: () => Promise<void> }) {
-  const [action, setAction] = useState<'solution' | 'metadata' | null>(null)
-  const data = usePaperReadingData(props.row, props.paperId)
-  return <>
-    {action && <PaperGeneration key={action} row={props.row} kind={action} onClose={changed => {
-      setAction(null)
-      if (changed) void props.onRefresh()
-    }} />}
-    <PaperReadingCard {...props} data={data} onGenerate={setAction} />
+    <QuestionDetail
+      questionId={row.question_id}
+      fromPaperId={paperId}
+      sourceOrder={String(row.source_order)}
+      solutionSourceId={row.has_zjw_annotated_source ? row.solution_source_id ?? undefined : undefined}
+      paperRow={row}
+      paperTitle={paperTitle}
+      onNavigationLockChange={setNavigationLocked}
+      onQuestionEdited={async () => {
+        try { await onRefresh?.() }
+        catch { toast.error('题目已保存，试卷目录刷新失败，请刷新试卷') }
+      }}
+    />
   </>
 }

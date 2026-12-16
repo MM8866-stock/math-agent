@@ -12,6 +12,7 @@ type Source = Partial<Record<Field, string | null>> & {
   content_provenance?: { presentation?: unknown } | null
 }
 type Options = {
+  legacySourceMath?: boolean
   resolveUrl: (figure: QuestionFigure) => string
   imageClassName?: string
   renderFigureInfo?: (figure: QuestionFigure) => ReactNode
@@ -93,14 +94,15 @@ export function questionPresentation(source: Source, options: Options) {
 
   function render(field: Field, fallback = '', className = '') {
     const text = source[field] || fallback
+    const mathProps = options.legacySourceMath && field === 'stem_text' ? { legacySourceArcs: true, legacySourceSqrtFraction: true } : {}
     const ordered = inserts.filter((entry) => entry.field === field).sort((a, b) => a.at - b.at)
-    if (!ordered.length) return <QuestionContent text={text} className={className} />
+    if (!ordered.length) return <QuestionContent {...mathProps} text={text} className={className} />
     return <div className={`min-w-0 whitespace-pre-wrap ${className}`}>
       {ordered.map(({ at, node }, index) => {
         const before = text.slice(ordered[index - 1]?.at ?? 0, at)
-        return <Fragment key={index}>{before && <QuestionContent text={before} className="inline" />}{node()}</Fragment>
+        return <Fragment key={index}>{before && <QuestionContent {...mathProps} text={before} className="inline" />}{node()}</Fragment>
       })}
-      <QuestionContent text={text.slice(ordered[ordered.length - 1].at)} className="inline" />
+      <QuestionContent {...mathProps} text={text.slice(ordered[ordered.length - 1].at)} className="inline" />
     </div>
   }
   return { render, remaining: figures.filter((f) => !placed.has(f?.artifact_id)) }

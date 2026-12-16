@@ -1,6 +1,6 @@
 import { QuestionContent } from '@/components/QuestionContent'
 import { solutionEntry } from '@/lib/view-models/solution-entry'
-import type { ReaderData } from './PaperReaderTypes'
+import type { PaperPilotSolution } from '@/lib/api'
 import styles from './PaperReadingCard.module.css'
 
 export function Note({ title, text }: { title: string; text?: string | null }) {
@@ -12,8 +12,7 @@ interface SolutionContent {
   steps: string[]
   verification?: string | null
   pitfall?: string | null
-  aiSolution?: string
-  correction?: ReaderData['correction']
+  correction?: PaperPilotSolution['correction']
 }
 
 /** 预览与卷内正式解答使用同一组字段、顺序和公式排版。 */
@@ -44,10 +43,9 @@ export function Explanation({ pilot, id, pending }: { pilot: SolutionContent; id
               </li>
             ))}
           </ol>
-        ) : !pilot.aiSolution && <p className={styles.hint}>暂无完整推导，不能据此确认答案。</p>}
+        ) : <p className={styles.hint}>暂无完整推导，不能据此确认答案。</p>}
         <Note title="验算" text={verification} />
         <Note title="易错点" text={pitfall} />
-        <Note title="历史 AI 解答" text={pilot.aiSolution} />
       </section>
     </div>
   )

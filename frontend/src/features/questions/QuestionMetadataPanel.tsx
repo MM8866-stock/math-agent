@@ -4,11 +4,11 @@
 import { RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { ReadingMetadata } from '@/features/papers/PaperReadingCard'
-import { empty, projectMetadata } from '@/features/papers/usePaperReadingData'
+import { projectMetadata } from './projectMetadata'
 import type { ReaderData } from '@/features/papers/PaperReaderTypes'
 import styles from '@/features/papers/PaperReadingCard.module.css'
 import { GenerationElapsed } from './GenerationElapsed'
-import type { QuestionDto } from '@/lib/api'
+import type { ProcessingFeatureCardDto, QuestionDto } from '@/lib/api'
 import {
   cancelQuestionMetadataRun, createQuestionMetadataRun, getQuestionMetadata, getQuestionMetadataRun,
   type MetadataCourseScope, type MetadataRunDto, type MetadataRunStatus, type QuestionMetadataDto,
@@ -20,20 +20,20 @@ import {
 } from '@/lib/view-models/question-metadata'
 
 interface Props {
-  initialScope?: MetadataCourseScope
+  featureCard?: ProcessingFeatureCardDto
+  anchorId?: string
   question: QuestionDto; onQuestionChanged: () => Promise<void>
   processingActive?: boolean; onActiveChange?: (active: boolean) => void
-  initialOpen?: boolean
 }
 
 /** 即使调用方忘记 key，切题或内容版本改变也会终止旧请求并重新读取适用性。 */
 export function QuestionMetadataPanel(props: Props) {
-  const [openId, setOpenId] = useState<string | null>(props.initialOpen ? props.question.id : null)
+  const [openId, setOpenId] = useState<string | null>(null)
   return <MetadataSession key={`${props.question.id}:${props.question.version}`} {...props}
     open={openId === props.question.id} setOpen={(open) => setOpenId(open ? props.question.id : null)} />
 }
 
-function MetadataSession({ initialScope, question, onQuestionChanged, processingActive, onActiveChange, open, setOpen }: Props & {
+function MetadataSession({ featureCard, anchorId, question, onQuestionChanged, processingActive, onActiveChange, open, setOpen }: Props & {
   open: boolean; setOpen: (open: boolean) => void
 }) {
   const scopeSelect = useRef<HTMLSelectElement>(null)
@@ -43,7 +43,7 @@ function MetadataSession({ initialScope, question, onQuestionChanged, processing
   const [chosenScope, setScope] = useState<MetadataCourseScope | ''>()
   const pilotScope = question.pilot_solution?.version === question.version ? question.pilot_solution.assessment_scope : undefined
   const generatedScope = view && 'generated_course_scope' in view
-    ? view.generated_course_scope : initialScope ?? pilotScope
+    ? view.generated_course_scope : featureCard?.course_scope.uncertain ? undefined : featureCard?.assessment_scope ?? pilotScope
   const scope = chosenScope ?? generatedScope ?? ''
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -71,6 +71,12 @@ function MetadataSession({ initialScope, question, onQuestionChanged, processing
     return () => onActiveChange?.(false)
   }, [occupied, onActiveChange])
 
+  const readMetadata = useCallback(async (signal?: AbortSignal) => {
+    const data = await getQuestionMetadata(question.id, signal)
+    if (data.question_id !== question.id || data.version < question.version) throw new Error('题目信息已变化，请刷新分析状态。')
+    return data
+  }, [question.id, question.version])
+
   const refreshRun = useCallback(async (id: string, knownStatus?: MetadataRunStatus) => {
     const signal = controller.current?.signal
     const serial = ++sequence.current
@@ -78,8 +84,9 @@ function MetadataSession({ initialScope, question, onQuestionChanged, processing
     try {
       const data = await getQuestionMetadataRun(question.id, id, signal)
       if (!current()) return false
+      if (data.question_id !== question.id || data.run_id !== id) throw new Error('分析结果与当前题目不匹配。')
       if (!metadataRunActive(data.status) && knownStatus !== data.status) {
-        const metadata = await getQuestionMetadata(question.id, signal)
+        const metadata = await readMetadata(signal)
         if (!current()) return false
         setView(metadata)
         if (data.status === 'succeeded' && metadata.latest_run?.id === id && 'generated_course_scope' in metadata) {
@@ -94,12 +101,12 @@ function MetadataSession({ initialScope, question, onQuestionChanged, processing
       if (current()) setError(metadataErrorMessage(cause))
       return false
     }
-  }, [question.id])
+  }, [question.id, readMetadata])
 
   useEffect(() => {
     const abort = new AbortController()
     controller.current = abort
-    void getQuestionMetadata(question.id, abort.signal).then((data) => {
+    void readMetadata(abort.signal).then((data) => {
       if (abort.signal.aborted) return
       setView(data)
       if (data.latest_run && data.version <= question.version) {
@@ -112,7 +119,7 @@ function MetadataSession({ initialScope, question, onQuestionChanged, processing
       if (!abort.signal.aborted) setLoading(false)
     })
     return () => { abort.abort(); sequence.current += 1 }
-  }, [question, refreshRun])
+  }, [question.version, readMetadata, refreshRun])
 
   const targetId = target?.id
   usePolling(active && !busy, () => targetId ? refreshRun(targetId) : false)
@@ -161,7 +168,7 @@ function MetadataSession({ initialScope, question, onQuestionChanged, processing
     sequence.current += 1
     const signal = controller.current?.signal
     try {
-      const data = await getQuestionMetadata(question.id, signal)
+      const data = await readMetadata(signal)
       if (signal?.aborted) return
       syncedVersion.current = question.version
       setView(data)
@@ -177,12 +184,16 @@ function MetadataSession({ initialScope, question, onQuestionChanged, processing
     }
   }
 
-  const id = useId()
+  const defaultId = useId()
+  const id = anchorId ?? defaultId
   const pilot = question.pilot_solution?.version === question.version ? question.pilot_solution : null
   const data: ReaderData = {
-    ...empty, loading, error: error ?? undefined,
-    knowledge: pilot?.knowledge ?? [], methods: pilot?.methods ?? [], aiKnowledge: Boolean(pilot),
-    courseScope: generatedScope ? metadataScopeLabels[generatedScope] : undefined,
+    difficulty: [], loading, error: error ?? undefined,
+    knowledge: featureCard?.knowledge.map(({ name, role }) => ({ name, role, note: '' })) ?? pilot?.knowledge ?? [],
+    methods: featureCard?.methods.map(({ name }) => ({ name, note: '' })) ?? pilot?.methods ?? [],
+    aiKnowledge: Boolean(featureCard || pilot),
+    courseScope: generatedScope ? metadataScopeLabels[generatedScope] : featureCard?.course_scope.uncertain ? '待确定'
+      : featureCard?.course_scope.applicable.map(key => metadataScopeLabels[key as MetadataCourseScope]).filter(Boolean).join('、'),
   }
   if (view && view.version === question.version) {
     projectMetadata(data, view, run && run.run_id === targetId ? run : undefined)
@@ -191,7 +202,7 @@ function MetadataSession({ initialScope, question, onQuestionChanged, processing
   const failed = target?.status === 'failed' || target?.status === 'cancelled'
   const expired = view && Object.values(view.dimensions).some(state => state.stale || state.applicability === 'stale')
   return (
-    <div className={styles.layout} style={{ display: 'block' }}>
+    <div className={styles.layout}>
       <ReadingMetadata data={data} id={id}>
         {expired && <p className="text-xs text-amber-800">部分结果已过期，请重新生成。</p>}
         {active && target && (

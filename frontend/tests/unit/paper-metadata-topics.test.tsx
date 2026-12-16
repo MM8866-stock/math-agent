@@ -1,20 +1,21 @@
-import { render, screen, within } from '@testing-library/react'
+import { screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
-import { PaperReadingCard } from '@/features/papers/PaperReadingCard'
+import { PaperReader } from '@/features/papers/PaperReader'
 import type { ReaderRow } from '@/features/papers/PaperReaderTypes'
-import { usePaperReadingData } from '@/features/papers/usePaperReadingData'
 import type {
   MetadataDimensionView,
   MetadataRunDto,
   QuestionDto,
   QuestionMetadataDto,
 } from '@/lib/api'
+import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import { server } from '../msw/server'
 
 const BASE = 'http://localhost:3000/api/v1'
-const PAPER_ID = 'paper-1'
+const PAPER_ID = '11111111-1111-1111-1111-111111111111'
 
 const baseDimension: MetadataDimensionView = {
   review_status: 'none',
@@ -28,12 +29,12 @@ const baseDimension: MetadataDimensionView = {
   latest_decision: null,
 }
 
-function makeRow(questionId: string): ReaderRow {
+function makeRow(questionId: string, order = 1): ReaderRow {
   return {
     question_id: questionId,
-    question_number: 1,
-    source_order: 1,
-    question_no: '1',
+    question_number: order,
+    source_order: order,
+    question_no: String(order),
     has_zjw_annotated_source: false,
     solution_source_id: null,
     question_type: 'subjective',
@@ -45,7 +46,7 @@ function makeRow(questionId: string): ReaderRow {
   }
 }
 
-function makeQuestion(id: string): QuestionDto {
+function makeQuestion(id: string, overrides: Partial<QuestionDto> = {}): QuestionDto {
   return {
     id,
     question_number: 1,
@@ -68,28 +69,19 @@ function makeQuestion(id: string): QuestionDto {
     key_point_text: null,
     figures: [],
     content_provenance: null,
+    pilot_solution: null,
+    ...overrides,
   }
 }
 
-function Harness({
-  questionId,
-  onGenerate,
-  pilot,
-}: {
-  questionId: string
-  onGenerate: () => void
-  pilot?: ReaderRow['pilot_solution']
-}) {
-  const row = { ...makeRow(questionId), ...(pilot ? { pilot_solution: pilot } : {}) }
-  const data = usePaperReadingData(row, PAPER_ID)
-  return (
-    <PaperReadingCard
-      row={row}
-      data={data}
+function renderReader(items: ReaderRow[]) {
+  window.history.replaceState(null, '', `/papers/${PAPER_ID}`)
+  return render(
+    <PaperReader
+      items={items}
+      paperId={PAPER_ID}
       paperTitle="2026年高一期末"
-      detailHref={`/questions/${questionId}`}
-      onGenerate={onGenerate}
-    />
+    />,
   )
 }
 
@@ -210,7 +202,9 @@ describe('试卷阅读页知识点与解题方法展示', () => {
     }
 
     server.use(
-      http.get(`${BASE}/questions/:id`, ({ params }) => HttpResponse.json(makeQuestion(String(params.id)))),
+      http.get(`${BASE}/questions/:id`, ({ params }) =>
+        HttpResponse.json(makeQuestion(String(params.id))),
+      ),
       http.get(`${BASE}/questions/:id/processing`, () => HttpResponse.json({
         question_id: 'q-confirmed',
         version: 1,
@@ -223,7 +217,7 @@ describe('试卷阅读页知识点与解题方法展示', () => {
       http.get(`${BASE}/questions/:id/metadata-runs/:runId`, () => HttpResponse.json(newRun)),
     )
 
-    render(<Harness questionId="q-confirmed" onGenerate={vi.fn()} />)
+    renderReader([makeRow('q-confirmed')])
 
     const aside = await screen.findByRole('complementary', { name: '知识与难度' })
     expect(await within(aside).findByText('元素与集合的关系')).toBeVisible()
@@ -317,7 +311,9 @@ describe('试卷阅读页知识点与解题方法展示', () => {
     }
 
     server.use(
-      http.get(`${BASE}/questions/:id`, ({ params }) => HttpResponse.json(makeQuestion(String(params.id)))),
+      http.get(`${BASE}/questions/:id`, ({ params }) =>
+        HttpResponse.json(makeQuestion(String(params.id))),
+      ),
       http.get(`${BASE}/questions/:id/processing`, () => HttpResponse.json({
         question_id: 'q-suggested',
         version: 1,
@@ -330,7 +326,7 @@ describe('试卷阅读页知识点与解题方法展示', () => {
       http.get(`${BASE}/questions/:id/metadata-runs/:runId`, () => HttpResponse.json(sugRun)),
     )
 
-    render(<Harness questionId="q-suggested" onGenerate={vi.fn()} />)
+    renderReader([makeRow('q-suggested')])
 
     const aside = await screen.findByRole('complementary', { name: '知识与难度' })
     expect(await within(aside).findByText('函数概念')).toBeVisible()
@@ -397,7 +393,9 @@ describe('试卷阅读页知识点与解题方法展示', () => {
     }
 
     server.use(
-      http.get(`${BASE}/questions/:id`, ({ params }) => HttpResponse.json(makeQuestion(String(params.id)))),
+      http.get(`${BASE}/questions/:id`, ({ params }) =>
+        HttpResponse.json(makeQuestion(String(params.id), { pilot_solution: pilot })),
+      ),
       http.get(`${BASE}/questions/:id/processing`, ({ params }) => HttpResponse.json({
         question_id: String(params.id),
         version: 1,
@@ -426,12 +424,14 @@ describe('试卷阅读页知识点与解题方法展示', () => {
       }),
     )
 
-    const view = render(<Harness questionId="q-null-topics" pilot={pilot} onGenerate={vi.fn()} />)
+    const user = userEvent.setup()
+    renderReader([makeRow('q-null-topics', 1), makeRow('q-empty-topics', 2)])
     const asideNull = await screen.findByRole('complementary', { name: '知识与难度' })
     expect(await within(asideNull).findByText('试评知识点')).toBeVisible()
     expect(await within(asideNull).findByText('试评方法')).toBeVisible()
 
-    view.rerender(<Harness questionId="q-empty-topics" pilot={pilot} onGenerate={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: '下一题' }))
+    expect(await screen.findByRole('heading', { name: '第 2 题' })).toBeVisible()
     const asideEmpty = await screen.findByRole('complementary', { name: '知识与难度' })
     expect(await within(asideEmpty).findByText('暂无知识点与方法')).toBeVisible()
     expect(within(asideEmpty).queryByText('试评知识点')).toBeNull()

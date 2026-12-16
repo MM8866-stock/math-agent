@@ -7,7 +7,7 @@ import { GenerationElapsed } from './GenerationElapsed'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionContent } from '@/components/QuestionContent'
-import { decideSolutionPreview, getQuestionProcessing, requestQuestionProcessing, type QuestionDto, type QuestionProcessingDto, type ProcessingSolutionCardDto } from '@/lib/api'
+import { decideSolutionPreview, getQuestionProcessing, requestQuestionProcessing, type QuestionDto, type ProcessingFeatureCardDto, type QuestionProcessingDto, type ProcessingSolutionCardDto } from '@/lib/api'
 import { Explanation } from '@/features/papers/Explanation'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
@@ -37,11 +37,12 @@ interface ProcessingProps {
   metadataActive?: boolean
   onActiveChange?: (active: boolean) => void
   onDecidingChange?: (deciding: boolean) => void
+  onFeatureCard?: (card: ProcessingFeatureCardDto | undefined) => void
   headerActionTarget?: HTMLDivElement | null
   children?: (appliedFields?: string[], hasFormalCard?: boolean) => ReactNode
 }
 
-function ProcessingSession({ question, onQuestionChanged, children, expanded = true, onExpand, metadataActive, onActiveChange, onDecidingChange, headerActionTarget }: ProcessingProps) {
+function ProcessingSession({ question, onQuestionChanged, children, expanded = true, onExpand, metadataActive, onActiveChange, onDecidingChange, onFeatureCard, headerActionTarget }: ProcessingProps) {
   const explanationId = useId()
   const previewRef = useRef<HTMLDivElement>(null)
   const [state, setState] = useState<QuestionProcessingDto | null>(null)
@@ -213,6 +214,11 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
   )
 
   const hasFormalCard = Boolean(card && !failed && !historical && !ACTIVE.has(visibleStatus ?? ''))
+  const featureCard = hasFormalCard && card && 'knowledge' in card ? card : undefined
+  useEffect(() => {
+    onFeatureCard?.(featureCard)
+    return () => onFeatureCard?.(undefined)
+  }, [featureCard, onFeatureCard])
   const showAnswer = Boolean(hasFormalCard && card && (ready || (Boolean(reviewing) && (card.final_answer === null || (card.completeness.status === 'analyzable' && !card.uncertainties.length)))))
   const answerState = card ? resolveCardAnswer(card, showAnswer) : { text: '', warning: null }
   const reviewNotes = card ? [...card.completeness.missing, ...card.completeness.conflicts, ...card.completeness.reasons, ...card.uncertainties] : []

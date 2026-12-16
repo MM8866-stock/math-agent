@@ -240,11 +240,7 @@ export function PaperDetail({ paperId, initialTab = 'questions' }: { paperId: st
             <PaperReader items={questions} paperId={paper.id} paperTitle={view.title} onRefresh={async () => {
               const result = await getPaperQuestions(paper.id)
               setQuestions(result.items)
-            }}
-              detailHref={(item) => {
-                const { pathname, query } = questionLink(paper.id, item)
-                return `${pathname}?${new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]))}`
-              }} />
+            }} />
           ) : null}
           {tab === 'questions' ? <QuestionRelations key={paper.id} items={questions} paperId={paper.id} /> : null}
           {tab === 'source' ? <SourceInformation paper={paper} /> : null}

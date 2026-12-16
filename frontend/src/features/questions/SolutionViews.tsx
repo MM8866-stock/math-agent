@@ -1,12 +1,12 @@
-// 模块职责：按正式题和试卷题次查看 AI 解答、留存原图或结构化原卷答案与解析。
+// 模块职责：按正式题和试卷题次查看 AI 解答、留存原图、结构化原卷答案与解析及并排对照视图。
 'use client'
 
-import { BookOpen, Sparkles } from 'lucide-react'
+import { BookOpen, Columns2, Sparkles } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { ContentProvenance } from '@/components/ContentProvenance'
 import { QuestionFigures, questionFigures } from '@/components/QuestionContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
-import { API_BASE_URL, getQuestionSolutionSources, type QuestionDto, type QuestionSolutionSourcesDto } from '@/lib/api'
+import { API_BASE_URL, getQuestionSolutionSources, type ProcessingFeatureCardDto, type QuestionDto, type QuestionSolutionSourcesDto } from '@/lib/api'
 import { useAuth } from '@/lib/auth/AuthProvider'
 import { ImportedPilotSolution } from './ImportedPilotSolution'
 import { QuestionProcessingPanel } from './QuestionProcessingPanel'
@@ -23,7 +23,18 @@ export interface SolutionEntry {
   solutionView?: (typeof solutionViews)[number]['value']
 }
 
+type ActiveSolutionView = NonNullable<SolutionEntry['solutionView']> | 'compare'
 type Sources = QuestionSolutionSourcesDto['items']
+
+interface SolutionViewsProps {
+  onDecidingChange?: (deciding: boolean) => void
+  onFeatureCard?: (card: ProcessingFeatureCardDto | undefined) => void
+  metadataActive: boolean
+  onActiveChange: (active: boolean) => void
+  question: QuestionDto
+  entry: SolutionEntry
+  onQuestionChanged: () => Promise<void>
+}
 
 function initialSource(entry: SolutionEntry, items: Sources) {
   // 只有未指定任何来源上下文时默认选第一张；AI 入口也要能切回原解析。
@@ -34,22 +45,37 @@ function initialSource(entry: SolutionEntry, items: Sources) {
     item.paper_id === entry.fromPaperId && String(item.source_order) === entry.sourceOrder)
 }
 
-export function SolutionViews({ question, entry, onQuestionChanged, metadataActive, onActiveChange }: {
-  metadataActive: boolean
-  onActiveChange: (active: boolean) => void
-  question: QuestionDto
-  entry: SolutionEntry
-  onQuestionChanged: () => Promise<void>
-}) {
-  const [selection, setSelection] = useState<SolutionEntry['solutionView']>()
-  const view: NonNullable<SolutionEntry['solutionView']> = selection ?? entry.solutionView ?? 'ai'
+function tabButtonClass(active: boolean) {
+  return `-mb-px inline-flex min-h-[54px] cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-[3px] text-[15px] font-semibold transition-colors sm:min-h-[58px] sm:text-base ${
+    active ? 'border-[#00786c] text-[#00786c]' : 'border-transparent hover:text-[#00786c]'
+  }`
+}
+
+/** 按题目与来源上下文隔离解析页签、原图选择和来源加载状态，防止切题串显。 */
+export function SolutionViews(props: SolutionViewsProps) {
+  const scopeKey = JSON.stringify([
+    props.question.id,
+    props.entry.fromPaperId ?? null,
+    props.entry.sourceOrder ?? null,
+    props.entry.solutionSourceId ?? null,
+    props.entry.solutionView ?? null,
+  ])
+  return <SolutionViewsSession key={scopeKey} {...props} />
+}
+
+function SolutionViewsSession({ question, entry, onQuestionChanged, metadataActive, onActiveChange, onFeatureCard, onDecidingChange }: SolutionViewsProps) {
+  const [selection, setSelection] = useState<ActiveSolutionView>()
+  const view: ActiveSolutionView = selection ?? entry.solutionView ?? 'ai'
+  const showAi = view === 'ai' || view === 'compare'
+  const showOriginal = view === 'original' || view === 'compare'
+  const isCompare = view === 'compare'
   const [headerAction, setHeaderAction] = useState<HTMLDivElement | null>(null)
   const [sources, setSources] = useState<QuestionSolutionSourcesDto | null>(null)
   const [failed, setFailed] = useState(false)
   const [selectedId, setSelectedId] = useState<string>()
 
   useEffect(() => {
-    if (view !== 'original' || sources || failed) return
+    if (!showOriginal || sources || failed) return
     const controller = new AbortController()
     const { signal } = controller
     void getQuestionSolutionSources(question.id, signal).then((result) => {
@@ -58,21 +84,19 @@ export function SolutionViews({ question, entry, onQuestionChanged, metadataActi
       if (!signal.aborted) setFailed(true)
     })
     return () => controller.abort()
-  }, [view, sources, failed, question.id])
+  }, [showOriginal, sources, failed, question.id])
 
   const originalFields = solutionFields(question).filter(({ group }) => group !== 'ai')
   const originalTabLabel = originalFields.some(({ group }) => group === 'other') ? '题库解析' : '原卷解析'
 
   return (
-    <section aria-label="解答与解析" className="min-w-0 rounded-[15px] border border-[#dee6e9] bg-white shadow-[0_2px_4px_rgba(23,58,71,0.02)]">
+    <section aria-label="解答与解析" className="@container min-w-0 rounded-[15px] border border-[#dee6e9] bg-white shadow-[0_2px_4px_rgba(23,58,71,0.02)]">
       <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-[#dee6e9] px-5 text-[#627585] sm:gap-x-6 sm:px-6">
         <button
           type="button"
           aria-pressed={view === 'ai'}
           onClick={() => setSelection('ai')}
-          className={`-mb-px inline-flex min-h-[54px] cursor-pointer items-center gap-1.5 border-b-[3px] text-[15px] font-semibold transition-colors sm:min-h-[58px] sm:text-base ${
-            view === 'ai' ? 'border-[#00786c] text-[#00786c]' : 'border-transparent hover:text-[#00786c]'
-          }`}
+          className={tabButtonClass(view === 'ai')}
         >
           <Sparkles size={16} />AI 解答
         </button>
@@ -80,18 +104,64 @@ export function SolutionViews({ question, entry, onQuestionChanged, metadataActi
           type="button"
           aria-pressed={view === 'original'}
           onClick={() => setSelection('original')}
-          className={`-mb-px inline-flex min-h-[54px] cursor-pointer items-center gap-1.5 border-b-[3px] text-[15px] font-semibold transition-colors sm:min-h-[58px] sm:text-base ${
-            view === 'original' ? 'border-[#00786c] text-[#00786c]' : 'border-transparent hover:text-[#00786c]'
-          }`}
+          className={tabButtonClass(view === 'original')}
         >
           <BookOpen size={16} />{originalTabLabel}
+        </button>
+        <button
+          type="button"
+          aria-pressed={isCompare}
+          onClick={() => setSelection('compare')}
+          className={tabButtonClass(isCompare)}
+        >
+          <Columns2 size={16} />对照
         </button>
         <div ref={setHeaderAction} className="ml-auto flex items-center py-2" />
       </div>
 
-      <div className="min-w-0 p-5 sm:p-6">
-        {view === 'original' && (
-          <div className="question-math-layout min-w-0 space-y-5 text-[15px] leading-[1.9] text-[#192d3d] [overflow-wrap:anywhere] sm:text-base">
+      <div
+        className={isCompare
+          ? 'grid min-w-0 grid-cols-1 items-start gap-5 p-5 sm:p-6 @min-[640px]:grid-cols-2 @min-[640px]:gap-6'
+          : 'min-w-0 p-5 sm:p-6'}
+      >
+        <div className="min-w-0">
+          {isCompare ? (
+            <h2 className="mb-3 flex items-center gap-1.5 text-sm font-semibold text-[#00786c]">
+              <Sparkles size={15} />AI 解答
+            </h2>
+          ) : null}
+          <QuestionProcessingPanel
+            question={question}
+            onQuestionChanged={onQuestionChanged}
+            expanded={showAi}
+            onExpand={() => setSelection((current) => (current ?? entry.solutionView ?? 'ai') === 'compare' ? 'compare' : 'ai')}
+            metadataActive={metadataActive}
+            onActiveChange={onActiveChange}
+            onDecidingChange={onDecidingChange}
+            onFeatureCard={onFeatureCard}
+            headerActionTarget={headerAction}
+          >
+            {(appliedFields, hasFormalCard) => showAi && (
+              <>
+                {!hasFormalCard && question.pilot_solution ? <ImportedPilotSolution pilot={question.pilot_solution} /> : null}
+                <StructuredSolution question={question} view="ai" sources={sources} exclude={appliedFields} />
+              </>
+            )}
+          </QuestionProcessingPanel>
+        </div>
+
+        {showOriginal && (
+          <section
+            aria-label={originalTabLabel}
+            className={`question-math-layout min-w-0 space-y-5 text-[15px] leading-[1.9] text-[#192d3d] [overflow-wrap:anywhere] sm:text-base ${
+              isCompare ? 'border-t border-[#dee6e9] pt-5 @min-[640px]:border-t-0 @min-[640px]:border-l @min-[640px]:pt-0 @min-[640px]:pl-6' : ''
+            }`}
+          >
+            {isCompare ? (
+              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[#192d3d]">
+                <BookOpen size={15} className="text-[#00786c]" />{originalTabLabel}
+              </h2>
+            ) : null}
             {failed ? (
               <Retry message="解析来源加载失败" onRetry={() => setFailed(false)} />
             ) : !sources ? (
@@ -105,26 +175,9 @@ export function SolutionViews({ question, entry, onQuestionChanged, metadataActi
                 onSelect={setSelectedId}
               />
             ) : null}
-            <StructuredSolution question={question} view={view} sources={sources} />
-          </div>
+            <StructuredSolution question={question} view="original" sources={sources} />
+          </section>
         )}
-
-        <QuestionProcessingPanel
-          question={question}
-          onQuestionChanged={onQuestionChanged}
-          expanded={view === 'ai'}
-          onExpand={() => setSelection('ai')}
-          metadataActive={metadataActive}
-          onActiveChange={onActiveChange}
-          headerActionTarget={headerAction}
-        >
-          {(appliedFields, hasFormalCard) => view === 'ai' && (
-            <>
-              {!hasFormalCard && question.pilot_solution ? <ImportedPilotSolution pilot={question.pilot_solution} /> : null}
-              <StructuredSolution question={question} view={view} sources={sources} exclude={appliedFields} />
-            </>
-          )}
-        </QuestionProcessingPanel>
       </div>
     </section>
   )

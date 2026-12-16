@@ -1,6 +1,7 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/paper-reader.test.tsx）。
-// 覆盖 /papers/[paperId] 逐题阅读：默认页签与整卷浏览兼容、卷内前后/目录/键盘导航、快速切题的响应隔离、
-// 原解析原图按题次匹配、卡片来源与知识点不跨卡，以及生成弹窗（读取真实题目、取消零写入、确认后才写入并刷新）。
+// 覆盖 /papers/[paperId] 逐题阅读（嵌入 QuestionDetail）：默认页签与整卷浏览兼容、卷内前后/目录/键盘导航、公式区横向滚动、
+// 快速切题的响应隔离、真实题干选项与教材加载（不额外调 getQuestionPapers）、原解析原图按需加载与对照、
+// 卡片来源与知识点不跨卡，以及内联生成确认、预览保存与三维难度/旧试评回退。
 
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -25,7 +26,7 @@ import { renderAsAdministrator as render } from '../helpers/authenticated-compon
 import { server } from '../msw/server'
 
 const BASE = 'http://localhost:3000/api/v1'
-const PAPER_ID = 'paper-1'
+const PAPER_ID = '11111111-1111-1111-1111-111111111111'
 const PAPER_TITLE = '2026年徐汇期末'
 
 const paper = {
@@ -91,6 +92,7 @@ function question(id: string, overrides: Partial<QuestionDto> = {}): QuestionDto
     key_point_text: null,
     figures: [],
     content_provenance: null,
+    pilot_solution: null,
     ...overrides,
   }
 }
@@ -245,12 +247,22 @@ function questionReads(
     sources?: { has_zjw_annotated_source: boolean; items: { id: string; paper_id: string; paper_title: string; source_order: number; question_no: string | null }[] }
   } = {},
 ) {
-  const reads = { question: [] as string[], processing: [] as string[], metadata: [] as string[] }
+  const reads = {
+    question: [] as string[],
+    papers: [] as string[],
+    processing: [] as string[],
+    metadata: [] as string[],
+    solutionSources: [] as string[],
+  }
   server.use(
     http.get(`${BASE}/questions/:questionId`, ({ params }) => {
       const id = String(params.questionId)
       reads.question.push(id)
       return HttpResponse.json(question(id, options.questions?.[id]))
+    }),
+    http.get(`${BASE}/questions/:questionId/papers`, ({ params }) => {
+      reads.papers.push(String(params.questionId))
+      return HttpResponse.json({ items: [] })
     }),
     http.get(`${BASE}/questions/:questionId/processing`, ({ params }) => {
       const id = String(params.questionId)
@@ -262,21 +274,18 @@ function questionReads(
       reads.metadata.push(id)
       return HttpResponse.json(options.metadata?.[id] ?? metadata(id))
     }),
-    http.get(`${BASE}/questions/:questionId/solution-sources`, () =>
-      HttpResponse.json(options.sources ?? { has_zjw_annotated_source: false, items: [] }),
-    ),
+    http.get(`${BASE}/questions/:questionId/solution-sources`, ({ params }) => {
+      reads.solutionSources.push(String(params.questionId))
+      return HttpResponse.json(options.sources ?? { has_zjw_annotated_source: false, items: [] })
+    }),
   )
   return reads
-}
-
-function detailHref(item: ReaderRow) {
-  return `/questions/${item.question_id}?fromPaper=${PAPER_ID}&sourceOrder=${item.source_order}`
 }
 
 /** 直接渲染逐题阅读器，用于不需要试卷详情外壳的导航用例。 */
 function renderReader(items: ReaderRow[]) {
   return render(
-    <PaperReader items={items} paperId={PAPER_ID} paperTitle={PAPER_TITLE} detailHref={detailHref} />,
+    <PaperReader items={items} paperId={PAPER_ID} paperTitle={PAPER_TITLE} />,
   )
 }
 
@@ -286,7 +295,7 @@ describe('paper reader', () => {
       row(1, { has_zjw_annotated_source: true, solution_source_id: 'source-1' }),
       row(2, { question_type: 'fill_blank' }),
     ])
-    questionReads({ sources: { has_zjw_annotated_source: true, items: [] } })
+    const reads = questionReads({ sources: { has_zjw_annotated_source: true, items: [] } })
 
     render(await PaperPage({ params: Promise.resolve({ paperId: PAPER_ID }) }))
 
@@ -294,6 +303,8 @@ describe('paper reader', () => {
     expect(screen.getByRole('tab', { name: '逐题阅读' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('navigation', { name: '卷内题目导航' })).toBeVisible()
     expect(screen.getAllByRole('region', { name: '题目' })).toHaveLength(1)
+    expect(screen.queryByRole('link', { name: '查看详情' })).not.toBeInTheDocument()
+    expect(reads.papers).toEqual([])
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('tab', { name: '整卷浏览' }))
@@ -436,31 +447,33 @@ describe('paper reader', () => {
     window.history.replaceState(null, '', `/papers/${PAPER_ID}`)
 
     renderReader([row(1), row(2)])
-    expect(await screen.findByText('正在加载选项、配图与解析…')).toBeVisible()
+    expect(await screen.findByLabelText('正在加载题目详情')).toBeVisible()
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: '下一题' }))
     expect(await screen.findByRole('heading', { name: '第 2 题' })).toBeVisible()
+    expect(await screen.findByText('第二题服务端题干')).toBeVisible()
     expect(await screen.findByText('第二题答案')).toBeVisible()
 
     releaseFirst?.()
     await waitFor(() => expect(firstDetailServed).toBe(true))
-    await waitFor(() => expect(screen.queryByText('正在加载选项、配图与解析…')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByLabelText('正在加载题目详情')).not.toBeInTheDocument())
 
     expect(screen.getByRole('heading', { name: '第 2 题' })).toBeVisible()
+    expect(screen.getByText('第二题服务端题干')).toBeVisible()
     expect(screen.getByText('第二题答案')).toBeVisible()
     expect(screen.queryByText('第一题服务端题干')).not.toBeInTheDocument()
     expect(screen.queryByText('第一题原卷答案')).not.toBeInTheDocument()
     expect(writeLog).toEqual([])
   })
 
-  it('matches the original solution image to this exact paper occurrence', async () => {
-    questionReads({
+  it('matches the original solution image to this exact paper occurrence on demand', async () => {
+    const reads = questionReads({
       sources: {
         has_zjw_annotated_source: true,
         items: [
           { id: 'source-1', paper_id: PAPER_ID, paper_title: PAPER_TITLE, source_order: 1, question_no: '1' },
-          { id: 'source-2', paper_id: 'paper-2', paper_title: '别的试卷', source_order: 2, question_no: '2' },
+          { id: 'source-2', paper_id: '22222222-2222-2222-2222-222222222222', paper_title: '别的试卷', source_order: 2, question_no: '2' },
         ],
       },
     })
@@ -471,26 +484,53 @@ describe('paper reader', () => {
       row(2, { question_id: 'q-1', has_zjw_annotated_source: true, solution_source_id: 'source-2' }),
     ])
 
-    const image = await screen.findByRole('img', { name: '原卷解析原图' })
-    expect(image).toHaveAttribute('src', '/api/v1/questions/q-1/solution-sources/source-1/image')
+    expect(await screen.findByRole('heading', { name: '第 1 题' })).toBeVisible()
+    expect(await screen.findByText('暂无 AI 解答')).toBeVisible()
+    expect(reads.solutionSources).toEqual([])
+    expect(screen.queryByRole('img', { name: '组卷网原解析' })).not.toBeInTheDocument()
 
     const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '原卷解析' }))
+    const image = await screen.findByRole('img', { name: '组卷网原解析' })
+    expect(image).toHaveAttribute('src', '/api/v1/questions/q-1/solution-sources/source-1/image')
+    expect(reads.solutionSources).toEqual(['q-1'])
+
     await user.click(screen.getByRole('button', { name: '下一题' }))
     expect(await screen.findByRole('heading', { name: '第 2 题' })).toBeVisible()
-    await user.click(screen.getByRole('button', { name: /^原卷解析/ }))
-    expect(await screen.findByText('该题次原解析来源不可用')).toBeVisible()
-    expect(screen.queryByRole('img', { name: '原卷解析原图' })).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: /^原卷解析/ }))
+    expect(await screen.findByText('原解析来源不可用')).toBeVisible()
+    expect(screen.queryByRole('img', { name: '组卷网原解析' })).not.toBeInTheDocument()
     expect(writeLog).toEqual([])
   })
 
-  it('keeps sources and knowledge on the card they belong to', async () => {
-    questionReads({
+  it('keeps sources, real stem/options, textbook, compare view, and knowledge on the card they belong to', async () => {
+    const reads = questionReads({
       questions: {
         'q-1': {
+          question_type: 'choice',
+          stem_text: '第一题真实题干',
+          options_json: { A: '选项甲', B: '选项乙' },
           answer_text: '第一题原卷答案',
           content_provenance: { answer: { source: 'original', content_hash: 'hash-a' } },
+          textbook: {
+            state: 'linked',
+            source: 'manual',
+            revision: 1,
+            catalog_version: 'v1',
+            reason: null,
+            links: [
+              {
+                node_id: 'node-1',
+                scope_key: 'whole',
+                role: 'primary',
+                display_path: ['必修一', '集合'],
+                printed_page: 12,
+                evidence: '题干含集合',
+              },
+            ],
+          },
         },
-        'q-2': { answer_text: '第二题原卷答案' },
+        'q-2': { stem_text: '第二题真实题干', answer_text: '第二题原卷答案' },
       },
       processing: {
         'q-1': readyProcessing(
@@ -510,27 +550,41 @@ describe('paper reader', () => {
 
     renderReader([row(1, { question_id: 'q-1' }), row(2, { question_id: 'q-2' })])
 
+    expect(await screen.findByText('第一题真实题干')).toBeVisible()
+    expect(screen.getByText('选项甲')).toBeVisible()
+    expect(screen.getByText('选项乙')).toBeVisible()
+    expect(screen.getByRole('region', { name: '沪教版教材章节' })).toBeVisible()
+    expect(screen.getByText('集合')).toBeVisible()
+    expect(reads.papers).toEqual([])
+
     expect(await screen.findByText('第一题AI答案')).toBeVisible()
     expect(screen.getByText('第一步推导')).toBeVisible()
     const evidence = screen.getByRole('complementary', { name: '知识与难度' })
-    expect(within(evidence).getByText('核心概念甲')).toBeVisible()
+    expect(await within(evidence).findByText('核心概念甲')).toBeVisible()
     expect(within(evidence).queryByText('证据甲')).not.toBeInTheDocument()
 
     const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '对照' }))
+    expect(await screen.findByText('第一题AI答案')).toBeVisible()
+    expect(await screen.findByText('第一题原卷答案')).toBeVisible()
+    expect(screen.getByText('原文识别')).toBeVisible()
+
     await user.click(screen.getByRole('button', { name: '原卷解析' }))
     expect(await screen.findByText('第一题原卷答案')).toBeVisible()
-    expect(screen.getByText('答案 · 原卷')).toBeVisible()
 
     await user.click(screen.getByRole('button', { name: '下一题' }))
     expect(await screen.findByRole('heading', { name: '第 2 题' })).toBeVisible()
-    expect(await screen.findByText('第二题原卷答案')).toBeVisible()
-    expect(screen.getByText('答案 · 来源未标注')).toBeVisible()
+    expect(await screen.findByText('第二题真实题干')).toBeVisible()
     expect(screen.queryByText('第一题原卷答案')).not.toBeInTheDocument()
     expect(screen.queryByText('第一题AI答案')).not.toBeInTheDocument()
     expect(screen.queryByText('核心概念甲')).not.toBeInTheDocument()
     expect(screen.queryByText('证据甲')).not.toBeInTheDocument()
-    expect(screen.getByText('暂无知识点与方法')).toBeVisible()
+    expect(await screen.findByText('暂无知识点与方法')).toBeVisible()
     expect(screen.getByText('暂无三维评估')).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: '题库解析' }))
+    expect(await screen.findByText('第二题原卷答案')).toBeVisible()
+    expect(screen.getByText('来源未标注')).toBeVisible()
     expect(writeLog).toEqual([])
   })
 
@@ -554,80 +608,47 @@ describe('paper reader', () => {
     expect(screen.queryByRole('dialog', { name: '生成难度与知识点' })).not.toBeInTheDocument()
   })
 
-  it('opens the generation dialog with the real question and closes without writing', async () => {
+  it('confirms before generating solution inline and cancels without writing', async () => {
     paperReads([row(1, { stem_text: '列表里的旧题干' })])
-    const reads = questionReads({ questions: { 'q-1': { stem_text: '服务端真实题干' } } })
+    questionReads({ questions: { 'q-1': { stem_text: '服务端真实题干' } } })
 
     render(await PaperPage({ params: Promise.resolve({ paperId: PAPER_ID }) }))
+    expect(await screen.findByText('服务端真实题干')).toBeVisible()
+    expect(within(screen.getByRole('region', { name: '题目' })).queryByText('列表里的旧题干')).not.toBeInTheDocument()
     expect(await screen.findByText('暂无 AI 解答')).toBeVisible()
-    const loadsBeforeDialog = reads.question.filter((id) => id === 'q-1').length
 
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: '生成解答' }))
-    const dialog = await screen.findByRole('dialog', { name: '生成答案与解析' })
-    expect(dialog).toHaveAttribute('open')
-    await waitFor(() => expect(dialog).toHaveTextContent('第 1 题 · 服务端真实题干'))
-    expect(dialog).not.toHaveTextContent('列表里的旧题干')
-    expect(
-      await within(dialog).findByText('暂无 AI 解答'),
-    ).toBeVisible()
-    expect(reads.question.filter((id) => id === 'q-1').length).toBeGreaterThan(loadsBeforeDialog)
+    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('heading', { name: '确认生成答案与解析' })).toBeVisible()
+    expect(dialog).toHaveTextContent('可能产生模型费用')
     expect(writeLog).toEqual([])
 
-    await user.click(within(dialog).getByRole('button', { name: '关闭生成窗口' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '生成答案与解析' })).not.toBeInTheDocument())
+    await user.click(within(dialog).getByRole('button', { name: '返回' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(writeLog).toEqual([])
   })
 
-  it('opens the difficulty dialog from the evidence panel without writing', async () => {
+  it('expands inline metadata generation from the evidence panel and collapses without writing', async () => {
     paperReads([row(1, { stem_text: '列表里的旧题干' })])
-    const reads = questionReads({ questions: { 'q-1': { stem_text: '服务端真实题干' } } })
+    questionReads({ questions: { 'q-1': { stem_text: '服务端真实题干' } } })
 
     render(await PaperPage({ params: Promise.resolve({ paperId: PAPER_ID }) }))
     expect(await screen.findByText('暂无三维评估')).toBeVisible()
-    const loadsBeforeDialog = reads.metadata.filter((id) => id === 'q-1').length
 
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: '生成难度与知识点' }))
-    const dialog = await screen.findByRole('dialog', { name: '生成难度与知识点' })
-    await waitFor(() => expect(dialog).toHaveTextContent('第 1 题 · 服务端真实题干'))
-    await waitFor(() => expect(reads.metadata.filter((id) => id === 'q-1').length).toBeGreaterThan(loadsBeforeDialog))
+    await user.click(await screen.findByRole('button', { name: '生成难度与知识点' }))
+    expect(await screen.findByLabelText('课程范围')).toBeVisible()
+    expect(screen.getByRole('button', { name: '发起分析' })).toBeDisabled()
     expect(writeLog).toEqual([])
 
-    await user.click(within(dialog).getByRole('button', { name: '关闭生成窗口' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '生成难度与知识点' })).not.toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: '收起' }))
+    await waitFor(() => expect(screen.queryByLabelText('课程范围')).not.toBeInTheDocument())
     expect(writeLog).toEqual([])
   })
 
-  it('asks before closing while a generation task is running, then refreshes the paper', async () => {
-    const paperCalls = paperReads([row(1)])
-    questionReads({ processing: { 'q-1': processing('q-1', { status: 'queued' }) } })
-
-    render(await PaperPage({ params: Promise.resolve({ paperId: PAPER_ID }) }))
-    expect(await screen.findByText('暂无 AI 解答')).toBeVisible()
-
-    const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: '生成解答' }))
-    const dialog = await screen.findByRole('dialog', { name: '生成答案与解析' })
-    expect(await within(dialog).findByText('任务已排队，等待后台领取。')).toBeVisible()
-
-    await user.click(within(dialog).getByRole('button', { name: '关闭生成窗口' }))
-    const confirm = await screen.findByRole('dialog', { name: '生成任务仍在进行' })
-    await user.click(within(confirm).getByRole('button', { name: '返回' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '生成任务仍在进行' })).not.toBeInTheDocument())
-    expect(screen.getByRole('dialog', { name: '生成答案与解析' })).toBeInTheDocument()
-    expect(writeLog).toEqual([])
-
-    await user.click(within(dialog).getByRole('button', { name: '关闭生成窗口' }))
-    const again = await screen.findByRole('dialog', { name: '生成任务仍在进行' })
-    await user.click(within(again).getByRole('button', { name: '关闭窗口，任务继续' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '生成答案与解析' })).not.toBeInTheDocument())
-    await waitFor(() => expect(paperCalls.questionLoads()).toBeGreaterThan(1))
-    expect(writeLog).toEqual([])
-  })
-
-  it('writes only after confirmation and shows the refreshed answer after closing', async () => {
-    const paperCalls = paperReads([row(1)])
+  it('writes solution preview only after decision confirmation and shows the refreshed answer', async () => {
+    paperReads([row(1)])
     const previewCard = solutionCard({
       final_answer: { text: '新生成的答案', step_ids: ['s1'] },
       steps: [step('s1', '先求导再比较', ['证据丙'])],
@@ -651,10 +672,6 @@ describe('paper reader', () => {
     let state = processing('q-1', { preview_run: null, requires_preview: true })
     const posts: unknown[] = []
     const decisions: Array<{ runId: string; body: unknown }> = []
-    let resolveDecision!: () => void
-    const decisionPending = new Promise<void>((resolve) => {
-      resolveDecision = resolve
-    })
 
     server.use(
       http.get(`${BASE}/questions/:questionId`, ({ params }) =>
@@ -671,7 +688,6 @@ describe('paper reader', () => {
       }),
       http.post(`${BASE}/questions/:questionId/processing/:runId/decision`, async ({ params, request }) => {
         decisions.push({ runId: String(params.runId), body: await request.json() })
-        await decisionPending
         state = readyProcessing('q-1', previewCard, { preview_run: null })
         return HttpResponse.json(state)
       }),
@@ -681,71 +697,33 @@ describe('paper reader', () => {
     expect(await screen.findByText('暂无 AI 解答')).toBeVisible()
 
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: '生成解答' }))
-    let dialog = await screen.findByRole('dialog', { name: '生成答案与解析' })
-    await waitFor(() =>
-      expect(within(dialog).getByRole('button', { name: '重新生成解答' })).toBeEnabled(),
-    )
-    await user.click(within(dialog).getByRole('button', { name: '重新生成解答' }))
-
-    const confirm = await screen.findByRole('dialog', { name: '确认重新生成答案与解析' })
+    await user.click(screen.getByRole('button', { name: '重新生成解答' }))
+    const confirm = await screen.findByRole('dialog')
+    expect(within(confirm).getByRole('heading', { name: '确认重新生成答案与解析' })).toBeVisible()
     expect(writeLog).toEqual([])
     await user.click(within(confirm).getByRole('button', { name: '确认生成' }))
 
     await waitFor(() => expect(posts).toHaveLength(1))
     expect(posts[0]).toMatchObject({ version: 1, input_hash: 'hash-1', mode: 'solution', preview: true })
     expect(writeLog).toEqual(['POST /api/v1/questions/q-1/processing'])
-    expect(await within(dialog).findByRole('region', { name: '新解答预览' })).toHaveTextContent('新生成的答案')
 
-    // 未保存前关闭窗口：卷内仍为原状态，入口变为「查看解答预览」
-    await user.click(within(dialog).getByRole('button', { name: '关闭生成窗口' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '生成答案与解析' })).not.toBeInTheDocument())
-    expect(screen.getByText('暂无 AI 解答')).toBeVisible()
-    expect(screen.queryByText('新生成的答案')).not.toBeInTheDocument()
+    const preview = await screen.findByRole('region', { name: '新解答预览' })
+    expect(preview).toHaveTextContent('新生成的答案')
+    expect(screen.getByRole('button', { name: '查看解答预览' })).toBeVisible()
 
-    // 重开后点击「保存解答」，请求未完成时禁用关闭按钮且 Esc 不关闭
-    await user.click(await screen.findByRole('button', { name: '查看解答预览' }))
-    dialog = await screen.findByRole('dialog', { name: '生成答案与解析' })
-    const preview = await within(dialog).findByRole('region', { name: '新解答预览' })
     await user.click(within(preview).getByRole('button', { name: '保存解答' }))
-
     await waitFor(() => expect(decisions).toHaveLength(1))
-    expect(within(dialog).getByRole('button', { name: '关闭生成窗口' })).toBeDisabled()
-    await user.keyboard('{Escape}')
-    expect(screen.getByRole('dialog', { name: '生成答案与解析' })).toBeInTheDocument()
+    expect(decisions[0]).toEqual({
+      runId: 'run-preview-q-1',
+      body: { action: 'save', version: 1, input_hash: 'hash-1' },
+    })
 
-    resolveDecision()
-    await waitFor(() => expect(paperCalls.questionLoads()).toBeGreaterThan(1))
-    if (screen.queryByRole('dialog', { name: '生成答案与解析' })) {
-      await user.click(within(dialog).getByRole('button', { name: '关闭生成窗口' }))
-    }
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '生成答案与解析' })).not.toBeInTheDocument())
     expect(await screen.findByText('新生成的答案')).toBeVisible()
+    expect(screen.queryByRole('region', { name: '新解答预览' })).not.toBeInTheDocument()
     expect(screen.queryByText('暂无 AI 解答')).not.toBeInTheDocument()
   })
 
-  it('reports a question mismatch instead of showing another question', async () => {
-    paperReads([row(1, { stem_text: '列表里的旧题干' })])
-    questionReads()
-    server.use(
-      http.get(`${BASE}/questions/:questionId`, () =>
-        HttpResponse.json(question('q-other', { stem_text: '别的题目题干' })),
-      ),
-    )
-
-    render(await PaperPage({ params: Promise.resolve({ paperId: PAPER_ID }) }))
-    expect(await screen.findByText('无法加载 AI 解答')).toBeVisible()
-
-    const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: '生成解答' }))
-    const dialog = await screen.findByRole('dialog', { name: '生成答案与解析' })
-    expect(await within(dialog).findByRole('alert')).toBeVisible()
-    expect(dialog).not.toHaveTextContent('别的题目题干')
-    expect(within(dialog).queryByRole('button', { name: '生成答案与解析' })).not.toBeInTheDocument()
-    expect(writeLog).toEqual([])
-  })
-
-  it('keeps the generation dialog read-only when the question request fails', async () => {
+  it('keeps the reader read-only when the question request fails', async () => {
     paperReads([row(1)])
     questionReads()
     server.use(
@@ -755,13 +733,9 @@ describe('paper reader', () => {
     )
 
     render(await PaperPage({ params: Promise.resolve({ paperId: PAPER_ID }) }))
-    expect(await screen.findByText('无法加载 AI 解答')).toBeVisible()
-
-    const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: '生成解答' }))
-    const dialog = await screen.findByRole('dialog', { name: '生成答案与解析' })
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/失败|请稍后重试/)
-    expect(within(dialog).queryByRole('button', { name: '生成答案与解析' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '生成答案与解析' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '生成难度与知识点' })).not.toBeInTheDocument()
     expect(writeLog).toEqual([])
   })
 
@@ -950,7 +924,6 @@ describe('paper reader', () => {
     expect(within(aside1).getByText('思维深度')).toBeVisible()
     expect(within(aside1).getByText('L4')).toBeVisible()
     expect(aside1.textContent).not.toContain('/ 100')
-    expect(screen.getByRole('link', { name: /难度 较难/ })).toBeVisible()
 
     // q-2: suggested 3D via metadata-runs
     const user = userEvent.setup()
@@ -963,7 +936,6 @@ describe('paper reader', () => {
     expect(within(aside2).getByText('运算复杂度')).toBeVisible()
     expect(within(aside2).getByText('思维深度')).toBeVisible()
     expect(aside2.textContent).not.toContain('/ 100')
-    expect(screen.getByRole('link', { name: /难度 中等/ })).toBeVisible()
 
     // q-3: unknown dimension -> 待定, never percentage score
     await user.click(screen.getByRole('button', { name: '下一题' }))
@@ -972,7 +944,6 @@ describe('paper reader', () => {
     expect(await within(aside3).findByRole('heading', { name: '三维难度' })).toBeVisible()
     expect(await within(aside3).findAllByText('待定')).toHaveLength(2)
     expect(aside3.textContent).not.toContain('/ 100')
-    expect(screen.getByRole('link', { name: /难度 待定/ })).toBeVisible()
     expect(writeLog).toEqual([])
   })
 
@@ -1018,7 +989,7 @@ describe('paper reader', () => {
       issues: null,
     }
     questionReads({
-      questions: { 'q-1': { version: 1 } },
+      questions: { 'q-1': { version: 1, pilot_solution: pilot } },
       metadata: {
         'q-1': metadata('q-1', {
           version: 1,
@@ -1109,7 +1080,7 @@ describe('paper reader', () => {
       issues: null,
     }
     questionReads({
-      questions: { 'q-1': { version: 1 }, 'q-2': { version: 1 } },
+      questions: { 'q-1': { version: 1, pilot_solution: pilot }, 'q-2': { version: 1 } },
       metadata: {
         'q-2': metadata('q-2', {
           version: 1,
@@ -1140,9 +1111,9 @@ describe('paper reader', () => {
     // q-1: 旧试评只显示知识解析与解答，难度区只显示“暂无三维评估”
     expect(await screen.findByText('试评答案 x=3')).toBeVisible()
     const aside1 = screen.getByRole('complementary', { name: '知识与难度' })
+    expect(await within(aside1).findByText('暂无三维评估')).toBeVisible()
     expect(within(aside1).getByText('试评知识点甲')).toBeVisible()
     expect(within(aside1).getByText('试评方法甲')).toBeVisible()
-    expect(within(aside1).getByText('暂无三维评估')).toBeVisible()
     expect(aside1.textContent).not.toContain('逻辑推理')
     expect(aside1.textContent).not.toContain('72')
     expect(aside1.textContent).not.toContain('/ 100')
@@ -1404,6 +1375,121 @@ describe('paper reader', () => {
     expect(await screen.findByRole('heading', { name: '第 3 题' })).toBeVisible()
     const aside3 = screen.getByRole('complementary', { name: '知识与难度' })
     await waitFor(() => expect(within(aside3).getByText('待确定')).toBeInTheDocument())
+    expect(writeLog).toEqual([])
+  })
+
+  it('blocks prev/next/directory and arrow keys while editing and restores navigation after cancel', async () => {
+    questionReads({
+      questions: {
+        'q-1': { stem_text: '第一题真实题干' },
+        'q-2': { stem_text: '第二题真实题干' },
+      },
+    })
+    window.history.replaceState(null, '', `/papers/${PAPER_ID}`)
+
+    renderReader([row(1), row(2)])
+    expect(await screen.findByRole('heading', { name: '第 1 题' })).toBeVisible()
+    expect(await screen.findByText('第一题真实题干')).toBeVisible()
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '编辑题目' }))
+    expect(await screen.findByRole('button', { name: '取消编辑' })).toBeVisible()
+    expect(screen.getByRole('button', { name: '上一题' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '下一题' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '题目目录，当前第 1 题，共 2 题' })).toBeDisabled()
+
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    expect(screen.getByRole('heading', { name: '第 1 题' })).toBeVisible()
+    expect(new URLSearchParams(window.location.search).get('order')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: '取消编辑' }))
+    expect(screen.getByRole('button', { name: '下一题' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '题目目录，当前第 1 题，共 2 题' })).toBeEnabled()
+
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    expect(await screen.findByRole('heading', { name: '第 2 题' })).toBeVisible()
+    expect(await screen.findByText('第二题真实题干')).toBeVisible()
+    expect(new URLSearchParams(window.location.search).get('order')).toBe('2')
+    expect(writeLog).toEqual([])
+  })
+
+  it('scopes getQuestion by paper_id and source_order and keeps compare images isolated across occurrences', async () => {
+    const queryLog: Array<{ paperId: string | null; sourceOrder: string | null }> = []
+    const makePilot = (answer: string): PaperPilotSolution => ({
+      n: 1,
+      batch: 'batch-1',
+      version: 1,
+      answer,
+      entry: '',
+      steps: [],
+      verification: '',
+      pitfall: '',
+      recheck: '',
+      knowledge: [],
+      methods: [],
+      difficulty: [],
+      score: null,
+      correction: null,
+      review_owner: null,
+      review_reasons: [],
+      options_json: null,
+      answer_text: null,
+      solution_text: null,
+      figures: [],
+    })
+    server.use(
+      http.get(`${BASE}/questions/:questionId`, ({ params, request }) => {
+        const url = new URL(request.url)
+        const sourceOrder = url.searchParams.get('source_order')
+        queryLog.push({ paperId: url.searchParams.get('paper_id'), sourceOrder })
+        return HttpResponse.json(
+          question(String(params.questionId), {
+            pilot_solution: makePilot(sourceOrder === '2' ? '题次2试评答案' : '题次1试评答案'),
+          }),
+        )
+      }),
+      http.get(`${BASE}/questions/:questionId/processing`, ({ params }) =>
+        HttpResponse.json(processing(String(params.questionId))),
+      ),
+      http.get(`${BASE}/questions/:questionId/metadata`, ({ params }) =>
+        HttpResponse.json(metadata(String(params.questionId))),
+      ),
+      http.get(`${BASE}/questions/:questionId/solution-sources`, () =>
+        HttpResponse.json({
+          has_zjw_annotated_source: true,
+          items: [
+            { id: 'source-1', paper_id: PAPER_ID, paper_title: PAPER_TITLE, source_order: 1, question_no: '1' },
+            { id: 'source-2', paper_id: PAPER_ID, paper_title: PAPER_TITLE, source_order: 2, question_no: '2' },
+          ],
+        }),
+      ),
+    )
+    window.history.replaceState(null, '', `/papers/${PAPER_ID}`)
+
+    renderReader([
+      row(1, { question_id: 'q-1', has_zjw_annotated_source: true, solution_source_id: 'source-1' }),
+      row(2, { question_id: 'q-1', has_zjw_annotated_source: true, solution_source_id: 'source-2' }),
+    ])
+
+    expect(await screen.findByText('题次1试评答案')).toBeVisible()
+    expect(queryLog).toContainEqual({ paperId: PAPER_ID, sourceOrder: '1' })
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '对照' }))
+    const img1 = await screen.findByRole('img', { name: '组卷网原解析' })
+    expect(img1).toHaveAttribute('src', '/api/v1/questions/q-1/solution-sources/source-1/image')
+    expect(screen.getByText('题次1试评答案')).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: '下一题' }))
+    expect(await screen.findByRole('heading', { name: '第 2 题' })).toBeVisible()
+    expect(await screen.findByText('题次2试评答案')).toBeVisible()
+    expect(screen.queryByText('题次1试评答案')).not.toBeInTheDocument()
+    expect(queryLog).toContainEqual({ paperId: PAPER_ID, sourceOrder: '2' })
+
+    await user.click(screen.getByRole('button', { name: '对照' }))
+    const img2 = await screen.findByRole('img', { name: '组卷网原解析' })
+    expect(img2).toHaveAttribute('src', '/api/v1/questions/q-1/solution-sources/source-2/image')
+    expect(screen.getByText('题次2试评答案')).toBeVisible()
     expect(writeLog).toEqual([])
   })
 })
