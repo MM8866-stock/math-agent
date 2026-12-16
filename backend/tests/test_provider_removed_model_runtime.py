@@ -81,11 +81,28 @@ async def test_removed_chat_model_blocks_new_tasks_but_keeps_frozen_connection(d
     with pytest.raises(BusinessError):
         await _freeze_binding(db_session, "question_split", images=True)
 
-    frozen = await db_session.run_sync(lambda db: load_frozen_model(db, snapshot, purpose="question_split", images=True))
-    assert frozen.api_url == old_url
-    assert frozen.model_name == model.model_id
-    assert frozen.revision_id == old_revision
-    assert frozen.max_output_tokens == expected_limit
+    # 4befb1b1 热切换契约：load_frozen_model 实时读取最新 provider revision；旧模型移除后拒绝旧绑定，
+    # 切换当前启用绑定到新模型后立即热切换生效且不改写历史快照。
+    with pytest.raises(BusinessError, match="图片能力") as removed_error:
+        await db_session.run_sync(lambda db: load_frozen_model(db, snapshot, purpose="question_split", images=True))
+    assert removed_error.value.code is ErrorCode.MODEL_NOT_CONFIGURED
+
+    binding.model_name = "replacement-chat"
+    await db_session.commit()
+    latest_revision = await db_session.scalar(
+        select(ModelProviderRevision).where(
+            ModelProviderRevision.provider_id == provider.id,
+            ModelProviderRevision.provider_version == provider.version,
+        )
+    )
+    assert latest_revision is not None
+    hot_swapped = await db_session.run_sync(
+        lambda db: load_frozen_model(db, snapshot, purpose="question_split", images=True)
+    )
+    assert hot_swapped.api_url == old_url
+    assert hot_swapped.model_name == "replacement-chat"
+    assert hot_swapped.revision_id == latest_revision.id
+    assert hot_swapped.revision_id != old_revision
     assert snapshot == original
 
 

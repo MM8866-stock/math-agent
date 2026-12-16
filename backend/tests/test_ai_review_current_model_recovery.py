@@ -66,15 +66,23 @@ from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions.review import candidate_for_mutation, candidate_for_read
 from app.services.questions.source_review import _store_question_review
 from app.utils.errors import BusinessError, ErrorCode
+from tests import conftest
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal, USER_ID
 from tests.mineru_region_fixtures import ADMIN
 from tests.test_ai_review_engine import (
     _confirmed_candidates,
     _seed_review_binding,
-    sessions as _sessions,
 )
 
-sessions = _sessions
+
+@pytest.fixture
+def sessions(committed_case):
+    """提供复用测试库引擎的同步 sessionmaker，供各提交态用例隔离执行并在用例后清理。"""
+    return conftest._get_sync_session_factory()
 RECOVER_URL = "/api/v1/imports/{job_id}/ai-review/recover-current-model"
 MODEL_UNAVAILABLE = "ai_review_model_unavailable"
 CALL_FAILED = "ai_review_call_failed"
@@ -932,28 +940,89 @@ def test_review_only_fails_safe_when_current_binding_disabled(sessions, tmp_path
         assert _record(row)["model"]["binding_id"] == str(data["new_binding_id"])
 
 
-def test_review_only_fails_safe_when_binding_row_switched(sessions, tmp_path, monkeypatch):
-    """快照冻结后当前绑定行被改写：拒绝执行，不静默改用新模型。"""
+def test_review_only_hot_swaps_when_active_binding_switched(sessions, tmp_path, monkeypatch):
+    """4befb1b1 热切换契约：快照冻结后切换当前启用审核绑定，执行阶段实时热切换新绑定。"""
+
+    from app.services.imports import ai_review as ai_review_module
 
     with sessions() as session:
         data = _build(session, tmp_path, monkeypatch)
 
     asyncio.run(_submit(data["job_id"], uuid.uuid4()))
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    try:
-        with sessionmaker(bind=engine, expire_on_commit=False)() as session:
-            binding = session.get(ModelBinding, data["new_binding_id"])
-            binding.model_name = "test/question_review_switched"
-            session.commit()
-    finally:
-        engine.dispose()
+    with sessions() as session:
+        old = session.get(ModelBinding, data["new_binding_id"])
+        old.is_enabled = False
+        old.status = ModelBindingStatus.retired
+        switched = _add_review_binding(
+            session,
+            model_name="test/question_review_switched",
+            config_version=data["new_config_version"] + 1,
+        )
+        switched_id = switched.id
 
-    asyncio.run(_execute(data["job_id"], _forbidden_reviewer))
+    seen_calls: list[tuple[uuid.UUID, str, dict]] = []
 
-    _job, candidates = _read(data["job_id"])
+    def fake_network(_run, model, request, _logical_id, **_kwargs):
+        seen_calls.append((model.binding_id, model.model_name, dict(request["model"])))
+        return _v6_pass(request)
+
+    monkeypatch.setattr("app.services.imports.recognition._decrypt_text", lambda _: "fake-key")
+    monkeypatch.setattr("app.services.imports.recognition._decrypt_headers", lambda _: {})
+    monkeypatch.setattr(ai_review_module, "_network_review", fake_network)
+
+    def run_live():
+        with sessions() as session:
+            run_ai_review(session, data["job_id"])
+
+    asyncio.run(asyncio.to_thread(run_live))
+
+    assert len(seen_calls) == len(data["candidate_ids"])
+    assert all(
+        binding_id == switched_id
+        and model_name == "test/question_review_switched"
+        and req_model["binding_id"] == str(switched_id)
+        and req_model["model_name"] == "test/question_review_switched"
+        for binding_id, model_name, req_model in seen_calls
+    )
+    job, candidates = _read(data["job_id"])
+    assert _marker(data["job_id"])["status"] == "succeeded"
+    assert job.status is ImportJobStatus(data["original"]["status"])
+    for row in candidates:
+        assert _record(row)["status"] == "passed", _record(row)["issues"]
+
+
+def test_review_only_fails_safe_when_active_binding_missing(sessions, tmp_path, monkeypatch):
+    """执行前当前启用审核绑定被删除：安全失败关闭，不得调用模型或写入通过结果。"""
+
+    from app.services.imports import ai_review as ai_review_module
+
+    with sessions() as session:
+        data = _build(session, tmp_path, monkeypatch)
+
+    asyncio.run(_submit(data["job_id"], uuid.uuid4()))
+    with sessions() as session:
+        binding = session.get(ModelBinding, data["new_binding_id"])
+        session.delete(binding)
+        session.commit()
+
+    monkeypatch.setattr(
+        ai_review_module,
+        "_network_review",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("network must not be called")),
+    )
+
+    def run_live():
+        with sessions() as session:
+            run_ai_review(session, data["job_id"])
+
+    asyncio.run(asyncio.to_thread(run_live))
+
+    job, candidates = _read(data["job_id"])
+    assert _marker(data["job_id"])["status"] == "succeeded"
+    assert job.status is ImportJobStatus(data["original"]["status"])
     for row in candidates:
         assert _record(row)["status"] == "failed"
-        assert MODEL_UNAVAILABLE in _issues(row) or "ai_review_model_mismatch" in _issues(row)
+        assert MODEL_UNAVAILABLE in _issues(row)
 
 
 def test_tampered_marker_binding_is_rejected(sessions, tmp_path, monkeypatch):

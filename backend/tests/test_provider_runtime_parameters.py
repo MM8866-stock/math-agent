@@ -72,7 +72,16 @@ async def test_saved_runtime_updates_old_task_without_rebinding(db_session):
     assert next(item for item in saved.provider.models if item.id == CHAT_MODEL).context_window == 500000
     call = await db_session.run_sync(lambda db: load_frozen_model(db, snapshot, purpose="question_split", images=True))
     assert (call.context_window, call.max_output_tokens, call.default_thinking_level) == (500000, 128000, "max")
-    assert call.revision_id == binding.provider_revision_id
+    # 4befb1b1 热切换契约：实时加载服务商最新版本 revision（provider.version=2），不改写历史绑定与快照。
+    latest_revision = await db_session.scalar(
+        select(ModelProviderRevision).where(
+            ModelProviderRevision.provider_id == provider.id,
+            ModelProviderRevision.provider_version == provider.version,
+        )
+    )
+    assert latest_revision is not None
+    assert call.revision_id == latest_revision.id
+    assert call.revision_id != binding.provider_revision_id
     assert snapshot == original
     assert binding.parameters == old_binding and binding.config_version == 1
     await db_session.refresh(model)

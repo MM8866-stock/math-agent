@@ -27,7 +27,10 @@ from tests.test_zjw_solution_mineru import _block
 
 
 def _repair(request):
-    return _zjw_v7_response(request, **_observation("stem_text", value="试题正文。"))
+    return _zjw_v7_response(
+        request,
+        **_observation("stem_text", value="试题正文。", issue_type="text_incorrect", action="replace"),
+    )
 
 
 def _timeout(_request):

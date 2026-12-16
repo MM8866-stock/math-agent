@@ -200,7 +200,14 @@ def test_all_fields_present_passes_without_generating():
         "solvable", "answer_correctness", "solution_consistency",
     }
     # 正常项不需要模型逐项证据，投影只来自枚举。
-    assert all(check["evidence"] and "compact-v2" in check["evidence"] for check in decision.checks.values())
+    assert all(
+        check["evidence"] and check["image_ids"] == [] and check.get("_states")
+        for check in decision.checks.values()
+    )
+    assert decision.checks["source_completeness"]["evidence"] == "原图完整"
+    assert decision.checks["answer_correctness"]["evidence"] == "答案正确"
+    assert decision.checks["solution_consistency"]["evidence"] == "解析一致"
+    assert "图文转写一致" in decision.checks["transcription"]["evidence"]
 
 
 def test_existing_answer_is_only_verified_and_missing_solution_generated():
