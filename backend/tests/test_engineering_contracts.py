@@ -6,10 +6,13 @@
 from __future__ import annotations
 
 import ast
+import importlib
 import logging
 import re
 import sys
 from pathlib import Path
+
+import pytest
 
 from app.utils.errors import _ERROR_HTTP_STATUS, ErrorCode, error_response
 from app.utils.tracing_logging import install_trace_logging
@@ -64,6 +67,56 @@ def test_trace_logging_keeps_http_client_loggers_at_warning_or_higher() -> None:
         assert level >= logging.WARNING, (
             f"logger {logger_name!r} 级别被调低至 {logging.getLevelName(level)}，须 >= WARNING"
         )
+
+
+@pytest.mark.parametrize(
+    ("module_name", "rel_path"),
+    [
+        ("app.main", "app/main.py"),
+        ("app.tasks.celery_app", "app/tasks/celery_app.py"),
+    ],
+)
+def test_entrypoint_blocks_httpx_info_urls(module_name: str, rel_path: str) -> None:
+    """API 与 Celery 入口须在模块顶层安装日志防泄漏钩子，且不通过 reload 替换全局单例。"""
+    source_path = BACKEND_ROOT / rel_path
+    tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=rel_path)
+    calls_install_at_top_level = any(
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+        and node.value.func.id == "install_trace_logging"
+        for node in tree.body
+    )
+    assert calls_install_at_top_level, f"{rel_path} 缺少顶层 install_trace_logging() 调用"
+
+    importlib.import_module(module_name)
+    httpx_logger = logging.getLogger("httpx")
+    assert httpx_logger.level >= logging.WARNING, (
+        f"导入 {module_name} 后 httpx 日志级别为 {logging.getLevelName(httpx_logger.level)}，须 >= WARNING"
+    )
+
+    class _CollectingHandler(logging.Handler):
+        def __init__(self) -> None:
+            super().__init__()
+            self.messages: list[str] = []
+
+        def emit(self, record: logging.LogRecord) -> None:
+            self.messages.append(record.getMessage())
+
+    previous_level = httpx_logger.level
+    handler = _CollectingHandler()
+    httpx_logger.addHandler(handler)
+    try:
+        httpx_logger.setLevel(logging.INFO)
+        install_trace_logging()
+        assert httpx_logger.level >= logging.WARNING
+        httpx_logger.info(
+            "HTTP Request: https://storage.example/upload?signature=unit-test"
+        )
+        assert handler.messages == []
+    finally:
+        httpx_logger.removeHandler(handler)
+        httpx_logger.setLevel(previous_level)
 
 
 def test_all_orm_model_modules_registered_in_models_package() -> None:

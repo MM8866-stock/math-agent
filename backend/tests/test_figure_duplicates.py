@@ -22,9 +22,8 @@ from app.services.questions.source_review import (
 )
 from tests import test_source_material_figure_scope as material
 from tests.conftest import TestSessionLocal
-from tests.mineru_region_fixtures import ADMIN, seed_region_job
+from tests.mineru_region_fixtures import ADMIN, candidate, seed_region_job
 from tests.test_ai_review_engine import _make_job_newer_than
-from tests.test_figure_role_only_edit import candidate
 from tests.test_mineru_reuse_integration import sessions as _sessions
 from tests.test_visual_reparse import http_request
 

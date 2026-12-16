@@ -10,11 +10,17 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
 
-from app.services.imports.stages.layout import _safe_error
+from app.models import ImportJobStage, ImportJobStatus
+from app.services.imports import crop_recovery
+from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
+from app.services.imports.stages import layout as layout_stage
+from app.services.imports.stages.layout import _fail, _safe_error
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from tests.test_region_layout_labels import _label_gateway, _locate_env, v4_sample
 
@@ -223,3 +229,74 @@ def test_provider_status_error_keeps_status_and_hides_endpoint():
     assert "HTTP 503" in text
     assert "model-provider.invalid" not in text
     assert "https://" not in text
+
+
+def test_complete_payload_preserves_every_id_and_text_and_enforces_200000():
+    """定位输入保留所有块编号与正文，并强制 200000 字符固定上限。"""
+    blocks = [
+        {"id": f"page-{i}", "page_no": 1, "rect": [1, 2, 3, 4], "text": "完整公式 x²≤1" * 1000}
+        for i in range(10)
+    ]
+    with pytest.raises(ImportStageError, match="24000"):
+        layout_stage._label_blocks_payload(blocks, max_chars=24000)
+    payload = json.loads(layout_stage._label_blocks_payload(blocks, max_chars=MAX_LAYOUT_INPUT_CHARS))
+    rows = (
+        payload["blocks"]
+        if "columns" not in payload
+        else [dict(zip(payload["columns"], row)) for row in payload["blocks"]]
+    )
+    assert [(row["id"], row["text"]) for row in rows] == [(b["id"], b["text"]) for b in blocks]
+    blocks[0]["text"] = "数学全文" * MAX_LAYOUT_INPUT_CHARS
+    with pytest.raises(ImportStageError, match="200000"):
+        layout_stage._label_blocks_payload(blocks, max_chars=MAX_LAYOUT_INPUT_CHARS)
+
+
+def test_retired_capacity_routes_are_absent():
+    """已退出的容量克隆路由不得出现在 OpenAPI 路径表中。"""
+    from app.main import app
+
+    assert all("layout-capacity" not in path for path in app.openapi()["paths"])
+
+
+@pytest.mark.parametrize(
+    ("exc", "code"),
+    [
+        (
+            httpx.HTTPStatusError("upstream 503", request=Mock(), response=Mock()),
+            "REGION_LAYOUT_TRANSPORT_FAILED",
+        ),
+        (
+            ImportStageError("REGION_LABELS_INVALID", "invalid label response"),
+            "REGION_LABELS_INVALID",
+        ),
+    ],
+)
+def test_locator_failure_remains_failed_without_crop_draft(monkeypatch, exc, code):
+    """定位失败保持失败状态且不自动回退到人工框选草稿。"""
+    job = SimpleNamespace(
+        status=ImportJobStatus.running,
+        current_stage=ImportJobStage.locating_questions,
+        cancel_requested=False,
+        stage_inputs={"crop_recovery_policy": crop_recovery.POLICY},
+        stage_outputs={"mineru": {"artifact_id": "existing-artifact"}},
+        stage_states={
+            "locating_questions": {"attempt_token": "token"},
+            "mineru": {"status": "succeeded"},
+        },
+    )
+    db = Mock()
+    db.get.return_value = job
+    publish = Mock(side_effect=AssertionError("must not publish a manual draft"))
+    monkeypatch.setattr(crop_recovery, "publish", publish)
+
+    _fail(db, {"job_id": "job", "token": "token"}, exc)
+    # The dispatcher also calls the recovery helper after stage failures.
+    assert not crop_recovery.try_automatic(db, job, "locating_questions")
+    assert job.status is ImportJobStatus.failed
+    assert job.current_stage is ImportJobStage.locating_questions
+    assert job.error_code == code
+    assert job.stage_states["locating_questions"]["status"] == "failed"
+    assert job.stage_states["mineru"]["status"] == "succeeded"
+    assert job.stage_outputs == {"mineru": {"artifact_id": "existing-artifact"}}
+    publish.assert_not_called()
+    db.commit.assert_called_once()

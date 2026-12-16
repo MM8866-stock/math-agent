@@ -12,9 +12,7 @@ from pathlib import Path
 
 import fitz
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import select
 
 from app.config import settings
 from app.models import (
@@ -48,8 +46,13 @@ from app.services.imports.stages.mineru import run_mineru
 from app.services.imports.stages.route import run_route
 from app.services.questions.review import approve_candidate, link_duplicate, update_candidate
 from app.services.questions.source_review import content_hash_of
-from app.utils.errors import BusinessError
-from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal
+from app.utils.errors import BusinessError, ErrorCode
+from tests import conftest
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
+from tests.conftest import TestSessionLocal
 from tests.mineru_region_fixtures import (
     ADMIN,
     FakeMinerUClient,
@@ -63,14 +66,10 @@ from tests.mineru_region_fixtures import (
 
 
 @pytest.fixture
-def sessions(clean_business_tables):
-    """提供绑定测试库的同步 session 工厂，用完释放连接池。"""
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
+def sessions(committed_case):
+    """提供复用共享 NullPool 引擎的同步 sessionmaker，并在每例退出后由 committed_case 清理。"""
+    del committed_case
+    return conftest._get_sync_session_factory()
 
 
 def test_visual_pipeline_keeps_old_relations_until_every_review(
@@ -582,3 +581,128 @@ def test_frozen_v3_job_fails_closed_before_any_label_request(sessions, tmp_path,
         ).all() == []
     assert gateway.label_calls == 0
     assert gateway.label_instructions == []
+
+
+def test_db_two_sessions_share_expected_revision_and_only_dispatch_once(
+    sessions, tmp_path, monkeypatch
+):
+    """两个真实 Session 持同一 expected_revision：后到的保存被拒且不覆盖，确认只调度一次。"""
+
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    with sessions() as session:
+        seeded = seed_region_job(session, settings.STORAGE_ROOT)
+        job_id = seeded["job_id"]
+        run_mineru(session, job_id, client=FakeMinerUClient(mineru_result(tmp_path)))
+        run_locating_questions(session, job_id)
+        job = session.get(ImportJob, job_id)
+        assert job.status is ImportJobStatus.awaiting_region_review, job.error_detail
+        detail = region_detail(session, job_id, ADMIN)
+        assert detail["hard_errors"] == [], detail["hard_errors"]
+        expected_revision = detail["revision"]
+        block_id = _question_block_id(detail, "q0002")
+        winner = manifest_payload(
+            detail,
+            manual_regions=[_manual_region(block_id, "manual-winner", [90, 470, 520, 680])],
+        )
+        loser = manifest_payload(
+            detail,
+            manual_regions=[_manual_region(block_id, "manual-loser", [95, 300, 520, 690])],
+        )
+
+    # 两个会话同时打开（各一条连接），都拿着同一个 expected_revision 提交保存。
+    with sessions() as first, sessions() as second:
+        saved = save_regions(first, job_id, expected_revision, winner, ADMIN)
+        assert saved["revision"] == expected_revision + 1
+        with pytest.raises(BusinessError) as conflict:
+            save_regions(second, job_id, expected_revision, loser, ADMIN)
+        assert conflict.value.code is ErrorCode.VERSION_CONFLICT
+        # 拒绝原因必须是修订号已被别人推进，不是载荷不合法。
+        assert "已被其他人更新" in conflict.value.message
+
+    with sessions() as check:
+        stored = region_detail(check, job_id, ADMIN)
+        # 失败方既没有推进修订，也没有把自己的框写进清单。
+        assert stored["revision"] == expected_revision + 1
+        assert [region["manual_id"] for region in stored["manual_regions"]] == ["manual-winner"]
+        assert stored["manual_regions"][0]["rect"] == [90.0, 470.0, 520.0, 680.0]
+        assert stored["draft_bundle_hashes"] == saved["draft_bundle_hashes"]
+
+    with sessions() as first, sessions() as second:
+        current = region_detail(first, job_id, ADMIN)
+        accepted = list(current["warning_tokens"])
+        dispatched = confirm_regions(
+            first, job_id, current["revision"], accepted, ADMIN, **confirm_kwargs(current)
+        )
+        assert dispatched["dispatched"] is True
+        queued = _job_snapshot(first, job_id)
+        assert (queued["status"], queued["current_stage"]) == (
+            ImportJobStatus.queued.value,
+            ImportJobStage.extracting_questions.value,
+        )
+        repeated = confirm_regions(
+            second, job_id, current["revision"], accepted, ADMIN, **confirm_kwargs(current)
+        )
+        # 重复确认幂等：不再第二次调度识别，也不改写任何任务状态。
+        assert repeated["dispatched"] is False
+        assert _job_snapshot(second, job_id) == queued
+        # 另一会话拿同一修订、不同证据摘要确认：乐观锁拒绝，也不会第二次调度。
+        with pytest.raises(BusinessError) as stale:
+            confirm_regions(
+                second,
+                job_id,
+                current["revision"],
+                accepted,
+                ADMIN,
+                **{**confirm_kwargs(current), "evidence_hash": "0" * 64},
+            )
+        assert stale.value.code is ErrorCode.VERSION_CONFLICT
+        assert stale.value.message == "证据摘要与当前修订不一致"
+        assert _job_snapshot(second, job_id) == queued
+
+    with sessions() as check:
+        run_extracting_questions(check, job_id)
+        job = check.get(ImportJob, job_id)
+        assert job.status is not ImportJobStatus.failed, job.error_detail
+    # 一次调度只带来一轮识别：两道题各认一次，没有第二轮。
+    assert gateway.vision_calls == 2
+
+
+def _question_block_id(detail: dict, question_key: str) -> str:
+    question = next(item for item in detail["questions"] if item["question_key"] == question_key)
+    return question["parts"][0]["block_ids"][0]
+
+
+def _manual_region(block_id: str, manual_id: str, rect: list[float]) -> dict:
+    return {
+        "manual_id": manual_id,
+        "page_no": 1,
+        "rect": rect,
+        "role": "question",
+        "reason": f"并发保存用例 {manual_id}",
+        "owner_type": "question",
+        "owner_key": "q0002",
+        "question_key": "q0002",
+        "replaces_block_ids": [block_id],
+    }
+
+
+def _job_snapshot(session, job_id) -> dict:
+    """任务上可观测的调度状态：状态、阶段与已落库的识别进度。"""
+
+    job = session.get(ImportJob, job_id)
+    session.refresh(job)
+    return json.loads(
+        json.dumps(
+            {
+                "status": job.status.value,
+                "current_stage": job.current_stage.value,
+                "progress": str(job.progress),
+                "stage_states": job.stage_states,
+                "stage_outputs": job.stage_outputs,
+            },
+            sort_keys=True,
+            default=str,
+        )
+    )

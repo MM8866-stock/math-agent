@@ -1,21 +1,34 @@
 """模块职责：后端自动化测试（backend/tests/test_embedding_client.py）。"""
 
+import ast
 import asyncio
 import json
 import math
+from pathlib import Path
 import uuid
 from unittest import mock
 
 import httpcore
 import httpx
+from pydantic import ValidationError
 import pytest
+from sqlalchemy.dialects import postgresql
 
 from app.clients.embedding import (
     EMBEDDING_DIMENSION,
+    EMBEDDING_MODEL,
     EmbeddingClient,
     EmbeddingClientConfig,
     EmbeddingError,
 )
+from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
+from app.clients.split_constants import MODEL_SERVICE_ROLES
+from app.models.question_embedding import QuestionEmbedding
+from app.schemas.settings import (
+    QuestionEmbeddingDraftCreate,
+    QuestionEmbeddingParameters,
+)
+from app.services.settings.model_bindings import list_model_bindings
 from app.services.settings.model_providers import (
     ModelProviderHttpGateway,
     ProviderProbeTarget,
@@ -789,3 +802,111 @@ async def test_client_honors_retry_after_on_429_capped_at_thirty_seconds(
     assert calls == 2
     assert sleeps == [pytest.approx(expected_sleep, abs=0.01)]
     assert len(vectors[0]) == EMBEDDING_DIMENSION
+
+
+@pytest.mark.asyncio
+async def test_embedding_consumers_follow_the_canonical_constants():
+    """校验嵌入模型、维度与用途在 Schema、客户端、ORM 约束与绑定查询间保持单一事实源。"""
+    backend_root = Path(__file__).resolve().parents[1]
+    expected_imports = {
+        "app/clients/embedding.py": {"EMBEDDING_DIMENSION", "EMBEDDING_MODEL"},
+        "app/models/question_embedding.py": {"EMBEDDING_DIMENSION"},
+        "app/schemas/settings.py": {"EMBEDDING_DIMENSION", "EMBEDDING_MODEL"},
+        "app/clients/split_constants.py": {"QUESTION_EMBEDDING_PURPOSE"},
+        "app/services/settings/model_bindings.py": {"QUESTION_EMBEDDING_PURPOSE"},
+    }
+    for rel_path, symbols in expected_imports.items():
+        tree = ast.parse((backend_root / rel_path).read_text(encoding="utf-8"), filename=rel_path)
+        imported = {
+            alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module == "app.clients.embedding_constants"
+            for alias in node.names
+        }
+        assert symbols <= imported, f"{rel_path} 缺少对 app.clients.embedding_constants 的引用: {symbols - imported}"
+
+    parameters = QuestionEmbeddingParameters(dimension=EMBEDDING_DIMENSION)
+    assert parameters.dimension == EMBEDDING_DIMENSION
+    with pytest.raises(ValidationError):
+        QuestionEmbeddingParameters(dimension=EMBEDDING_DIMENSION + 1)
+
+    draft = QuestionEmbeddingDraftCreate(
+        provider_id=uuid.UUID(int=0),
+        model_name=EMBEDDING_MODEL,
+    )
+    assert draft.model_name == EMBEDDING_MODEL
+    assert QuestionEmbeddingDraftCreate(provider_id=uuid.UUID(int=0)).model_name == EMBEDDING_MODEL
+
+    def _response(request: httpx.Request, dimension: int) -> httpx.Response:
+        body = json.loads(request.content)
+        vectors = [
+            {
+                "object": "embedding",
+                "index": index,
+                "embedding": [1.0] * dimension,
+            }
+            for index, _ in enumerate(body["input"])
+        ]
+        return httpx.Response(
+            200,
+            json={"object": "list", "model": body["model"], "data": vectors},
+            request=request,
+        )
+
+    sent_models: list[str] = []
+
+    async def _recording(request: httpx.Request) -> httpx.Response:
+        sent_models.append(json.loads(request.content)["model"])
+        return _response(request, EMBEDDING_DIMENSION)
+
+    await _client(
+        _recording,
+        model_name="custom/other-model",
+        max_input_tokens=100,
+        batch_token_budget=100,
+    ).embed(["test input"])
+    assert sent_models == ["custom/other-model"]
+
+    async def _wrong_dimension(request: httpx.Request) -> httpx.Response:
+        return _response(request, EMBEDDING_DIMENSION + 1)
+
+    with pytest.raises(EmbeddingError):
+        await _client(
+            _wrong_dimension,
+            model_name=EMBEDDING_MODEL,
+            max_input_tokens=100,
+            batch_token_budget=100,
+        ).embed(["test input"])
+
+    table = QuestionEmbedding.__table__
+    assert table.c.embedding.type.dim == EMBEDDING_DIMENSION
+    constraint = next(
+        item
+        for item in table.constraints
+        if item.name == f"ck_question_embeddings_dimension_{EMBEDDING_DIMENSION}"
+    )
+    assert str(constraint.sqltext) == f"embedding_dimension = {EMBEDDING_DIMENSION}"
+
+    class _ScalarsResult:
+        def all(self):
+            return []
+
+    class _RecordingSession:
+        statement = None
+
+        async def scalars(self, statement):
+            self.statement = statement
+            return _ScalarsResult()
+
+    session = _RecordingSession()
+    response = await list_model_bindings(session)
+    purposes = [item.purpose for item in response]
+    assert purposes == list(MODEL_SERVICE_ROLES)
+    assert QUESTION_EMBEDDING_PURPOSE in purposes
+    query = str(
+        session.statement.compile(
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
+        )
+    )
+    assert QUESTION_EMBEDDING_PURPOSE in query

@@ -13,7 +13,7 @@ from app.services.questions.publishing import PublishingError, _require_system_a
 from app.services.questions.review_consistency import automatic_content_issues, current_pdf_issue
 from app.services.questions.source_review import approval_blockers, content_hash_of
 from app.utils.errors import BusinessError
-from tests.test_figure_role_only_edit import candidate
+from tests.mineru_region_fixtures import candidate
 
 REFS = [
     {"artifact_id": f"a{i}", "figure_id": f"f{i}", "source_part_id": f"p{i}"}

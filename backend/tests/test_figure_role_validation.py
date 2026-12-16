@@ -6,13 +6,19 @@
 
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
 import uuid
 
 import pytest
 
+from app.models import CandidateStatus
 from app.services.imports.mineru_reuse import TEXT_PROMPT
 from app.services.imports.stages.extract import _strict_figure_refs, validate_visual_result
 from app.services.imports.stages.prepare_pdf import ImportStageError
+from app.services.questions import review
+from app.services.questions.source_review import content_hash_of
+from tests.mineru_region_fixtures import candidate
 
 HASH = "ab" * 32
 PARTS = [
@@ -243,3 +249,75 @@ def test_text_prompt_separates_source_and_figure_roles():
     assert "figure_refs.role 只用 stem 或 solution" in TEXT_PROMPT
     assert "来源片段角色" in TEXT_PROMPT
     assert "parts" in TEXT_PROMPT
+
+
+class _FakeDB:
+    """记录执行过的语句，模拟异步数据库会话。"""
+
+    def __init__(self):
+        self.statements = []
+
+    async def execute(self, statement):
+        """记录传入的语句。"""
+        self.statements.append(statement)
+
+    async def flush(self):
+        """flush 为空实现，仅满足会话接口。"""
+        pass
+
+
+def test_role_only_edit_preserves_vector_but_revokes_approval(monkeypatch):
+    """校验只改图片角色时保留向量但撤销人工审批。"""
+    row = candidate()
+    db = _FakeDB()
+
+    async def authorize(*args):
+        pass
+
+    async def validate(*args, **kwargs):
+        return args[1]
+
+    async def audit(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(review, "authorize_review_candidate", authorize)
+    monkeypatch.setattr(review, "validate_question_figures", validate)
+    monkeypatch.setattr(review, "append_review_audit", audit)
+    changed = [{**row.figures[0], "role": "solution"}]
+    _, vector_changed = asyncio.run(
+        review.update_candidate(
+            db, candidate=row, values={"figures": changed}, identity=SimpleNamespace()
+        )
+    )
+    assert vector_changed is False
+    assert db.statements == []
+    assert row.embedding_status == "succeeded"
+    assert row.content_fingerprint == "original-fingerprint"
+    assert row.status is CandidateStatus.review_required
+    assert "human_approval" not in row.split_evidence
+    assert row.split_evidence["content_hash"] == content_hash_of(row)
+
+
+def test_stem_edit_still_invalidates_vector(monkeypatch):
+    """校验题干被修改时向量失效。"""
+    row = candidate()
+    db = _FakeDB()
+
+    async def authorize(*args):
+        pass
+
+    async def audit(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(review, "authorize_review_candidate", authorize)
+    monkeypatch.setattr(review, "append_review_audit", audit)
+    _, vector_changed = asyncio.run(
+        review.update_candidate(
+            db, candidate=row, values={"stem_text": "新题干"}, identity=SimpleNamespace()
+        )
+    )
+    assert vector_changed is True
+    assert len(db.statements) == 1
+    assert row.embedding_status == "stale"
+    assert row.content_fingerprint != "original-fingerprint"
+    assert row.status is CandidateStatus.review_required

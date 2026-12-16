@@ -7,6 +7,7 @@ import hashlib
 import json
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 import uuid
 
 import fitz
@@ -18,6 +19,7 @@ from app.clients.embedding_constants import EMBEDDING_DIMENSION, QUESTION_EMBEDD
 from app.schemas.process_policy import parameter_defaults
 from app.clients.split_constants import LAYOUT_PURPOSE, VISION_PURPOSE
 from app.models import (
+    CandidateStatus,
     File,
     ImportBatch,
     ImportJob,
@@ -42,6 +44,7 @@ from app.services.imports.artifact_versions import STANDARD_PDF_ARTIFACT_VERSION
 from app.services.imports.layout_config import mineru_layout_config_v4
 from app.services.imports.mineru_snapshot import mineru_config_snapshot
 from app.services.imports.question_regions import _V2_PART_KEYS, _V2_QUESTION_KEYS
+from app.services.questions.source_review import content_hash_of
 from app.services.secrets import encrypt_secret
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -677,3 +680,37 @@ def _visual_result(user_text: str, parts: list[tuple[str, str]]) -> dict:
         },
         "problems": [],
     }
+
+
+def candidate() -> SimpleNamespace:
+    """构造一个带图片引用与内容哈希的审核候选行。"""
+    figure = {"artifact_id": str(uuid.uuid4()), "path": "/figure", "role": None}
+    row = SimpleNamespace(
+        id=uuid.uuid4(),
+        import_job_id=uuid.uuid4(),
+        status=CandidateStatus.approved,
+        question_type=QuestionType.subjective,
+        stem_text="题干",
+        options_json=None,
+        answer_text="答案",
+        solution_text="解析",
+        formulas=None,
+        figures=[figure],
+        content_fingerprint="original-fingerprint",
+        embedding_status="succeeded",
+        split_evidence={
+            "pipeline_version": "mineru-region-v1",
+            "bundle_hash": "a" * 64,
+            "human_approval": {"decision": "approve"},
+            "published_question_id": str(uuid.uuid4()),
+            "figure_refs": [],
+        },
+        reviewed_by=uuid.uuid4(),
+        reviewed_at="previous",
+        duplicate_of_question_id=None,
+        duplicate_similarity=None,
+        duplicate_evidence=None,
+        hard_gate_failed=False,
+    )
+    row.split_evidence["content_hash"] = content_hash_of(row)
+    return row
