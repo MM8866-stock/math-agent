@@ -26,6 +26,7 @@ from app.services.questions.queries import (
     list_questions,
     question_audit_events,
     question_detail,
+    paper_original,
     question_or_404,
     question_papers,
     serialize_question,
@@ -115,10 +116,14 @@ async def get_question(
     if source_order is not None and paper_id is None:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "source_order 仅可随 paper_id 指定")
     result = await question_detail(db, question_id)
+    if paper_id is not None and source_order is not None:
+        original = await paper_original(db, result["id"], paper_id, source_order)
+        if original is not None:
+            result["paper_original"] = original
     response.headers["Cache-Control"] = "private, no-store"
     await attach_question_pilot_solution(
         db,
-        question_id,
+        result["id"],
         result,
         identity,
         request.client.host if request.client else None,
@@ -135,7 +140,7 @@ async def get_solution_sources(
     db: AsyncSession = Depends(get_async_session),
 ):
     """与共享题库详情同权，只列出正式题的已发布原解析来源。"""
-    return await list_solution_sources(db, await question_or_404(db, question_id))
+    return await list_solution_sources(db, await question_or_404(db, question_id, follow_merge=True))
 
 
 @router.get("/{question_id}/solution-sources/{source_id}/image", response_class=Response)
@@ -146,7 +151,8 @@ async def get_solution_source_image(
     db: AsyncSession = Depends(get_async_session),
 ):
     """只允许通过当前正式题和来源的联合归属读取经核验的 PNG。"""
-    content = await db.run_sync(read_solution_source, question_id, source_id)
+    question = await question_or_404(db, question_id, follow_merge=True)
+    content = await db.run_sync(read_solution_source, question.id, source_id)
     return Response(
         content=content, media_type="image/png",
         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
@@ -203,7 +209,7 @@ class ProcessingRequest(BaseModel):
 @router.get("/{question_id}/processing")
 async def get_processing(question_id: uuid.UUID,
     identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
-    question = await question_or_404(db, question_id)
+    question = await question_or_404(db, question_id, follow_merge=True)
     return await processing_jobs.detail(db, question, requested_by=identity.user_id)
 
 

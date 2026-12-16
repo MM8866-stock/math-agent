@@ -79,9 +79,17 @@ def _literal_substring_pattern(value: str) -> str:
     return f"%{escaped}%"
 
 
-async def question_or_404(db, question_id: uuid.UUID, *, for_update=False) -> Question:
-    """按 ID 取正式题，不存在抛 404；可选加行锁。"""
-    statement = select(Question).where(Question.id == question_id)
+async def question_or_404(db, question_id: uuid.UUID, *, for_update=False, follow_merge=False) -> Question:
+    """只有显式读取可以跟随旧题号，写请求仍须提供当前题 ID 和版本。"""
+    statement = select(Question)
+    if follow_merge:
+        original = Question.__table__.alias("original_question")
+        target = select(func.coalesce(original.c.merged_into_id, original.c.id)).where(
+            original.c.id == question_id
+        ).scalar_subquery()
+        statement = statement.where(Question.id == target)
+    else:
+        statement = statement.where(Question.id == question_id)
     if for_update:
         statement = statement.with_for_update()
     question = await db.scalar(statement)
@@ -132,7 +140,8 @@ async def list_questions(
     processing = func.coalesce(latest_status(Question.id), "pending")
     has_answer_text = _has_text(Question.answer_text)
     has_solution_text = _has_text(Question.solution_text)
-    statement = select(Question)
+    # 分页总数及教材统计将查询嵌入 Core 子查询，必须在嵌入前限定有效题。
+    statement = select(Question).where(Question.merged_into_id.is_(None))
     if processing_status:
         statement = statement.where(processing == processing_status)
     if search_mode not in ("keyword", "semantic"):
@@ -156,7 +165,10 @@ async def list_questions(
                 QuestionProcessingResult.search_text.ilike(pattern, escape="\\"))),
         ]
         if q.isdigit():
-            predicates.append(Question.question_number == int(q))
+            original = Question.__table__.alias("original_question")
+            predicates.append(Question.id == select(
+                func.coalesce(original.c.merged_into_id, original.c.id)
+            ).where(original.c.question_number == int(q)).scalar_subquery())
         statement = statement.where(or_(*predicates))
     if subject is not None:
         statement = statement.where(Question.subject == subject)
@@ -252,7 +264,7 @@ async def question_detail(db, question_id: uuid.UUID):
     # Keep the question row stable while the projection reads its related
     # paper count and normalized figure references.
     """返回正式题详情：配图、试卷数与展示题号。"""
-    question = await question_or_404(db, question_id, for_update=True)
+    question = await question_or_404(db, question_id, for_update=True, follow_merge=True)
     paper_count = await db.scalar(
         select(func.count(PaperQuestion.id)).where(
             PaperQuestion.question_id == question.id
@@ -260,17 +272,42 @@ async def question_detail(db, question_id: uuid.UUID):
     )
     figures = await question_figure_values(db, question.id)
     display_numbers = await _paper_numbers(db, [question.id])
-    return serialize_question(
-        question,
-        paper_count=paper_count or 0,
-        figures=figures,
-        question_no=display_numbers.get(question.id),
+    return {
+        **serialize_question(question, paper_count=paper_count or 0, figures=figures,
+                             question_no=display_numbers.get(question.id)),
+        **({"merged_from_id": question_id} if question.id != question_id else {}),
+    }
+
+
+async def paper_original(db, question_id: uuid.UUID, paper_id: uuid.UUID, source_order: int):
+    """按试卷题次的原始建题凭证取答解，归档记录不参与当前 AI 结果与难度展示。"""
+    source = await db.scalar(
+        select(Question).select_from(PaperQuestion)
+        .join(AuditEvent, and_(
+            AuditEvent.entity_type == "question_candidate", AuditEvent.action == "question.published",
+            AuditEvent.entity_id == PaperQuestion.candidate_id, AuditEvent.candidate_id == PaperQuestion.candidate_id,
+            AuditEvent.paper_id == PaperQuestion.paper_id, AuditEvent.import_job_id == PaperQuestion.linked_by_job_id,
+        ))
+        .join(Question, and_(Question.id == AuditEvent.question_id,
+                             Question.created_by_job_id == PaperQuestion.linked_by_job_id))
+        .where(PaperQuestion.question_id == question_id, PaperQuestion.paper_id == paper_id,
+               PaperQuestion.source_order == source_order, Question.merged_into_id == question_id)
+        .execution_options(include_merged_questions=True)
     )
+    if source is None:
+        return None
+    provenance = question_content_provenance(source)
+    original = {"id": source.id, "figures": source.figures, "content_provenance": provenance,
+                "stem_text": source.stem_text, "options_json": source.options_json}
+    for name in ("answer", "analysis", "solution", "key_point"):
+        field = name + "_text"
+        original[field] = None if (provenance.get(name) or {}).get("source") == "ai_generated" else getattr(source, field)
+    return original
 
 
 async def question_papers(db, question_id: uuid.UUID):
     """返回引用该题的试卷列表。"""
-    await question_or_404(db, question_id)
+    question_id = (await question_or_404(db, question_id, follow_merge=True)).id
     rows = (
         await db.execute(
             select(PaperQuestion, Paper)
@@ -298,7 +335,7 @@ async def question_papers(db, question_id: uuid.UUID):
 
 async def duplicate_candidates(db, question_id: uuid.UUID):
     """返回被判为重复于该题的候选题列表。"""
-    await question_or_404(db, question_id)
+    question_id = (await question_or_404(db, question_id, follow_merge=True)).id
     rows = (
         await db.execute(
             select(QuestionCandidate, Paper)
@@ -333,7 +370,8 @@ async def duplicate_candidates(db, question_id: uuid.UUID):
 
 async def similar_questions(db, question_id: uuid.UUID, *, limit=10):
     """按向量检索与正式题相似的其它题目，绑定不可用时返回空列表。"""
-    source_question = await question_or_404(db, question_id)
+    source_question = await question_or_404(db, question_id, follow_merge=True)
+    question_id = source_question.id
     namespace_owner = await db.scalar(
         select(ModelBinding).where(
             ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
@@ -405,7 +443,7 @@ async def similar_questions(db, question_id: uuid.UUID, *, limit=10):
 
 async def question_audit_events(db, question_id: uuid.UUID):
     """返回与正式题相关的审计事件列表。"""
-    await question_or_404(db, question_id)
+    question_id = (await question_or_404(db, question_id, follow_merge=True)).id
     events = (
         await db.scalars(
             select(AuditEvent)

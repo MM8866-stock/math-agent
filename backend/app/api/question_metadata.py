@@ -271,6 +271,7 @@ async def get_question_metadata(
     db: AsyncSession = Depends(get_async_session),
 ):
     del identity
+    question_id = (await question_or_404(db, question_id, follow_merge=True)).id
     view = await queries.question_metadata_view(db, question_id)
     if view is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
@@ -287,6 +288,7 @@ async def get_metadata_run(
     db: AsyncSession = Depends(get_async_session),
 ):
     del identity
+    question_id = (await question_or_404(db, question_id, follow_merge=True)).id
     run = await jobs.run_for_question(db, question_id=question_id, run_id=run_id)
     if run is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Metadata run not found")
@@ -391,6 +393,7 @@ async def cancel_metadata_run(
     db: AsyncSession = Depends(get_async_session),
 ):
     del body
+    await question_or_404(db, question_id)
     run = await jobs.run_for_question(db, question_id=question_id, run_id=run_id)
     if run is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Metadata run not found")

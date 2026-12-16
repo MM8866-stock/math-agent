@@ -685,7 +685,11 @@ async def _delete_unreferenced_questions(db, question_ids, *, deleting_job_ids=(
             .where(PaperQuestion.question_id == question_id)
             .limit(1)
         )
-        if referenced is not None or await db.scalar(_other_solution_reference(question_id, deleting_job_ids)) is not None:
+        if (
+            referenced is not None
+            or await db.scalar(_other_solution_reference(question_id, deleting_job_ids)) is not None
+            or await db.scalar(Question.has_merged_sources(question_id))
+        ):
             retained_count += 1
             continue
         candidates = (

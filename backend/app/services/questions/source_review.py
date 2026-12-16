@@ -1082,6 +1082,17 @@ def finalize_reviewed_import(
                     question = _accepted_question(db, job, candidate, context=read_context)
                 if question is None:
                     raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approved question is unavailable")
+                # 重入定稿时按该卷建题凭证验证原内容，只用共享题 ID 登记关系。
+                shared = question
+                if registered and candidate.status is CandidateStatus.approved:
+                    old = db.scalar(select(Question).join(AuditEvent, AuditEvent.question_id == Question.id).where(
+                        Question.merged_into_id == shared.id, Question.created_by_job_id == job.id,
+                        AuditEvent.entity_type == "question_candidate", AuditEvent.entity_id == candidate.id,
+                        AuditEvent.candidate_id == candidate.id, AuditEvent.import_job_id == job.id,
+                        AuditEvent.paper_id == paper.id, AuditEvent.action == "question.published",
+                    ).execution_options(include_merged_questions=True))
+                    if old is not None:
+                        question = old
                 if ai_review and system_decision and (
                     (
                         (candidate.split_evidence or {}).get("published_question_id") not in (None, str(question.id))
@@ -1105,7 +1116,7 @@ def finalize_reviewed_import(
                         question = synced_question
                 if candidate.status is CandidateStatus.approved and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate):
                     raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
-                accepted.append((candidate, question))
+                accepted.append((candidate, shared if question.merged_into_id else question))
             finally:
                 # 逐题完成后立即释放单题 PDF/PNG 字节，保持 O(1) 内存占用，同时保留整卷级摘要复用。
                 _clear_candidate_bytes(read_context)

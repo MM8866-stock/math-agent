@@ -56,6 +56,16 @@ def _publication_ids(candidate_id, job_id, paper_id):
     )
 
 
+def _merged_publication(question_id, candidate_id, job_id, paper_id):
+    # 只有该题次的原建题凭证及其直接归并指针同时匹配，才能复用另一卷的正式题。
+    old = Question.__table__.alias("published_question")
+    return _publication_ids(candidate_id, job_id, paper_id).join(
+        old, old.c.id == AuditEvent.question_id,
+    ).where(old.c.merged_into_id == question_id, old.c.created_by_job_id == job_id).correlate_except(
+        AuditEvent, old,
+    )
+
+
 def _publication_conflict(question_id, job_id, paper_id):
     # 三处查询都关联外层候选。历史题可缺关系或摘要，但显式凭证不能指向另一题次或题包。
     relation_hash = PaperQuestion.source_evidence["bundle_hash"].astext
@@ -71,8 +81,13 @@ def _publication_conflict(question_id, job_id, paper_id):
             and_(relation_hash.is_not(None), relation_hash.is_distinct_from(candidate_hash)),
         ),
     ).correlate_except(PaperQuestion)
+    old = Question.__table__.alias("audit_question")
     audit = _publication_ids(QuestionCandidate.id, job_id, paper_id).where(
         AuditEvent.question_id != question_id,
+        ~select(old.c.id).where(
+            old.c.id == AuditEvent.question_id, old.c.merged_into_id == question_id,
+            old.c.created_by_job_id == job_id,
+        ).correlate_except(old).exists(),
     ).correlate_except(AuditEvent)
     return or_(relation.exists(), audit.exists())
 
@@ -92,15 +107,20 @@ def _verify_target(db: Session, job: ImportJob, candidate: QuestionCandidate, qu
         or evidence.get("pipeline_version") != PIPELINE_ZJW_QUESTION
     ):
         raise _SourceError("no_evidence")
+    published_ids = {str(question_id)}
     if candidate.status is CandidateStatus.approved:
-        if question.created_by_job_id != job.id:
+        if question.created_by_job_id != job.id or evidence.get("published_question_id") not in (None, str(question_id)):
+            published_ids.update(str(v) for v in db.scalars(_merged_publication(
+                question_id, candidate.id, job.id, job.paper_id,
+            )))
+        if question.created_by_job_id != job.id and len(published_ids) == 1:
             raise _SourceError("ambiguous")
     elif candidate.status is CandidateStatus.duplicate:
         if candidate.duplicate_of_question_id != question_id:
             raise _SourceError("ambiguous")
     else:
         raise _SourceError("no_evidence")
-    if evidence.get("published_question_id") not in (None, str(question_id)):
+    if evidence.get("published_question_id") is not None and evidence["published_question_id"] not in published_ids:
         raise _SourceError("ambiguous")
 
 
@@ -206,14 +226,18 @@ def bind_solution_source(
 def published_target_clause():
     published_id = QuestionCandidate.split_evidence["published_question_id"].astext
     image_hash = QuestionCandidate.split_evidence["materials"]["solution_image_sha256"].astext
+    merged = _merged_publication(Question.id, QuestionCandidate.id, ImportJob.id, Paper.id).where(
+        or_(published_id.is_(None), published_id == cast(AuditEvent.question_id, String)),
+    ).exists()
+    direct = or_(published_id.is_(None), published_id == cast(Question.id, String))
     return and_(
         active_candidate_clause(),
-        or_(published_id.is_(None), published_id == cast(Question.id, String)),
         or_(image_hash.is_(None), image_hash == QuestionSolutionSource.image_sha256),
         ~_publication_conflict(Question.id, ImportJob.id, Paper.id),
         or_(
-            and_(QuestionCandidate.status == CandidateStatus.approved, Question.created_by_job_id == ImportJob.id),
-            and_(QuestionCandidate.status == CandidateStatus.duplicate,
+            and_(QuestionCandidate.status == CandidateStatus.approved,
+                 or_(and_(direct, Question.created_by_job_id == ImportJob.id), merged)),
+            and_(QuestionCandidate.status == CandidateStatus.duplicate, direct,
                  QuestionCandidate.duplicate_of_question_id == Question.id),
         ),
     )
@@ -321,6 +345,11 @@ def _historical_target(db: Session, job: ImportJob, candidate: QuestionCandidate
     ids.update(value for value in publication_ids if value is not None)
     if not ids:
         raise _SourceError("no_evidence")
+    old = Question.__table__.alias("source_question")
+    aliases = dict(db.execute(select(old.c.id, old.c.merged_into_id).where(
+        old.c.id.in_(ids), old.c.merged_into_id.is_not(None), old.c.created_by_job_id == job.id,
+    )).all())
+    ids = {aliases.get(value, value) for value in ids}
     if len(ids) != 1:
         raise _SourceError("ambiguous")
     return ids.pop()

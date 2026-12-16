@@ -16,10 +16,12 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    event,
+    select,
 )
 from sqlalchemy.dialects.postgresql import ENUM as PGEnum
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID as PG_UUID
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, Session, mapped_column, with_loader_criteria
 
 from app.database import Base
 from app.models.question_metadata import (
@@ -50,6 +52,8 @@ class Question(Base):
     __tablename__ = "questions"
     __table_args__ = (
         Index("idx_questions_content_fingerprint", "content_fingerprint"),
+        Index("idx_questions_merged_into", "merged_into_id"),
+        CheckConstraint("merged_into_id <> id", name="ck_questions_no_self_merge"),
         Index(
             "idx_questions_type_subject_grade", "question_type", "subject", "grade"
         ),
@@ -90,6 +94,10 @@ class Question(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    merged_into_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("questions.id", name="fk_questions_merged_into", ondelete="RESTRICT"),
     )
     question_number: Mapped[int] = mapped_column(
         BigInteger, Identity(), nullable=False, unique=True
@@ -179,3 +187,23 @@ class Question(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+
+    @classmethod
+    def has_merged_sources(cls, question_id: uuid.UUID):
+        """删除主记录前检查归档引用，避免丢失历史题目的指向。"""
+        return select(cls.id).where(cls.merged_into_id == question_id).limit(1).execution_options(
+            include_merged_questions=True,
+        )
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _exclude_merged_questions(execution) -> None:
+    """同步与异步会话共用有效题范围。仅历史核对和归并维护显式读取归档。"""
+    if (
+        execution.is_orm_statement
+        and (execution.is_select or execution.is_update or execution.is_delete)
+        and not execution.execution_options.get("include_merged_questions", False)
+    ):
+        execution.statement = execution.statement.options(
+            with_loader_criteria(Question, Question.merged_into_id.is_(None), include_aliases=True)
+        )

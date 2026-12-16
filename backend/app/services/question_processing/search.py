@@ -3,6 +3,7 @@
 from sqlalchemy import select, case, and_, or_
 
 from app.clients.split_constants import QUESTION_RETRIEVAL_EMBEDDING_PURPOSE
+from app.models.question import Question
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult
 from app.services.question_processing.jobs import SCHEMA_VERSION, freeze_binding_sync, published_run
 from app.services.question_processing.pipeline import embed_text
@@ -45,7 +46,9 @@ async def semantic_query(db, text):
     if not config:
         raise BusinessError(ErrorCode.QUESTION_RETRIEVAL_MODEL_UNAVAILABLE, "向量模型不可用，请到模型服务中心检查配置")
     available = await db.scalar(select(
-        select(QuestionProcessingResult.question_id).where(in_retrieval_space(config["embedding_space"])).exists()
+        select(QuestionProcessingResult.question_id)
+        .join(Question, Question.id == QuestionProcessingResult.question_id)
+        .where(Question.merged_into_id.is_(None), in_retrieval_space(config["embedding_space"])).exists()
     ))
     if not available:
         raise BusinessError(ErrorCode.QUESTION_RETRIEVAL_INDEX_UNAVAILABLE, "当前检索模型空间没有可用索引；请显式分析题目，不会回退为关键词检索")

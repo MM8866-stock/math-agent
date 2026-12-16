@@ -379,6 +379,8 @@ async def approve_candidate(
         )
     existing = await linked_question(db, candidate.id, for_update=True)
     if existing is not None:
+        if await db.scalar(Question.has_merged_sources(existing.id)) is not None:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "该题已由多份试卷共享，不能用单卷候选覆盖")
         if question_version is None or existing.version != question_version:
             raise BusinessError(
                 ErrorCode.VERSION_CONFLICT,

@@ -25,6 +25,8 @@ async def delete_question(db, question_id: uuid.UUID, *, actor: Identity) -> dic
     )
     if question is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
+    if await db.scalar(Question.has_merged_sources(question_id)):
+        raise BusinessError(ErrorCode.RESOURCE_IN_USE, "题目仍被历史归并记录引用，不能删除")
     paper_ids = [
         str(paper_id)
         for paper_id in (

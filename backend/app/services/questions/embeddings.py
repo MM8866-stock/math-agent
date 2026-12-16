@@ -1188,6 +1188,7 @@ def find_similar_questions(
             QuestionEmbedding.embedding_version,
             distance.label("distance"),
         )
+        .join(Question, Question.id == QuestionEmbedding.question_id)
         .where(
             QuestionEmbedding.question_id.is_not(None),
             QuestionEmbedding.embedding_version == embedding_version,

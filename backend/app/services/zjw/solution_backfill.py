@@ -324,9 +324,15 @@ def _candidate_ineligible_runs_clause():
 
 
 def _eligible_backlog_where():
+    # 原地慢补会改写题面及清空有效结果，不能让某一卷的候选覆盖所有共享题次。
+    archived = Question.__table__.alias("archived_source")
+    shared = QuestionCandidate.id.in_(select(PaperQuestion.candidate_id).join(
+        archived, archived.c.merged_into_id == PaperQuestion.question_id,
+    ).where(PaperQuestion.candidate_id.is_not(None)))
     rate_or_annotated = or_(_rate_limited_candidate_clause(), _annotated_empty_clause())
     student_empty = _student_empty_clause()
     return and_(
+        ~shared,
         Paper.source_provider == "zjw",
         ImportJob.status == ImportJobStatus.succeeded,
         QuestionCandidate.status.notin_(
@@ -888,6 +894,8 @@ def sync_backfilled_published_question(
     question = db.get(Question, target_question_id, with_for_update=True, populate_existing=True)
     if question is None:
         return None, False
+    if db.scalar(Question.has_merged_sources(question.id)) is not None:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "该题已由多份试卷共享，不能用单卷补解析覆盖")
 
     figures = validate_question_figures_sync(
         db,
