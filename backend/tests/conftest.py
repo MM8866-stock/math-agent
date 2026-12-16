@@ -50,6 +50,8 @@ _DB_GUARD_EXPORTS = frozenset(
 _shared_sync_engine = None
 _shared_sync_url: str | None = None
 _shared_sync_session_factory = None
+_cleanup_plan_sql: str | None = None
+_cleanup_plan_meta: dict[str, object] | None = None
 
 
 def _attr(name: str):
@@ -154,10 +156,13 @@ def _get_sync_session_factory():
 
 def _dispose_shared_sync_engine() -> None:
     global _shared_sync_engine, _shared_sync_url, _shared_sync_session_factory
+    global _cleanup_plan_sql, _cleanup_plan_meta
     engine_to_dispose = _shared_sync_engine
     _shared_sync_engine = None
     _shared_sync_url = None
     _shared_sync_session_factory = None
+    _cleanup_plan_sql = None
+    _cleanup_plan_meta = None
     if engine_to_dispose is not None:
         engine_to_dispose.dispose()
 
@@ -241,8 +246,11 @@ def _is_connection_refused(error) -> bool:
 
 
 def _reset_test_schema(slot) -> None:
+    global _cleanup_plan_sql, _cleanup_plan_meta
     from sqlalchemy import text
 
+    _cleanup_plan_sql = None
+    _cleanup_plan_meta = None
     with _attr("guarded_transaction")(slot, exclusive=True) as connection:
         connection.execute(text("DROP SCHEMA public CASCADE"))
         connection.execute(text("CREATE SCHEMA public"))
@@ -330,43 +338,426 @@ def _seed_model_purpose_controls(connection) -> None:
     )
 
 
-def _truncate_business_tables(slot, *, exclusive=True) -> None:
+def _find_multi_table_sccs(nodes: set[str], edges: dict[str, set[str]]) -> list[set[str]]:
+    """Tarjan 强连通分量：找出外键图中所有跨表循环。"""
+    counter = 0
+    indices: dict[str, int] = {}
+    lowlink: dict[str, int] = {}
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    sccs: list[set[str]] = []
+
+    def strongconnect(node: str) -> None:
+        nonlocal counter
+        indices[node] = lowlink[node] = counter
+        counter += 1
+        stack.append(node)
+        on_stack.add(node)
+        for target in sorted(edges.get(node, ())):
+            if target not in nodes:
+                continue
+            if target not in indices:
+                strongconnect(target)
+                lowlink[node] = min(lowlink[node], lowlink[target])
+            elif target in on_stack:
+                lowlink[node] = min(lowlink[node], indices[target])
+        if lowlink[node] == indices[node]:
+            component: set[str] = set()
+            while True:
+                member = stack.pop()
+                on_stack.remove(member)
+                component.add(member)
+                if member == node:
+                    break
+            if len(component) > 1:
+                sccs.append(component)
+
+    for node in sorted(nodes):
+        if node not in indices:
+            strongconnect(node)
+    return sccs
+
+
+def _build_cleanup_plan(connection) -> tuple[str, dict[str, object]]:
+    """从 PostgreSQL 系统目录一次性构建 L1 混合清理 PL/pgSQL DO 块。
+
+    - 仅在事务内启用 `SET LOCAL synchronous_commit = off`；
+    - 保留全部触发器，对含 `BEFORE DELETE` 触发器的追加表仅在非空时选择性 `TRUNCATE`；
+    - 仅对存在跨表循环的可空外键先置空，再按子表先于父表的拓扑顺序对非空业务表执行 `DELETE`；
+    - `model_purpose_controls` 与 `process_policies` 仅在偏离基线时重置/补种；
+    - 全部序列按 `is_called OR last_value <> start_value` 按需 `setval(..., start, false)`。
+    """
+    import heapq
+    import json
+    from psycopg2 import sql
     from sqlalchemy import text
     from app.clients.split_constants import CHAT_MODEL_ROLES
-    from app.models.process_policy import ProcessPolicy
+    from app.models.model_purpose_control import KNOWN_MODEL_PURPOSES
     from app.schemas.process_policy import parameter_defaults
 
-    with _attr("guarded_transaction")(slot, exclusive=exclusive) as connection:
-        table_names = connection.execute(
+    raw_conn = connection.connection.driver_connection
+
+    def qtable(name: str) -> sql.Composed:
+        return sql.Identifier("public", name)
+
+    all_tables = list(
+        connection.execute(
             text(
                 "SELECT tablename FROM pg_tables "
-                "WHERE schemaname = 'public' AND tablename <> 'alembic_version'"
+                "WHERE schemaname = 'public' AND tablename <> 'alembic_version' "
+                "ORDER BY tablename"
             )
         ).scalars()
-        quote = connection.dialect.identifier_preparer.quote_identifier
-        quoted_names = ", ".join("public." + quote(name) for name in table_names)
-        if quoted_names:
-            connection.execute(
-                text(f"TRUNCATE TABLE {quoted_names} RESTART IDENTITY CASCADE")
-            )
-        _seed_model_purpose_controls(connection)
+    )
+    table_set = set(all_tables)
+
+    # 仅识别启用的非内部 BEFORE DELETE 触发器（tgtype bit1=BEFORE(2), bit3=DELETE(8)）。
+    trigger_tables: set[str] = set(
         connection.execute(
-            ProcessPolicy.__table__.insert(),
-            [
-                {
-                    "id": uuid.uuid4(),
-                    "purpose": role,
-                    "version": 1,
-                    "parameters": {
-                        key: value
-                        for key, value in parameter_defaults(role).items()
-                        if key.endswith("thinking_level")
-                    },
-                    "initialization_source": "purpose-default:test-migration-baseline",
-                }
-                for role in CHAT_MODEL_ROLES
-            ],
+            text(
+                "SELECT DISTINCT c.relname "
+                "FROM pg_trigger t "
+                "JOIN pg_class c ON c.oid = t.tgrelid "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'public' "
+                "  AND NOT t.tgisinternal "
+                "  AND t.tgenabled <> 'D' "
+                "  AND (t.tgtype & 2) <> 0 "
+                "  AND (t.tgtype & 8) <> 0 "
+                "ORDER BY c.relname"
+            )
+        ).scalars()
+    ) & table_set
+
+    fk_rows = connection.execute(
+        text(
+            "SELECT "
+            "  child.relname AS child_table, "
+            "  parent.relname AS parent_table, "
+            "  array_agg(att.attname ORDER BY u.ord) AS child_columns, "
+            "  bool_and(NOT att.attnotnull) AS all_nullable, "
+            "  con.confdeltype::text AS on_delete "
+            "FROM pg_constraint con "
+            "JOIN pg_class child ON child.oid = con.conrelid "
+            "JOIN pg_namespace child_ns ON child_ns.oid = child.relnamespace "
+            "JOIN pg_class parent ON parent.oid = con.confrelid "
+            "JOIN pg_namespace parent_ns ON parent_ns.oid = parent.relnamespace "
+            "JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS u(attnum, ord) ON true "
+            "JOIN pg_attribute att ON att.attrelid = child.oid AND att.attnum = u.attnum "
+            "WHERE con.contype = 'f' "
+            "  AND child_ns.nspname = 'public' "
+            "  AND parent_ns.nspname = 'public' "
+            "GROUP BY con.oid, child.relname, parent.relname, con.confdeltype "
+            "ORDER BY child.relname, parent.relname"
         )
+    ).all()
+
+    sequences = list(
+        connection.execute(
+            text(
+                "SELECT sequencename, COALESCE(start_value, 1) AS start_value "
+                "FROM pg_sequences "
+                "WHERE schemaname = 'public' "
+                "ORDER BY sequencename"
+            )
+        ).all()
+    )
+
+    seed_tables = {"model_purpose_controls", "process_policies"} & table_set
+    cycle_break_cols: dict[str, set[str]] = {}
+    truncate_tables: set[str] = set(trigger_tables)
+    normal_tables: set[str] = table_set - seed_tables - truncate_tables
+
+    # 处理自引用 RESTRICT 外键（若未来迁移新增，优先置空可空列，否则退回选择性 TRUNCATE）。
+    inter_fks: list[tuple[str, str, tuple[str, ...], bool]] = []
+    for row in fk_rows:
+        child, parent = row.child_table, row.parent_table
+        cols = tuple(row.child_columns)
+        all_nullable = bool(row.all_nullable)
+        if child not in normal_tables or parent not in normal_tables:
+            continue
+        if child == parent:
+            if row.on_delete == "r":
+                if all_nullable:
+                    cycle_break_cols.setdefault(child, set()).update(cols)
+                else:
+                    normal_tables.discard(child)
+                    truncate_tables.add(child)
+            continue
+        inter_fks.append((child, parent, cols, all_nullable))
+
+    # 动态消解跨表外键循环：优先断开来自“被 NOT NULL 外键指向”的根表上的可空回指边
+    # （如 papers.{created_by_job_id,current_result_job_id} 与 questions.current_*_assessment_id）。
+    active_fks = [
+        (c, p, cols, nullable)
+        for c, p, cols, nullable in inter_fks
+        if c in normal_tables and p in normal_tables
+    ]
+    while True:
+        adj: dict[str, set[str]] = {t: set() for t in normal_tables}
+        for c, p, _cols, _nullable in active_fks:
+            adj[c].add(p)
+        sccs = _find_multi_table_sccs(normal_tables, adj)
+        if not sccs:
+            break
+        progressed = False
+        for scc in sccs:
+            notnull_incoming = {t: 0 for t in scc}
+            nullable_edges = []
+            for edge in active_fks:
+                c, p, cols, nullable = edge
+                if c in scc and p in scc:
+                    if not nullable:
+                        notnull_incoming[p] += 1
+                    else:
+                        nullable_edges.append(edge)
+            if not nullable_edges:
+                continue
+            # 按入度降序、表名升序选出需要置空的回指表，并一次性断开该表指向同一父表的可空边。
+            nullable_edges.sort(
+                key=lambda item: (-notnull_incoming[item[0]], item[0], item[1], item[2])
+            )
+            chosen_child, chosen_parent, _, _ = nullable_edges[0]
+            remaining = []
+            for edge in active_fks:
+                c, p, cols, nullable = edge
+                if c == chosen_child and p == chosen_parent and nullable:
+                    cycle_break_cols.setdefault(c, set()).update(cols)
+                    progressed = True
+                else:
+                    remaining.append(edge)
+            active_fks = remaining
+        if not progressed:
+            break
+
+    # Kahn 拓扑排序：子表先于父表删除（边 child -> parent 表示 child 必须先删）。
+    dag_children_to_parents: dict[str, set[str]] = {t: set() for t in normal_tables}
+    in_degree: dict[str, int] = {t: 0 for t in normal_tables}
+    for c, p, _cols, _nullable in active_fks:
+        if p not in dag_children_to_parents[c]:
+            dag_children_to_parents[c].add(p)
+            in_degree[p] += 1
+
+    ready = [t for t, deg in in_degree.items() if deg == 0]
+    heapq.heapify(ready)
+    delete_order: list[str] = []
+    while ready:
+        current_table = heapq.heappop(ready)
+        delete_order.append(current_table)
+        for parent in sorted(dag_children_to_parents[current_table]):
+            in_degree[parent] -= 1
+            if in_degree[parent] == 0:
+                heapq.heappush(ready, parent)
+
+    # 若未来出现不可断开的非空延迟循环，自动归入选择性 TRUNCATE 兜底。
+    unresolved = sorted(normal_tables - set(delete_order))
+    truncate_tables.update(unresolved)
+    sorted_truncate_tables = sorted(truncate_tables)
+
+    stmts: list[sql.Composable] = [
+        sql.SQL("DO $ma_l1_cleanup$"),
+        sql.SQL("DECLARE"),
+        sql.SQL("    _truncate_tables text[] := ARRAY[]::text[];"),
+        sql.SQL("    _seq_last bigint;"),
+        sql.SQL("    _seq_called boolean;"),
+        sql.SQL("BEGIN"),
+        sql.SQL("    SET LOCAL synchronous_commit = off;"),
+    ]
+
+    # 1) 先归位 model_purpose_controls 的外键指针与变更列，使 model_bindings 可安全 DELETE。
+    if "model_purpose_controls" in seed_tables:
+        mpc = qtable("model_purpose_controls")
+        stmts.extend(
+            [
+                sql.SQL(
+                    "    IF EXISTS (SELECT 1 FROM {t} "
+                    "WHERE mode <> 'legacy' OR generation <> 0 OR corpus_revision <> 0 "
+                    "OR active_binding_id IS NOT NULL OR updated_by IS NOT NULL LIMIT 1) THEN"
+                ).format(t=mpc),
+                sql.SQL(
+                    "        UPDATE {t} SET mode = 'legacy', generation = 0, "
+                    "corpus_revision = 0, active_binding_id = NULL, updated_by = NULL "
+                    "WHERE mode <> 'legacy' OR generation <> 0 OR corpus_revision <> 0 "
+                    "OR active_binding_id IS NOT NULL OR updated_by IS NOT NULL;"
+                ).format(t=mpc),
+                sql.SQL("    END IF;"),
+            ]
+        )
+
+    # 2) 仅当存在非空循环指针时置空跨表外键循环列。
+    for tbl in sorted(cycle_break_cols):
+        if tbl in truncate_tables:
+            continue
+        cols = sorted(cycle_break_cols[tbl])
+        cond = sql.SQL(" OR ").join(
+            sql.SQL("{} IS NOT NULL").format(sql.Identifier(col)) for col in cols
+        )
+        assigns = sql.SQL(", ").join(
+            sql.SQL("{} = NULL").format(sql.Identifier(col)) for col in cols
+        )
+        qtbl = qtable(tbl)
+        stmts.extend(
+            [
+                sql.SQL("    IF EXISTS (SELECT 1 FROM {t} WHERE {c} LIMIT 1) THEN").format(
+                    t=qtbl, c=cond
+                ),
+                sql.SQL("        UPDATE {t} SET {a} WHERE {c};").format(
+                    t=qtbl, a=assigns, c=cond
+                ),
+                sql.SQL("    END IF;"),
+            ]
+        )
+
+    # 3) 对含 BEFORE DELETE 触发器的追加表仅在非空时合并为单条选择性 TRUNCATE（绝不禁用触发器）。
+    for tbl in sorted_truncate_tables:
+        qtbl = qtable(tbl)
+        qtbl_text = qtbl.as_string(raw_conn)
+        stmts.extend(
+            [
+                sql.SQL("    IF EXISTS (SELECT 1 FROM {t} LIMIT 1) THEN").format(t=qtbl),
+                sql.SQL("        _truncate_tables := array_append(_truncate_tables, {lit});").format(
+                    lit=sql.Literal(qtbl_text)
+                ),
+                sql.SQL("    END IF;"),
+            ]
+        )
+    if sorted_truncate_tables:
+        stmts.extend(
+            [
+                sql.SQL("    IF cardinality(_truncate_tables) > 0 THEN"),
+                sql.SQL(
+                    "        EXECUTE 'TRUNCATE TABLE ' || array_to_string(_truncate_tables, ', ') "
+                    "|| ' RESTART IDENTITY CASCADE';"
+                ),
+                sql.SQL("    END IF;"),
+            ]
+        )
+
+    # 4) 按子表先于父表的拓扑顺序，仅对非空业务表执行 DELETE。
+    for tbl in delete_order:
+        qtbl = qtable(tbl)
+        stmts.extend(
+            [
+                sql.SQL("    IF EXISTS (SELECT 1 FROM {t} LIMIT 1) THEN").format(t=qtbl),
+                sql.SQL("        DELETE FROM {t};").format(t=qtbl),
+                sql.SQL("    END IF;"),
+            ]
+        )
+
+    # 5) 清理并补齐 model_purpose_controls 基线（在 model_purpose_operations 清空之后安全删除未知用途）。
+    if "model_purpose_controls" in seed_tables:
+        mpc = qtable("model_purpose_controls")
+        known_array = sql.SQL(", ").join(sql.Literal(p) for p in KNOWN_MODEL_PURPOSES)
+        known_values = sql.SQL(", ").join(
+            sql.SQL("({}, 'legacy', 0, 0, NULL)").format(sql.Literal(p))
+            for p in KNOWN_MODEL_PURPOSES
+        )
+        stmts.extend(
+            [
+                sql.SQL(
+                    "    IF EXISTS (SELECT 1 FROM {t} WHERE purpose <> ALL(ARRAY[{arr}]) LIMIT 1) THEN"
+                ).format(t=mpc, arr=known_array),
+                sql.SQL(
+                    "        DELETE FROM {t} WHERE purpose <> ALL(ARRAY[{arr}]);"
+                ).format(t=mpc, arr=known_array),
+                sql.SQL("    END IF;"),
+                sql.SQL("    IF (SELECT count(*) FROM {t}) <> {n} THEN").format(
+                    t=mpc, n=sql.Literal(len(KNOWN_MODEL_PURPOSES))
+                ),
+                sql.SQL(
+                    "        INSERT INTO {t} (purpose, mode, generation, corpus_revision, active_binding_id) "
+                    "VALUES {vals} ON CONFLICT (purpose) DO NOTHING;"
+                ).format(t=mpc, vals=known_values),
+                sql.SQL("    END IF;"),
+            ]
+        )
+
+    # 6) process_policies 仅在偏离基线时重写，避免无变更时额外写入。
+    if "process_policies" in seed_tables:
+        pp = qtable("process_policies")
+        policy_values = sql.SQL(", ").join(
+            sql.SQL("({role}, {params}::jsonb)").format(
+                role=sql.Literal(role),
+                params=sql.Literal(
+                    json.dumps(
+                        {
+                            key: value
+                            for key, value in parameter_defaults(role).items()
+                            if key.endswith("thinking_level")
+                        },
+                        sort_keys=True,
+                    )
+                ),
+            )
+            for role in CHAT_MODEL_ROLES
+        )
+        baseline_source = sql.Literal("purpose-default:test-migration-baseline")
+        expected_count = sql.Literal(len(CHAT_MODEL_ROLES))
+        stmts.extend(
+            [
+                sql.SQL("    IF (SELECT count(*) FROM {t}) <> {n}").format(
+                    t=pp, n=expected_count
+                ),
+                sql.SQL("       OR (SELECT count(DISTINCT purpose) FROM {t}) <> {n}").format(
+                    t=pp, n=expected_count
+                ),
+                sql.SQL(
+                    "       OR EXISTS (SELECT 1 FROM {t} p "
+                    "WHERE p.created_by IS NOT NULL OR p.version <> 1 "
+                    "OR p.initialization_source <> {src} "
+                    "OR NOT EXISTS (SELECT 1 FROM (VALUES {vals}) AS b(purpose, parameters) "
+                    "WHERE b.purpose = p.purpose AND b.parameters = p.parameters) LIMIT 1)"
+                ).format(t=pp, src=baseline_source, vals=policy_values),
+                sql.SQL("    THEN"),
+                sql.SQL("        DELETE FROM {t};").format(t=pp),
+                sql.SQL(
+                    "        INSERT INTO {t} (id, purpose, version, parameters, initialization_source) "
+                    "SELECT gen_random_uuid(), b.purpose, 1, b.parameters, {src} "
+                    "FROM (VALUES {vals}) AS b(purpose, parameters);"
+                ).format(t=pp, src=baseline_source, vals=policy_values),
+                sql.SQL("    END IF;"),
+            ]
+        )
+
+    # 7) 全部序列按需复位：回滚事务后的 nextval() 会令 is_called=true，绝不依赖表空判断。
+    for seq_name, start_value in sequences:
+        qseq = qtable(seq_name)
+        qseq_text = qseq.as_string(raw_conn)
+        start_lit = sql.Literal(int(start_value))
+        stmts.extend(
+            [
+                sql.SQL(
+                    "    SELECT last_value, is_called INTO _seq_last, _seq_called FROM {s};"
+                ).format(s=qseq),
+                sql.SQL("    IF _seq_called OR _seq_last <> {st} THEN").format(
+                    st=start_lit
+                ),
+                sql.SQL("        PERFORM setval({slit}, {st}, false);").format(
+                    slit=sql.Literal(qseq_text), st=start_lit
+                ),
+                sql.SQL("    END IF;"),
+            ]
+        )
+
+    stmts.extend([sql.SQL("END"), sql.SQL("$ma_l1_cleanup$;")])
+    plan_sql = sql.SQL("\n").join(stmts).as_string(raw_conn)
+
+    meta: dict[str, object] = {
+        "trigger_tables": tuple(sorted_truncate_tables),
+        "cycle_break_columns": {k: tuple(sorted(v)) for k, v in sorted(cycle_break_cols.items())},
+        "delete_order": tuple(delete_order),
+        "sequences": tuple((seq, int(start)) for seq, start in sequences),
+    }
+    return plan_sql, meta
+
+
+def _truncate_business_tables(slot, *, exclusive=True) -> None:
+    global _cleanup_plan_sql, _cleanup_plan_meta
+
+    with _attr("guarded_transaction")(slot, exclusive=exclusive) as connection:
+        if _cleanup_plan_sql is None:
+            _cleanup_plan_sql, _cleanup_plan_meta = _build_cleanup_plan(connection)
+        connection.exec_driver_sql(_cleanup_plan_sql)
 
 
 @pytest.fixture(autouse=True)
