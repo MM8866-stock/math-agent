@@ -85,7 +85,7 @@ jobs:
       - name: Run repository preflight
         run: python scripts/repository_preflight.py
       - name: Test documentation validator and scaffold (stdlib only)
-        run: python -S -m unittest scripts/tests/test_check_docs.py scripts/tests/test_new_doc.py -v
+        run: python -S -m unittest scripts/tests/test_check_docs.py scripts/tests/test_new_doc.py scripts/tests/test_backend_test_report.py -v
       - name: Check documentation guidelines
         run: python -S scripts/check_docs.py
       - uses: actions/setup-node@v4
@@ -115,12 +115,13 @@ jobs:
         working-directory: backend
         run: python -m basedpyright -p pyrightconfig.json
       - name: Collect full test inventory for L3 completeness verification
+        id: l3_inventory
         if: steps.tier.outputs.require_completeness_verify == 'true'
         working-directory: backend
         env:
           MA_COLLECTION_OUT: ${{ runner.temp }}/tier-reports/collection.json
         run: |
-          mkdir -p "${{ runner.temp }}/tier-reports"
+          python -B ../scripts/backend_test_report.py start --ci-dir "${{ runner.temp }}/tier-reports"
           python -B -m pytest --collect-only -q -p no:cacheprovider -p tests.shard_plan tests >/dev/null
       # 第一层/基础纯单测层：不连接数据库、不启动容器，验证全部纯逻辑与安全/协议契约。
       - name: Test backend unit tier
@@ -211,17 +212,23 @@ jobs:
           python -B -m pytest -q -p no:cacheprovider -m db tests \
             --junitxml="${{ runner.temp }}/tier-reports/db.xml"
           python scripts/initialize_question_metadata.py --check-only
-      - name: Verify L3 full-suite completeness
-        if: steps.tier.outputs.require_completeness_verify == 'true'
-        working-directory: backend
+      - name: Verify and summarize L3 full-suite results
+        if: always() && (steps.l3_inventory.outcome == 'success' || steps.l3_inventory.outcome == 'failure')
+        env:
+          RUN_STATUS: ${{ job.status }}
         run: |
-          python -B -m tests.shard_plan --verify \
-            --collection "${{ runner.temp }}/tier-reports/collection.json" \
-            --junit \
-              "${{ runner.temp }}/tier-reports/unit.xml" \
-              "${{ runner.temp }}/tier-reports/offline_e2e.xml" \
-              "${{ runner.temp }}/tier-reports/migration.xml" \
-              "${{ runner.temp }}/tier-reports/db.xml"
+          rc=0
+          if [ "$RUN_STATUS" != success ]; then rc=1; fi
+          python -B scripts/backend_test_report.py finish "${{ runner.temp }}/tier-reports" --exit-code "$rc"
+      - name: Archive L3 summary
+        if: always() && (steps.l3_inventory.outcome == 'success' || steps.l3_inventory.outcome == 'failure')
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-l3-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/tier-reports/summary.md
+            ${{ runner.temp }}/tier-reports/summary.json
+          if-no-files-found: error
 
   frontend:
     runs-on: ubuntu-24.04

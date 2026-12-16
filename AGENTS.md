@@ -26,6 +26,8 @@ cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移
 - 默认快速迭代：一次会话交付一个端到端可用的纵向切片，不拆碎子任务；需求不清先对齐边界再动手。
 - **默认最小测试验证**：改动完成后默认只跑与本次改动直接相关的最小测试集 + 静态检查（后端如 `ruff` 与目标 `pytest` 文件/用例并优先加 `-x` 快速失败，前端如 `lint`、`typecheck` 与直接相关的单测文件）；除非用户明确要求全量回归，否则不擅自扩跑全量单元测试或重型历史数据库集成大套件。
 - **后端三级分层回归**：统一入口 `./scripts/backend-tests.sh`（路由单一事实源 `backend/tests/tier_router.py`），支持 `l1`（改动关联/纯单测快检）、`l2`（核心 `unit+db` 门禁，按变更动态追加迁移/离线工装，命中公共底座自动升 `l3`）与 `l3`（全量四层 + `shard_plan --verify` 完整性核对）。
+- **查询后端全量结果**时先运行 `./scripts/backend-tests.sh report` 刷新 `.runtime/reports/backend-tests/latest.md` 和 `latest.json`。按所问环境、实际结束时间查阅 `summary.md`、`summary.json` 及原始校验，核对测试提交、当前 HEAD 和未提交改动。若最近一次未完整执行，同时说明最近一次完整结果。引用时写明环境、提交、时间、计时范围和失败或跳过数量。历史记忆只用于定位，缺少实测时明确说明。
+- 本地 L3 自动归档。Phoenix 分片结果同步到 `.runtime/reports/phoenix-backend-<提交>-<YYYYMMDD>[-<运行编号>]/` 后执行 `report`，保留每轮独立目录和 `wall-timing.txt`、`verify.json`。GitHub Actions 的 L3 摘要见对应运行的作业摘要与 `backend-l3-*` 产物。本地索引仅覆盖本机已有记录。
 - 卡住时先定位根因再改，不做反复局部试错；跨会话大改动先写计划（文件、接口、验证命令、提交边界）。
 - 用户明确要求特定流程或继续已有计划时，按其要求执行。
 

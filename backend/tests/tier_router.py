@@ -94,6 +94,7 @@ CORE_ESCALATION_PATTERNS = (
     "backend/tests/tier_router.py",
     ".github/workflows/ci.yml",
     "scripts/backend-tests.sh",
+    "scripts/backend_test_report.py",
     "Dockerfile*",
     "docker-compose*.yml",
 )

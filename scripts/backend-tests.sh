@@ -7,6 +7,7 @@
 #   ./scripts/backend-tests.sh l3                  # 第三层：全量兜底验收（完整四层 + 收集/实跑完整性核对）
 #   ./scripts/backend-tests.sh auto --git-base main
 #   ./scripts/backend-tests.sh l2 --dry-run        # 仅打印路由计划与拟执行命令，不实际运行
+#   ./scripts/backend-tests.sh report              # 刷新本地全量历史并显示最新结果
 
 set -euo pipefail
 
@@ -32,6 +33,9 @@ declare -a EXTRA_PYTEST_ARGS=()
 
 if [[ $# -gt 0 ]]; then
   case "$1" in
+    report)
+      exec "${PYTHON_BIN}" -B "${SCRIPT_DIR}/backend_test_report.py"
+      ;;
     l1|l2|l3|auto)
       TIER="$1"
       shift
@@ -138,22 +142,23 @@ fi
 
 cd "${BACKEND_DIR}"
 if [[ "${REQUIRE_VERIFY}" -eq 1 ]]; then
-  VERIFY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ma-l3-verify.XXXXXX")"
-  trap 'rm -rf "${VERIFY_DIR}"' EXIT
+  REPORT_SCRIPT="${SCRIPT_DIR}/backend_test_report.py"
+  VERIFY_DIR="$("${PYTHON_BIN}" -B "${REPORT_SCRIPT}" start)"
+  echo "[backend-tests] ${VERIFY_DIR}"
+  # 收集失败、pytest 非零退出或正常完成都写入本次报告。
+  finish_report() {
+    local test_rc=$? report_rc=0
+    "${PYTHON_BIN}" -B "${REPORT_SCRIPT}" finish "${VERIFY_DIR}" --exit-code "${test_rc}" || report_rc=$?
+    if [[ "${test_rc}" -ne 0 ]]; then
+      exit "${test_rc}"
+    fi
+    exit "${report_rc}"
+  }
+  trap finish_report EXIT
   MA_COLLECTION_OUT="${VERIFY_DIR}/collection.json" \
     "${PYTHON_BIN}" -B -m pytest --collect-only -q -p no:cacheprovider -p tests.shard_plan tests >/dev/null
-  set +e
   "${PYTEST_CMD[@]}" --junitxml="${VERIFY_DIR}/junit.xml"
-  PYTEST_RC=$?
-  set -e
-  "${PYTHON_BIN}" -B -m tests.shard_plan --verify \
-    --collection "${VERIFY_DIR}/collection.json" \
-    --junit "${VERIFY_DIR}/junit.xml"
-  VERIFY_RC=$?
-  if [[ "${PYTEST_RC}" -ne 0 ]]; then
-    exit "${PYTEST_RC}"
-  fi
-  exit "${VERIFY_RC}"
+  exit 0
 fi
 
 exec "${PYTEST_CMD[@]}"
