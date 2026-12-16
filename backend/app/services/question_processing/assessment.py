@@ -17,6 +17,7 @@ from app.services.metadata.application import (
     _resolve_rubric,
     save_model_assessment,
 )
+from app.services.metadata.matrix import MATRIX_VERSION
 from app.services.metadata.schemas import allowed_evidence_refs
 from app.services.metadata.snapshot import (
     MetadataRunFailure,
@@ -128,6 +129,7 @@ async def _save(db, question, run, card, key):
     if (
         rubric.id != rubric_id or not rubric.is_published or not rules.content_hash
         or rules.content_hash != config.get("rubric_hash")
+        or rules.version_key != config.get("rubric_version_key", rules.version_key)
     ):
         raise MetadataRunFailure("rubric_unavailable", "生成时的难度规则已失效")
 
@@ -147,6 +149,7 @@ async def _save(db, question, run, card, key):
         "processing_run_id": str(run.id),
         "processing_generation": run.generation,
         "protocol_version": config.get("protocol_version"),
+        "card_version": config.get("card_version", 1),
         "taxonomy_version_key": catalog.version_key,
         "taxonomy_content_hash": catalog.content_hash,
         "rubric_version_key": rules.version_key,
@@ -175,7 +178,7 @@ async def _save(db, question, run, card, key):
             "steps": card["steps"],
             "methods": [{**item, "category": "method"} for item in card["methods"]],
             "unmapped_concepts": card["unmapped_concepts"],
-            "courses": {"course_scope": scope},
+            "courses": {"course_scope": scope, "assessment_scope": None if card["course_scope"]["uncertain"] else scope},
             "catalog": {"version_key": catalog.version_key, "content_hash": catalog.content_hash},
         },
         needs_review=(
@@ -194,7 +197,9 @@ async def _save(db, question, run, card, key):
     if "difficulty" not in protected:
         question.difficulty_score = assessment.difficulty_final_score
         question.difficulty_label = (
-            assessment.difficulty_label if assessment.calibration_status == "calibrated" else None
+            assessment.difficulty_label
+            if rules.version_key == MATRIX_VERSION or assessment.calibration_status == "calibrated"
+            else None
         )
         question.difficulty_rubric_id = rubric.id
     metadata_run.status = "succeeded"

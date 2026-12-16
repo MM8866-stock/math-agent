@@ -26,6 +26,7 @@ from app.services.metadata.budget import lock_global_concurrency
 from app.services.metadata.snapshot import (
     assert_question_supported,
     build_question_snapshot,
+    freeze_rubric_sync,
     metadata_error,
     normalize_course_scope,
     resolve_course_scope,
@@ -197,6 +198,7 @@ async def create_run(
                 "model": {},
             }),
             **model_config,
+            **await db.run_sync(freeze_rubric_sync, question),
         },
         status="queued",
         generation=0,

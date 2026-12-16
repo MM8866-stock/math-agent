@@ -34,6 +34,7 @@ from app.services.imports.llm_question_split import (
     _decrypt_text,
 )
 from app.services.metadata import budget, jobs, prompts
+from app.services.metadata.matrix import MATRIX_VERSION, load_matrix_seed, matrix_snapshot
 from app.services.metadata.application import _resolve_rubric, save_model_assessment
 from app.services.metadata.catalog import LEVEL_ORDER, load_catalog_seed
 from app.services.metadata.import_config import MODEL_CONFIG_SCHEMA, validate_import_model_config
@@ -609,7 +610,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
         )
     try:
         rubric_row, rubric_view, grade_mapping = await _resolve_rubric(
-            db, question=question, parent_assessment=None
+            db, question=question, parent_assessment=None, frozen=run.config_snapshot.get("rubric")
         )
     except BusinessError as exc:
         raise MetadataRunFailure(
@@ -621,6 +622,10 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
     )
     catalog = prompts.build_catalog_context(seed, limit_chars=limit_chars)
     rubric = await db.run_sync(rubric_snapshot_sync, rubric_row.id)
+    if rubric_view.version_key == MATRIX_VERSION and (
+        rubric_view.content_hash != load_matrix_seed().content_hash or rubric != matrix_snapshot()
+    ):
+        raise MetadataRunFailure("metadata_rubric_unavailable", "三维难度规则与发布版本不一致")
     dimension_keys = [dimension.key for dimension in rubric_view.dimensions]
     if rubric.keys() != set(dimension_keys) or any(set(row["levels"]) != set(LEVEL_ORDER) for row in rubric.values()):
         raise MetadataRunFailure("metadata_rubric_unavailable", "难度规则缺少维度或等级定义，无法分析")
@@ -667,6 +672,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
             catalog_categories=catalog.categories,
             dimension_keys=dimension_keys,
             figure_positions=[entry["position"] for entry in figures],
+            source_refs=allowed_source_refs(snapshot.payload),
         )
     except MetadataRunFailure as first_error:
         if not first_error.repairable:
@@ -691,6 +697,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
             catalog_categories=catalog.categories,
             dimension_keys=dimension_keys,
             figure_positions=[entry["position"] for entry in figures],
+            source_refs=allowed_source_refs(snapshot.payload),
         )
 
     review_payload = None
@@ -728,6 +735,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
             catalog_categories=catalog.categories,
             dimension_keys=dimension_keys,
             figure_positions=[entry["position"] for entry in figures],
+            source_refs=allowed_source_refs(snapshot.payload),
         )
         if corrected is not None:
             state.extras["first_round"] = validated.payload
@@ -754,7 +762,10 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
             "pitfalls": validated.payload.get("pitfalls"),
             "unmapped_concepts": validated.unmapped_concepts,
             "source_tag_check": validated.source_tag_check,
-            "courses": {"course_scope": run.course_scope},
+            "courses": {
+                "course_scope": run.course_scope,
+                **({"assessment_scope": validated.payload["assessment_scope"]} if rubric_row.version_key == MATRIX_VERSION else {}),
+            },
             "catalog": {
                 "version_key": catalog.version_key,
                 "content_hash": catalog.content_hash,

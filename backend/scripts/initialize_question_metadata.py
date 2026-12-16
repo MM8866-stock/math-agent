@@ -34,6 +34,7 @@ from app.services.metadata.catalog import (  # noqa: E402
     load_catalog_seed,
     load_rubric_seed,
 )
+from app.services.metadata.matrix import MATRIX_VERSION, load_matrix_seed  # noqa: E402
 from app.utils.errors import BusinessError, ErrorCode  # noqa: E402
 
 CATALOG_SEED_VERSION_KEY = load_catalog_seed().version_key
@@ -41,12 +42,12 @@ RUBRIC_SEED_VERSION_KEY = load_rubric_seed().version_key
 
 
 def _print(payload: dict) -> None:
-    print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
 
 
-def _check_only() -> int:
+def _check_only(version_key: str | None = None) -> int:
     catalog = load_catalog_seed()
-    rubric = load_rubric_seed()
+    rubric = load_matrix_seed() if version_key == MATRIX_VERSION else load_rubric_seed()
     categories: dict[str, int] = {}
     for entry in catalog.entries:
         categories[entry.category] = categories.get(entry.category, 0) + 1
@@ -71,7 +72,7 @@ def _check_only() -> int:
                 "version_key": rubric.version_key,
                 "content_hash": rubric.content_hash,
                 "dimension_count": len(rubric.dimensions),
-                "total_score": rubric.total_score,
+                "total_score": None if version_key == MATRIX_VERSION else rubric.total_score,
                 "calibration_status": rubric.calibration_status,
                 "grade_mapping_status": rubric.grade_mapping_status,
                 "levels_per_dimension": {
@@ -112,8 +113,10 @@ def _target_versions(args: argparse.Namespace) -> tuple[str | None, str | None]:
                 continue
             if key == CATALOG_SEED_VERSION_KEY:
                 taxonomy = taxonomy or key
-            elif key == RUBRIC_SEED_VERSION_KEY:
-                rubric = rubric or key
+            elif key in (RUBRIC_SEED_VERSION_KEY, MATRIX_VERSION):
+                if rubric and rubric != key:
+                    raise BusinessError(ErrorCode.METADATA_CATALOG_INVALID, "一次只能指定一个难度规则版本")
+                rubric = key
             else:
                 raise BusinessError(
                     ErrorCode.METADATA_CATALOG_INVALID,
@@ -266,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check_only:
         try:
-            return _check_only()
+            return _check_only(_target_versions(args)[1])
         except BusinessError as exc:
             _print(
                 {

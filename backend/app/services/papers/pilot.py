@@ -189,15 +189,8 @@ def _reading_note(paper_id: UUID, entry: _Entry, hint: _ReadingHint, question: Q
         "note": hint.model_dump(exclude={"binding"}),
     }):
         return None
-    basis = {
-        "historical": "试评沿用历史分析范围",
-        "default": "原题未指定，试评默认范围",
-        "alias": "本题次未指定，引用同题试评范围",
-    }[hint.basis]
-    scope = f"{basis}：高中数学必修及选择性必修"
-    if hint.required_too:
-        scope += "；试评也列为适用必修"
-    scope += "（非正式标注）"
+    # 旧试评索引仅记录是否也适用必修，取可解本题的最小课程范围。
+    scope = "hs_required" if hint.required_too else "hs_required_plus_selective"
     provenance = {}
     if hint.answer or hint.solution:
         current = question_content_provenance(question)
@@ -208,7 +201,7 @@ def _reading_note(paper_id: UUID, entry: _Entry, hint: _ReadingHint, question: Q
             if (kind and text and field and field.get("source") == kind
                     and field.get("content_hash") == field_content_hash(text)):
                 provenance[name] = {"source": kind, "content_hash": field["content_hash"]}
-    return {"courseScope": scope, "provenance": provenance}
+    return {"assessment_scope": scope, "provenance": provenance}
 
 
 def _pilot_eligible(identity: Identity, host: str | None) -> bool:
@@ -269,7 +262,8 @@ async def attach_pilot_solutions(db, paper_id: UUID, items: list[dict], identity
         }
         if hint := hints.get(order):
             if note := _reading_note(paper_id, entry, hint, question, snap):
-                item["pilot_reading"] = note
+                item["pilot_solution"]["assessment_scope"] = note["assessment_scope"]
+                item["pilot_reading"] = {"provenance": note["provenance"]}
 
 
 async def attach_question_pilot_solution(

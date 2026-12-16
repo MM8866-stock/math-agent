@@ -1,11 +1,4 @@
-"""难度八维计分：Decimal 精确计算与 ROUND_HALF_UP 汇总。
-
-规则来自版本化种子（见 `catalog.py`）：维度分 = 维度满分 × 等级序号 / 4，总分为八维
-之和，只在汇总末尾四舍五入到整数；任一必需维度为 uncertain 时不计算正式总分。
-
-这里不使用浮点：`Decimal` 全程精确，`Question.difficulty_score` 保存的是四舍五入后的
-整数，不使用银行家舍入。
-"""
+"""三维难度使用两次查表，旧版八维保留 Decimal 计分及 ROUND_HALF_UP 取整。"""
 
 from __future__ import annotations
 
@@ -13,6 +6,7 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
 from app.services.metadata.catalog import LEVEL_ORDER, RubricSeed
+from app.services.metadata.matrix import MATRIX_KEYS, MATRIX_SCHEME, MATRIX_VERSION, load_matrix_seed, matrix_label
 from app.utils.errors import BusinessError, ErrorCode
 
 # 计分使用的等级顺序（与种子中的 level_order 一致）。
@@ -33,7 +27,7 @@ class DimensionScore:
     level: str | None
     uncertain: bool
     score: Decimal | None
-    max_score: Decimal
+    max_score: Decimal | None
     evidence_type: str | None = None
     evidence_ref: str | None = None
     note: str | None = None
@@ -51,7 +45,7 @@ class ScoreSummary:
 
     @property
     def scored(self) -> bool:
-        return self.total_score is not None
+        return self.total_score is not None or self.label is not None
 
 
 def level_score(max_score: Decimal, level: str) -> Decimal:
@@ -116,7 +110,7 @@ def summarize_scores(
     grade_mapping: list[dict] | None = None,
     grade_mapping_version: str | None = None,
 ) -> ScoreSummary:
-    """按规则版本汇总八维结果。
+    """按版本应用三维映射或旧版八维计分。
 
     参数:
         rubric: 已发布的难度规则版本。
@@ -129,6 +123,12 @@ def summarize_scores(
     """
 
     expected_keys = [dimension.key for dimension in rubric.dimensions]
+    matrix = rubric.version_key == MATRIX_VERSION
+    if matrix and (
+        len(expected_keys) != len(MATRIX_KEYS) or set(expected_keys) != set(MATRIX_KEYS)
+        or rubric.content_hash != load_matrix_seed().content_hash
+    ):
+        raise scoring_error("三维难度规则与发布版本不一致")
     provided = set(dimension_levels)
     missing = [key for key in expected_keys if key not in provided]
     if missing:
@@ -149,6 +149,7 @@ def summarize_scores(
         )
         if uncertain:
             uncertain_dimensions.append(dimension.key)
+        if matrix or uncertain:
             score = None
         else:
             score = level_score(dimension.max_score, level)
@@ -160,13 +161,20 @@ def summarize_scores(
                 level=level,
                 uncertain=uncertain,
                 score=score,
-                max_score=dimension.max_score,
+                max_score=None if matrix else dimension.max_score,
                 evidence_type=evidence_type,
                 evidence_ref=evidence_ref,
                 note=note,
             )
         )
 
+    if matrix:
+        return ScoreSummary(
+            dimensions=tuple(results), total_score=None, rounded_total=None,
+            label=None if uncertain_dimensions else matrix_label(*(dimension_levels[key]["level"] for key in MATRIX_KEYS)),
+            calibration_status=rubric.calibration_status, grade_mapping_version=MATRIX_VERSION,
+            uncertain_dimensions=tuple(uncertain_dimensions),
+        )
     if uncertain_dimensions:
         # 任一必需维度 uncertain：不计算总分，也不对剩余维度重新归一化。
         return ScoreSummary(
@@ -223,10 +231,17 @@ def serialize_dimension_scores(summary: ScoreSummary) -> list[dict]:
             "level": item.level,
             "uncertain": item.uncertain,
             "score": None if item.score is None else str(item.score),
-            "max_score": str(item.max_score),
+            "max_score": None if item.max_score is None else str(item.max_score),
             "evidence_type": item.evidence_type,
             "evidence_ref": item.evidence_ref,
             "note": item.note,
         }
         for item in summary.dimensions
     ]
+
+
+def serialize_difficulty(summary: ScoreSummary) -> dict:
+    result: dict = {"dimensions": serialize_dimension_scores(summary)}
+    if summary.grade_mapping_version == MATRIX_VERSION:
+        result["scheme"] = MATRIX_SCHEME
+    return result

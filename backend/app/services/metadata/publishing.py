@@ -21,6 +21,7 @@ from app.models import (
     MetadataTaxonomyVersion,
 )
 from app.models.audit_event import AuditEvent
+from app.services.metadata.matrix import MATRIX_VERSION, load_matrix_seed
 from app.services.metadata.catalog import CatalogSeed, RubricSeed, load_catalog_seed, load_rubric_seed
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -211,7 +212,7 @@ def publish_rubric_seed(
 ) -> RubricPublishResult:
     """发布难度规则种子（维度与五级分值），未校准规则不建立分级映射。"""
 
-    rubric_seed = seed or load_rubric_seed()
+    rubric_seed = seed or (load_matrix_seed() if version_key == MATRIX_VERSION else load_rubric_seed())
     if version_key != rubric_seed.version_key:
         raise BusinessError(
             ErrorCode.METADATA_CATALOG_INVALID,

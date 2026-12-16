@@ -1285,8 +1285,8 @@ async def test_missing_rubric_reports_actionable_failure(db_session):
     assert gateway.chat_calls == []
 
 
-async def test_prior_course_scope_conflict_fails_without_metadata_write(db_session):
-    """生成评分范围与已有元数据范围不一致时失败，不写入新投影。"""
+async def test_new_full_run_accepts_model_course_scope_differing_from_prior(db_session):
+    """新 full 任务不再冻结历史范围，按模型评估的 assessment_scope 写入新 metadata_run。"""
 
     from app.models.question_metadata import QuestionMetadataRun
     from app.services.metadata.snapshot import canonical_hash
@@ -1294,31 +1294,43 @@ async def test_prior_course_scope_conflict_fails_without_metadata_write(db_sessi
     await prepare(db_session)
     question = await make_question(db_session)
     payload = await db_session.run_sync(lambda sync: jobs.snapshot_sync(sync, question))
-    db_session.add(
-        QuestionMetadataRun(
-            question_id=question.id,
-            question_version=question.version,
-            course_scope="hs_required_plus_selective",
-            input_snapshot=payload,
-            input_hash=canonical_hash(payload),
-            config_snapshot={},
-            status="succeeded",
-            idempotency_key=uuid.uuid4().hex,
-        )
+    prior_run = QuestionMetadataRun(
+        question_id=question.id,
+        question_version=question.version,
+        course_scope="hs_required_plus_selective",
+        input_snapshot=payload,
+        input_hash=canonical_hash(payload),
+        config_snapshot={},
+        status="succeeded",
+        idempotency_key=uuid.uuid4().hex,
     )
+    db_session.add(prior_run)
     await db_session.commit()
+
     queued = await enqueue(db_session, question)
+    assert queued.config_snapshot["prior_metadata_run_id"] == str(prior_run.id)
+    assert queued.config_snapshot["prior_course_scope"] is None
     gateway = FakeGateway(chat=[VALID_CARD], embed=[vector()])
 
     status = await run(db_session, queued.id, gateway)
 
-    assert status == "failed"
-    refreshed = await db_session.get(QuestionProcessingRun, queued.id)
-    assert refreshed.error_code == "scope_conflict"
+    assert status == "ready"
     await db_session.refresh(question)
-    assert question.knowledge_points is None
-    assert question.difficulty_score is None
-    assert question.current_knowledge_assessment_id is None
+    assert question.knowledge_points is not None
+    assert question.current_knowledge_assessment_id is not None
+    assert question.current_difficulty_assessment_id is not None
+
+    latest_metadata_run = await db_session.scalar(
+        select(QuestionMetadataRun)
+        .where(
+            QuestionMetadataRun.question_id == question.id,
+            QuestionMetadataRun.id != prior_run.id,
+        )
+        .order_by(QuestionMetadataRun.created_at.desc())
+    )
+    assert latest_metadata_run is not None
+    assert latest_metadata_run.status == "succeeded"
+    assert latest_metadata_run.course_scope == VALID_CARD["assessment_scope"]
 
 
 def test_system_prompt_specifies_difficulty_and_source_ref_rules():
@@ -1479,7 +1491,11 @@ async def test_solution_model_request_has_only_solution_inputs_and_schema(db_ses
     assert sent["input"]["answer_text"] == "A"
     assert sent["input"]["solution_text"] == "由交集定义直接列举公共元素。"
     assert sent["allowed_source_refs"] == ["stem", "options", "answer", "solution"]
-    assert set(sent["output_schema"]["properties"]) == set(SOLUTION_CARD)
+    expected_solution_keys = set(SOLUTION_CARD) | {"entry", "verification", "pitfall"}
+    assert set(sent["output_schema"]["properties"]) == expected_solution_keys
+    assert "recheck" not in sent["output_schema"]["properties"]
+    required_solution_keys = set(sent["output_schema"].get("required", []))
+    assert {"entry", "verification", "pitfall"}.isdisjoint(required_solution_keys)
     assert "assessment_scope" not in sent["output_schema"]["properties"]
     assert gateway.chat_calls[0]["messages"][0]["content"] == SOLUTION_SYSTEM
 
@@ -1629,3 +1645,100 @@ async def test_solution_main_model_timeout_is_classified(
     assert stored.error_message == expected_message
     assert gateway.embed_calls == []
     assert await db_session.get(QuestionProcessingResult, question.id) is None
+
+
+def test_card_schema_supports_optional_teaching_notes_without_recheck():
+    """新版生成 schema 支持可选 entry/verification/pitfall 且不含 recheck；v1 保持旧结构。"""
+
+    from app.services.metadata.matrix import MATRIX_KEYS, MATRIX_VERSION
+    from app.services.question_processing.schemas import (
+        CARD_VERSION,
+        FeatureCard,
+        MatrixFeatureCard,
+        SolutionCard,
+        TeachingFeatureCard,
+        TeachingSolutionCard,
+        card_schema,
+    )
+
+    assert card_schema("solution", card_version=1) is SolutionCard
+    assert card_schema("full", card_version=1) is FeatureCard
+    assert card_schema("solution", card_version=CARD_VERSION) is TeachingSolutionCard
+    assert card_schema("full", card_version=CARD_VERSION) is TeachingFeatureCard
+    assert card_schema("full", rubric_version_key=MATRIX_VERSION, card_version=CARD_VERSION) is MatrixFeatureCard
+
+    for schema_cls in (TeachingSolutionCard, TeachingFeatureCard, MatrixFeatureCard):
+        props = schema_cls.model_json_schema()["properties"]
+        assert {"entry", "verification", "pitfall"}.issubset(props)
+        assert "recheck" not in props
+        for note_key in ("entry", "verification", "pitfall"):
+            assert not schema_cls.model_fields[note_key].is_required()
+
+    matrix_schema = MatrixFeatureCard.model_json_schema()
+    assert set(matrix_schema["properties"]["difficulty"]["required"]) == set(MATRIX_KEYS)
+
+
+def test_validate_card_matrix_requires_note_and_evidence_and_rejects_recheck():
+    """validate_card 在 matrix_v2 下要求三维均带非空 note 与合法依据，且拒绝 recheck。"""
+
+    import copy
+
+    from app.services.metadata.matrix import MATRIX_VERSION
+    from app.services.metadata.snapshot import MetadataRunFailure
+    from app.services.question_processing.schemas import validate_card
+
+    snapshot = {
+        "stem_text": "已知集合 A={1,2}，B={2,3}，求 A∩B。",
+        "options_json": None,
+        "answer_text": "{2}",
+        "solution_text": "由交集定义直接列举公共元素。",
+        "figures": [],
+    }
+    matrix_difficulty = {
+        key: {
+            "level": "L1",
+            "uncertain": False,
+            "evidence_type": "source",
+            "evidence_ref": "stem",
+            "note": f"{key} 评级依据",
+        }
+        for key in ("knowledge", "computation", "thinking")
+    }
+
+    base = copy.deepcopy(VALID_CARD)
+    base["difficulty"] = copy.deepcopy(matrix_difficulty)
+    base["entry"] = None
+    base["verification"] = "代入验证 {2} 均在 A 与 B 中"
+    validated = validate_card(
+        base, catalog=CATALOG, snapshot=snapshot, mode="full", rubric_version_key=MATRIX_VERSION
+    )
+    assert validated["verification"] == "代入验证 {2} 均在 A 与 B 中"
+    assert set(validated["difficulty"]) == {"knowledge", "computation", "thinking"}
+
+    missing_note = copy.deepcopy(base)
+    missing_note["difficulty"]["knowledge"].pop("note")
+    with pytest.raises(MetadataRunFailure):
+        validate_card(
+            missing_note, catalog=CATALOG, snapshot=snapshot, mode="full", rubric_version_key=MATRIX_VERSION
+        )
+
+    blank_note = copy.deepcopy(base)
+    blank_note["difficulty"]["computation"]["note"] = "   "
+    with pytest.raises(MetadataRunFailure):
+        validate_card(
+            blank_note, catalog=CATALOG, snapshot=snapshot, mode="full", rubric_version_key=MATRIX_VERSION
+        )
+
+    bad_evidence = copy.deepcopy(base)
+    bad_evidence["difficulty"]["thinking"]["evidence_ref"] = "step:99"
+    with pytest.raises(MetadataRunFailure):
+        validate_card(
+            bad_evidence, catalog=CATALOG, snapshot=snapshot, mode="full", rubric_version_key=MATRIX_VERSION
+        )
+
+    with_recheck = copy.deepcopy(base)
+    with_recheck["recheck"] = "不应存在的二次复核"
+    with pytest.raises(MetadataRunFailure):
+        validate_card(
+            with_recheck, catalog=CATALOG, snapshot=snapshot, mode="full", rubric_version_key=MATRIX_VERSION
+        )

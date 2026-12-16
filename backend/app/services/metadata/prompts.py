@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from app.services.metadata.catalog import CatalogSeed
+from app.services.metadata.matrix import MATRIX_KEYS
 from app.services.metadata.schemas import DIFFICULTY_LEVELS, ISSUE_TYPES
 from app.services.metadata.snapshot import MetadataRunFailure
 
@@ -72,6 +73,15 @@ def build_catalog_context(seed: CatalogSeed, *, limit_chars: int) -> CatalogCont
 
 
 def analysis_system_prompt(*, rubric: dict, source_refs: Sequence[str]) -> str:
+    guidance = (
+        "assessment_scope 独立判断足以解题的最小课程范围，不照抄输入的分析范围。"
+        "只需必修填 hs_required，需选择性必修填 hs_required_plus_selective，无法确定填 null。\n"
+        "按合理高效的高中解法分别判断知识广度、运算复杂度和数学思维难度。"
+        "只计必要且独立的知识点，考虑连续运算、含参消元和式子控制的负担。"
+        "思维难度看条件转化、抽象与提炼，分类讨论、易错点或得分率不单独增加难度。"
+        "每维必须填写具体的 note，确定等级时还需给出 evidence_type 和有效 evidence_refs。\n"
+        if rubric.keys() == set(MATRIX_KEYS) else ""
+    )
     levels = "\n".join(
         f"{key}（{row['name']}）：" + "；".join(f"{level}={row['levels'][level]}" for level in DIFFICULTY_LEVELS)
         for key, row in rubric.items()
@@ -85,19 +95,19 @@ def analysis_system_prompt(*, rubric: dict, source_refs: Sequence[str]) -> str:
         "知识点、方法、易错点必须使用目录里给出的 stable_id；找不到匹配就写入 "
         "unmapped_concepts，禁止编造 ID。\n"
         "难度只给出各维度等级或 uncertain，不要输出总分或难度标签（由后端按规则计算）。"
-        f"\n逐项按以下量规判断，使用括号前的键：\n{levels}\n"
+        f"\n{guidance}逐项按以下量规判断，使用括号前的键：\n{levels}\n"
         f"确定时 uncertain=false，level 为 {'/'.join(DIFFICULTY_LEVELS)} 之一；"
         "不确定时 uncertain=true，level=null。各维 note 简述具体依据，不复述整段解法。\n"
         "只做教学属性分析，不重写答案与详细解析；steps 保留能支撑判断的关键步骤。\n"
         f"本题原始证据仅限：{', '.join(source_refs)}。evidence_refs 是数组，一项一个引用。"
         "source 仅引用原始证据；模型推导标 derived，可引用上述证据或本轮实际步骤 ID。\n"
         f"issues[].type 取值：{', '.join(ISSUE_TYPES)}；severity 用 low/medium/high。\n"
-        "输出结构：" + _ANALYSIS_SCHEMA
+        "输出结构：" + ('{"assessment_scope":"hs_required|hs_required_plus_selective"|null,' if guidance else "{") + _ANALYSIS_SCHEMA
     )
 
 
 _ANALYSIS_SCHEMA = (
-    '{"facts":{"goal":str,"conditions":[str],"missing":[str],"contradictions":[str]},'
+    '"facts":{"goal":str,"conditions":[str],"missing":[str],"contradictions":[str]},'
     '"steps":[{"id":str,"action":str,"depends_on":[str],"evidence_type":"source|derived",'
     '"evidence_refs":[str]}],'
     '"knowledge":[{"stable_id":str,"category":"knowledge","role":"core|tool|auxiliary",'

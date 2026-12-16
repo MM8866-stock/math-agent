@@ -382,3 +382,120 @@ async def test_detail_pilot_solution_requires_local_admin_development(
 
     allowed = await client.get(url, params=params)
     assert allowed.json()["pilot_solution"]["answer"] == "自解答案"
+
+
+def _write_reading_hints(pilot_root, paper_id, items):
+    hints_root = pilot_root.with_name("paper-pilot-reading")
+    hints_root.mkdir(mode=0o700, exist_ok=True)
+    hints_root.chmod(0o700)
+    owner = hints_root / str(USER_ID)
+    owner.mkdir(mode=0o700, exist_ok=True)
+    owner.chmod(0o700)
+    path = owner / f"{paper_id}.json"
+    path.write_text(
+        json.dumps({"format": 1, "paper_id": str(paper_id), "items": items}),
+        encoding="utf-8",
+    )
+    path.chmod(0o600)
+
+
+@pytest.mark.parametrize(
+    ("required_too", "expected_scope"),
+    [
+        (True, "hs_required"),
+        (False, "hs_required_plus_selective"),
+    ],
+)
+async def test_reading_note_returns_assessment_scope_under_valid_binding(
+    client, db_session, tmp_path, monkeypatch, required_too, expected_scope
+):
+    root = tmp_path / "pilot"
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(pilot, "_ROOT", root)
+    monkeypatch.setattr(pilot.settings, "ENV", "development")
+    monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "0")
+
+    paper, job = await _make_paper(db_session)
+    question = await _make_question(db_session, job)
+    await _link(db_session, paper, job, question, source_order=2, question_no="7")
+    entry = await _entry(db_session, question, answer="自解答案", source_order=2)
+    _write_bundle(root, paper.id, [entry])
+
+    note_body = {
+        "source_order": 2,
+        "basis": "historical",
+        "required_too": required_too,
+        "answer": None,
+        "solution": None,
+    }
+    validated_entry = pilot._Entry.model_validate_json(json.dumps(entry)).model_dump(
+        mode="json"
+    )
+    binding = pilot.canonical_hash(
+        {"paper_id": str(paper.id), "entry": validated_entry, "note": note_body}
+    )
+    _write_reading_hints(root, paper.id, [{**note_body, "binding": binding}])
+
+    q_res = await client.get(
+        f"/api/v1/questions/{question.id}",
+        params={"paper_id": str(paper.id), "source_order": 2},
+    )
+    assert q_res.status_code == 200
+    q_body = q_res.json()
+    assert q_body["stem_text"] == "已知函数 f(x)=x^2，求 f(1) 的值"
+    preview = q_body["pilot_solution"]
+    assert preview["assessment_scope"] == expected_scope
+    assert not {"basis", "required_too", "binding"} & set(preview)
+
+    p_res = await client.get(f"/api/v1/papers/{paper.id}/questions")
+    assert p_res.status_code == 200
+    item = next(
+        row for row in p_res.json()["items"] if row["question_id"] == str(question.id)
+    )
+    assert item["pilot_solution"]["assessment_scope"] == expected_scope
+
+
+async def test_reading_note_binding_mismatch_does_not_return_scope(
+    client, db_session, tmp_path, monkeypatch
+):
+    root = tmp_path / "pilot"
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(pilot, "_ROOT", root)
+    monkeypatch.setattr(pilot.settings, "ENV", "development")
+    monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "0")
+
+    paper, job = await _make_paper(db_session)
+    question = await _make_question(db_session, job)
+    await _link(db_session, paper, job, question, source_order=2, question_no="7")
+    entry = await _entry(db_session, question, answer="自解答案", source_order=2)
+    _write_bundle(root, paper.id, [entry])
+
+    _write_reading_hints(
+        root,
+        paper.id,
+        [
+            {
+                "source_order": 2,
+                "basis": "historical",
+                "required_too": True,
+                "answer": None,
+                "solution": None,
+                "binding": "0" * 64,
+            }
+        ],
+    )
+
+    q_res = await client.get(
+        f"/api/v1/questions/{question.id}",
+        params={"paper_id": str(paper.id), "source_order": 2},
+    )
+    assert q_res.status_code == 200
+    assert "assessment_scope" not in q_res.json()["pilot_solution"]
+
+    p_res = await client.get(f"/api/v1/papers/{paper.id}/questions")
+    assert p_res.status_code == 200
+    item = next(
+        row for row in p_res.json()["items"] if row["question_id"] == str(question.id)
+    )
+    assert "assessment_scope" not in item["pilot_solution"]
+    assert "pilot_reading" not in item

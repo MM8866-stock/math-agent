@@ -11,6 +11,7 @@ from typing import Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from app.services.metadata.matrix import MATRIX_KEYS
 from app.services.metadata.snapshot import MetadataRunFailure
 
 KNOWLEDGE_ROLES = ("core", "tool", "auxiliary")
@@ -107,6 +108,7 @@ class SourceTagCheck(_Strict):
 
 
 class AnalysisPayload(_Strict):
+    assessment_scope: Literal["hs_required", "hs_required_plus_selective"] | None = None
     facts: Facts
     steps: list[Step] = Field(default_factory=list, max_length=64)
     knowledge: list[KnowledgeEntry] = Field(default_factory=list, max_length=64)
@@ -213,7 +215,8 @@ def _check_tag_entries(
 
 
 def _check_difficulty(
-    results: Mapping[str, DimensionResult], dimension_keys: Sequence[str], allowed_refs: set[str]
+    results: Mapping[str, DimensionResult], dimension_keys: Sequence[str], allowed_refs: set[str],
+    source_refs: set[str],
 ) -> None:
     expected = set(dimension_keys)
     provided = set(results)
@@ -222,6 +225,13 @@ def _check_difficulty(
     if provided - expected:
         raise invalid("出现未定义的维度", unexpected=sorted(provided - expected))
     for key, result in results.items():
+        if expected == set(MATRIX_KEYS):
+            if result.evidence_type == "source" and set(result.evidence_refs) - source_refs:
+                raise invalid("原文难度证据只能引用本题已有的原始输入", dimension=key)
+            if not (result.note or "").strip():
+                raise invalid("三维难度缺少判断依据", dimension=key)
+            if not result.uncertain and (not result.evidence_type or not result.evidence_refs):
+                raise invalid("三维难度缺少证据引用", dimension=key)
         if result.uncertain and result.level is not None:
             raise invalid("uncertain 维度不能同时给出等级", dimension=key)
         if not result.uncertain and result.level not in DIFFICULTY_LEVELS:
@@ -265,10 +275,13 @@ def validate_analysis_payload(
     catalog_categories: Mapping[str, str],
     dimension_keys: Sequence[str],
     figure_positions: Sequence[int] = (),
+    source_refs: Sequence[str] | None = None,
 ) -> ValidatedAnalysis:
     """严格校验首轮分析结果（目录 ID、类别、角色、依赖、证据、维度、问题项）。"""
 
     payload = _parse(AnalysisPayload, raw)
+    if set(dimension_keys) == set(MATRIX_KEYS) and "assessment_scope" not in payload.model_fields_set:
+        raise invalid("缺少课程范围判断，无法判断时请显式填 null")
     step_ids = _check_step_graph(payload.steps)
     allowed_refs = allowed_evidence_refs(step_ids, figure_positions)
     for step in payload.steps:
@@ -306,7 +319,9 @@ def validate_analysis_payload(
             raise invalid(
                 "未匹配概念的候选 ID 不在目录中", candidates=unknown_candidates
             )
-    _check_difficulty(payload.difficulty, dimension_keys, allowed_refs)
+    sources = set(source_refs) if source_refs is not None else allowed_evidence_refs((), figure_positions)
+    difficulty_refs = sources.union(step_ids) if set(dimension_keys) == set(MATRIX_KEYS) else allowed_refs
+    _check_difficulty(payload.difficulty, dimension_keys, difficulty_refs, sources)
     _check_issues(payload.issues)
 
     knowledge_entries = [
@@ -345,6 +360,7 @@ def validate_analysis_payload(
         or source_tag_check["verdict"] in {"unmatched", "conflict"}
         or any(result.uncertain for result in payload.difficulty.values())
         or not knowledge_entries
+        or (set(dimension_keys) == set(MATRIX_KEYS) and payload.assessment_scope is None)
     )
     return ValidatedAnalysis(
         payload=payload.model_dump(mode="json"),
@@ -364,6 +380,7 @@ def validate_review_payload(
     catalog_categories: Mapping[str, str],
     dimension_keys: Sequence[str],
     figure_positions: Sequence[int] = (),
+    source_refs: Sequence[str] | None = None,
 ) -> tuple[dict, ValidatedAnalysis | None]:
     """校验定向复核结果；``corrected`` 存在时按同一套规则严格校验。"""
 
@@ -371,10 +388,11 @@ def validate_review_payload(
     corrected = None
     if payload.corrected is not None:
         corrected = validate_analysis_payload(
-            payload.corrected.model_dump(mode="json"),
+            payload.corrected.model_dump(mode="json", exclude_unset=True),
             catalog_categories=catalog_categories,
             dimension_keys=dimension_keys,
             figure_positions=figure_positions,
+            source_refs=source_refs,
         )
     return (
         {

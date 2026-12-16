@@ -43,12 +43,13 @@ from app.services.metadata.catalog import (
 )
 from app.services.metadata.scoring import (
     ScoreSummary,
-    serialize_dimension_scores,
+    serialize_difficulty,
     summarize_scores,
 )
 from app.services.metadata.schemas import EVIDENCE_TYPES, allowed_evidence_refs
 from app.services.metadata.snapshot import (
     current_snapshot_hash,
+    preferred_rubric_query,
     figure_snapshot_entries,
     metadata_error,
     resolve_course_scope,
@@ -373,7 +374,7 @@ async def save_model_assessment(
     }
     if summary is not None:
         computed["difficulty"] = {
-            "dimensions": serialize_dimension_scores(summary),
+            **serialize_difficulty(summary),
             "calibration_status": summary.calibration_status,
             "grade_mapping_version": summary.grade_mapping_version,
             "uncertain_dimensions": list(summary.uncertain_dimensions),
@@ -388,7 +389,7 @@ async def save_model_assessment(
         input_hash=run.input_hash,
         knowledge_result=knowledge_result,
         difficulty_result=(
-            {"dimensions": serialize_dimension_scores(summary)}
+            serialize_difficulty(summary)
             if summary is not None
             else None
         ),
@@ -523,24 +524,20 @@ async def _validate_knowledge_entries(
     return {"entries": normalized}, version.id
 
 
-async def _resolve_rubric(db, *, question: Question, parent_assessment):
-    """取人工替换难度时使用的规则版本视图（按 parent → 题目 → 已发布规则回退）。"""
+async def _resolve_rubric(db, *, question: Question, parent_assessment, frozen: dict | None = None):
+    """重试和人工修订沿用原版本。新分析优先使用已发布的三维规则。"""
 
-    rubric = None
-    if parent_assessment is not None and parent_assessment.rubric_version_id is not None:
+    if frozen is not None:
+        rubric = await db.scalar(select(DifficultyRubric).where(
+            DifficultyRubric.version_key == frozen.get("version_key"),
+            DifficultyRubric.is_published.is_(True), DifficultyRubric.subject == "math",
+        ))
+        if not rubric or not rubric.version_key or rubric.content_hash != frozen.get("content_hash"):
+            raise metadata_error(ErrorCode.METADATA_CATALOG_UNAVAILABLE, "原难度规则已失效")
+    elif parent_assessment is not None and parent_assessment.rubric_version_id is not None:
         rubric = await db.get(DifficultyRubric, parent_assessment.rubric_version_id)
-    if rubric is None and question.difficulty_rubric_id is not None:
-        rubric = await db.get(DifficultyRubric, question.difficulty_rubric_id)
-    if rubric is None:
-        rubric = await db.scalar(
-            select(DifficultyRubric)
-            .where(
-                DifficultyRubric.version_key.is_not(None),
-                DifficultyRubric.is_published.is_(True),
-            )
-            .order_by(DifficultyRubric.created_at.desc())
-            .limit(1)
-        )
+    else:
+        rubric = await db.scalar(preferred_rubric_query(question))
     if rubric is None:
         raise metadata_error(ErrorCode.METADATA_CATALOG_UNAVAILABLE, "没有可用的难度规则版本")
     dimensions = (
@@ -654,14 +651,14 @@ async def _build_manual_assessment(
             grade_mapping_version=(view.version_key if grade_mapping else None),
         )
         computed["difficulty"] = {
-            "dimensions": serialize_dimension_scores(summary),
+            **serialize_difficulty(summary),
             "calibration_status": summary.calibration_status,
             "grade_mapping_version": summary.grade_mapping_version,
             "uncertain_dimensions": list(summary.uncertain_dimensions),
         }
         values.update(
             {
-                "difficulty_result": {"dimensions": serialize_dimension_scores(summary)},
+                "difficulty_result": serialize_difficulty(summary),
                 "difficulty_total_score": summary.total_score,
                 "difficulty_final_score": summary.rounded_total,
                 "difficulty_label": summary.label,

@@ -19,9 +19,10 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from app.models import DifficultyDimension, DifficultyLevel, File, ProcessingArtifact, Question, QuestionFigureReference
+from app.models import DifficultyDimension, DifficultyLevel, DifficultyRubric, File, ProcessingArtifact, Question, QuestionFigureReference
 from app.models.question_metadata import QuestionMetadataRun
 from app.services.metadata.catalog import TAXONOMY_COURSE_SCOPES
+from app.services.metadata.matrix import MATRIX_VERSION
 from app.utils.errors import BusinessError, ErrorCode
 
 SNAPSHOT_SCHEMA_VERSION = 1
@@ -155,6 +156,23 @@ async def resolve_course_scope(db, question_id: uuid.UUID) -> str | None:
         .order_by(QuestionMetadataRun.created_at.desc())
         .limit(1)
     )
+
+
+def preferred_rubric_query(question: Question):
+    return select(DifficultyRubric).where(
+        DifficultyRubric.is_published.is_(True), DifficultyRubric.subject == "math",
+        DifficultyRubric.version_key.is_not(None),
+    ).order_by(
+        (DifficultyRubric.version_key == MATRIX_VERSION).desc(),
+        (DifficultyRubric.id == question.difficulty_rubric_id).desc(), DifficultyRubric.created_at.desc(),
+    ).limit(1)
+
+
+def freeze_rubric_sync(db, question: Question) -> dict:
+    rubric = db.scalar(preferred_rubric_query(question))
+    if rubric is None:
+        return {}
+    return {"rubric": {"version_key": rubric.version_key, "content_hash": rubric.content_hash}}
 
 
 def rubric_snapshot_sync(db, rubric_id: uuid.UUID) -> dict:

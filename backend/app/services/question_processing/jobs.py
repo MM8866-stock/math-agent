@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select, func
 
-from app.models import (DifficultyRubric, ModelBinding, ModelBindingStatus, ModelProvider,
+from app.models import (ModelBinding, ModelBindingStatus, ModelProvider,
                         ModelProviderModel, ModelProviderRevision)
 from app.models.question_metadata import MetadataTaxonomyVersion, MetadataTaxonomyEntry, QuestionMetadataRun
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult, QuestionProcessingIdempotencyKey
@@ -15,7 +15,8 @@ from app.clients.split_constants import (QUESTION_ENRICHMENT_PURPOSE, QUESTION_E
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.config import settings
 from app.schemas.process_policy import fixed_parameters
-from app.services.metadata.snapshot import canonical_hash, figure_snapshot_query, rubric_snapshot_sync
+from app.services.question_processing.schemas import CARD_VERSION
+from app.services.metadata.snapshot import preferred_rubric_query, canonical_hash, figure_snapshot_query, rubric_snapshot_sync
 from app.services.questions.content_provenance import question_content_provenance
 from app.services.questions.embeddings import EmbeddingBindingSnapshot, EmbeddingRepositoryError
 from app.services.settings.model_capabilities import RUNTIME_FIELDS, revision_capabilities, model_request_parameters
@@ -125,13 +126,15 @@ def latest_metadata(db, question_id, *, status=None):
 
 
 def freeze_config_sync(db, question, *, mode="full", solution_thinking_level=None):
-    config = {"mode": mode, "protocol_version": SCHEMA_VERSION, "model": freeze_binding_sync(db, QUESTION_ENRICHMENT_PURPOSE),
+    config = {"mode": mode, "protocol_version": SCHEMA_VERSION, "card_version": CARD_VERSION,
+              "model": freeze_binding_sync(db, QUESTION_ENRICHMENT_PURPOSE),
               "embedding": freeze_binding_sync(db, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE)}
     prior = latest_metadata(db, question.id)
-    scope_prior = prior if prior is not None and prior.status == "succeeded" else latest_metadata(db, question.id, status="succeeded")
-    config.update(prior_metadata_run_id=str(prior.id) if prior else None,
-                  prior_course_scope=scope_prior.course_scope if scope_prior else None)
+    # 新的完整生成按本题解法判断课程范围。仅解答任务仍需原范围校验历史标注。
+    config.update(prior_metadata_run_id=str(prior.id) if prior else None, prior_course_scope=None)
     if mode == "solution":
+        scope_prior = prior if prior is not None and prior.status == "succeeded" else latest_metadata(db, question.id, status="succeeded")
+        config["prior_course_scope"] = scope_prior.course_scope if scope_prior else None
         config["solution_thinking_level"] = solution_thinking_level
         if config["model"] is not None:
             parameters = config["model"]["parameters"]
@@ -140,12 +143,11 @@ def freeze_config_sync(db, question, *, mode="full", solution_thinking_level=Non
             if solution_thinking_level is not None:
                 parameters["thinking_level"] = solution_thinking_level
         return config
-    rubric = db.scalar(select(DifficultyRubric).where(DifficultyRubric.is_published.is_(True),
-        DifficultyRubric.subject == "math", DifficultyRubric.version_key.is_not(None)).order_by(
-        (DifficultyRubric.id == question.difficulty_rubric_id).desc(), DifficultyRubric.created_at.desc()).limit(1))
+    rubric = db.scalar(preferred_rubric_query(question))
     if rubric is not None:
         dimensions = rubric_snapshot_sync(db, rubric.id)
-        config.update(rubric_id=str(rubric.id), rubric_hash=rubric.content_hash, rubric=dimensions)
+        config.update(rubric_id=str(rubric.id), rubric_version_key=rubric.version_key,
+                      rubric_hash=rubric.content_hash, rubric=dimensions)
     catalog = db.scalar(select(MetadataTaxonomyVersion).where(MetadataTaxonomyVersion.status == "published",
         MetadataTaxonomyVersion.subject == "math").order_by(MetadataTaxonomyVersion.published_at.desc()).limit(1))
     if catalog is not None:

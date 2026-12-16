@@ -327,15 +327,14 @@ async def get_metadata_run(
                 "calibration_status": assessment.calibration_status,
                 "difficulty_total_score": assessment.difficulty_total_score,
                 "difficulty_final_score": assessment.difficulty_final_score,
+                "difficulty_scheme": queries.difficulty_scheme(assessment),
                 "difficulty_label": assessment.difficulty_label,
                 "issues": assessment.issues,
                 "review_result": assessment.review_result,
                 "evidence": assessment.evidence,
                 "model_snapshot": assessment.model_snapshot,
-                "knowledge_entries": (assessment.knowledge_result or {}).get("entries"),
-                "difficulty_dimensions": (assessment.difficulty_result or {}).get(
-                    "dimensions"
-                ),
+                "knowledge_entries": queries.list_field(assessment.knowledge_result, "entries"),
+                "difficulty_dimensions": queries.list_field(assessment.difficulty_result, "dimensions"),
             }
             if assessment is not None
             else None

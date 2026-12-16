@@ -17,6 +17,7 @@ from app.services.metadata.snapshot import (
     MetadataRunFailure,
     assert_question_supported,
     build_question_snapshot_sync,
+    freeze_rubric_sync,
 )
 from app.utils.errors import BusinessError
 from app.utils.tracing import get_trace_id, new_trace_id
@@ -51,6 +52,7 @@ def enqueue_import_metadata_sync(db, *, question, job) -> QuestionMetadataRun | 
     frozen = inputs[NAMESPACE]
     model_config = frozen.get("model_config")
     config = deepcopy(model_config) if isinstance(model_config, dict) else {}
+    config.update(freeze_rubric_sync(db, question))
     config["import_origin"] = {"job_id": str(job.id), "selection_schema": SCHEMA}
     error = None
     try:

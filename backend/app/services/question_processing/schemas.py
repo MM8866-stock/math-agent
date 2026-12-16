@@ -5,18 +5,24 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.services.metadata.catalog import REQUIRED_DIMENSION_MAX_SCORES
+from app.services.metadata.matrix import MATRIX_KEYS, MATRIX_VERSION
 from app.services.metadata.schemas import _check_step_graph
 from app.services.metadata.snapshot import MetadataRunFailure, allowed_source_refs
 
+CARD_VERSION = 2
 Text = Annotated[str, Field(min_length=1, max_length=2000, pattern=r"\S")]
 _MAX_REF_PREVIEW_CHARS = 64
 _MAX_ALLOWED_DISPLAY = 12
 
 
-def _difficulty_json_schema(schema: dict) -> None:
-    rating_ref = schema.get("additionalProperties", {"$ref": "#/$defs/DifficultyRating"})
-    schema["properties"] = {key: rating_ref for key in REQUIRED_DIMENSION_MAX_SCORES}
-    schema["required"] = list(REQUIRED_DIMENSION_MAX_SCORES)
+def dimension_keys(rubric_version_key):
+    return MATRIX_KEYS if rubric_version_key == MATRIX_VERSION else tuple(REQUIRED_DIMENSION_MAX_SCORES)
+
+
+def _difficulty_json_schema(schema: dict, keys) -> None:
+    rating_ref = schema["additionalProperties"]
+    schema["properties"] = {key: rating_ref for key in keys}
+    schema["required"] = list(keys)
     schema["additionalProperties"] = False
 
 
@@ -128,7 +134,7 @@ class FeatureCard(SolutionCard):
     assessment_scope: Literal["hs_required", "hs_required_plus_selective"]
     difficulty: dict[str, DifficultyRating] = Field(
         description="八个必填难度维度逐项评分；键集合必须与 rubric 维度完全一致",
-        json_schema_extra=_difficulty_json_schema,
+        json_schema_extra=lambda schema: _difficulty_json_schema(schema, REQUIRED_DIMENSION_MAX_SCORES),
     )
     knowledge: list[Knowledge] = Field(max_length=64)
     methods: list[Method] = Field(max_length=64)
@@ -136,12 +142,48 @@ class FeatureCard(SolutionCard):
     course_scope: Scope
 
 
+class TeachingNotes(Strict):
+    entry: Text | None = Field(default=None, description="思路点睛，说明如何想到关键切入点")
+    verification: Text | None = Field(default=None, description="验算，仅写有意义的独立检验")
+    pitfall: Text | None = Field(default=None, description="易错点，仅写本题具体误区")
+
+
+class TeachingSolutionCard(SolutionCard, TeachingNotes):
+    pass
+
+
+class TeachingFeatureCard(FeatureCard, TeachingNotes):
+    pass
+
+
+class MatrixRating(DifficultyRating):
+    note: str = Field(min_length=1, max_length=1000, pattern=r"\S", description="本题该维度的具体评级依据或不确定原因")
+
+
+class MatrixFeatureCard(TeachingFeatureCard):
+    difficulty: dict[str, MatrixRating] = Field(
+        description="按量规逐项评估知识、计算与数学转化，不输出总分或难度标签",
+        json_schema_extra=lambda schema: _difficulty_json_schema(schema, MATRIX_KEYS),
+    )
+
+
+def card_schema(mode, *, rubric_version_key=None, card_version=CARD_VERSION):
+    if card_version == 1 and rubric_version_key != MATRIX_VERSION:
+        return SolutionCard if mode == "solution" else FeatureCard
+    if card_version != CARD_VERSION:
+        raise MetadataRunFailure("frozen_config_unavailable", "任务输出版本无效，请重新分析")
+    if mode == "solution":
+        return TeachingSolutionCard
+    return MatrixFeatureCard if rubric_version_key == MATRIX_VERSION else TeachingFeatureCard
+
+
 def invalid(message: str, **details: object) -> MetadataRunFailure:
     return MetadataRunFailure("processing_output_invalid", message, details=details or None)
 
 
-def validate_card(raw, *, catalog: dict | None, snapshot: dict, mode="full") -> dict:
-    schema = SolutionCard if mode == "solution" else FeatureCard
+def validate_card(raw, *, catalog: dict | None, snapshot: dict, mode="full",
+                  rubric_version_key=None, card_version=CARD_VERSION) -> dict:
+    schema = card_schema(mode, rubric_version_key=rubric_version_key, card_version=card_version)
     message = "模型输出不符合题意、解法和答案结构要求" if mode == "solution" else "模型输出不符合题意、解法、答案和教学属性结构要求"
     try:
         card = schema.model_validate_json(raw) if isinstance(raw, str) else schema.model_validate(raw)
@@ -195,7 +237,7 @@ def validate_card(raw, *, catalog: dict | None, snapshot: dict, mode="full") -> 
         raise invalid("存在缺失或冲突时不能声明完整")
     if card.completeness.status != "analyzable" and not (card.completeness.reasons or card.completeness.missing or card.completeness.conflicts):
         raise invalid("完整性异常必须说明原因")
-    result = card.model_dump(mode="json")
+    result = card.model_dump(mode="json", exclude_unset=True)
     result["input_missing_fields"] = missing_fields
     if not isinstance(card, FeatureCard):
         return result
@@ -203,11 +245,12 @@ def validate_card(raw, *, catalog: dict | None, snapshot: dict, mode="full") -> 
         raise invalid("缺少已发布目录")
     if not card.course_scope.uncertain and card.assessment_scope not in card.course_scope.applicable:
         raise invalid("评分范围与课程适用范围不一致")
-    if card.difficulty.keys() != REQUIRED_DIMENSION_MAX_SCORES.keys():
-        missing_dims = [key for key in REQUIRED_DIMENSION_MAX_SCORES if key not in card.difficulty]
-        extra_dims = sorted(set(card.difficulty) - set(REQUIRED_DIMENSION_MAX_SCORES))
+    keys = dimension_keys(rubric_version_key)
+    if card.difficulty.keys() != set(keys):
+        missing_dims = [key for key in keys if key not in card.difficulty]
+        extra_dims = sorted(set(card.difficulty) - set(keys))
         raise invalid(
-            "必须逐项评估完整的八个难度维度",
+            "必须逐项评估完整的三个难度维度" if rubric_version_key == MATRIX_VERSION else "必须逐项评估完整的八个难度维度",
             reason="difficulty_dimensions_mismatch",
             missing_dimensions=missing_dims,
             extra_dimensions=extra_dims,

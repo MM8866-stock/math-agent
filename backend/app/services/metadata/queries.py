@@ -23,6 +23,7 @@ from app.services.metadata.application import (
     _CURRENT_FIELD,
     _STATUS_FIELD,
 )
+from app.services.metadata.catalog import TAXONOMY_COURSE_SCOPES
 from app.services.metadata.jobs import latest_run
 from app.services.metadata.snapshot import current_snapshot_hash
 from app.utils.tracing import normalize_trace_id
@@ -51,6 +52,11 @@ def _run_summary(run: QuestionMetadataRun | None) -> dict | None:
     }
 
 
+def difficulty_scheme(assessment: QuestionMetadataAssessment) -> str | None:
+    result = assessment.difficulty_result
+    return result.get("scheme") if isinstance(result, dict) else None
+
+
 def _assessment_summary(assessment: QuestionMetadataAssessment | None) -> dict | None:
     if assessment is None:
         return None
@@ -67,11 +73,12 @@ def _assessment_summary(assessment: QuestionMetadataAssessment | None) -> dict |
         "difficulty_total_score": assessment.difficulty_total_score,
         "difficulty_final_score": assessment.difficulty_final_score,
         "difficulty_label": assessment.difficulty_label,
+        "difficulty_scheme": difficulty_scheme(assessment),
         "issues": assessment.issues,
     }
 
 
-def _dict_field(result: object, key: str):
+def list_field(result: object, key: str):
     """legacy 结果可能是自由 JSON（数组或字符串），只在结构匹配时取字段。"""
 
     if not isinstance(result, dict):
@@ -141,6 +148,7 @@ async def question_metadata_view(db, question_id: uuid.UUID) -> dict | None:
     if has_stale and run and run.status == "succeeded":
         snapshot_hash = await current_snapshot_hash(db, question, course_scope=run.course_scope)
     dimensions: dict[str, dict] = {}
+    scope_fields = {}
     for dimension in DECISION_DIMENSIONS:
         pointer = getattr(question, _CURRENT_FIELD[dimension])
         current = (
@@ -179,15 +187,21 @@ async def question_metadata_view(db, question_id: uuid.UUID) -> dict | None:
                 and current
                 and current.run_id == run.id
                 and applicability == "current"
-                and (question.knowledge_points if dimension == "knowledge" else question.difficulty_score is not None)
+                and (question.knowledge_points if dimension == "knowledge" else question.difficulty_score is not None or question.difficulty_label is not None)
             ),
             "latest_suggestion": _assessment_summary(latest),
             "latest_decision": _decision_summary(decision),
         }
+        if (run and run.status == "succeeded" and latest and latest.run_id == run.id
+                and (not entry["stale"] or entry["fresh_suggestion"]) and isinstance(latest.evidence, dict)):
+            courses = latest.evidence.get("courses")
+            if isinstance(courses, dict) and "assessment_scope" in courses:
+                scope = courses["assessment_scope"]
+                scope_fields["generated_course_scope"] = scope if scope in TAXONOMY_COURSE_SCOPES else None
         if dimension == "knowledge":
             # 存量 legacy 结果可能是自由 JSON 数组，只在新结构下读取 entries。
             entry["entries"] = (
-                _dict_field(current.knowledge_result, "entries")
+                list_field(current.knowledge_result, "entries")
                 if current is not None
                 else None
             )
@@ -198,7 +212,8 @@ async def question_metadata_view(db, question_id: uuid.UUID) -> dict | None:
             )
             entry["difficulty"] = (
                 {
-                    "dimensions": _dict_field(current.difficulty_result, "dimensions"),
+                    "scheme": difficulty_scheme(current),
+                    "dimensions": list_field(current.difficulty_result, "dimensions"),
                     "total_score": current.difficulty_total_score,
                     "final_score": current.difficulty_final_score,
                     "label": current.difficulty_label,
@@ -240,6 +255,7 @@ async def question_metadata_view(db, question_id: uuid.UUID) -> dict | None:
         "projection": projection,
         "latest_run": _run_summary(run),
         "generated_with_solution": generated,
+        **scope_fields,
     }
 
 
