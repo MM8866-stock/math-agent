@@ -5,13 +5,16 @@ import { describe, expect, it, vi } from 'vitest'
 import { AiReviewStatus } from '@/features/reviews/AiReviewStatus'
 import {
   DISPLAY_ACTION_LABELS,
+  DISPLAY_FAILURE_REASON_LABELS,
   DISPLAY_FIELD_LABELS,
   DISPLAY_ISSUE_LABELS,
   DISPLAY_OUTCOME_LABELS,
   DISPLAY_STALE_REASONS,
+  formatDisplayItemHeading,
+  resolveFailureReasonLabel,
 } from '@/features/reviews/aiReviewDisplayModel'
 import { isAiReviewDisplay, type AiReviewDisplay, type AiReviewDisplayItem } from '@/lib/api/ai-review-display'
-import { actions, fields, issues, outcomes, statuses } from '@/lib/api/ai-review-display.generated'
+import { actions, failureReasons, fields, issues, outcomes, statuses } from '@/lib/api/ai-review-display.generated'
 import type { AiReviewDto } from '@/lib/api'
 
 const DEFAULT_EVIDENCE = {
@@ -69,9 +72,20 @@ describe('AI 审核固定模板展示', () => {
         expect(label).toBeTruthy()
         expect(label).not.toMatch(/[a-z_]/i)
       }
+      for (const reason of failureReasons) {
+        const label = DISPLAY_FAILURE_REASON_LABELS[reason]
+        expect(label).toBeTruthy()
+        expect(label).not.toMatch(/[a-z_]/i)
+      }
       expect(DISPLAY_STALE_REASONS.content_changed).toBeTruthy()
       expect(DISPLAY_STALE_REASONS.content_changed).not.toMatch(/[a-z_]/i)
       expect(statuses).toEqual(['passed', 'corrected', 'needs_review', 'failed', 'stale'])
+    })
+
+    it('合法的 failed failure_reason 通过契约守卫', () => {
+      for (const reason of failureReasons) {
+        expect(isAiReviewDisplay({ status: 'failed', failure_reason: reason, items: [] })).toBe(true)
+      }
     })
 
     it.each<[string, unknown]>([
@@ -90,6 +104,9 @@ describe('AI 审核固定模板展示', () => {
         ],
       }],
       ['非 stale 携带 stale_reason', { status: 'passed', stale_reason: 'content_changed', items: [] }],
+      ['未知 failure_reason', { status: 'failed', failure_reason: 'unknown_failure', items: [] }],
+      ['非 failed 携带 failure_reason', { status: 'passed', failure_reason: 'timeout', items: [] }],
+      ['needs_review 携带 failure_reason', { status: 'needs_review', failure_reason: 'latex_invalid', items: [] }],
       ['applied 缺少 evidence', { status: 'corrected', items: [{ field: 'stem_text', issue_type: 'text_incorrect', action: 'replace', outcome: 'applied', before: '旧', after: '新' }] }],
       ['applied 空 image_ids', {
         status: 'corrected',
@@ -270,26 +287,116 @@ describe('AI 审核固定模板展示', () => {
       expect(textContent).not.toContain('FREE_MODEL_CORRECTION_REASON')
     })
 
-    it('failed 状态展示审核失败，二审技术异常时给出对应标识', () => {
-      renderDisplay({ status: 'failed', items: [] })
-      expect(panel().getByText('AI 审核未完成')).toBeVisible()
-      expect(panel().getByText('审核失败')).toBeVisible()
-
+    it('failed 状态（第 4 题同类场景）直出中文失败原因与原图入口，不生成假待确认项也不泄露内部码', async () => {
+      const onLocateSource = vi.fn(() => ({ ok: true, message: '已定位到原图对照区。' }))
+      const user = userEvent.setup()
       renderDisplay(
-        { status: 'failed', items: [] },
+        { status: 'failed', failure_reason: 'latex_invalid', items: [] },
+        {
+          extra: {
+            model: { model_name: 'gemini-review' },
+            issues: [{ code: 'ai_review_invalid_response', message: 'RAW_LATEX_ERR_INTERNAL' }],
+          },
+          onLocateSource,
+        },
+      )
+
+      const region = panel()
+      expect(region.getByText('AI 审核未完成')).toBeVisible()
+      expect(region.getByText('审核失败')).toBeVisible()
+      expect(region.getByText('审核流程中断，不代表题目内容一定有错；请对照原图人工核对，或回导入中心重试失败审核。')).toBeVisible()
+      expect(region.getByText('失败原因：模型生成的修正内容未通过公式语法校验')).toBeVisible()
+      expect(region.queryByText(/待确认（/)).not.toBeInTheDocument()
+      expect(region.queryByText('整题 · 待人工核对')).not.toBeInTheDocument()
+      expect(region.queryByText(/无法自动修复/)).not.toBeInTheDocument()
+
+      await user.click(region.getByRole('button', { name: '对照原图' }))
+      expect(onLocateSource).toHaveBeenCalledWith({ imageIds: [], field: undefined })
+
+      const diagSummary = region.getByText('技术诊断')
+      expect(diagSummary.closest('details')).not.toHaveAttribute('open')
+      await user.click(diagSummary)
+      const diagDetails = diagSummary.closest('details')!
+      expect(within(diagDetails).getByText('失败原因：')).toBeVisible()
+      expect(within(diagDetails).getByText('模型生成的修正内容未通过公式语法校验')).toBeVisible()
+
+      const fullText = screen.getByRole('region', { name: 'AI审核' }).textContent ?? ''
+      expect(fullText).not.toContain('latex_invalid')
+      expect(fullText).not.toContain('ai_review_invalid_response')
+      expect(fullText).not.toContain('RAW_LATEX_ERR_INTERNAL')
+    })
+
+    it('failed 兼容历史空兜底条目与缺失 failure_reason，过滤假待确认且按闭合白名单翻译原因', () => {
+      const first = renderDisplay(
+        {
+          status: 'failed',
+          items: [{ action: 'none', outcome: 'unresolved', code: 'ai_review_invalid_response' }],
+        },
+        {
+          extra: {
+            issues: [{ code: 'ai_review_timeout', message: 'RAW_UPSTREAM_TIMEOUT_BODY' }],
+          },
+        },
+      )
+      expect(panel().getByText('失败原因：模型调用超时')).toBeVisible()
+      expect(panel().queryByText(/待确认（/)).not.toBeInTheDocument()
+      expect(panel().queryByText('整题 · 待人工核对')).not.toBeInTheDocument()
+      expect(panel().queryByText(/无法自动修复/)).not.toBeInTheDocument()
+      const firstText = screen.getByRole('region', { name: 'AI审核' }).textContent ?? ''
+      expect(firstText).not.toContain('ai_review_timeout')
+      expect(firstText).not.toContain('ai_review_invalid_response')
+      expect(firstText).not.toContain('RAW_UPSTREAM_TIMEOUT_BODY')
+      first.unmount()
+
+      // 未知错误码与缺失 failure_reason 一律落纯中文兜底，不暴露裸码或自由文案
+      expect(resolveFailureReasonLabel(
+        { status: 'failed', items: [{ action: 'none', outcome: 'unresolved', code: 'mystery_error_999' }] },
+        { status: 'failed', issues: [{ code: 'mystery_error_999', message: 'secret trace' }] },
+      )).toBe('审核流程中断，未返回有效结论')
+
+      // unresolved 无具体字段与问题类型时不误用“无法自动修复”
+      expect(formatDisplayItemHeading({ action: 'none', outcome: 'unresolved' }).subtitle)
+        .toBe('未能完成自动核对，请对照原图人工核对')
+      expect(formatDisplayItemHeading({ field: 'stem_text', action: 'none', outcome: 'unresolved' }).subtitle)
+        .toBe('无法自动修复，请对照原图人工核对')
+    })
+
+    it('二审技术异常带初审具体字段建议时，明确区分二审标识并以「初审未保存建议」展开真实建议', () => {
+      renderDisplay(
+        {
+          status: 'failed',
+          failure_reason: 'timeout',
+          items: [{
+            field: 'stem_text',
+            issue_type: 'text_incorrect',
+            action: 'replace',
+            outcome: 'pending',
+            evidence: DEFAULT_EVIDENCE,
+          }],
+        },
         {
           extra: {
             post_repair_verification: {
               triggered: true,
               verified: false,
               failure_kind: 'technical',
-              reasons: ['timeout'],
+              reasons: ['transcription_modified'],
               issues: [],
             },
           },
         },
       )
-      expect(screen.getAllByText('二审技术异常').length).toBeGreaterThan(0)
+      const region = panel()
+      expect(region.getByText('AI 审核未完成')).toBeVisible()
+      expect(region.getByText('二审技术异常')).toBeVisible()
+      expect(region.getByText('初审已完成，但独立二审因技术异常中断，修正未自动保存；请对照原图人工核对，或回导入中心重试失败审核。')).toBeVisible()
+      expect(region.getByText('失败原因：模型调用超时')).toBeVisible()
+
+      const proposalSummary = region.getByText('初审未保存建议（1 项）')
+      expect(proposalSummary.closest('details')).toHaveAttribute('open')
+      expect(region.queryByText(/待确认（/)).not.toBeInTheDocument()
+      const proposalList = region.getByRole('list', { name: '初审未保存建议' })
+      expect(within(proposalList).getByText('题干 · 文字误录')).toBeVisible()
     })
 
     it('stale 状态展示已过期、无重复标签且历史修正记录默认折叠', async () => {

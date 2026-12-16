@@ -1,7 +1,7 @@
 /** AI 审核固定模板展示模型：统一初审/二审/重审中文映射，绝不猜词或暴露内部错误码。 */
 
 import type { AiReviewDto, ReviewContextDto } from '@/lib/api'
-import type { AiReviewDisplay, AiReviewDisplayItem, AiReviewIssueType } from '@/lib/api/ai-review-display'
+import type { AiReviewDisplay, AiReviewDisplayItem, AiReviewFailureReason, AiReviewIssueType } from '@/lib/api/ai-review-display'
 import { figureCaption } from '@/components/QuestionContent'
 
 import { verificationReason } from './aiReviewLabels'
@@ -84,6 +84,81 @@ export const DISPLAY_STALE_REASONS: Record<'content_changed', string> = {
   content_changed: '题目内容已发生变化',
 }
 
+export const DISPLAY_FAILURE_REASON_LABELS: Record<AiReviewFailureReason, string> = {
+  timeout: '模型调用超时',
+  service_error: '模型服务接口异常',
+  model_unavailable: '审核模型暂不可用或未配置',
+  budget_exhausted: '自动重试次数已用尽',
+  latex_invalid: '模型生成的修正内容未通过公式语法校验',
+  response_invalid: '模型返回格式异常或未通过校验',
+  source_invalid: '来源原图缺失、超限或已发生变化',
+  secondary_failed: '独立二审因技术异常未能完成',
+  record_invalid: '审核记录异常，无法确认结果',
+}
+
+/** 历史旧记录缺少 display.failure_reason 时的闭合错误码白名单；严禁透传未知错误码或自由文本。 */
+const LEGACY_FAILURE_CODE_REASONS: Record<string, AiReviewFailureReason> = {
+  ai_review_timeout: 'timeout',
+  secondary_review_timeout: 'timeout',
+  timeout: 'timeout',
+  ai_review_call_failed: 'service_error',
+  secondary_review_call_failed: 'service_error',
+  ai_review_internal_error: 'service_error',
+  ai_review_receipt_unknown: 'service_error',
+  ai_review_interrupted: 'service_error',
+  ai_review_model_unavailable: 'model_unavailable',
+  ai_review_config_invalid: 'model_unavailable',
+  secondary_review_unavailable: 'model_unavailable',
+  secondary_review_unconfigured: 'model_unavailable',
+  secondary_review_disabled: 'model_unavailable',
+  secondary_review_model_unavailable: 'model_unavailable',
+  ai_review_budget_exhausted: 'budget_exhausted',
+  ai_review_invalid_response: 'response_invalid',
+  ai_review_identity_mismatch: 'response_invalid',
+  ai_review_image_coverage: 'response_invalid',
+  ai_review_generation_forbidden: 'response_invalid',
+  ai_review_post_repair_verify_invalid: 'response_invalid',
+  ai_review_post_repair_verify_mismatch: 'response_invalid',
+  ai_review_post_repair_verify_coverage: 'response_invalid',
+  ai_review_figure_mapping_incomplete: 'response_invalid',
+  ai_review_source_missing: 'source_invalid',
+  ai_review_source_invalid: 'source_invalid',
+  ai_review_source_too_large: 'source_invalid',
+  ai_review_input_too_large: 'source_invalid',
+  ai_review_post_repair_verify_input_too_large: 'source_invalid',
+  ai_review_source_changed: 'source_invalid',
+  ai_review_post_repair_verify_failed: 'secondary_failed',
+  invalid_review_record: 'record_invalid',
+}
+
+const DEFAULT_FAILURE_REASON_LABEL = '审核流程中断，未返回有效结论'
+
+/** 解析审核失败的纯中文白话原因；优先查服务端声明的 failure_reason，旧数据仅走闭合白名单。 */
+export function resolveFailureReasonLabel(display: AiReviewDisplay, review: AiReviewDto): string {
+  if (display.failure_reason && Object.hasOwn(DISPLAY_FAILURE_REASON_LABELS, display.failure_reason)) {
+    return DISPLAY_FAILURE_REASON_LABELS[display.failure_reason]
+  }
+  const verification = review.post_repair_verification
+  if (verification?.failure_kind === 'technical' && verification.verified !== true) {
+    return DISPLAY_FAILURE_REASON_LABELS.secondary_failed
+  }
+  if (Array.isArray(review.issues)) {
+    for (const issue of review.issues) {
+      const code = asText(issue?.code)
+      if (code && Object.hasOwn(LEGACY_FAILURE_CODE_REASONS, code)) {
+        return DISPLAY_FAILURE_REASON_LABELS[LEGACY_FAILURE_CODE_REASONS[code]]
+      }
+    }
+  }
+  for (const item of display.items) {
+    const code = asText(item.code)
+    if (code && Object.hasOwn(LEGACY_FAILURE_CODE_REASONS, code)) {
+      return DISPLAY_FAILURE_REASON_LABELS[LEGACY_FAILURE_CODE_REASONS[code]]
+    }
+  }
+  return DEFAULT_FAILURE_REASON_LABEL
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -125,6 +200,9 @@ export function classifyDisplayItems(display: AiReviewDisplay): ClassifiedDispla
   const applied: AiReviewDisplayItem[] = []
   const verified: AiReviewDisplayItem[] = []
   for (const item of display.items) {
+    if (display.status === 'failed' && !item.field && !item.issue_type && item.action === 'none') {
+      continue
+    }
     if (item.outcome === 'applied') applied.push(item)
     else if (item.outcome === 'verified') verified.push(item)
     else pendingConfirm.push(item)
@@ -168,9 +246,10 @@ export function resolveDisplayHeader(
   const verification = review.post_repair_verification
   const secondaryVerified = classified.verified.length > 0
     || (verification?.triggered === true && verification.verified === true)
-  const secondaryTechFailed = verification?.triggered === true
-    && verification.verified === false
-    && verification.failure_kind === 'technical'
+  const secondaryTechFailed = display.failure_reason === 'secondary_failed'
+    || (verification?.triggered === true
+      && verification.verified === false
+      && verification.failure_kind === 'technical')
 
   if (display.status === 'stale') {
     const reasonLabel = display.stale_reason ? DISPLAY_STALE_REASONS[display.stale_reason] : ''
@@ -259,8 +338,8 @@ export function resolveDisplayHeader(
     badge: secondaryTechFailed ? '二审技术异常' : '审核失败',
     tone: 'rose',
     conclusion: secondaryTechFailed
-      ? '独立二审因技术异常未完成，未确认通过，可重试失败审核或对照原图人工核对。'
-      : '本次 AI 审核未能完成，未确认通过，请对照原图人工核对。',
+      ? '初审已完成，但独立二审因技术异常中断，修正未自动保存；请对照原图人工核对，或回导入中心重试失败审核。'
+      : '审核流程中断，不代表题目内容一定有错；请对照原图人工核对，或回导入中心重试失败审核。',
   }
 }
 
@@ -350,7 +429,9 @@ export function formatDisplayItemHeading(
   const title = `${fieldLabel} · ${issueLabel || '待人工核对'}`
   const subtitle = item.action === 'exclude_figure'
     ? '无法自动确认重复配图，请对照两图人工处理'
-    : '无法自动修复，请对照原图人工核对'
+    : item.field || item.issue_type
+      ? '无法自动修复，请对照原图人工核对'
+      : '未能完成自动核对，请对照原图人工核对'
   return { title, subtitle, outcomeLabel, outcomeTone }
 }
 
@@ -522,6 +603,7 @@ export interface TechnicalDiagnosticsView {
   reviewedAt: string
   schema: string
   resultVersion: string
+  failureReasonLabel: string
   verificationTriggered: boolean
   verificationVerified: boolean
   verificationModel: string
@@ -530,13 +612,23 @@ export interface TechnicalDiagnosticsView {
 }
 
 /** 提取只读技术诊断元数据；严禁包含 item.code 或自由模型正文。 */
-export function extractTechnicalDiagnostics(review: AiReviewDto): TechnicalDiagnosticsView {
+export function extractTechnicalDiagnostics(
+  review: AiReviewDto,
+  display?: AiReviewDisplay | null,
+): TechnicalDiagnosticsView {
   const model = asRecord(review.model)
   const verification = review.post_repair_verification
   const modelName = model?.model_name !== undefined && model?.model_name !== null ? String(model.model_name) : ''
   const reviewedAt = asText(review.reviewed_at)
   const schema = asText(review.response_schema) || asText(review.schema) || asText(asRecord(review.result)?.schema_version)
   const resultVersion = typeof review.result_version === 'number' ? String(review.result_version) : ''
+  const failureReasonLabel = display
+    ? (display.failure_reason || display.status === 'failed'
+      ? resolveFailureReasonLabel(display, review)
+      : '')
+    : (review.status === 'failed'
+      ? resolveFailureReasonLabel({ status: 'failed', items: [] }, review)
+      : '')
   const verificationTriggered = verification?.triggered === true
   const verificationVerified = verification?.verified === true
   const verificationModel = asText(verification?.model_name)
@@ -552,6 +644,7 @@ export function extractTechnicalDiagnostics(review: AiReviewDto): TechnicalDiagn
     reviewedAt,
     schema,
     resultVersion,
+    failureReasonLabel,
     verificationTriggered,
     verificationVerified,
     verificationModel,

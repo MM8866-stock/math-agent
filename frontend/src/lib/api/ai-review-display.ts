@@ -1,6 +1,7 @@
-import { actions, fields, issues, outcomes, repairRules, statuses } from './ai-review-display.generated'
+import { actions, failureReasons, fields, issues, outcomes, repairRules, statuses } from './ai-review-display.generated'
 
 export type AiReviewIssueType = typeof issues[number]
+export type AiReviewFailureReason = typeof failureReasons[number]
 
 export interface AiReviewDisplayItem {
   field?: typeof fields[number]
@@ -18,6 +19,7 @@ export interface AiReviewDisplayItem {
 export interface AiReviewDisplay {
   status: typeof statuses[number]
   stale_reason?: 'content_changed'
+  failure_reason?: AiReviewFailureReason
   items: AiReviewDisplayItem[]
 }
 
@@ -65,6 +67,7 @@ function validItem(item: unknown): item is AiReviewDisplayItem {
 export function isAiReviewDisplay(value: unknown): value is AiReviewDisplay {
   if (!object(value) || !member(statuses, value.status) || !Array.isArray(value.items) || !value.items.every(validItem)) return false
   if (value.stale_reason !== undefined && (value.status !== 'stale' || value.stale_reason !== 'content_changed')) return false
+  if (value.failure_reason !== undefined && (value.status !== 'failed' || !member(failureReasons, value.failure_reason))) return false
   if (value.status === 'passed') return value.items.every(item => item.outcome === 'verified')
   if (value.status === 'corrected') return value.items.some(item => item.outcome === 'applied')
     && value.items.every(item => item.outcome === 'applied' || item.outcome === 'verified')

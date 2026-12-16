@@ -20,6 +20,7 @@ import {
   extractTechnicalDiagnostics,
   formatDisplayItemHeading,
   resolveDisplayHeader,
+  resolveFailureReasonLabel,
   type AiReviewSourceLocateResult,
   type DisplayTone,
 } from './aiReviewDisplayModel'
@@ -475,9 +476,16 @@ function DisplayItemCard({
   )
 }
 
-function DiagnosticsContent({ review }: { review: AiReviewDto }) {
-  const diag = extractTechnicalDiagnostics(review)
+function DiagnosticsContent({
+  review,
+  display,
+}: {
+  review: AiReviewDto
+  display?: AiReviewDisplay | null
+}) {
+  const diag = extractTechnicalDiagnostics(review, display)
   const rows: { label: string; value: string }[] = []
+  if (diag.failureReasonLabel) rows.push({ label: '失败原因', value: diag.failureReasonLabel })
   if (diag.modelName) rows.push({ label: '审核模型', value: diag.modelName })
   if (diag.reviewedAt) rows.push({ label: '审核时间', value: diag.reviewedAt })
   if (diag.schema) rows.push({ label: '协议版本', value: diag.schema })
@@ -511,10 +519,11 @@ function DiagnosticsContent({ review }: { review: AiReviewDto }) {
   )
 }
 
-function hasDiagnostics(review: AiReviewDto): boolean {
-  const diag = extractTechnicalDiagnostics(review)
+function hasDiagnostics(review: AiReviewDto, display?: AiReviewDisplay | null): boolean {
+  const diag = extractTechnicalDiagnostics(review, display)
   return Boolean(
-    diag.modelName
+    diag.failureReasonLabel
+    || diag.modelName
     || diag.reviewedAt
     || diag.schema
     || diag.resultVersion
@@ -610,9 +619,14 @@ function ValidAiReviewDisplay({
   onLocateSource?: (request: { imageIds: string[]; field?: string }) => AiReviewSourceLocateResult | void
 }) {
   const isStale = display.status === 'stale'
+  const isFailed = display.status === 'failed'
   const classified = useMemo(() => classifyDisplayItems(display), [display])
   const regenerationFlag = useMemo(() => detectSolutionRegenerationFlag(review, candidate), [candidate, review])
-  const diagnostics = useMemo(() => extractTechnicalDiagnostics(review), [review])
+  const failureReasonText = useMemo(
+    () => (isFailed ? resolveFailureReasonLabel(display, review) : ''),
+    [display, isFailed, review],
+  )
+  const diagnostics = useMemo(() => extractTechnicalDiagnostics(review, display), [display, review])
   const header = useMemo(() => resolveDisplayHeader(display, {
     review,
     solutionFiguresPending: !isStale && solutionFiguresPending,
@@ -639,7 +653,7 @@ function ValidAiReviewDisplay({
   )
   const historicalTotal = classified.historicalApplied.length + classified.historicalOther.length
   const showHistory = isStale && (historicalTotal > 0 || conflicts.length > 0)
-  const showDiagMetadata = hasDiagnostics(review)
+  const showDiagMetadata = hasDiagnostics(review, display)
   const showTopLevelDiagnostics = (!isStale && showDiagMetadata) || (isStale && !showHistory && showDiagMetadata)
 
   const historySummaryLabel = classified.historicalApplied.length > 0
@@ -689,15 +703,28 @@ function ValidAiReviewDisplay({
         </div>
       ) : null}
 
-      {/* 1. 待确认（仅此分区默认展开） */}
+      {/* 0. 审核失败紧凑说明区（单层直出失败原因与原图入口，不折成假待确认项） */}
+      {isFailed ? (
+        <div
+          aria-label="审核失败说明"
+          className="space-y-2 border-t border-slate-100 pt-2.5 text-xs"
+        >
+          <p className="font-medium text-slate-800">失败原因：{failureReasonText}</p>
+          <LocateSourceAction imageIds={[]} onLocateSource={onLocateSource} />
+        </div>
+      ) : null}
+
+      {/* 1. 待确认 / 初审未保存建议（仅此分区默认展开） */}
       {showPendingConfirm ? (
         <LazyDisclosure
           defaultOpen
           className="border-t border-slate-100 pt-2.5"
           summaryClassName="font-medium text-slate-900"
-          summary={`待确认（${classified.pendingConfirm.length} 项）`}
+          summary={isFailed
+            ? `初审未保存建议（${classified.pendingConfirm.length} 项）`
+            : `待确认（${classified.pendingConfirm.length} 项）`}
         >
-          <ul aria-label="待确认事项" className="mt-2 divide-y divide-slate-100">
+          <ul aria-label={isFailed ? '初审未保存建议' : '待确认事项'} className="mt-2 divide-y divide-slate-100">
             {classified.pendingConfirm.map((item, index) => (
               <DisplayItemCard
                 key={`pending-${item.field ?? 'all'}-${item.issue_type ?? item.action}-${index}`}
@@ -826,7 +853,7 @@ function ValidAiReviewDisplay({
                 summaryClassName="font-medium text-slate-700"
                 summary="技术诊断"
               >
-                <DiagnosticsContent review={review} />
+                <DiagnosticsContent review={review} display={display} />
               </LazyDisclosure>
             ) : null}
           </div>
@@ -840,7 +867,7 @@ function ValidAiReviewDisplay({
           summaryClassName="text-xs font-medium text-slate-600"
           summary="技术诊断"
         >
-          <DiagnosticsContent review={review} />
+          <DiagnosticsContent review={review} display={display} />
         </LazyDisclosure>
       ) : null}
     </section>

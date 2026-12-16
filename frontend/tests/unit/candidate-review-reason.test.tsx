@@ -180,4 +180,71 @@ describe('候选题复核原因文案', () => {
     }
     expect(panel().getByRole('button', { name: '下一题' })).toBeEnabled()
   })
+
+  it('AI 审核失败时右上角显示红色「必须人工核对」，绝不误标为「建议复核」', () => {
+    const failedAi: AiReviewDto = {
+      status: 'failed',
+      display: { status: 'failed', failure_reason: 'latex_invalid', items: [] },
+    }
+    render(editor({ ai_review: failedAi, duplicate_evidence: null }))
+    const badge = panel().getByText('必须人工核对')
+    expect(badge).toBeVisible()
+    expect(badge.className).toContain('bg-red-50')
+    expect(badge.className).toContain('text-red-700')
+    expect(panel().queryByText('建议复核')).not.toBeInTheDocument()
+  })
+
+  it('AI 审核失败但命中更前置阻塞时保留前置红色标签，不被「必须人工核对」覆盖', () => {
+    const failedAi: AiReviewDto = {
+      status: 'failed',
+      display: { status: 'failed', failure_reason: 'timeout', items: [] },
+    }
+    const view = render(editor({ ai_review: failedAi, hard_gate_failed: true }))
+    const gateBadge = panel().getByText('必须审核')
+    expect(gateBadge).toBeVisible()
+    expect(gateBadge.className).toContain('bg-red-50')
+    expect(panel().queryByText('必须人工核对')).not.toBeInTheDocument()
+
+    view.rerender(editor({ ai_review: failedAi, recognition_review: recognition }))
+    const recognitionBadge = panel().getByText('必须人工审核')
+    expect(recognitionBadge).toBeVisible()
+    expect(recognitionBadge.className).toContain('bg-red-50')
+
+    view.rerender(editor({ ai_review: failedAi, manual_content_required: true }))
+    const manualBadge = panel().getByText('待人工补录')
+    expect(manualBadge).toBeVisible()
+    expect(manualBadge.className).toContain('bg-red-50')
+  })
+
+  it('AI 审核待人工确认时右上角显示琥珀色「待人工确认」，passed 与查重提示亦使用琥珀色分级', () => {
+    const headerBadge = () => {
+      const header = panel().getByRole('heading', { name: '题目预览' }).parentElement?.parentElement
+      const badge = header?.querySelector('span')
+      if (!badge) throw new Error('缺少题目预览右上角状态标签')
+      return badge
+    }
+
+    const needsReviewAi: AiReviewDto = {
+      status: 'needs_review',
+      display: {
+        status: 'needs_review',
+        items: [{ field: 'stem_text', issue_type: 'ambiguous', action: 'none', outcome: 'pending' }],
+      },
+    }
+    const view = render(editor({ ai_review: needsReviewAi, duplicate_evidence: null }))
+    expect(headerBadge()).toHaveTextContent('待人工确认')
+    expect(headerBadge().className).toContain('bg-amber-50')
+    expect(headerBadge().className).toContain('text-amber-800')
+    expect(panel().queryByText('建议复核')).not.toBeInTheDocument()
+
+    view.rerender(editor({ ai_review: PASSED_AI, duplicate_evidence: null }))
+    expect(headerBadge()).toHaveTextContent('建议复核')
+    expect(headerBadge().className).toContain('bg-amber-50')
+    expect(headerBadge().className).toContain('text-amber-800')
+
+    view.rerender(editor({ ai_review: PASSED_AI, duplicate_evidence: reportedEvidence }))
+    expect(headerBadge()).toHaveTextContent(SIMILAR_BADGE)
+    expect(headerBadge().className).toContain('bg-amber-50')
+    expect(headerBadge().className).toContain('text-amber-800')
+  })
 })

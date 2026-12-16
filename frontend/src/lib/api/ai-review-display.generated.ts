@@ -4,6 +4,7 @@ export const fields = ["stem_text", "options_json", "answer_text", "analysis_tex
 export const issues = ["text_missing", "text_extra", "text_incorrect", "duplicate_transcription", "formula_missing", "formula_symbol", "formula_number", "formula_script", "formula_structure", "option_missing", "option_duplicate", "option_misplaced", "option_label", "figure_missing", "figure_duplicate", "figure_assignment", "figure_option_binding", "content_assignment", "subquestion_missing", "cross_page_join", "order", "source_unreadable", "ambiguous", "source_conflict", "source_incomplete", "asset_unavailable", "answer_option_mismatch", "figure_reference", "structure_inconsistent"] as const
 export const actions = ["add", "remove", "replace", "deduplicate", "reassign", "reorder", "exclude_figure", "none"] as const
 export const outcomes = ["applied", "verified", "pending", "rejected", "unresolved"] as const
+export const failureReasons = ["timeout", "service_error", "model_unavailable", "budget_exhausted", "latex_invalid", "response_invalid", "source_invalid", "secondary_failed", "record_invalid"] as const
 export const repairRules = {
   text_missing: [["stem_text", "options_json", "answer_text", "analysis_text", "solution_text", "key_point_text", "notes_text"], ["add"]],
   text_extra: [["stem_text", "options_json", "answer_text", "analysis_text", "solution_text", "key_point_text", "notes_text"], ["remove"]],

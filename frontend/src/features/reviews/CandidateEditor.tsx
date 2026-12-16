@@ -86,12 +86,24 @@ export function CandidateEditor({
   const reuse = reuseEvidence(context.candidate.split_evidence)
   const recognitionFailed = reuse?.status === 'reparse_failed' || reuse?.status === 'needs_recrop'
   const duplicateLabel = pendingDuplicateLabel(context.candidate.status, context.candidate.duplicate_evidence)
-  const reviewLabel = manualRequired ? '待人工补录' : manualSource ? '必须人工审核' : context.candidate.recognition_review ? '必须人工审核'
-    : context.candidate.hard_gate_failed ? '必须审核'
-      : duplicateLabel ?? '建议复核'
+  const displayStatus = context.candidate.ai_review?.display?.status
+  const aiReviewStatus = displayStatus === 'failed' || displayStatus === 'needs_review'
+    ? displayStatus
+    : context.candidate.ai_review?.status
+  const reviewBadge = resolveReviewBadge({
+    manualRequired,
+    manualSource,
+    recognitionReview: Boolean(context.candidate.recognition_review),
+    hardGateFailed: Boolean(context.candidate.hard_gate_failed),
+    duplicateLabel,
+    aiReviewStatus,
+  })
+  const reviewBadgeClass = reviewBadge.urgent
+    ? 'rounded-full bg-red-50 px-2 py-1 text-xs text-red-700'
+    : 'rounded-full bg-amber-50 px-2 py-1 text-xs text-amber-800'
   const explainDuplicateReview = duplicateLabel !== null
     && !context.candidate.recognition_review && !context.candidate.hard_gate_failed
-    && context.candidate.ai_review?.status === 'passed'
+    && context.candidate.ai_review?.status === 'passed' && displayStatus !== 'failed' && displayStatus !== 'needs_review'
   const answerModified = draft.answer !== (context.candidate.answer_text ?? '')
   const analysisModified = (draft.analysis ?? '') !== (context.candidate.analysis_text ?? '')
   const solutionModified = draft.solution !== (context.candidate.solution_text ?? '')
@@ -194,7 +206,7 @@ export function CandidateEditor({
           <h2 className="font-semibold text-slate-950">题目预览</h2>
           <p className="mt-1 text-xs text-slate-500">{context.candidate.question_no ? `原卷题号 ${context.candidate.question_no}` : '原卷题号未知'}</p>
         </div>
-        <span className="rounded-full bg-red-50 px-2 py-1 text-xs text-red-700">{reviewLabel}</span>
+        <span className={reviewBadgeClass}>{reviewBadge.label}</span>
       </div>
       {manualSource ? <div role="status" className="mt-3 space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
         <p className="font-medium">{manualRequired ? pdfManualSource ? '裁片已确认，文字与题型待人工补录' : '本题识别未完成，原材料已保留，文字与题型待人工补录' : '人工来源草稿，内容仍须逐题人工审核'}</p>
@@ -808,6 +820,31 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
       /> : null}
     </div>
   )
+}
+
+/** 题目预览右上角总状态标签与风险分级：阻塞项与审核失败用红色警示，常规复核与待确认用琥珀色。 */
+function resolveReviewBadge({
+  manualRequired,
+  manualSource,
+  recognitionReview,
+  hardGateFailed,
+  duplicateLabel,
+  aiReviewStatus,
+}: {
+  manualRequired: boolean
+  manualSource: boolean
+  recognitionReview: boolean
+  hardGateFailed: boolean
+  duplicateLabel: string | null
+  aiReviewStatus: string | undefined
+}): { label: string; urgent: boolean } {
+  if (manualRequired) return { label: '待人工补录', urgent: true }
+  if (manualSource || recognitionReview) return { label: '必须人工审核', urgent: true }
+  if (hardGateFailed) return { label: '必须审核', urgent: true }
+  if (aiReviewStatus === 'failed') return { label: '必须人工核对', urgent: true }
+  if (duplicateLabel) return { label: duplicateLabel, urgent: false }
+  if (aiReviewStatus === 'needs_review') return { label: '待人工确认', urgent: false }
+  return { label: '建议复核', urgent: false }
 }
 
 /** 只解释仍待审候选的明确查重证据，不改变批准规则。 */
