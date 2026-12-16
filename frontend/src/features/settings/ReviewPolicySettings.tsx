@@ -41,7 +41,6 @@ export function ReviewPolicySettings() {
 
   const validate = () => {
     if (policy.auto_approve_min_confidence <= policy.provisional_min_confidence) return '自动入库阈值必须高于建议复核阈值。'
-    if (policy.auto_duplicate_threshold <= policy.similar_candidate_threshold) return '自动重复阈值必须高于相似候选阈值。'
     return null
   }
 
@@ -87,7 +86,7 @@ export function ReviewPolicySettings() {
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-5">
       <div><h2 className="text-xl font-semibold text-slate-950">审核策略</h2><p className="mt-1 text-sm text-slate-600">硬质量门禁不可配置；答案和解析缺失不作为门禁。</p></div>
-      <p className="mt-2 text-sm text-slate-600">审核与正式去重阈值在任务创建时冻结，仅影响之后新建的任务，不改变排队中或执行中任务。试算使用当前阈值；结构一致、答案冲突和人工审核门禁仍然有效。新版双审核始终需要两次人工确认。</p>
+      <p className="mt-2 text-sm text-slate-600">审核策略仅影响新任务。正式入库时自动核对完整题面、选项和配图，确认同题后共用题库记录，保留各卷原解。</p>
       {error ? <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       {message ? <p className="mt-4 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p> : null}
       <div className="mt-5 grid gap-4 md:grid-cols-2">
@@ -95,22 +94,6 @@ export function ReviewPolicySettings() {
         <RatioField label="自动入库最低置信度" value={policy.auto_approve_min_confidence} disabled={saving} onChange={(value) => change('auto_approve_min_confidence', value)} />
         <RatioField label="建议复核最低置信度" value={policy.provisional_min_confidence} disabled={saving} onChange={(value) => change('provisional_min_confidence', value)} />
         <RatioField label="自动入库随机抽查比例" value={policy.random_sample_rate} disabled={saving} onChange={(value) => change('random_sample_rate', value)} />
-        <label className="flex items-center gap-3 rounded-lg border border-slate-200 p-3 text-sm font-medium md:col-span-2">
-          <input
-            type="checkbox"
-            checked={policy.duplicate_detection_enabled}
-            disabled={saving}
-            onChange={(event) => change('duplicate_detection_enabled', event.target.checked)}
-          />
-          <span>
-            启用重复判定
-            <span className="ml-2 font-normal text-slate-500">
-              关闭后新任务导入时跳过相似与重复判定，按新题继续审核流程；保留既有阈值与向量生成。
-            </span>
-          </span>
-        </label>
-        <RatioField label="相似候选最低相似度" value={policy.similar_candidate_threshold} disabled={saving || !policy.duplicate_detection_enabled} onChange={(value) => change('similar_candidate_threshold', value)} />
-        <RatioField label="自动重复最低相似度" value={policy.auto_duplicate_threshold} disabled={saving || !policy.duplicate_detection_enabled} onChange={(value) => change('auto_duplicate_threshold', value)} />
       </div>
       <div className="mt-6 flex flex-wrap gap-3">
         <button type="button" disabled={saving} onClick={() => void save()} className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">{saving ? '保存中' : '保存策略'}</button>
