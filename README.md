@@ -6,7 +6,7 @@ Math Agent 是面向数学资料的全栈题库工作台：支持导入 PDF 或�
 
 - **PDF 与组卷网异步导入**：支持本地 PDF 批量上传（`POST /api/v1/imports/file`）与组卷网两阶段串行逐题批次（`POST /api/v1/imports/zjw-batches`）；Celery 推进持久化阶段状态机，覆盖 MinerU 解析、题目定位、裁剪审核与故障恢复、主视觉识别、统一 AI 审核、向量化与查重分流。代码见[导入接口](backend/app/api/imports.py)、[阶段调度](backend/app/tasks/import_pipeline/dispatcher.py)和[导入中心](frontend/src/features/imports/ImportCenter.tsx)。
 - **按卷/逐题审核与共享题库**：审核工作台支持来源材料对照、配图归属编辑、拒绝题按建议重生成、批准入库与重复题关联；正式题与试卷通过 `paper_questions` 组织，可检索、编辑和刷新向量。入口见[审核接口](backend/app/api/reviews.py)、[题目接口](backend/app/api/questions.py)和[试卷接口](backend/app/api/papers.py)。
-- **题库后台初加工与元数据分析**：支持正式题后台初加工（特征卡与派生语义检索向量）及高中数学知识点目录与八维难度规则分析，默认只产出建议并由人工确认。入口见[元数据接口](backend/app/api/question_metadata.py)与[初加工服务](backend/app/services/question_processing/)。
+- **AI 解答与独立分析**。重新生成的[解答](backend/app/services/question_processing/)先供预览，选择保存后才更新 AI 解答和检索索引。[生成难度与知识点](backend/app/api/question_metadata.py)同时分析课程范围、知识点、解题方法和三维难度。系统按知识广度、运算复杂度和数学思维难度[查表定级](backend/app/services/metadata/matrix.py)，分为简单、中等、较难、极难。历史试评文件仅供只读展示，新结果不得按历史格式生成或写入。
 - **条件式智能组卷与难度校准**：支持按知识点、题型、学段、不限难度或估计难度生成预览卷并冻结不可变题目/配图快照，另提供独立难度参考批次与盲审标注入口。代码见[组卷接口](backend/app/api/paper_composer.py)、[难度校准接口](backend/app/api/difficulty_calibration.py)和[组卷界面](frontend/src/features/paper-composer/)。
 - **模型服务中心与可观测性**：独立管理服务商连接、用途绑定、流程预算策略、Token 用量与费用统计；全链路透传 `X-Trace-ID` 并提供独立本机日志平台。见[模型服务中心使用手册](docs/guides/模型服务中心使用手册.md)与[本机日志平台使用指南](docs/guides/本机日志平台使用指南.md)。
 

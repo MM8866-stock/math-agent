@@ -1,4 +1,8 @@
-"""本机按卷读取试评解答。只是一层展示投影，不参与题库、审核或出卷。"""
+"""仅为本机历史试评解答提供只读展示。
+
+本模块的私有模型只用于校验存量文件，禁止用作新解答的生成或导入格式。
+新解答使用 question_processing 的 TeachingSolutionCard，独立分析使用 metadata 的 AnalysisPayload。
+"""
 
 import asyncio
 from contextlib import ExitStack
