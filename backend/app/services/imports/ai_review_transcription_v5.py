@@ -26,6 +26,10 @@ from app.services.imports.ai_review_transcription_v4 import (
 TRANSCRIPTION_V5_SCHEMA = "question-ai-review-transcription-v5"
 TRANSCRIPTION_V5_CHECK_NAMES = TRANSCRIPTION_V4_CHECK_NAMES
 _FIELDS = frozenset(FieldChecks.model_fields)
+_REQUIRED_FIELDS = frozenset(
+    name for name, info in FieldChecks.model_fields.items() if info.is_required()
+)
+_OPTIONAL_FIELDS = _FIELDS - _REQUIRED_FIELDS
 _CONTENT_FIELDS = frozenset(ContentChecks.model_fields)
 _PROBLEMS = frozenset({"missing", "misplaced", "incorrect"})
 _MATERIAL_BLOCKERS = frozenset({"source_crop_incomplete", "source_content_unavailable", "figure_asset_missing",
@@ -300,7 +304,8 @@ def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, 
     content, fields = result.get("content_checks", {}), result.get("field_checks", {})
     # 结构块多选只由完整真图和修后全字段确认消解。真实裁漏、缺图等仍走各自的素材门禁。
     if (content.get("transcription") == "consistent" and content.get("figure_correspondence") in {"matched", "not_applicable"}
-            and all(fields.get(field) in {"ok", "not_applicable"} for field in _FIELDS)
+            and all(fields.get(field) in {"ok", "not_applicable"} for field in _REQUIRED_FIELDS)
+            and all(fields[field] in {"ok", "not_applicable"} for field in _OPTIONAL_FIELDS if fields.get(field) is not None)
             and not any(result.get(key) for key in ("issues", "unresolved", "source_conflicts"))):
         resolved.add("source_structure_conflict")
     options_confirmed = (fields.get("options_json") == "ok" and content.get("transcription") == "consistent")

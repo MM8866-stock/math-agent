@@ -275,12 +275,14 @@ def _rate_limited_candidate_clause():
             for sha in sorted(KNOWN_RATE_LIMIT_ANSWER_IMAGE_SHA256)
         ]
     )
-    return or_(materials_sol, materials_imgs)
+    # 缺省 materials/solution_image_sha256/image_sha256 时 SQL 比较返回 NULL；统一收敛为布尔值，
+    # 避免后续 ~is_rate_or_ann 在三值逻辑下变成 NULL 误丢学生版待补题。
+    return func.coalesce(or_(materials_sol, materials_imgs), False)
 
 
 def _annotated_empty_clause():
     return and_(
-        QuestionCandidate.split_evidence["answer_state"].astext == "selected",
+        func.coalesce(QuestionCandidate.split_evidence["answer_state"].astext == "selected", False),
         _empty_solution_clause(),
     )
 
@@ -362,7 +364,10 @@ def find_next_backfill_candidate(db: Session) -> tuple[QuestionCandidate, Import
 
 def count_backfill_backlog(db: Session) -> dict[str, int]:
     """统计待补解析总量及按类型拆分的待补题数。"""
-    is_rate_or_ann = or_(_rate_limited_candidate_clause(), _annotated_empty_clause())
+    is_rate_or_ann = func.coalesce(
+        or_(_rate_limited_candidate_clause(), _annotated_empty_clause()),
+        False,
+    )
     stmt = (
         select(
             func.count(QuestionCandidate.id).label("total_questions"),
@@ -1040,6 +1045,15 @@ def run_backfill_tick(
     if not force_once and not cfg.enabled:
         db.commit()
         return {"executed": False, "status": "skipped", "reason": "disabled"}
+
+    # 先显式检查未过期的在途 running 记录，避免唯一待补题正在执行时被候选筛选排除而误报 no_backlog。
+    if db.scalar(
+        select(ZjwSolutionBackfillRun.id)
+        .where(ZjwSolutionBackfillRun.status == "running")
+        .limit(1)
+    ) is not None:
+        db.commit()
+        return {"executed": False, "status": "skipped", "reason": "already_running"}
 
     # 新一轮补解析一定要访问来源。暂停期间不占用额度，也不改变独立熔断状态。
     if source_gate.paused():

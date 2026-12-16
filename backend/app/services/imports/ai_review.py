@@ -2663,10 +2663,18 @@ def review_backfilled_candidate(
     original_snapshot = content_snapshot(candidate)
     input_content_hash = content_hash_of(candidate)
     source_fp = _material_pointer(candidate, review_job)
+    config_fp = _configuration(review_inputs)
+    input_fp = canonical_hash({
+        "config": config_fp,
+        "source": source_fp,
+        "bundle": evidence_initial.get("bundle_hash"),
+        "content": input_content_hash,
+    })
     blockers = tuple(_blockers(candidate, review_job))
     logical_call_id = uuid.uuid4()
     run_shim = SimpleNamespace(
         job_id=job.id,
+        config_fingerprint=config_fp,
         binding=primary_binding,
         secondary_review=sec_binding,
         secondary_review_skip_reason=sec_reason,
@@ -2683,6 +2691,7 @@ def review_backfilled_candidate(
         bundle_hash=evidence_initial.get("bundle_hash"),
         question_key=evidence_initial.get("question_key"),
         source_fingerprint=source_fp,
+        input_fingerprint=input_fp,
         original=original_snapshot,
         blockers=blockers,
         primary_binding=primary_binding,
@@ -2771,7 +2780,7 @@ def review_backfilled_candidate(
                     verify_logical_id = uuid.uuid5(logical_call_id, SECONDARY_REVIEW_PURPOSE)
                     while True:
                         verify_attempts += 1
-                        v_attempt: dict = {"number": verify_attempts, "status": "failed", "phase": "verify"}
+                        v_attempt: dict = {"number": len(attempts) + 1, "status": "failed", "phase": "verify"}
                         if post_repair_verifier is None:
                             v_attempt["response_format"] = "json_object"
                         try:
@@ -2887,8 +2896,10 @@ def review_backfilled_candidate(
         "job_id": str(job.id),
         "candidate_version": int(candidate.version),
         "result_version": int(candidate.version) + 1,
-        "config_fingerprint": _configuration(review_inputs),
+        "config_fingerprint": config_fp,
         "source_fingerprint": source_fp,
+        "input_fingerprint": input_fp,
+        "model_calls": len(attempts),
         "logical_call_id": str(logical_call_id),
         "_original_content": original_snapshot,
         "_primary_content": old_record.get("_primary_content", old_record.get("_original_content", original_snapshot)),
