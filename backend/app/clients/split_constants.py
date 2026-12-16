@@ -31,6 +31,7 @@ MODEL_SERVICE_ROLES = (*REQUIRED_MODEL_SERVICE_ROLES, *OPTIONAL_MODEL_SERVICE_RO
 
 # 元数据提示词口径版本：更换提示词结构或目录注入方式时递增。
 METADATA_PROMPT_VERSION = "metadata-v1"
+METADATA_MATRIX_PROMPT_VERSION = "metadata-v2"
 
 # 切题提示词口径版本：更换提示词结构时递增，便于审计定位历史切题结果。
 SPLIT_PROMPT_VERSION = "split-v3"

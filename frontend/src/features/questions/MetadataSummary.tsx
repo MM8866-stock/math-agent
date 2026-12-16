@@ -4,7 +4,7 @@ import type {
 } from '@/lib/api/question-metadata'
 import {
   isMatrixV2Scheme, metadataDifficultySummary, metadataDifficultyTierLabel,
-  metadataEvidenceLabel, metadataEvidenceSteps, metadataRoleLabel,
+  metadataEvidenceLabel, metadataEvidenceSteps, metadataRoleLabel, metadataTagNames,
 } from '@/lib/view-models/question-metadata'
 import { reviewDimensions } from './MetadataReviewForm'
 
@@ -31,21 +31,29 @@ export function metadataDescription(view: QuestionMetadataDto | null) {
       }
     }
   }
-  return parts.join(' · ') || (view?.latest_run ? '查看知识点、难度明细与复核记录' : '选择课程范围后生成难度与知识点建议')
+  return parts.join(' · ') || (view?.latest_run ? '查看知识点、解题方法、难度与复核记录' : '选择课程范围后分析知识点、解题方法和难度')
 }
 
-function Knowledge({ entries }: { entries?: MetadataKnowledgeEntry[] | null }) {
-  if (!entries?.length) return <p>暂无知识点明细</p>
-  return <ul className="divide-y divide-slate-100">{entries.map((entry, index) => {
-    const name = 'name' in entry && typeof entry.name === 'string' ? entry.name.trim() : ''
-    const role = entry.category === 'method' ? '方法' : entry.category === 'pitfall' ? '易错点' : metadataRoleLabel(entry.role)
-    return <li key={`${entry.stable_id}:${index}`} className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2 py-1.5">
-      <span className={`rounded px-2 py-0.5 text-xs ${entry.role === 'core' ? 'bg-sky-100 text-sky-900' : 'bg-slate-100 text-slate-700'}`}>{role}</span>
-      <div><span className="font-medium">{name || entry.stable_id}</span>{entry.sub_question && <span className="ml-2 text-slate-600">小问 {entry.sub_question}</span>}
-        {entry.evidence?.map((item, i) => <p key={i} className="text-xs leading-5 text-slate-500">{metadataEvidenceLabel(item.type)}：{item.ref}</p>)}
-      </div>
-    </li>
-  })}</ul>
+function Knowledge({ entries, source }: { entries?: MetadataKnowledgeEntry[] | null; source: unknown }) {
+  const methods = metadataTagNames(source, 'methods')
+  return <div className="space-y-1">
+    <h5 className="font-medium">知识点与方法</h5>
+    {!entries?.length && <p>暂无知识点明细</p>}
+    <ul className="divide-y divide-slate-100">{entries?.map((entry, index) => {
+      const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+      const role = entry.category === 'method' ? '方法' : entry.category === 'pitfall' ? '易错点' : metadataRoleLabel(entry.role)
+      return <li key={`${entry.stable_id}:${index}`} className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2 py-1.5">
+        <span className={`rounded px-2 py-0.5 text-xs ${entry.role === 'core' ? 'bg-sky-100 text-sky-900' : 'bg-slate-100 text-slate-700'}`}>{role}</span>
+        <div><span className="font-medium">{name || entry.stable_id}</span>{entry.sub_question && <span className="ml-2 text-slate-600">小问 {entry.sub_question}</span>}
+          {entry.evidence?.map((item, i) => <p key={i} className="text-xs leading-5 text-slate-500">{metadataEvidenceLabel(item.type)}：{item.ref}</p>)}
+        </div>
+      </li>
+    })}</ul>
+    {methods.length > 0 && <div className="flex flex-wrap items-center gap-2 py-1">
+      <span className="rounded bg-teal-50 px-2 py-0.5 text-xs text-teal-900">解题方法</span>
+      {methods.map((name, index) => <span key={index} className="font-medium">{name}</span>)}
+    </div>}
+  </div>
 }
 
 function Scores({ rows }: { rows: MetadataDimensionScore[] }) {
@@ -80,28 +88,16 @@ function Difficulty({ result, rows, compact }: {
   </div>
 }
 
-// 方法和易错点只属于本次分析证据。
-function tags(items: unknown) {
-  if (!Array.isArray(items)) return []
-  return items.flatMap((item: unknown) => {
-    if (!item || typeof item !== 'object') return []
-    const name = 'name' in item && typeof item.name === 'string' ? item.name.trim() : ''
-    const id = 'stable_id' in item && typeof item.stable_id === 'string' ? item.stable_id : ''
-    const sub = 'sub_question' in item && typeof item.sub_question === 'string' ? item.sub_question : ''
-    return name || id ? [`${name || id}${sub ? `（小问 ${sub}）` : ''}`] : []
-  })
-}
-
 function RunEvidence({ assessment }: { assessment: MetadataAssessmentDto }) {
   const evidence = assessment.evidence
   const steps = metadataEvidenceSteps(evidence)
   const issues = isMatrixV2Scheme(assessment.difficulty_scheme, assessment.difficulty_dimensions) ? assessment.issues : null
-  const methods = tags(evidence && typeof evidence === 'object' && 'methods' in evidence && evidence.methods)
-  const pitfalls = tags(evidence && typeof evidence === 'object' && 'pitfalls' in evidence && evidence.pitfalls)
-  if (!methods.length && !pitfalls.length && !steps.length && !issues?.length) return null
+  const pitfalls = metadataTagNames(evidence, 'pitfalls')
+  const unmapped = metadataTagNames(evidence, 'unmapped_concepts')
+  if (!unmapped.length && !pitfalls.length && !steps.length && !issues?.length) return null
   return <section className="space-y-1 text-sm">
     <h4 className="font-medium">本次分析参考</h4>
-    {methods.length > 0 && <p>方法：{methods.join('、')}</p>}
+    {unmapped.length > 0 && <p className="text-amber-800">目录未收录，待核对：{unmapped.join('、')}</p>}
     {pitfalls.length > 0 && <p>易错点：{pitfalls.join('、')}</p>}
     {issues?.map((issue, index) => <p key={index} className="text-amber-800">{issue.reason}；建议：{issue.action}</p>)}
     {steps.length > 0 && <details className="text-slate-600">
@@ -145,7 +141,7 @@ export function MetadataSummary({ view, assessment }: { view: QuestionMetadataDt
     {!showCurrent && !diff && (current || difficulty.latest_suggestion || assessment) && <p className="text-sm text-slate-500">暂无三维评估</p>}
     {(confirmed(knowledge) || showCurrent) && <section aria-label="当前确认结果" className="space-y-2 text-sm">
       <h4 className="font-semibold text-emerald-800">当前确认结果</h4>
-      {confirmed(knowledge) && <Knowledge entries={knowledge.entries} />}
+      {confirmed(knowledge) && <Knowledge entries={knowledge.entries} source={knowledge} />}
       {showCurrent && current && <Difficulty result={detail ? {
         difficulty_label: detail.label,
         difficulty_scheme: detail.scheme ?? current.difficulty_scheme ?? null,
@@ -156,7 +152,7 @@ export function MetadataSummary({ view, assessment }: { view: QuestionMetadataDt
     {(k || diff) && <section aria-label="分析建议" className="space-y-3 rounded-lg border border-amber-200 p-3 text-sm">
       <h4 className="font-semibold text-amber-800">{view.generated_with_solution ? 'AI 生成结果 · 待人工确认' : '待确认建议 · 尚未应用'}</h4>
       {k && knowledge.auto_filled && <p>知识点已自动补入</p>}
-      {k && <Knowledge entries={entries} />}
+      {k && <Knowledge entries={entries} source={k.run ? k.run.evidence : k.projected ? knowledge : null} />}
       {diff && difficulty.auto_filled && <p>难度评估已自动补入</p>}
       {diff && <Difficulty result={{
         ...diff.result,

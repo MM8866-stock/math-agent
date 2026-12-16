@@ -5,6 +5,7 @@ export type MetadataCourseScope = 'hs_required' | 'hs_required_plus_selective'
 export type MetadataRunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
 export interface MetadataKnowledgeEntry {
   stable_id: string
+  name?: string | null
   category: string
   role: string
   sub_question?: string | null
@@ -70,6 +71,8 @@ export interface MetadataDimensionView {
   latest_decision: DecisionSummary | null
   /** 仅知识点维度返回当前条目的投影。 */
   entries?: MetadataKnowledgeEntry[] | null
+  /** 仅来自当前知识点评估，不与其他轮次或人工修订混用。 */
+  methods?: Array<{ stable_id?: string; name?: string | null; sub_question?: string | null; evidence_refs?: string[] }> | null
   /** 仅难度维度返回当前难度明细；总分或档位由后端计算，前端不可编辑。 */
   difficulty?: MetadataDifficultyView | null
 }

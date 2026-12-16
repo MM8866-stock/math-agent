@@ -297,6 +297,10 @@ async def get_metadata_run(
         .order_by(QuestionMetadataAssessment.created_at.desc())
         .limit(1)
     )
+    entries, methods = await queries.assessment_topics(db, assessment)
+    evidence = assessment.evidence if assessment is not None else None
+    if methods is not None:
+        evidence = {**evidence, "methods": methods}
     return {
         "run_id": run.id,
         "trace_id": normalize_trace_id(run.trace_id),
@@ -331,9 +335,9 @@ async def get_metadata_run(
                 "difficulty_label": assessment.difficulty_label,
                 "issues": assessment.issues,
                 "review_result": assessment.review_result,
-                "evidence": assessment.evidence,
+                "evidence": evidence,
                 "model_snapshot": assessment.model_snapshot,
-                "knowledge_entries": queries.list_field(assessment.knowledge_result, "entries"),
+                "knowledge_entries": entries,
                 "difficulty_dimensions": queries.list_field(assessment.difficulty_result, "dimensions"),
             }
             if assessment is not None

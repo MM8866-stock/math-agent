@@ -14,6 +14,7 @@ from app.config import settings
 from app.models import Question
 from app.models.question_metadata import (
     DECISION_DIMENSIONS,
+    MetadataTaxonomyEntry,
     QuestionMetadataAssessment,
     QuestionMetadataDecision,
     QuestionMetadataRun,
@@ -85,6 +86,46 @@ def list_field(result: object, key: str):
         return None
     value = result.get(key)
     return value if isinstance(value, list) else None
+
+
+async def assessment_topics(db, assessment: QuestionMetadataAssessment | None) -> tuple[list | None, list | None]:
+    """只用该评估绑定的目录补齐展示名，不修改持久化的模型证据。"""
+
+    if assessment is None:
+        return None, None
+    entries = list_field(assessment.knowledge_result, "entries")
+    methods = list_field(assessment.evidence, "methods")
+    if assessment.taxonomy_version_id is None:
+        return entries, methods
+    ids = {
+        item["stable_id"]
+        for group in (entries, methods)
+        for item in group or []
+        if isinstance(item, dict) and isinstance(item.get("stable_id"), str) and not item.get("name")
+    }
+    if not ids:
+        return entries, methods
+    rows = await db.execute(
+        select(MetadataTaxonomyEntry.stable_id, MetadataTaxonomyEntry.name).where(
+            MetadataTaxonomyEntry.taxonomy_version_id == assessment.taxonomy_version_id,
+            MetadataTaxonomyEntry.stable_id.in_(ids),
+        )
+    )
+    names = dict(rows.all())
+
+    def named(items: list | None) -> list | None:
+        if items is None:
+            return None
+        result = []
+        for item in items:
+            if isinstance(item, dict) and not item.get("name"):
+                key = item.get("stable_id")
+                if isinstance(key, str) and key in names:
+                    item = {**item, "name": names[key]}
+            result.append(item)
+        return result
+
+    return named(entries), named(methods)
 
 
 def _decision_summary(decision: QuestionMetadataDecision | None) -> dict | None:
@@ -199,12 +240,8 @@ async def question_metadata_view(db, question_id: uuid.UUID) -> dict | None:
                 scope = courses["assessment_scope"]
                 scope_fields["generated_course_scope"] = scope if scope in TAXONOMY_COURSE_SCOPES else None
         if dimension == "knowledge":
-            # 存量 legacy 结果可能是自由 JSON 数组，只在新结构下读取 entries。
-            entry["entries"] = (
-                list_field(current.knowledge_result, "entries")
-                if current is not None
-                else None
-            )
+            # 最新运行可能已变更；当前方法始终与当前知识点评估来自同一条记录。
+            entry["entries"], entry["methods"] = await assessment_topics(db, current)
         else:
             computed = current.computed_result if current is not None else None
             computed_difficulty = (

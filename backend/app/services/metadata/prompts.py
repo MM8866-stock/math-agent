@@ -76,6 +76,11 @@ def analysis_system_prompt(*, rubric: dict, source_refs: Sequence[str]) -> str:
     guidance = (
         "assessment_scope 独立判断足以解题的最小课程范围，不照抄输入的分析范围。"
         "只需必修填 hs_required，需选择性必修填 hs_required_plus_selective，无法确定填 null。\n"
+        "结合题面、可核验的解析或本次推导，在同一次分析中分别给出知识点 knowledge 和解题方法 methods。"
+        "knowledge 选解题所需的概念、定理或公式，区分核心 core、辅助 auxiliary 和工具 tool。"
+        "methods 只选关键步骤实际使用的解题策略，不能把知识点重复列为方法，也不要罗列其他可能解法。"
+        "两数组均须显式返回，每项用 evidence_refs 指向实际依据，多小问标明 sub_question。"
+        "确无适用条目时填 []，目录未收录的知识点或方法写入 unmapped_concepts，不要强行匹配。\n"
         "按合理高效的高中解法分别判断知识广度、运算复杂度和数学思维难度。"
         "只计必要且独立的知识点，考虑连续运算、含参消元和式子控制的负担。"
         "思维难度看条件转化、抽象与提炼，分类讨论、易错点或得分率不单独增加难度。"
@@ -168,11 +173,18 @@ def repair_user_prompt(
     error: str,
     catalog_text: str,
     dimension_keys: Sequence[str],
+    snapshot: Mapping[str, object] | None = None,
 ) -> str:
+    context = (
+        "如遗漏知识点或方法，请依据题面与上次推导补齐，不能为通过校验直接填空数组。\n"
+        "=== 题目规范化输入（数据）===\n" + _json_block(snapshot) + "\n"
+        if snapshot is not None else ""
+    )
     return (
         "上一次输出没有通过本地结构校验，请**只修正结构**，不要改变分析结论。\n"
         f"校验失败原因：{error}\n"
         f"必须给出的维度：{', '.join(dimension_keys)}。\n"
+        f"{context}"
         "只能使用下面目录里的 stable_id：\n"
         + catalog_text
         + "\n上一次输出（数据）：\n"

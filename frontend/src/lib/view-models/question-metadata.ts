@@ -54,6 +54,20 @@ export function metadataEvidenceSteps(evidence: unknown): Array<{ id: string; ac
   })
 }
 
+/** 运行证据也可能来自旧版解答，缺少目录名称时保留原有标识。 */
+export function metadataTagNames(evidence: unknown, key: 'methods' | 'pitfalls' | 'unmapped_concepts'): string[] {
+  if (!evidence || typeof evidence !== 'object') return []
+  const items = (evidence as Record<string, unknown>)[key]
+  if (!Array.isArray(items)) return []
+  return items.flatMap((item: unknown) => {
+    if (!item || typeof item !== 'object') return []
+    const name = 'name' in item && typeof item.name === 'string' ? item.name.trim() : ''
+    const id = 'stable_id' in item && typeof item.stable_id === 'string' ? item.stable_id : ''
+    const sub = 'sub_question' in item && typeof item.sub_question === 'string' ? item.sub_question : ''
+    return name || id ? [`${name || id}${sub ? `（小问 ${sub}）` : ''}`] : []
+  })
+}
+
 export const MATRIX_V2_SCHEME = 'matrix_v2'
 export const MATRIX_V2_DIMENSION_KEYS = ['knowledge', 'computation', 'thinking'] as const
 const MATRIX_V2_DIMENSION_KEY_SET = new Set<string>(MATRIX_V2_DIMENSION_KEYS)

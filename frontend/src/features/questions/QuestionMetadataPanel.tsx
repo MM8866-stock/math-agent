@@ -212,14 +212,14 @@ function MetadataSession({ initialScope, question, onQuestionChanged, actions, p
       {disabled && <p className="text-amber-800">独立评分尚未开启，请启用 METADATA_ANALYSIS_ENABLED。</p>}
       {active && target ? <p role="status" className="text-indigo-700">{metadataStatusLabel(target.status)}<GenerationElapsed key={target.id} created={run?.created_at ?? (target.id === view?.latest_run?.id ? view.latest_run.created_at : undefined)} active /></p>
         : processingActive ? <p>答案与解析生成中，请等待任务结束后再分析。</p>
-        : !disabled && <p>{loading ? '正在读取分析状态…' : failed && target ? metadataStatusLabel(target.status) : '核对课程范围后生成建议，供人工复核。'}</p>}
+        : !disabled && <p>{loading ? '正在读取分析状态…' : failed && target ? metadataStatusLabel(target.status) : 'AI 将同时分析知识点、解题方法和三维难度。'}</p>}
       {error && !open && <p role="alert" className="text-rose-700">{error} 请展开知识点与难度面板刷新。</p>
       }
     </>, actions)}
     <AnalysisPanel expanded={open} onExpandedChange={setOpen} label="题目元数据分析" title="知识点与难度" description={metadataDescription(view)}
       status={status()} attention={Boolean(error || expired || pending || failed)}>
       {view && <MetadataSummary view={view} assessment={assessment} />}
-      <p className="text-sm text-slate-600">请核对课程范围。发起分析将调用模型，可能产生费用。仅生成建议，保留人工确认结果。</p>
+      <p className="text-sm text-slate-600">请核对课程范围。AI 将同时分析知识点、解题方法和三维难度，可能产生费用。新建议保留供复核，已有人工确认结果不变。</p>
       {disabled && !actions && <p className="text-amber-800">独立评分尚未开启，请启用 METADATA_ANALYSIS_ENABLED。</p>}
       {processingActive && <p className="text-amber-800">请等待答案与解析生成结束后再分析。</p>}
       <div className="flex flex-wrap items-end gap-3">

@@ -19,6 +19,8 @@ from sqlalchemy import select
 from app.config import settings
 from app.clients.split_constants import (
     METADATA_ANALYZE_PURPOSE,
+    METADATA_MATRIX_PROMPT_VERSION,
+    METADATA_PROMPT_VERSION,
     METADATA_REVIEW_PURPOSE,
     REVIEW_PURPOSE,
     SECONDARY_REVIEW_PURPOSE,
@@ -629,6 +631,8 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
     dimension_keys = [dimension.key for dimension in rubric_view.dimensions]
     if rubric.keys() != set(dimension_keys) or any(set(row["levels"]) != set(LEVEL_ORDER) for row in rubric.values()):
         raise MetadataRunFailure("metadata_rubric_unavailable", "难度规则缺少维度或等级定义，无法分析")
+    matrix = rubric_view.version_key == MATRIX_VERSION
+    prompt_version = METADATA_MATRIX_PROMPT_VERSION if matrix else METADATA_PROMPT_VERSION
     run.config_snapshot = {
         **(run.config_snapshot or {}),
         "catalog": {
@@ -642,7 +646,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
             "content_hash": rubric_row.content_hash,
             "calibration_status": rubric_row.calibration_status,
         },
-        "prompt_version": prompts_version(),
+        "prompt_version": prompt_version,
         "model": frozen,
     }
     await db.flush()
@@ -677,18 +681,18 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
     except MetadataRunFailure as first_error:
         if not first_error.repairable:
             raise
-        repair_messages: list[dict[str, object]] = [
-            {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": prompts.repair_user_prompt(
-                    previous_output=raw,
-                    error=f"{first_error.message} {first_error.details}",
-                    catalog_text=catalog.text,
-                    dimension_keys=dimension_keys,
-                ),
-            },
-        ]
+        repair_text = prompts.repair_user_prompt(
+            previous_output=raw,
+            error=f"{first_error.message} {first_error.details}",
+            catalog_text=catalog.text,
+            dimension_keys=dimension_keys,
+            snapshot=snapshot.payload if matrix else None,
+        )
+        repair_messages: list[dict[str, object]] = [{"role": "system", "content": system_prompt}]
+        if matrix and images:
+            repair_messages.extend(prompts.image_messages(text=repair_text, images=images))
+        else:
+            repair_messages.append({"role": "user", "content": repair_text})
         repaired_raw = await _call_with_transport_retries(
             db, state, call=call, messages=repair_messages, kind="repair", gateway=gateway
         )
@@ -786,7 +790,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
         model_snapshot={
             **frozen,
             "review_model": review_frozen,
-            "prompt_version": prompts_version(),
+            "prompt_version": prompt_version,
             "catalog_version_key": catalog.version_key,
             "catalog_content_hash": catalog.content_hash,
             "rubric_version_key": rubric_row.version_key or rubric_row.version,
@@ -794,12 +798,6 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
         needs_review=needs_review,
     )
     state.assessment_id = saved.assessment.id
-
-
-def prompts_version() -> str:
-    from app.clients.split_constants import METADATA_PROMPT_VERSION
-
-    return METADATA_PROMPT_VERSION
 
 
 def _source_tag(payload: dict) -> str | None:

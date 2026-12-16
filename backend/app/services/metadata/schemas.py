@@ -183,6 +183,7 @@ def _check_tag_entries(
     expected_category: str,
     catalog_categories: Mapping[str, str],
     allowed_refs: set[str],
+    source_refs: set[str] | None = None,
 ) -> None:
     for entry in entries:
         catalog_category = catalog_categories.get(entry.stable_id)
@@ -197,6 +198,13 @@ def _check_tag_entries(
                 declared=entry.category,
                 catalog=catalog_category,
             )
+        if source_refs is not None:
+            if entry.category != expected_category:
+                raise invalid("条目类别与所属数组不一致", stable_id=entry.stable_id, expected=expected_category)
+            if not entry.evidence_refs:
+                raise invalid("知识点与方法需要证据引用", stable_id=entry.stable_id)
+            if entry.evidence_type == "source" and set(entry.evidence_refs) - source_refs:
+                raise invalid("原文证据只能引用本题已有的原始输入", stable_id=entry.stable_id)
         if (
             expected_category == "knowledge"
             and isinstance(entry, KnowledgeEntry)
@@ -280,25 +288,35 @@ def validate_analysis_payload(
     """严格校验首轮分析结果（目录 ID、类别、角色、依赖、证据、维度、问题项）。"""
 
     payload = _parse(AnalysisPayload, raw)
-    if set(dimension_keys) == set(MATRIX_KEYS) and "assessment_scope" not in payload.model_fields_set:
-        raise invalid("缺少课程范围判断，无法判断时请显式填 null")
+    matrix = set(dimension_keys) == set(MATRIX_KEYS)
+    if matrix:
+        if "assessment_scope" not in payload.model_fields_set:
+            raise invalid("缺少课程范围判断，无法判断时请显式填 null")
+        missing = {"knowledge", "methods"} - payload.model_fields_set
+        if missing:
+            raise invalid("请分别返回知识点和解题方法数组，确无适用条目时填 []", missing=sorted(missing))
     step_ids = _check_step_graph(payload.steps)
     allowed_refs = allowed_evidence_refs(step_ids, figure_positions)
+    sources = set(source_refs) if source_refs is not None else allowed_evidence_refs((), figure_positions)
+    analysis_refs = sources.union(step_ids) if matrix else allowed_refs
     for step in payload.steps:
-        unresolved = sorted(set(step.evidence_refs) - allowed_refs)
+        step_refs = sources if matrix and step.evidence_type == "source" else analysis_refs
+        unresolved = sorted(set(step.evidence_refs) - step_refs)
         if unresolved:
             raise invalid("步骤证据引用无法解析", step=step.id, unresolved=unresolved)
     _check_tag_entries(
         payload.knowledge,
         expected_category="knowledge",
         catalog_categories=catalog_categories,
-        allowed_refs=allowed_refs,
+        allowed_refs=analysis_refs,
+        source_refs=sources if matrix else None,
     )
     _check_tag_entries(
         payload.methods,
         expected_category="method",
         catalog_categories=catalog_categories,
-        allowed_refs=allowed_refs,
+        allowed_refs=analysis_refs,
+        source_refs=sources if matrix else None,
     )
     _check_tag_entries(
         payload.pitfalls,
@@ -319,9 +337,7 @@ def validate_analysis_payload(
             raise invalid(
                 "未匹配概念的候选 ID 不在目录中", candidates=unknown_candidates
             )
-    sources = set(source_refs) if source_refs is not None else allowed_evidence_refs((), figure_positions)
-    difficulty_refs = sources.union(step_ids) if set(dimension_keys) == set(MATRIX_KEYS) else allowed_refs
-    _check_difficulty(payload.difficulty, dimension_keys, difficulty_refs, sources)
+    _check_difficulty(payload.difficulty, dimension_keys, analysis_refs, sources)
     _check_issues(payload.issues)
 
     knowledge_entries = [
@@ -360,7 +376,7 @@ def validate_analysis_payload(
         or source_tag_check["verdict"] in {"unmatched", "conflict"}
         or any(result.uncertain for result in payload.difficulty.values())
         or not knowledge_entries
-        or (set(dimension_keys) == set(MATRIX_KEYS) and payload.assessment_scope is None)
+        or (matrix and payload.assessment_scope is None)
     )
     return ValidatedAnalysis(
         payload=payload.model_dump(mode="json"),

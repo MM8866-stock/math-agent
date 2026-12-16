@@ -6,7 +6,7 @@ import {
   type ProcessingFeatureCardDto, type ProcessingSolutionCardDto,
   type MetadataDimensionView, type MetadataRunDto, type QuestionDto, type QuestionMetadataDto, type QuestionProcessingDto,
 } from '@/lib/api'
-import { isMatrixV2Scheme, metadataScopeLabels } from '@/lib/view-models/question-metadata'
+import { isMatrixV2Scheme, metadataScopeLabels, metadataTagNames } from '@/lib/view-models/question-metadata'
 import type { ReaderData, ReaderRow } from './PaperReaderTypes'
 
 const empty: ReaderData = {
@@ -81,23 +81,18 @@ function projectMetadata(data: ReaderData, metadata: QuestionMetadataDto, run?: 
   }
   const topics = projection(knowledge, '知识点')
   const entries = topics === 'suggestion' ? assessment?.knowledge_entries : topics === 'current' ? knowledge.entries : null
-  if (entries) {
+  const source = topics === 'suggestion' ? assessment?.evidence : topics === 'current' ? knowledge : null
+  if (Array.isArray(entries) || (source && typeof source === 'object' && 'methods' in source && Array.isArray(source.methods))) {
     data.knowledge = []
     data.methods = []
-    for (const entry of entries) {
-      const name = ('name' in entry && typeof entry.name === 'string' && entry.name.trim()) || entry.stable_id
+    for (const entry of entries ?? []) {
+      const name = (typeof entry.name === 'string' && entry.name.trim()) || entry.stable_id
       const note = entry.evidence?.map(item => item.ref).join('、') ?? ''
       if (entry.category === 'method') data.methods.push({ name, note })
       else if (entry.category !== 'pitfall') data.knowledge.push({ name, note, role: entry.role })
     }
-  }
-  const evidence = assessment?.evidence
-  if (topics && run && run.run_id === (topics === 'suggestion' ? knowledge.latest_suggestion : knowledge.current_assessment)?.run_id) {
-    if (evidence && typeof evidence === 'object' && 'methods' in evidence && Array.isArray(evidence.methods)) {
-      for (const method of evidence.methods) {
-        const name = method?.name || method?.stable_id
-        if (typeof name === 'string' && !data.methods.some(item => item.name === name)) data.methods.push({ name, note: '' })
-      }
+    for (const name of metadataTagNames(source, 'methods')) {
+      if (!data.methods.some(item => item.name === name)) data.methods.push({ name, note: '' })
     }
   }
   const detail = difficulty.difficulty
