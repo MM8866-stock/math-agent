@@ -36,11 +36,23 @@ from app.services.settings.embedding_rebuilds import (
     run_embedding_rebuild,
 )
 from app.utils.errors import BusinessError, ErrorCode
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import USER_ID
 
 
 ADMIN = Identity(user_id=USER_ID, role=UserRole.admin)
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_database(request):
+    if any(
+        name in request.fixturenames
+        for name in ("sync_session_factory", "db_session", "client")
+    ):
+        request.getfixturevalue("committed_case")
 
 
 def _bindings(session):

@@ -48,7 +48,13 @@ from app.tasks.discovery_tasks import (
     reconcile_discovery_batches,
 )
 from app.utils.security import create_jwt_token
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import TestSessionLocal
+
+pytestmark = pytest.mark.usefixtures("committed_case")
 
 
 OWNER_ID = uuid.UUID("00000000-0000-0000-0000-000000000071")
@@ -176,9 +182,7 @@ def _blocks(session_factory, paper_id: uuid.UUID, *, exclude_item_id=None) -> bo
         return zjw_paper_blocks_admission(db, paper_id, exclude_item_id=exclude_item_id)
 
 
-def test_unexecuted_cancelled_discovery_item_no_longer_blocks(
-    sync_session_factory, clean_business_tables
-):
+def test_unexecuted_cancelled_discovery_item_no_longer_blocks(sync_session_factory):
     """取消发现且从未执行的 discovered 项不再是有效占位。"""
     paper = _paper()
     batch = _batch(ImportBatchDiscoveryStatus.cancelled)
@@ -189,9 +193,7 @@ def test_unexecuted_cancelled_discovery_item_no_longer_blocks(
     assert _blocks(sync_session_factory, paper.id, exclude_item_id=item.id) is False
 
 
-def test_other_active_placeholder_still_blocks_same_paper(
-    sync_session_factory, clean_business_tables
-):
+def test_other_active_placeholder_still_blocks_same_paper(sync_session_factory):
     """同一卷上另一个有效批次仍占位时继续阻断。"""
     paper = _paper()
     stale_batch = _batch(ImportBatchDiscoveryStatus.cancelled)
@@ -217,9 +219,7 @@ def test_other_active_placeholder_still_blocks_same_paper(
         ),
     ],
 )
-def test_cancelled_batch_with_execution_still_blocks(
-    sync_session_factory, clean_business_tables, overrides
-):
+def test_cancelled_batch_with_execution_still_blocks(sync_session_factory, overrides):
     """取消发现但执行已开始/暂停/运行的历史仍保留占位保护。"""
     paper = _paper()
     batch = _batch(ImportBatchDiscoveryStatus.cancelled, **overrides)
@@ -229,7 +229,7 @@ def test_cancelled_batch_with_execution_still_blocks(
     assert _blocks(sync_session_factory, paper.id) is True
 
 
-def test_cancelled_batch_with_real_job_still_blocks(sync_session_factory, clean_business_tables):
+def test_cancelled_batch_with_real_job_still_blocks(sync_session_factory):
     """取消发现批次存在真实 batch job 时，其占位不当作空占位释放。"""
     paper = _paper()
     other_paper = _paper("另一份试卷")
@@ -246,7 +246,7 @@ def test_cancelled_batch_with_real_job_still_blocks(sync_session_factory, clean_
     assert _blocks(sync_session_factory, paper.id) is True
 
 
-def test_cancel_requested_running_batch_still_blocks(sync_session_factory, clean_business_tables):
+def test_cancel_requested_running_batch_still_blocks(sync_session_factory):
     """只有 cancel_requested、尚未终态的批次不能提前释放清单。"""
     paper = _paper()
     batch = _batch(
@@ -261,7 +261,7 @@ def test_cancel_requested_running_batch_still_blocks(sync_session_factory, clean
     assert _blocks(sync_session_factory, paper.id) is True
 
 
-def test_queued_and_running_placeholders_still_block(sync_session_factory, clean_business_tables):
+def test_queued_and_running_placeholders_still_block(sync_session_factory):
     """queued/running 项仍是有效占位，排除自己后按剩余项判定。"""
     paper = _paper()
     queued_batch = _batch(ImportBatchDiscoveryStatus.completed)
@@ -275,9 +275,7 @@ def test_queued_and_running_placeholders_still_block(sync_session_factory, clean
     assert _blocks(sync_session_factory, paper.id, exclude_item_id=running.id) is True
 
 
-def test_discovered_item_without_job_in_active_batch_blocks(
-    sync_session_factory, clean_business_tables
-):
+def test_discovered_item_without_job_in_active_batch_blocks(sync_session_factory):
     """回归基线：正常批次里的 discovered 项（无 job）依旧阻断准入。"""
     paper = _paper()
     batch = _batch(ImportBatchDiscoveryStatus.pending)
@@ -295,7 +293,7 @@ def test_discovered_item_without_job_in_active_batch_blocks(
 
 @pytest.mark.asyncio
 async def test_pending_cancel_becomes_terminal_and_releases_placeholder(
-    clean_business_tables, unauthenticated_client
+    unauthenticated_client,
 ):
     """未 claim 的 pending 请求取消后直接 cancelled，并释放本批次的失效占位。"""
     paper = _paper()
@@ -343,7 +341,7 @@ async def test_pending_cancel_becomes_terminal_and_releases_placeholder(
 
 
 @pytest.mark.asyncio
-async def test_pending_cancel_retry_is_idempotent(clean_business_tables, unauthenticated_client):
+async def test_pending_cancel_retry_is_idempotent(unauthenticated_client):
     """重复取消返回冲突，批次与项版本、状态不倒退。"""
     paper = _paper()
     batch = _batch(ImportBatchDiscoveryStatus.pending)
@@ -366,7 +364,7 @@ async def test_pending_cancel_retry_is_idempotent(clean_business_tables, unauthe
 
 @pytest.mark.asyncio
 async def test_paused_cancel_becomes_terminal_and_releases_placeholder(
-    clean_business_tables, unauthenticated_client
+    unauthenticated_client,
 ):
     """暂停中的批次走接口取消：直接终态并释放失效占位。"""
     paper = _paper()
@@ -395,7 +393,7 @@ async def test_paused_cancel_becomes_terminal_and_releases_placeholder(
 
 @pytest.mark.asyncio
 async def test_claimed_running_batch_keeps_running_until_worker_finishes(
-    clean_business_tables, unauthenticated_client
+    unauthenticated_client,
 ):
     """先被 claim 的批次取消只置请求标记，running 保持；worker 自己收尾时才释放。"""
     paper = _paper()
@@ -445,7 +443,7 @@ async def test_claimed_running_batch_keeps_running_until_worker_finishes(
 
 @pytest.mark.asyncio
 async def test_cancel_waits_for_claim_row_lock_and_keeps_running(
-    clean_business_tables, unauthenticated_client
+    unauthenticated_client,
 ):
     """真实行锁交错：claim 先持锁时取消被挡住，提交后只置请求标记，不夺活跃 worker。"""
     paper = _paper()
@@ -488,7 +486,7 @@ async def test_cancel_waits_for_claim_row_lock_and_keeps_running(
 
 
 @pytest.mark.asyncio
-async def test_claim_and_cancel_race_has_single_winner(clean_business_tables):
+async def test_claim_and_cancel_race_has_single_winner():
     """真实两 Session 争同一批次：claim 与取消同时起跑，结果只能落在两种合法态之一。"""
     paper = _paper()
     batch = _batch(ImportBatchDiscoveryStatus.pending)
@@ -532,7 +530,7 @@ async def test_claim_and_cancel_race_has_single_winner(clean_business_tables):
 
 
 @pytest.mark.asyncio
-async def test_reconcile_leaves_running_batch_without_lease_alone(clean_business_tables):
+async def test_reconcile_leaves_running_batch_without_lease_alone():
     """租约字段为 NULL 的 running 批次没有可判定的过期证据，reconcile 不得终结它。"""
     paper = _paper()
     batch = _batch(
@@ -565,9 +563,7 @@ async def test_reconcile_leaves_running_batch_without_lease_alone(clean_business
 
 
 @pytest.mark.asyncio
-async def test_reconcile_finishes_cancel_requested_batch_with_expired_lease(
-    clean_business_tables,
-):
+async def test_reconcile_finishes_cancel_requested_batch_with_expired_lease():
     """请求取消且租约真正过期的 running 由 reconcile 原子转终态并释放。"""
     paper = _paper()
     batch = _batch(
@@ -603,7 +599,7 @@ async def test_reconcile_finishes_cancel_requested_batch_with_expired_lease(
 
 
 @pytest.mark.asyncio
-async def test_reconcile_leaves_live_lease_alone_then_worker_finishes(clean_business_tables):
+async def test_reconcile_leaves_live_lease_alone_then_worker_finishes():
     """未过期的活跃租约不提前终结；随后 worker 的取消终态路径才释放。"""
     paper = _paper()
     batch = _batch(
@@ -649,7 +645,7 @@ async def test_reconcile_leaves_live_lease_alone_then_worker_finishes(clean_busi
 
 
 @pytest.mark.asyncio
-async def test_stale_run_token_late_commit_is_rejected(clean_business_tables):
+async def test_stale_run_token_late_commit_is_rejected():
     """reconcile 已终结并清掉 token 后，旧 token 的迟到写入无效。"""
     paper = _paper()
     batch = _batch(
@@ -711,7 +707,7 @@ async def test_stale_run_token_late_commit_is_rejected(clean_business_tables):
 
 
 @pytest.mark.asyncio
-async def test_worker_detail_batch_cancel_releases_placeholder(clean_business_tables):
+async def test_worker_detail_batch_cancel_releases_placeholder():
     """worker 明细落库路径遇取消：终态 cancelled 并释放，不继续写清单。"""
     paper = _paper()
     batch = _batch(
@@ -740,7 +736,7 @@ async def test_worker_detail_batch_cancel_releases_placeholder(clean_business_ta
 
 
 @pytest.mark.asyncio
-async def test_worker_pause_restricted_cancel_releases_placeholder(clean_business_tables):
+async def test_worker_pause_restricted_cancel_releases_placeholder():
     """worker 受限暂停路径遇取消：终态 cancelled 并释放。"""
     paper = _paper()
     batch = _batch(
@@ -766,7 +762,7 @@ async def test_worker_pause_restricted_cancel_releases_placeholder(clean_busines
 
 
 @pytest.mark.asyncio
-async def test_worker_pause_restricted_without_cancel_keeps_placeholder(clean_business_tables):
+async def test_worker_pause_restricted_without_cancel_keeps_placeholder():
     """未请求取消的受限暂停不是终态，清单占位必须保留，不能借暂停顺手释放。"""
     paper = _paper()
     batch = _batch(
@@ -795,9 +791,7 @@ async def test_worker_pause_restricted_without_cancel_keeps_placeholder(clean_bu
 
 
 @pytest.mark.asyncio
-async def test_get_manifest_does_not_release_placeholder(
-    clean_business_tables, unauthenticated_client
-):
+async def test_get_manifest_does_not_release_placeholder(unauthenticated_client):
     """只读接口不改写失效占位；释放只发生在明确的取消/收尾路径。"""
     paper = _paper()
     batch = _batch(ImportBatchDiscoveryStatus.cancelled)
@@ -821,9 +815,7 @@ async def test_get_manifest_does_not_release_placeholder(
 
 
 @pytest.mark.asyncio
-async def test_two_concurrent_discovery_sessions_keep_single_valid_placeholder(
-    clean_business_tables,
-):
+async def test_two_concurrent_discovery_sessions_keep_single_valid_placeholder():
     """两批次真实并发发现同一旧卷：一个登记 discovered，另一个登记 duplicate，Paper 不新增。"""
     canonical = "https://zujuan.xkw.com/gzsx/shijuan/950071p1.html"
     paper = Paper(
