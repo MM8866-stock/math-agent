@@ -22,6 +22,7 @@ from app.models import (
     ImportJobStage,
     ImportJobStatus,
     ModelBinding,
+    PaperQuestion,
     Question,
     QuestionCandidate,
 )
@@ -142,9 +143,11 @@ def _seed_rule_region(session, tmp_path, monkeypatch):
 def _review_for_request(request: dict) -> dict:
     """按新执行的冻结 wire 构造响应，不把 v4 替身冒充当前协议。"""
 
+    schema = request["response_schema"]
     return {
-        **({"unresolved": []} if request["response_schema"] == "question-ai-review-transcription-v5" else {}),
-        "schema_version": request["response_schema"],
+        **({"unresolved": []} if schema in {"question-ai-review-transcription-v5", "question-ai-review-transcription-v6"} else {}),
+        **({"solution_regeneration": None} if schema == "question-ai-review-transcription-v6" else {}),
+        "schema_version": schema,
         "candidate_id": request["candidate_id"],
         "bundle_hash": request["bundle_hash"],
         "input_content_hash": request["input_content_hash"],
@@ -217,7 +220,7 @@ def test_pdf_default_freeze_uses_rule_assembly_without_extract_binding(sessions,
 
 
 def test_disabling_vision_role_blocks_pdf_location_and_zjw_extraction(sessions, tmp_path, monkeypatch):
-    """视觉模型停用时 PDF 规则选项仍可用且不宣告视觉模型；ZJW 仍不可用。"""
+    """视觉模型停用时 PDF 定位与 ZJW 均不可用，且 PDF 不宣告视觉模型。"""
 
     monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
     monkeypatch.setattr(settings, "MINERU_TOKEN", "offline-test")
@@ -383,7 +386,9 @@ def test_rule_job_v4_pass_reaches_automatic_approval_and_publication(sessions, t
         assert len(questions) == 2
         approval = rows[0].split_evidence["system_approval"]
         assert approval["policy"] == "ai-exception-review-v1"
-        assert approval["published_question_id"] == rows[0].split_evidence["published_question_id"]
+        assert approval["result_version"] == approval["candidate_version"] + 1 == rows[0].version
+        relation = session.scalar(select(PaperQuestion).where(PaperQuestion.candidate_id == rows[0].id))
+        assert relation is not None and relation.question_id in {q.id for q in questions}
         # 自动批准不产生答案/解析，也不生成内容。
         for question in questions:
             assert question.answer_text in (None, "")

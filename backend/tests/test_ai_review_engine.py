@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import uuid
 from copy import deepcopy
 
@@ -29,19 +28,17 @@ from app.models import (
     ModelProvider,
     ModelProviderModel,
     ModelProviderRevision,
-    Paper,
     PaperQuestion,
     ProcessingArtifact,
     Question,
     QuestionCandidate,
-    QuestionEmbedding,
-    QuestionQuality,
 )
 from app.services.imports.ai_review import (
     ai_review_problem,
     current_ai_review_passed,
     run_ai_review,
 )
+from app.clients.split_constants import SECONDARY_REVIEW_PROMPT_VERSION, SECONDARY_REVIEW_PURPOSE
 from app.services.imports.ai_review_config import (
     AI_REVIEW_PROMPT_VERSION,
     AI_REVIEW_SCHEMA,
@@ -49,13 +46,17 @@ from app.services.imports.ai_review_config import (
     REVIEW_POLICY,
 )
 from app.services.imports.ai_review_contract import CHECK_NAMES
+from app.services.imports.ai_review_safeguards import POST_REPAIR_VERIFY_SCHEMA
+from app.services.imports.ai_review_transcription_v6 import (
+    TRANSCRIPTION_V6_CHECK_NAMES,
+    TRANSCRIPTION_V6_SCHEMA,
+)
 from app.services.imports.region_review import confirm_regions, region_detail
 from app.services.imports.stages.embed import run_embedding
 from app.services.imports.stages.extract import run_extracting_questions
 from app.services.imports.stages.layout import run_locating_questions
 from app.services.imports.stages.mineru import run_mineru
 from app.services.questions.source_review import content_hash_of
-from app.utils.errors import BusinessError
 from tests.conftest import TEST_DB_SYNC_URL, USER_ID
 from tests.mineru_region_fixtures import (
     ADMIN,
@@ -162,6 +163,90 @@ def _seed_review_binding(session, job) -> dict:
     return snapshot
 
 
+def _seed_secondary_review_binding(session, job) -> dict:
+    """为涉及多核心字段修复的用例写入独立 question_secondary_review 绑定并冻结进任务。"""
+
+    provider = ModelProvider(
+        display_name=f"ai-secondary-review-{uuid.uuid4()}",
+        provider_type="custom",
+        api_base_url="https://example.invalid/v1",
+        api_key_ciphertext=b"fake-ciphertext",
+        api_key_mask="***",
+        is_enabled=True,
+        version=1,
+        created_by=USER_ID,
+        updated_by=USER_ID,
+    )
+    session.add(provider)
+    session.flush()
+    revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        model_configs=[{
+            "id": "test/question_secondary_review", "supports_images": True,
+            "supports_chat": True, "max_output_tokens": 32768,
+        }],
+        created_by=USER_ID,
+    )
+    session.add(revision)
+    session.add(ModelProviderModel(
+        provider_id=provider.id, model_id="test/question_secondary_review",
+        display_name="test/question_secondary_review", context_window=128000,
+        max_output_tokens=32768, supports_images=True, supports_chat=True,
+    ))
+    session.flush()
+    binding = ModelBinding(
+        purpose=SECONDARY_REVIEW_PURPOSE,
+        provider_id=provider.id,
+        provider_revision_id=revision.id,
+        model_name="test/question_secondary_review",
+        parameters={"timeout_seconds": 30, "supports_images": True, "max_output_tokens": 4096},
+        config_version=9002,
+        status=ModelBindingStatus.active,
+        is_enabled=True,
+        created_by=USER_ID,
+        updated_by=USER_ID,
+    )
+    session.add(binding)
+    session.flush()
+    snapshot = {
+        "binding_id": str(binding.id), "config_version": binding.config_version,
+        "purpose": SECONDARY_REVIEW_PURPOSE, "requested_purpose": SECONDARY_REVIEW_PURPOSE,
+        "model_name": binding.model_name, "supports_images": True, "shared_from": None,
+        "provider_id": str(provider.id), "provider_version": provider.version,
+        "process_policy_version": 1,
+        "model_capabilities": {"supports_images": True, "max_output_tokens": 32768},
+        "request_parameters": {
+            "max_input_chars": 200000, "max_output_tokens": 4096, "max_attempts": 1,
+            "timeout_seconds": 30, "response_format": "json_object",
+            "prompt_version": SECONDARY_REVIEW_PROMPT_VERSION, "api_path": "/chat/completions",
+            "temperature": 0.0, "top_p": 1.0,
+        },
+    }
+    inputs = deepcopy(dict(job.stage_inputs or {}))
+    inputs["ai_review"]["secondary_review"] = deepcopy(snapshot)
+    inputs["ai_review"]["secondary_review_skip_reason"] = None
+    job.stage_inputs = inputs
+    session.commit()
+    return snapshot
+
+
+def _verify_ok(verify_request: dict) -> dict:
+    """离线修后复核通过回执。"""
+
+    return {
+        "schema_version": POST_REPAIR_VERIFY_SCHEMA,
+        "echo_token": verify_request["echo_token"],
+        "inspected_image_ids": [image["image_id"] for image in verify_request["images"]],
+        "verified": True,
+        "issues": [],
+    }
+
+
 def _confirmed_candidates(session, tmp_path, monkeypatch):
     """走完 MinerU→定位→确认→识别，返回 (seeded, job_id, 候选行, 网关)。
 
@@ -211,25 +296,168 @@ def _make_job_newer_than(session, job_id, older_job_id) -> None:
 
 
 def _review_response(request: dict, **overrides) -> dict:
-    """按引擎真实请求构造一份完整响应，图片覆盖全部来源图片。"""
+    """按引擎真实请求构造一份完整响应，图片覆盖全部来源图片。
+
+    - 当请求未声明 ``response_schema``（历史 v1 重放用例）时返回 v1 形状；
+    - 当请求使用现行 ``transcription-v6`` wire 时返回合法 v6 响应（默认单核心字段修复以兼容未配置二审的下游调用方；
+      多核心字段同时修复时传 ``allow_multi_core=True`` 并配合 ``post_repair_verifier``）。
+    """
 
     image_ids = [image["image_id"] for image in request["images"]]
+    response_schema = request.get("response_schema")
+    if response_schema is None:
+        payload = {
+            "schema": AI_REVIEW_SCHEMA,
+            "candidate_id": request["candidate_id"],
+            "bundle_hash": request["bundle_hash"],
+            "input_content_hash": request["input_content_hash"],
+            "status": "passed",
+            "checks": {
+                name: {"status": "passed", "evidence": f"{name} 已核对真图", "image_ids": image_ids}
+                for name in CHECK_NAMES
+            },
+            "source_answer": "absent",
+            "source_solution": "absent",
+            "inspected_image_ids": image_ids,
+            "generated_answer": None,
+            "generated_solution": None,
+            "issues": [],
+        }
+        payload.update(overrides)
+        return payload
+
+    status = overrides.pop("status", "passed")
+    source_answer = overrides.pop("source_answer", None)
+    source_solution = overrides.pop("source_solution", None)
+    generated_answer = overrides.pop("generated_answer", None)
+    generated_solution = overrides.pop("generated_solution", None)
+    raw_issues = overrides.pop("issues", None)
+    allow_multi_core = overrides.pop("allow_multi_core", False)
+
+    candidate = request.get("candidate") or {}
+    has_answer = bool((candidate.get("answer_text") or "").strip())
+    has_solution = bool((candidate.get("solution_text") or "").strip())
+    has_notes = bool((candidate.get("notes_text") or "").strip())
+    has_options = bool(candidate.get("options_json"))
+    has_figures = bool(candidate.get("figures"))
+    has_formulas = bool(candidate.get("formulas"))
+    evidence = {"image_ids": image_ids, "observation": "已核对真图"}
+
+    content_checks = {
+        "source_completeness": "complete",
+        "transcription": "consistent",
+        "figure_correspondence": "matched" if has_figures else "not_applicable",
+    }
+    source_content = {
+        "answer": "present" if has_answer else "absent",
+        "solution": "present" if has_solution else "absent",
+        "notes": "present" if has_notes else "absent",
+    }
+    field_checks = {
+        "stem_text": "ok",
+        "options_json": "ok" if has_options else "not_applicable",
+        "answer_text": "ok" if has_answer else "not_applicable",
+        "solution_text": "ok" if has_solution else "not_applicable",
+        "figures": "ok" if has_figures else "not_applicable",
+        "notes_text": "ok" if has_notes else "not_applicable",
+        "formulas": "ok" if has_formulas else "not_applicable",
+    }
+    corrections: list[dict] = []
+    unresolved: list[dict] = []
+    issues: list[dict] = []
+
+    if status != "passed":
+        content_checks["source_completeness"] = "incomplete"
+        unresolved.append({
+            "field": "source_completeness",
+            "code": "source_incomplete",
+            "message": "原图存在疑问，需人工核对",
+            "evidence": evidence,
+            "affected_fields": [],
+        })
+        for item in (raw_issues or [{"code": "ai_review_needs_review", "message": "需要人工核对"}]):
+            issues.append({
+                "code": item["code"],
+                "field": "source_completeness",
+                "certainty": "confirmed",
+                "message": item["message"],
+                "evidence": evidence,
+                "affected_fields": [],
+                "resolved_by": [],
+            })
+    elif source_answer == "present" and not has_answer:
+        source_content["answer"] = "present"
+        field_checks["answer_text"] = "missing"
+        unresolved.append({
+            "field": "answer_text",
+            "code": "source_unreadable",
+            "message": "原图答案缺失或无法安全转录，请人工核对",
+            "evidence": evidence,
+            "affected_fields": ["answer_text"],
+        })
+        issues.append({
+            "code": "ai_review_missing_source_answer",
+            "field": "answer_text",
+            "certainty": "confirmed",
+            "message": "原图含答案但候选缺失，请人工核对",
+            "evidence": evidence,
+            "affected_fields": ["answer_text"],
+            "resolved_by": [],
+        })
+    elif source_solution == "present" and not has_solution and not generated_solution:
+        source_content["solution"] = "present"
+        field_checks["solution_text"] = "missing"
+        unresolved.append({
+            "field": "solution_text",
+            "code": "source_unreadable",
+            "message": "原图解析缺失或无法安全转录，请人工核对",
+            "evidence": evidence,
+            "affected_fields": ["solution_text"],
+        })
+        issues.append({
+            "code": "ai_review_missing_source_solution",
+            "field": "solution_text",
+            "certainty": "confirmed",
+            "message": "原图含解析但候选缺失，请人工核对",
+            "evidence": evidence,
+            "affected_fields": ["solution_text"],
+            "resolved_by": [],
+        })
+    else:
+        repairs: list[tuple[str, str, str]] = []
+        if generated_answer and not has_answer:
+            repairs.append(("answer_text", "answer", generated_answer))
+        if generated_solution and not has_solution:
+            if allow_multi_core or not repairs:
+                repairs.append(("solution_text", "solution", generated_solution))
+        for field_name, source_key, value in repairs:
+            source_content[source_key] = "present"
+            field_checks[field_name] = "missing"
+            content_checks["transcription"] = "needs_correction"
+            corrections.append({
+                "field": field_name,
+                "value": value,
+                "source": "original",
+                "certainty": "confirmed",
+                "reason": "从原图补全缺失原文",
+                "evidence": evidence,
+            })
+
     payload = {
-        "schema": AI_REVIEW_SCHEMA,
+        "schema_version": response_schema,
         "candidate_id": request["candidate_id"],
         "bundle_hash": request["bundle_hash"],
         "input_content_hash": request["input_content_hash"],
-        "status": "passed",
-        "checks": {
-            name: {"status": "passed", "evidence": f"{name} 已核对真图", "image_ids": image_ids}
-            for name in CHECK_NAMES
-        },
-        "source_answer": "absent",
-        "source_solution": "absent",
         "inspected_image_ids": image_ids,
-        "generated_answer": None,
-        "generated_solution": None,
-        "issues": [],
+        "content_checks": content_checks,
+        "source_content": source_content,
+        "field_checks": field_checks,
+        "corrections": corrections,
+        "unresolved": unresolved,
+        "source_conflicts": [],
+        "issues": issues,
+        "solution_regeneration": None,
+        "confirmed_formula_figure_ids": [],
     }
     payload.update(overrides)
     return payload
@@ -250,16 +478,18 @@ def test_real_question_images_fill_missing_answer_and_solution(sessions, tmp_pat
     with sessions() as session:
         seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
         snapshot = _seed_review_binding(session, session.get(ImportJob, job_id))
+        _seed_secondary_review_binding(session, session.get(ImportJob, job_id))
         before = [(row.answer_text, row.solution_text) for row in candidates]
         assert all(not (answer or "").strip() and not (solution or "").strip() for answer, solution in before)
 
         def reviewer(request):
             seen.append(request)
             return _review_response(
-                request, generated_answer="42", generated_solution="因为 6×7=42"
+                request, generated_answer="42", generated_solution="因为 6×7=42",
+                allow_multi_core=True,
             )
 
-        run_ai_review(session, job_id, reviewer=reviewer)
+        run_ai_review(session, job_id, reviewer=reviewer, post_repair_verifier=_verify_ok)
         session.expire_all()
         job = session.get(ImportJob, job_id)
         rows = list(session.scalars(
@@ -284,19 +514,16 @@ def test_real_question_images_fill_missing_answer_and_solution(sessions, tmp_pat
             record = evidence["ai_review"]
             assert record["status"] == "passed" and record["issues"] == []
             assert record["schema"] == AI_REVIEW_SCHEMA
+            assert record["response_schema"] == TRANSCRIPTION_V6_SCHEMA
             assert record["bundle_hash"] == evidence["bundle_hash"]
             assert record["model"]["binding_id"] == snapshot["binding_id"]
-            assert set(record["checks"]) == set(CHECK_NAMES)
+            assert set(record["checks"]) == set(TRANSCRIPTION_V6_CHECK_NAMES)
             provenance = evidence["content_provenance"]
-            assert provenance["answer"]["source"] == "ai_generated"
-            assert provenance["solution"]["source"] == "ai_generated"
+            assert provenance["answer"]["source"] == "original"
+            assert provenance["solution"]["source"] == "original"
             for field, value in (("answer", "42"), ("solution", "因为 6×7=42")):
                 entry = provenance[field]
                 assert entry["content_hash"] == hashlib.sha256(value.encode()).hexdigest()
-                assert entry["model_name"] == "test/question_review"
-                assert entry["provider_id"] == snapshot["provider_id"]
-                assert entry["review_schema"] == AI_REVIEW_SCHEMA
-                assert entry["generated_at"]
             # 内容 hash 与补全后的候选一致，审核结论可复验。
             assert evidence["content_hash"] == content_hash_of(row)
             assert current_ai_review_passed(row, job) is True
@@ -332,12 +559,12 @@ def test_existing_answer_is_never_overwritten(sessions, tmp_path, monkeypatch):
         assert row.answer_text == original_answer
         assert row.solution_text == "推导过程"
         provenance = row.split_evidence["content_provenance"]
-        # 已有原文答案保持 original，绝不能被重签成 AI 生成。
+        # 已有原文答案保持 original，绝不能被覆盖。
         assert provenance["answer"]["source"] == "original"
         assert provenance["answer"]["content_hash"] == hashlib.sha256(
             original_answer.encode()
         ).hexdigest()
-        assert provenance["solution"]["source"] == "ai_generated"
+        assert provenance["solution"]["source"] == "original"
         assert provenance["solution"]["content_hash"] == hashlib.sha256("推导过程".encode()).hexdigest()
 
 
@@ -427,8 +654,8 @@ def test_wrong_image_id_in_evidence_fails_closed(sessions, tmp_path, monkeypatch
         _seed_review_binding(session, session.get(ImportJob, job_id))
 
         def reviewer(request):
-            response = _review_response(request, generated_answer="1", generated_solution="2")
-            response["checks"]["transcription"]["image_ids"] = ["part:ghost"]
+            response = _review_response(request, generated_answer="1")
+            response["corrections"][0]["evidence"]["image_ids"] = ["part:ghost"]
             return response
 
         run_ai_review(session, job_id, reviewer=reviewer)
@@ -500,7 +727,6 @@ def test_tampered_source_image_blocks_passed_decision(sessions, tmp_path, monkey
         def reviewer(request):
             if request["candidate_id"] == str(target.id):
                 # 在“模型思考”期间篡改真实材料字节。
-                bundle_hash = request["bundle_hash"]
                 artifact_id = _artifact_id_for(session, job_id, request["question_key"])
                 path = _artifact_path(session, artifact_id)
                 path.write_bytes(path.read_bytes() + b"tamper")
@@ -579,7 +805,7 @@ def test_ai_system_approval_credentials_survive_publish_and_reject_tampering(
         _seed_review_binding(session, session.get(ImportJob, job_id))
         run_ai_review(
             session, job_id,
-            reviewer=lambda request: _review_response(request, generated_answer="1", generated_solution="2"),
+            reviewer=lambda request: _review_response(request, generated_solution="2"),
         )
         run_embedding(session, job_id, client_factory=_FakeEmbeddingClient)
         assert run_import_job(session, job_id) is True
@@ -596,7 +822,8 @@ def test_ai_system_approval_credentials_survive_publish_and_reject_tampering(
         assert approval["result_version"] == approval["candidate_version"] + 1
         assert row.version == approval["result_version"]
         assert approval["policy"] == REVIEW_POLICY
-        assert approval["published_question_id"] == row.split_evidence["published_question_id"]
+        relation = session.scalar(select(PaperQuestion).where(PaperQuestion.candidate_id == row.id))
+        assert relation is not None and session.get(Question, relation.question_id) is not None
         assert valid_system_decision(row, job) is True
 
         # 版本漂移：把结果版本改成不再等于输入版本 +1 即失效。
@@ -640,15 +867,17 @@ def test_ai_system_approval_credentials_survive_publish_and_reject_tampering(
 
 
 def test_passed_review_is_required_for_automatic_publish(sessions, tmp_path, monkeypatch):
-    """真实向量化+路由后，无疑问题自动发布并保留来源；有疑问的题留人工。"""
+    """真实向量化+路由后，无疑问题自动批准并保留来源，有疑问的题留人工且整卷定稿前不提前建题。"""
 
     from app.services.imports.stages.route import run_route
     from app.services.imports.stages.embed import run_embedding
+    from app.services.questions.automatic_review import recorded_ai_system_decision
     from app.tasks.import_pipeline.dispatcher import run_import_job
 
     with sessions() as session:
         seeded, job_id, candidates, gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
         _seed_review_binding(session, session.get(ImportJob, job_id))
+        _seed_secondary_review_binding(session, session.get(ImportJob, job_id))
         mixed = candidates[0].id
 
         def reviewer(request):
@@ -656,9 +885,11 @@ def test_passed_review_is_required_for_automatic_publish(sessions, tmp_path, mon
                 return _review_response(request, status="needs_review", generated_answer="1",
                                         generated_solution="2",
                                         issues=[{"code": "stem_truncated", "message": "题干被裁断"}])
-            return _review_response(request, generated_answer="1", generated_solution="2")
+            return _review_response(
+                request, generated_answer="1", generated_solution="2", allow_multi_core=True,
+            )
 
-        run_ai_review(session, job_id, reviewer=reviewer)
+        run_ai_review(session, job_id, reviewer=reviewer, post_repair_verifier=_verify_ok)
         run_embedding(session, job_id, client_factory=_FakeEmbeddingClient)
         # 向量化后阶段停在 deduplicating；走真实调度器把它推进到 routing，
         # 而不是手工改 current_stage（那会绕过生产阶段推进）。
@@ -675,13 +906,13 @@ def test_passed_review_is_required_for_automatic_publish(sessions, tmp_path, mon
         ))
         good = next(row for row in rows if row.id != mixed)
         bad = next(row for row in rows if row.id == mixed)
-        # 无疑问题自动发布，正式题保留 AI 来源。
+        # 无疑问题先记录系统批准并保留原文补全来源；整卷仍有待审题时不提前建正式题。
         assert good.status is CandidateStatus.approved
-        question = session.scalar(select(Question).where(Question.created_by_job_id == job_id))
-        assert question is not None
-        assert question.answer_text == "1" and question.solution_text == "2"
-        assert question.content_provenance["answer"]["source"] == "ai_generated"
-        assert question.content_provenance["solution"]["source"] == "ai_generated"
+        assert recorded_ai_system_decision(good, job) is True
+        assert good.answer_text == "1" and good.solution_text == "2"
+        assert good.split_evidence["content_provenance"]["answer"]["source"] == "original"
+        assert good.split_evidence["content_provenance"]["solution"]["source"] == "original"
+        assert session.scalar(select(Question).where(Question.created_by_job_id == job_id)) is None
         # 异常题只自己进人工，其余继续。
         assert bad.status is CandidateStatus.review_required
         review = job.stage_outputs["question_review"]
@@ -696,14 +927,12 @@ def test_passed_review_is_required_for_automatic_publish(sessions, tmp_path, mon
 def test_publish_requires_current_ai_review(sessions, tmp_path, monkeypatch):
     """内容变化后旧审核结论失效，不能继续作为自动批准依据。"""
 
-    from app.services.imports.stages.route import run_route
-
     with sessions() as session:
         seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
         _seed_review_binding(session, session.get(ImportJob, job_id))
         run_ai_review(
             session, job_id,
-            reviewer=lambda request: _review_response(request, generated_answer="1", generated_solution="2"),
+            reviewer=lambda request: _review_response(request, generated_solution="2"),
         )
         run_embedding(session, job_id, client_factory=_FakeEmbeddingClient)
         session.expire_all()
@@ -740,7 +969,7 @@ def test_fill_clears_expected_missing_and_recomputes_hard_gate(sessions, tmp_pat
 
         run_ai_review(
             session, job_id,
-            reviewer=lambda request: _review_response(request, generated_answer="1", generated_solution="2"),
+            reviewer=lambda request: _review_response(request, generated_solution="2"),
         )
         session.expire_all()
         row = session.get(QuestionCandidate, target.id)
@@ -770,7 +999,7 @@ def test_real_problem_is_never_cleared_by_fill(sessions, tmp_path, monkeypatch):
 
         run_ai_review(
             session, job_id,
-            reviewer=lambda request: _review_response(request, generated_answer="1", generated_solution="2"),
+            reviewer=lambda request: _review_response(request, generated_solution="2"),
         )
         session.expire_all()
         row = session.get(QuestionCandidate, target.id)
@@ -795,10 +1024,10 @@ def test_expected_missing_without_fill_stays_blocking(sessions, tmp_path, monkey
         target.split_evidence = evidence
         session.commit()
 
-        # 模型返回 passed 但不给解析：不得通过，也不得清掉缺失码。
+        # 模型报原图存在解析但未给出安全补全：不得通过，也不得清掉缺失码。
         run_ai_review(
             session, job_id,
-            reviewer=lambda request: _review_response(request, generated_answer="1", generated_solution=None),
+            reviewer=lambda request: _review_response(request, source_solution="present", generated_solution=None),
         )
         session.expire_all()
         row = session.get(QuestionCandidate, target.id)
@@ -824,7 +1053,7 @@ def test_expected_missing_with_nonempty_field_stays_blocking(sessions, tmp_path,
 
         run_ai_review(
             session, job_id,
-            reviewer=lambda request: _review_response(request, generated_answer="1", generated_solution="2"),
+            reviewer=lambda request: _review_response(request, generated_solution="2"),
         )
         session.expire_all()
         row = session.get(QuestionCandidate, target.id)
@@ -930,7 +1159,7 @@ def test_reopen_regions_invalidates_ai_review(sessions, tmp_path, monkeypatch):
         _seed_review_binding(session, session.get(ImportJob, job_id))
         run_ai_review(
             session, job_id,
-            reviewer=lambda request: _review_response(request, generated_answer="1", generated_solution="2"),
+            reviewer=lambda request: _review_response(request, generated_solution="2"),
         )
         session.expire_all()
         job = session.get(ImportJob, job_id)

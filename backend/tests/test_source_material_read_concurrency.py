@@ -323,18 +323,16 @@ async def test_negative_lookup_without_appearance_passes_fence(prepared):
 async def test_fence_is_noop_on_plain_session(prepared):
     """普通（非材料）会话调用 fence 不得发 SQL：写路径/旧依赖覆盖语义不变。"""
     statements: list[str] = []
-    sync_engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
 
     def capture(_conn, _cursor, statement, _params, _context, _many):
         statements.append(statement)
 
-    event.listen(sync_engine, "before_cursor_execute", capture)
+    event.listen(engine.sync_engine, "before_cursor_execute", capture)
     try:
         async with TestSessionLocal() as session:
             await database.finish_source_material_read(
                 session, job_id=prepared["job_id"], identity=ADMIN_IDENTITY
             )
     finally:
-        event.remove(sync_engine, "before_cursor_execute", capture)
-        sync_engine.dispose()
+        event.remove(engine.sync_engine, "before_cursor_execute", capture)
     assert statements == []

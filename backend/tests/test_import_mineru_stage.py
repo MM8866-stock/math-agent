@@ -1195,19 +1195,33 @@ async def test_explicit_reprocess_freezes_new_config_without_changing_parent(
                 max_output_tokens=32768,
             )
         )
-        session.add(
-            ModelBinding(
-                purpose="question_split",
-                provider_id=embedding.provider_id,
-                provider_revision_id=embedding.provider_revision_id,
-                model_name="vision-current",
-                parameters={"supports_images": True, "timeout_seconds": 30},
-                config_version=1000,
-                status=ModelBindingStatus.active,
-                is_enabled=True,
-                created_by=USER_ID,
-                updated_by=USER_ID,
-            )
+        session.add_all(
+            [
+                ModelBinding(
+                    purpose="question_extract_vision",
+                    provider_id=embedding.provider_id,
+                    provider_revision_id=embedding.provider_revision_id,
+                    model_name="vision-current",
+                    parameters={"supports_images": True, "timeout_seconds": 30},
+                    config_version=1000,
+                    status=ModelBindingStatus.active,
+                    is_enabled=True,
+                    created_by=USER_ID,
+                    updated_by=USER_ID,
+                ),
+                ModelBinding(
+                    purpose="question_review",
+                    provider_id=embedding.provider_id,
+                    provider_revision_id=embedding.provider_revision_id,
+                    model_name="vision-current",
+                    parameters={"supports_images": True, "timeout_seconds": 30},
+                    config_version=1001,
+                    status=ModelBindingStatus.active,
+                    is_enabled=True,
+                    created_by=USER_ID,
+                    updated_by=USER_ID,
+                ),
+            ]
         )
         parent_id = await _region_parent(session, parent_inputs)
     monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
@@ -1235,10 +1249,13 @@ async def test_explicit_reprocess_freezes_new_config_without_changing_parent(
         assert child_config["max_polls"] == 8
         assert child_config["request_parameters"]["model_version"] == "vlm-current"
         assert child_config != parent.stage_inputs["mineru_config"]
-        # 新默认单路视觉：显式重跑冻结本次定位绑定、视觉绑定与识别策略，不再冻结复用版本。
-        assert child.stage_inputs["recognition_strategy"] == "single-vision-v1"
-        assert isinstance(child.stage_inputs["extract_binding"], dict)
-        assert "reuse_extraction_version" not in child.stage_inputs
+        # 现行默认 PDF 规则组装：显式重跑冻结定位与审核绑定，不再冻结逐题 extract_binding。
+        from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
+
+        assert child.stage_inputs["recognition_strategy"] == "rule-assembly-ai-review-v1"
+        assert "extract_binding" not in child.stage_inputs
+        assert child.stage_inputs["reuse_extraction_version"] == BLOCK_FIELDS_VERSION
+        assert child.stage_inputs["ai_review"]["binding"]["model_name"] == "vision-current"
         assert child_layout["model_name"] == "vision-current"
         assert parent.stage_inputs["extract_binding"]["binding_id"] == "parent-extract"
 
