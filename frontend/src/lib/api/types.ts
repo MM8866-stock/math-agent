@@ -920,6 +920,8 @@ export interface QuestionProcessingDto {
   question_id: string; version: number; input_hash: string; status: ProcessingStatus
   index_status: 'ready' | 'unavailable'; index_error: string | null; settings_url: string
   dispatch_pending?: boolean
+  /** 仅发起人可见，待决定的解答不替代正式 run。 */
+  preview_run?: QuestionProcessingDto['run']
   run: {
     id: string; status: ProcessingStatus; input_hash: string; created_at: string; started_at: string | null; finished_at: string | null
     attempts: number; error_code: string | null; error_message: string | null; protocol_version: string; catalog_version: string | null

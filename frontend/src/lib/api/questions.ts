@@ -67,9 +67,18 @@ export async function getQuestionProcessing(questionId: string, signal?: AbortSi
 /** 用户显式分析/重分析；同一请求键重复提交不会重复排队。 */
 export async function requestQuestionProcessing(questionId: string, payload: {
   version: number; input_hash: string; idempotency_key: string
-  mode?: 'solution' | 'full'; solution_thinking_level?: 'medium'
+  mode?: 'solution' | 'full'; solution_thinking_level?: 'medium'; preview?: boolean
 }, signal?: AbortSignal) {
   const { data } = await api.post<QuestionProcessingDto>(`/questions/${questionId}/processing`, payload, { signal })
+  return data
+}
+
+export async function decideSolutionPreview(questionId: string, runId: string, payload: {
+  action: 'save' | 'discard'; version: number; input_hash: string
+}, signal?: AbortSignal) {
+  const { data } = await api.post<QuestionProcessingDto>(
+    `/questions/${encodeURIComponent(questionId)}/processing/${encodeURIComponent(runId)}/decision`, payload, { signal },
+  )
   return data
 }
 

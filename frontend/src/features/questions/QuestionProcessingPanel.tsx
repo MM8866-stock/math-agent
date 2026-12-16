@@ -2,10 +2,11 @@
 
 import Link from 'next/link'
 import { GenerationElapsed } from './GenerationElapsed'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionContent } from '@/components/QuestionContent'
-import { getQuestionProcessing, requestQuestionProcessing, type QuestionDto, type QuestionProcessingDto, type ProcessingFeatureCardDto, type ProcessingSolutionCardDto } from '@/lib/api'
+import { decideSolutionPreview, getQuestionProcessing, requestQuestionProcessing, type QuestionDto, type QuestionProcessingDto, type ProcessingFeatureCardDto, type ProcessingSolutionCardDto } from '@/lib/api'
+import { Explanation } from '@/features/papers/Explanation'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
 import { solutionEntry } from '@/lib/view-models/solution-entry'
@@ -45,6 +46,7 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [decision, setDecision] = useState<'save' | 'discard' | null>(null)
   const [confirm, setConfirm] = useState(false)
   const [medium, setMedium] = useState(false)
   const request = useRef(0)
@@ -65,6 +67,11 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
   }, [state, shouldReload, onQuestionChanged])
 
   const visibleStatus = visible?.status
+  const preview = visible?.preview_run
+  const progressRun = preview ?? visible?.run
+  const active = Boolean(visible && (ACTIVE.has(visible.status) || (preview && ACTIVE.has(preview.status))))
+  const awaitingDecision = preview?.status === 'ready' || preview?.status === 'needs_review'
+  const canGenerate = Boolean(visible && !busy && !active && !metadataActive && !awaitingDecision)
   useEffect(() => {
     if (!visibleStatus) return
     if (ACTIVE.has(visibleStatus)) {
@@ -107,7 +114,7 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
     finally { if (current()) setBusy(false) }
   }
   const submit = async () => {
-    if (!visible || busy || metadataActive || ACTIVE.has(visible.status)) return
+    if (!visible || !canGenerate) return
     const signal = controller.current?.signal
     const generation = ++request.current
     const current = () => !signal?.aborted && generation === request.current
@@ -117,19 +124,38 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
     }
     try {
       const result = await requestQuestionProcessing(question.id, {
-        version: visible.version, input_hash: visible.input_hash, idempotency_key: retryKey.current.key, mode: 'solution',
+        version: visible.version, input_hash: visible.input_hash, idempotency_key: retryKey.current.key, mode: 'solution', preview: true,
         ...(medium ? { solution_thinking_level: 'medium' as const } : {}),
       }, signal)
       if (!current()) return
       setState(result); setConfirm(false); setMedium(false); retryKey.current = null
       onExpand?.()
-      if (result.dispatch_pending) setNotice('任务已保存，后台会自动补投；无需重复点击。')
     } catch (cause) {
       if (current()) setError(toErrorView(cause).message)
     } finally { if (current()) setBusy(false) }
   }
+  const decide = async (action: 'save' | 'discard') => {
+    if (!visible || !preview || busy || active || (action === 'save' && metadataActive)) return
+    const signal = controller.current?.signal
+    const generation = ++request.current
+    const current = () => !signal?.aborted && generation === request.current
+    setBusy(true); setDecision(action); setError(null); setNotice(null)
+    try {
+      const result = await decideSolutionPreview(question.id, preview.id, {
+        action, version: visible.version, input_hash: visible.input_hash,
+      }, signal)
+      if (!current()) return
+      setState(result)
+      setNotice(action === 'save' ? '解答已保存。' : '已放弃本次预览，原解答未更改。')
+      if (action === 'save' && result.version === question.version) await onQuestionChanged?.()
+    } catch (cause) {
+      if (current()) setError(toErrorView(cause).message)
+    } finally {
+      if (current()) { setBusy(false); setDecision(null) }
+    }
+  }
   // GET 轮询无副作用，复用隐藏/离线暂停及错误退避，提交或刷新使旧响应失效。
-  usePolling(Boolean(visible && ACTIVE.has(visible.status) && !busy), async () => {
+  usePolling(active && !busy, async () => {
     const signal = controller.current?.signal
     const generation = ++request.current
     const current = () => !signal?.aborted && generation === request.current
@@ -148,9 +174,8 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
   const historical = visible?.status === 'stale' || run?.status === 'stale' || Boolean(run && run.input_hash !== visible?.input_hash)
   const failed = visible?.status === 'failed' || run?.status === 'failed'
   const reviewing = visible?.status === 'needs_review' || run?.status === 'needs_review' || (card && card.completeness.status !== 'analyzable')
-  const active = visible && ACTIVE.has(visible.status)
-  const ready = visible?.status === 'ready' && run?.status === 'ready' && !historical && !reviewing && !error
-  const occupied = Boolean(active || (busy && confirm))
+  const ready = visible?.status === 'ready' && run?.status === 'ready' && !historical && !reviewing
+  const occupied = active || (busy && confirm) || decision !== null
   useEffect(() => {
     onActiveChange?.(occupied)
     return () => onActiveChange?.(false)
@@ -159,11 +184,11 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
     <div className="grid gap-3 sm:grid-cols-2">
       <div className="min-w-0 space-y-2 text-sm text-slate-600">
         <button type="button" className="w-full rounded-lg bg-indigo-600 px-3 py-2 font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700 enabled:active:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50"
-          disabled={busy || !visible || Boolean(active) || metadataActive} onClick={() => setConfirm(true)}>生成答案与解析</button>
+          disabled={!canGenerate} onClick={() => setConfirm(true)}>生成答案与解析</button>
         {metadataActive ? <p>难度与知识点分析中，请等待任务结束后再生成解答。</p> : active ? (
-          <p role="status" className="text-indigo-700">{visible.status === 'queued' ? '任务已排队，等待后台领取。' : '正在生成，状态将自动刷新。'}</p>
-        ) : <p>保留原文和人工编辑，不生成难度与知识点。</p>}
-        {run && <p className="text-xs">{run.mode === 'solution' ? '答案与解析' : '完整生成'}<GenerationElapsed key={run.id} created={run.created_at} finished={run.finished_at} active={Boolean(active)} /></p>}
+          <p role="status" className="text-indigo-700">{(progressRun?.status ?? visibleStatus) === 'queued' ? '任务已排队，等待后台领取。' : '正在生成，状态将自动刷新。'}</p>
+        ) : awaitingDecision ? <p role="status">请先选择保存或放弃本次预览。</p> : <p>先预览，再决定是否保存。保留原文和人工编辑，不生成难度与知识点。</p>}
+        {progressRun && <p className="text-xs">{progressRun.mode === 'solution' ? '答案与解析' : '完整生成'}<GenerationElapsed key={progressRun.id} created={progressRun.created_at} finished={progressRun.finished_at} active={active} /></p>}
       </div>
       {metadataActionsRef && <div className="min-w-0 space-y-2 text-sm text-slate-600" ref={metadataActionsRef} />}
     </div>
@@ -172,8 +197,11 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
     {error && !confirm && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
     {shouldReload && !error && <p role="status" className="text-sm text-slate-500">正在同步题目…</p>}
     {versionChanged && (!shouldReload || error) && <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">题目已被其他操作更新，请刷新整个详情页后再生成。</p>}
-    {notice && active && <p role="status" className="text-sm text-amber-800">{notice}</p>}
-    {visible?.status === 'pending' && (
+    {visible?.dispatch_pending && active && <p role="status" className="text-sm text-amber-800">任务已保存，后台会自动补投；无需重复点击。</p>}
+    {notice && <p role="status" className="text-sm text-teal-800">{notice}</p>}
+    {preview && !active && visible && <SolutionPreview run={preview} currentHash={visible.input_hash} busy={busy}
+      decision={decision} metadataActive={metadataActive} onDecide={decide} />}
+    {visible?.status === 'pending' && !preview && (
       <p className="text-sm text-slate-500">
         {question.pilot_solution
           ? '已有导入 AI 解析；题库暂无正式生成任务，打开页面不会触发模型调用。'
@@ -187,10 +215,10 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
     {historical && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800"><strong>结果已过期</strong>。以下为旧输入的历史结果，请根据当前题目重新生成。</p>}
     {reviewing && !historical && !failed && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">待复核。以下内容存在缺失或不确定之处，仅供参考，不等于人工确认结论。</p>}
     {ready && !card && <p className="text-sm text-amber-800">未返回生成结果，请刷新生成状态。</p>}
-    {card && !active && !failed && (historical
+    {card && !failed && !ACTIVE.has(visibleStatus ?? '') && (historical
       ? <details><summary className="cursor-pointer text-sm">查看历史题意与解法</summary><FeatureCard card={card} showAnswer={false} /></details>
       : <FeatureCard card={card} showAnswer={ready || (Boolean(reviewing) && (card.final_answer === null || (card.completeness.status === 'analyzable' && !card.uncertainties.length)))} />)}
-    {(visible || error) && children?.(!historical && !failed && !active ? card?.applied_fields : undefined)}
+    {(visible || error) && children?.(!historical && !failed && !ACTIVE.has(visibleStatus ?? '') ? card?.applied_fields : undefined)}
     {visible && <details className="space-y-2 text-xs text-slate-500">
       <summary className="w-fit cursor-pointer text-sm font-medium hover:text-slate-900">运行详情</summary>
       {visible?.run ? <div className="space-y-1 break-all text-xs text-slate-500"><p>模型：{visible.run.model?.model_name || '创建任务时未配置'}{run?.model?.timeout_seconds != null && ` · 超时 ${run.model.timeout_seconds} 秒`}{run?.model?.thinking_level && ` · 思考等级 ${run.model.thinking_level}`} · 流程版本 {visible.run.model?.process_policy_version ?? '无'} · 协议 {visible.run.protocol_version}{visible.run.mode !== 'solution' && ` · 目录 ${visible.run.catalog_version || '创建任务时不可用'}`}</p><p>任务 {visible.run.id} · 创建 {new Date(visible.run.created_at).toLocaleString('zh-CN')}{visible.run.finished_at ? ` · 结束 ${new Date(visible.run.finished_at).toLocaleString('zh-CN')}` : ''}</p></div> : null}
@@ -198,7 +226,7 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
     </details>}
     </section>
     <ConfirmDialog open={confirm} title={run ? '确认重新生成答案与解析' : '确认生成答案与解析'}
-      description="将调用答案与解析生成模型生成答案与解析，保留原文与人工编辑。不会生成难度与知识点。向量模型可用时还会更新检索索引，可能产生模型费用。已有历史保留，旧索引在排队时失效。"
+      description="新解答会先显示预览。选择保存后才会更新 AI 解答和检索索引，保留原文与人工编辑。不会生成难度与知识点。生成预览会调用解答模型及可用的向量模型，即使不保存也可能产生模型费用。"
       confirmLabel="确认生成" busy={busy} confirmDisabled={metadataActive || Boolean(active)} onCancel={() => { setConfirm(false); setMedium(false) }} onConfirm={() => void submit()}>
       <label className="mt-4 flex items-start gap-2 text-sm text-slate-800">
         <input className="mt-1" type="checkbox" checked={medium} disabled={busy} onChange={(event) => setMedium(event.target.checked)} />
@@ -208,6 +236,47 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
       {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
     </ConfirmDialog>
   </div>
+}
+
+function SolutionPreview({ run, currentHash, busy, decision, metadataActive, onDecide }: {
+  run: NonNullable<QuestionProcessingDto['preview_run']>
+  currentHash: string
+  busy: boolean
+  decision: 'save' | 'discard' | null
+  metadataActive?: boolean
+  onDecide: (action: 'save' | 'discard') => Promise<void>
+}) {
+  const id = useId()
+  const stale = run.status === 'stale' || run.input_hash !== currentHash
+  const card = !stale && run.status !== 'failed' ? run.result : null
+  const canSave = run.status === 'ready' && card?.completeness.status === 'analyzable'
+    && !card.uncertainties.length && Boolean(card.final_answer?.text.trim() && card.steps.length)
+  return <section aria-label="新解答预览" className="question-math-layout min-w-0 space-y-4 rounded-xl border border-teal-200 bg-white p-4 sm:p-5">
+    <header className="flex flex-wrap items-baseline justify-between gap-2">
+      <h3 className="font-semibold text-teal-900">新解答预览 · 未保存</h3>
+      <span className="text-xs text-slate-500">{run.model?.model_name}</span>
+    </header>
+    {stale || run.status === 'failed' ? (
+      <p role="alert" className="text-sm text-amber-800">{stale ? '预览已过期。' : '生成失败。'}{run.error_message} 原解答未更改。</p>
+    ) : <>
+      {!canSave && <div role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+        <p>新解答需要复核，暂不能保存。可选择“不保存”后重新生成。</p>
+        {card && <TextList title="待核对内容" items={[...card.completeness.missing, ...card.completeness.conflicts, ...card.completeness.reasons, ...card.uncertainties]} />}
+      </div>}
+      {card && <div className="leading-8"><Explanation id={id} pending={!canSave} pilot={{
+        answer: card.final_answer?.text ?? '', entry: card.entry, steps: card.steps.map(step => step.action),
+        verification: card.verification, pitfall: card.pitfall,
+      }} /></div>}
+    </>}
+    <footer className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-100 pt-3">
+      {canSave && <p className="mr-auto text-xs text-slate-600">关闭后可再查看，原解答保持不变。</p>}
+      <button type="button" className={BUTTON} disabled={busy} onClick={() => void onDecide('discard')}>
+        {decision === 'discard' ? '正在放弃…' : '不保存'}
+      </button>
+      {canSave && <button type="button" className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+        disabled={busy || metadataActive} onClick={() => void onDecide('save')}>{decision === 'save' ? '正在保存…' : '保存解答'}</button>}
+    </footer>
+  </section>
 }
 
 function TextList({ title, items }: { title: string; items: string[] }) {
