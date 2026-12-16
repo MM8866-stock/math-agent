@@ -18,7 +18,9 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 import json
+import threading
 import time as real_time
+from types import SimpleNamespace
 import uuid
 
 import pytest
@@ -800,3 +802,169 @@ def test_same_operation_resume_keeps_spent_budget_logical_id_and_deadline(sessio
         assert len(record["_attempts"]) == 5
         assert len(clock.waits) == 4
         assert db.get(ImportJob, job_id).stage_inputs == frozen_inputs
+
+
+# ---------------------------------------------- 并发重试队列、反馈预算与派发去重（纯单测）
+
+
+def test_p1_ai_review_retry_queue_caps_prepared_requests_and_rolls_back_before_wait(monkeypatch):
+    """P1+P2: 等待重试的已准备请求与在途请求合计不超过并发上限；异常退出时先 rollback 再等线程。"""
+
+    active_prepared = 0
+    peak_prepared = 0
+    cids = tuple(uuid.uuid4() for _ in range(10))
+    run = ai_review_module._Run(
+        job_id=uuid.uuid4(), token="tok", owner="own", executor="exe",
+        config_fingerprint="cfg", source_fingerprint="src",
+        binding={"request_parameters": {"max_attempts": 2, "retry_delay_seconds": 0.05}},
+        candidate_ids=cids,
+    )
+
+    class DummyDb:
+        def __init__(self):
+            self.events: list[str] = []
+
+        def rollback(self):
+            self.events.append("rollback")
+
+    monkeypatch.setattr(ai_review_module, "_claim_candidate", lambda db, r, cid: SimpleNamespace(candidate_id=cid, blockers=()))
+    monkeypatch.setattr(ai_review_module, "_reserve", lambda db, r, claim: (1, uuid.uuid4()))
+    monkeypatch.setattr(ai_review_module, "_note_attempt", lambda db, r, claim, attempt, *, retry: None)
+    monkeypatch.setattr(ai_review_module, "evaluate_response", lambda raw, req, *, blockers: SimpleNamespace(status="passed"))
+
+    def fake_prepare(db, r, claim, *, injected):
+        nonlocal active_prepared, peak_prepared
+        active_prepared += 1
+        peak_prepared = max(peak_prepared, active_prepared)
+        return {"candidate_id": str(claim.candidate_id), "bundle": {"problems": []}, "messages": []}, SimpleNamespace()
+
+    def fake_save(db, r, claim, request, decision, attempts, *, post_repair_verification=None):
+        nonlocal active_prepared
+        active_prepared -= 1
+
+    monkeypatch.setattr(ai_review_module, "_prepare", fake_prepare)
+    monkeypatch.setattr(ai_review_module, "_save", fake_save)
+
+    seen_calls: dict[str, int] = {}
+
+    def flaky_network(r, model, request, logical_id):
+        cid = request["candidate_id"]
+        seen_calls[cid] = seen_calls.get(cid, 0) + 1
+        if seen_calls[cid] == 1:
+            raise TimeoutError("fast transient error")
+        return {"ok": True}
+
+    monkeypatch.setattr(ai_review_module, "_network_review", flaky_network)
+    ai_review_module._run_candidates_concurrently(DummyDb(), run, concurrency=3)
+    assert peak_prepared <= 3
+
+    # 验证异常退出时先 rollback 再等待慢线程结束（由 rollback 释放慢线程，确定性同步无时间竞态）。
+    slow_started = threading.Event()
+    slow_release = threading.Event()
+
+    class SyncDb(DummyDb):
+        def rollback(self):
+            super().rollback()
+            slow_release.set()
+
+    db = SyncDb()
+    cids2 = tuple(uuid.uuid4() for _ in range(2))
+    run2 = ai_review_module._Run(
+        job_id=uuid.uuid4(), token="tok", owner="own", executor="exe",
+        config_fingerprint="cfg", source_fingerprint="src",
+        binding={"request_parameters": {"max_attempts": 2, "retry_delay_seconds": 0}},
+        candidate_ids=cids2,
+    )
+
+    def net_slow_and_fast(r, model, request, logical_id):
+        if request["candidate_id"] == str(cids2[0]):
+            slow_started.set()
+            assert slow_release.wait(timeout=2.0)
+            db.events.append("slow_done")
+            return {"ok": True}
+        assert slow_started.wait(timeout=2.0)
+        return {"ok": True}
+
+    def note_raises(db_arg, r, claim, attempt, *, retry):
+        if claim.candidate_id == cids2[1]:
+            raise ImportStageSuperseded("STALE", "cancelled", retryable=False)
+
+    monkeypatch.setattr(ai_review_module, "_network_review", net_slow_and_fast)
+    monkeypatch.setattr(ai_review_module, "_note_attempt", note_raises)
+    with pytest.raises(ImportStageSuperseded):
+        ai_review_module._run_candidates_concurrently(db, run2, concurrency=2)
+    assert "rollback" in db.events and "slow_done" in db.events
+    assert db.events.index("rollback") < db.events.index("slow_done")
+
+
+def test_p2_ai_review_retry_feedback_respects_frozen_char_budget():
+    """P2-7: 逐题审核重试反馈必须计入冻结的 max_input_chars 预算，剩余空间不足时省略。"""
+    tight_request = {
+        "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "data"}],
+        "_prompt_char_count": 995,
+        "_max_input_chars": 1000,
+    }
+    res_tight = ai_review_module._with_retry_feedback(tight_request, "field_checks.stem_text invalid")
+    assert len(res_tight["messages"]) == 2
+
+    roomy_request = {
+        "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "data"}],
+        "_prompt_char_count": 900,
+        "_max_input_chars": 1000,
+    }
+    res_roomy = ai_review_module._with_retry_feedback(roomy_request, "x" * 300)
+    assert len(res_roomy["messages"]) == 3
+    appended = res_roomy["messages"][-1]["content"]
+    assert 900 + len(appended) <= 1000
+
+
+def test_duplicate_mineru_dispatch_raises_superseded_and_does_not_fail_running_job(monkeypatch):
+    """重复派发命中 MINERU_IN_PROGRESS 必须作为 ImportStageSuperseded 退出，不得把运行中的任务误杀为 IMPORT_STAGE_UNEXPECTED。"""
+    from app.models import ImportJobStage
+    from app.services.imports.layout_config import mineru_layout_config
+    from app.services.imports.stages.prepare_pdf import ImportStageError
+    from app.tasks.import_pipeline import dispatcher
+
+    job_id = uuid.uuid4()
+    job = SimpleNamespace(
+        id=job_id,
+        paper_id=uuid.uuid4(),
+        status=ImportJobStatus.running,
+        current_stage=ImportJobStage.mineru,
+        cancel_requested=False,
+        error_code=None,
+        error_detail=None,
+        trace_id="0" * 32,
+        stage_inputs={
+            "pipeline_version": "mineru-region-v1",
+            "recognition_mode": "rule_assembly",
+            "layout_config": mineru_layout_config(),
+        },
+        stage_states={"mineru": {"status": "running", "attempt_token": "live-token"}},
+        stage_outputs={},
+    )
+
+    class FakeDb:
+        def get(self, model, ident, **kwargs):
+            return job if ident == job_id else None
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def add(self, obj):
+            pass
+
+    def raise_in_progress(_db, _job_id, _stage):
+        exc = ImportStageSuperseded("MINERU_IN_PROGRESS", "MinerU 阶段仍在处理中", retryable=False)
+        assert isinstance(exc, ImportStageError)
+        raise exc
+
+    monkeypatch.setattr(dispatcher, "_run_stage", raise_in_progress)
+    monkeypatch.setattr(dispatcher, "restore_import_trace", lambda _db, _job: "0" * 32)
+    assert dispatcher.run_import_job(FakeDb(), job_id) is False
+    assert job.status is ImportJobStatus.running
+    assert job.error_code is None
+    assert job.stage_states["mineru"]["status"] == "running"

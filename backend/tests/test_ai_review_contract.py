@@ -11,9 +11,13 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+from types import SimpleNamespace
+import uuid
 
+import httpx
 import pytest
 
+from app.services.imports import ai_review
 from app.services.imports.ai_review_compact import (
     COMPACT_SCHEMA,
     serialize_compact_result,
@@ -29,6 +33,11 @@ from app.services.imports.ai_review_contract import (
     public_model,
 )
 from app.services.questions.content_provenance import serialize_ai_review
+from app.services.settings.model_providers import (
+    ModelProviderHttpGateway,
+    _apply_thinking_level,
+    _parse_chat_sse_stream,
+)
 
 INPUT_HASH = "a" * 64
 BUNDLE_HASH = "b" * 64
@@ -1199,3 +1208,171 @@ def _legacy_review_cache(session, job, candidate, *, payload: dict) -> dict:
     candidate.split_evidence = evidence
     session.flush()
     return record
+
+
+# ------------------------------------------------------- 出站网关、SSE 与思考参数回归
+
+
+class _PublicResolver:
+    async def resolve(self, hostname: str, port: int = 443) -> list[str]:
+        return ["1.1.1.1"]
+
+
+@pytest.mark.asyncio
+async def test_p1_generic_https_non_reasoning_endpoint_stays_non_streaming():
+    """P1-3: 普通 HTTPS OpenAI 兼容端点不因 HTTPS 被强制切流式或注入 stream_options。"""
+    seen = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        body = {
+            "id": "chatcmpl-plain",
+            "model": "custom-model",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": '{"ok":true}'}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
+        }
+        return httpx.Response(200, json=body)
+
+    gateway = ModelProviderHttpGateway(resolver=_PublicResolver(), transport=httpx.MockTransport(respond))
+    result = await gateway.chat(
+        api_url="https://api.custom-vendor.example/v1",
+        api_key="k",
+        model="custom-model",
+        messages=[{"role": "user", "content": "hi"}],
+        max_output_tokens=2048,
+    )
+    assert seen[0]["stream"] is False
+    assert "stream_options" not in seen[0]
+    assert result["choices"][0]["message"]["content"] == '{"ok":true}'
+
+
+def test_p2_sse_parser_rejects_error_events_and_incomplete_streams():
+    """P2-4: SSE 聚合器必须拦截流内 error 事件及缺失结束标记的半截流。"""
+    errored_after_content = (
+        'data: {"id":"c1","model":"m","choices":[{"index":0,"delta":{"content":"{\\"ok\\":true}"},"finish_reason":null}]}\n\n'
+        'event: error\n'
+        'data: {"message":"upstream aborted"}\n\n'
+    ).encode("utf-8")
+    with pytest.raises(ValueError, match="sse_stream_error"):
+        _parse_chat_sse_stream(errored_after_content, "m")
+
+    json_error_chunk = (
+        'data: {"id":"c1","model":"m","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}]}\n\n'
+        'data: {"error":{"message":"rate limit"}}\n\n'
+    ).encode("utf-8")
+    with pytest.raises(ValueError, match="sse_stream_error"):
+        _parse_chat_sse_stream(json_error_chunk, "m")
+
+    truncated_no_done = (
+        'data: {"id":"c1","model":"m","choices":[{"index":0,"delta":{"content":"{\\"ok\\":true}"},"finish_reason":null}]}\n\n'
+    ).encode("utf-8")
+    with pytest.raises(ValueError, match="incomplete_sse_stream"):
+        _parse_chat_sse_stream(truncated_no_done, "m")
+
+    # 流错误和断流按外部传输失败退避重试。
+    assert ai_review._call_failure(ValueError("sse_stream_error")).code == "ai_review_call_failed"
+    assert ai_review._call_failure(ValueError("incomplete_sse_stream")).code == "ai_review_call_failed"
+
+
+@pytest.mark.parametrize("envelope,expected", [
+    ({"error": {"message": "private provider error"}}, "ai_review_call_failed"),
+    ({"status": "failed"}, "ai_review_call_failed"),
+    ({"choices": [{"finish_reason": "failed"}]}, "ai_review_call_failed"),
+    ({"choices": [{"finish_reason": "length"}]}, "ai_review_invalid_response"),
+])
+def test_review_gateway_distinguishes_provider_failure_and_model_truncation(monkeypatch, envelope, expected):
+    async def chat(**_kwargs):
+        return envelope
+
+    monkeypatch.setattr(ai_review, "get_model_http_gateway", lambda: SimpleNamespace(chat=chat))
+    run = SimpleNamespace(job_id=uuid.uuid4(), binding={"request_parameters": {"timeout_seconds": 5}})
+    model = SimpleNamespace(api_url="https://example.invalid", api_key="key", model_name="review", temperature=0,
+                            top_p=1, max_output_tokens=1000, api_path="/chat/completions", api_style="chat_completions",
+                            custom_headers={}, default_thinking_level=None, provider_id=uuid.uuid4(),
+                            binding_id=uuid.uuid4(), revision_id=uuid.uuid4())
+    with pytest.raises(ai_review.ReviewFailure) as exc:
+        ai_review._network_review(run, model, {"messages": []}, uuid.uuid4())
+    assert exc.value.code == expected
+    assert "private provider error" not in exc.value.message
+
+
+def test_review_gateway_folds_system_instructions_into_user_message_without_mutating_request(monkeypatch):
+    """验证 AI 审核出站时把 system 规范折叠进首条 user 消息且不篡改原 request。"""
+    seen_messages = []
+
+    async def chat(**kwargs):
+        seen_messages.append(kwargs["messages"])
+        return {"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}
+
+    monkeypatch.setattr(ai_review, "get_model_http_gateway", lambda: SimpleNamespace(chat=chat))
+    run = SimpleNamespace(job_id=uuid.uuid4(), binding={"request_parameters": {"timeout_seconds": 5}})
+    model = SimpleNamespace(api_url="https://example.invalid", api_key="key", model_name="review", temperature=0,
+                            top_p=1, max_output_tokens=1000, api_path="/chat/completions", api_style="chat_completions",
+                            custom_headers={}, default_thinking_level=None, provider_id=uuid.uuid4(),
+                            binding_id=uuid.uuid4(), revision_id=uuid.uuid4())
+    request = {
+        "messages": [
+            {"role": "system", "content": "STRICT SCHEMA RULES"},
+            {"role": "user", "content": [{"type": "text", "text": "QUESTION JSON"}]},
+        ]
+    }
+    ai_review._network_review(run, model, request, uuid.uuid4())
+    assert len(seen_messages) == 1
+    sent = seen_messages[0]
+    assert len(sent) == 1 and sent[0]["role"] == "user"
+    assert sent[0]["content"] == [
+        {"type": "text", "text": "STRICT SCHEMA RULES"},
+        {"type": "text", "text": "QUESTION JSON"},
+    ]
+    assert request["messages"][0]["role"] == "system"
+    assert len(request["messages"][1]["content"]) == 1
+
+
+def test_p2_gemini_explicit_off_sets_thinking_budget_zero():
+    """P2: Gemini Flash 保留已保存的默认 off；Gemini Pro 跳过默认 off、显式 off 抛不可重试 BusinessError。"""
+    from app.utils.errors import BusinessError
+
+    # 1. Gemini 2.5 Pro 自动填充的默认 off（非显式覆盖）不注入 thinkingBudget=0。
+    pro_default: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
+    _apply_thinking_level(
+        pro_default, "google_generative_ai", "off",
+        supports_reasoning=True, explicit_override=False, model="gemini-2.5-pro",
+    )
+    assert "thinkingConfig" not in pro_default["generationConfig"]
+
+    # 2. Gemini 2.5 Flash 已保存的默认 off（supports_reasoning=True, 跟随默认）保留 thinkingBudget=0。
+    flash_default: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
+    _apply_thinking_level(
+        flash_default, "google_generative_ai", "off",
+        supports_reasoning=True, explicit_override=False, model="gemini-2.5-flash",
+    )
+    assert flash_default["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+    # 3. 用户显式覆盖 off + Gemini 2.5 Flash -> 下发 thinkingBudget=0。
+    flash_explicit: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
+    _apply_thinking_level(
+        flash_explicit, "google_generative_ai", "off", explicit_override=True, model="gemini-2.5-flash",
+    )
+    assert flash_explicit["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+    # 4. 用户显式覆盖 off + Gemini 2.5 Pro -> 显式抛不可重试 BusinessError。
+    pro_explicit: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
+    with pytest.raises(BusinessError):
+        _apply_thinking_level(
+            pro_explicit, "google_generative_ai", "off", explicit_override=True, model="gemini-2.5-pro",
+        )
+
+
+def test_p2_dashscope_regional_maas_endpoint_enables_streaming():
+    """P2: 阿里云 Model Studio 官方区域端点（如新加坡 maas.aliyuncs.com）保留流式，但不顺带注入 enable_thinking=False。"""
+    from app.services.settings.model_providers import _should_stream_chat
+
+    sg_target = SimpleNamespace(hostname="dashscope.ap-southeast-1.maas.aliyuncs.com")
+    assert _should_stream_chat("chat_completions", sg_target, supports_reasoning=True) is True
+    assert _should_stream_chat("chat_completions", SimpleNamespace(hostname="api.unknown.example"), supports_reasoning=False) is False
+    sg_payload: dict[str, object] = {"model": "qwen3.7-plus"}
+    _apply_thinking_level(
+        sg_payload, "chat_completions", "off",
+        hostname="dashscope.ap-southeast-1.maas.aliyuncs.com", supports_reasoning=False,
+    )
+    assert "enable_thinking" not in sg_payload

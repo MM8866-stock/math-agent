@@ -1,5 +1,6 @@
-import uuid
 from copy import deepcopy
+from types import SimpleNamespace
+import uuid
 
 import pytest
 from sqlalchemy import select
@@ -171,3 +172,23 @@ async def test_failed_items_refresh_only_when_explicit(manifest, sync_factory, m
         ))
         assert event.evidence['include_failed'] is True
         assert sorted(event.evidence['failed_item_ids']) == sorted([str(ids[1]), str(ids[2])])
+
+
+def test_p2_batch_config_refresh_detects_mixed_original_snapshots():
+    """P2-11: 批次中排队条目已刷新而失败条目仍用旧快照时，必须按原配置分组识别。"""
+    id_queued = uuid.uuid4()
+    id_failed = uuid.uuid4()
+    payload = {
+        "pipeline_version": "zjw-question-llm-v1",
+        "extract_prompt_version": "old-v1",
+        "pending_execution_configs": {
+            "snapshots": {
+                "2": {"pipeline_version": "zjw-question-llm-v1", "extract_prompt_version": "new-v2"},
+            },
+            "items": {str(id_queued): "2"},
+        },
+    }
+    items = [SimpleNamespace(id=id_queued), SimpleNamespace(id=id_failed)]
+    groups = refresh._original_groups(payload, items)
+    assert len(groups) == 2
+    assert sum(len(group_ids) for _, _, group_ids in groups) == 2

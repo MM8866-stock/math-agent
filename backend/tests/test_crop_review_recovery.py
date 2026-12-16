@@ -10,27 +10,41 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import asyncio
 import uuid
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import delete, func, select, text
 
 from app.config import settings
 from app.database import get_async_session, get_source_material_session
 from app.models import (
+    CandidateStatus,
     File,
     ImportJob,
     ImportJobStage,
     ImportJobStatus,
+    ImportJobType,
+    Paper,
+    PaperQuestion,
+    Question,
+    QuestionCandidate,
 )
+from app.pipeline.mineru_client import MinerUError
+from app.services.imports.stages import layout, mineru as mineru_stage
 from app.services.imports.stages.mineru import run_mineru
+from app.services.imports.stages.prepare_pdf import ImportStageError
+from app.tasks.import_pipeline.dispatcher import run_import_job
 from app.utils.security import create_jwt_token
-from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal
+from tests import conftest
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
+from tests.conftest import TestSessionLocal
 from tests.mineru_region_fixtures import (
     ADMIN,
     FakeMinerUClient,
@@ -45,14 +59,10 @@ PDF_ONLY_KEYS = {"schema_version", "policy", "source_mode", "reason_code", "oper
 
 
 @pytest.fixture
-def sessions(clean_business_tables):
-    """同步 session 工厂，绑定专用 questionbank_test；用完释放连接池。"""
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
+def sessions(committed_case):
+    """同步 session 工厂，复用会话级 NullPool 引擎并在每例结束后独占清理（N+1）。"""
+    del committed_case
+    return conftest._get_sync_session_factory()
 
 
 def _source_sha(session, job_id: uuid.UUID) -> str:
@@ -470,3 +480,742 @@ def test_unknown_policy_fails_closed_before_any_write(sessions, tmp_path, monkey
         assert job.stage_inputs == before
         assert job.status is ImportJobStatus.failed
         assert "regions" not in job.stage_outputs
+
+
+# ---------------------------------------------- 自动裁剪恢复：阶段与派发器集成
+
+
+class _FailingMinerU:
+    """submit_file 立即失败的 MinerU 替身，用于验证自动恢复的故障入口。"""
+
+    def __init__(self, code: str = "MINERU_REMOTE_FAILED") -> None:
+        self.code = code
+
+    async def submit_file(self, *args, **kwargs):
+        raise MinerUError(self.code, "MinerU 远端处理失败", retryable=True)
+
+
+def _seed_stage_job(sessions, tmp_path, monkeypatch, *, policy: str | None) -> uuid.UUID:
+    """真实 PDF/MinerU 任务，可选写入新策略；其余输入与生产入口一致。"""
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    with sessions() as session:
+        seeded = seed_region_job(session, settings.STORAGE_ROOT)
+        job = session.get(ImportJob, seeded["job_id"])
+        inputs = dict(job.stage_inputs)
+        inputs.pop("crop_recovery_policy", None)
+        if policy is not None:
+            inputs["crop_recovery_policy"] = policy
+        job.stage_inputs = inputs
+        session.commit()
+    return seeded["job_id"]
+
+
+def _stage_state(sessions, job_id: uuid.UUID) -> tuple:
+    with sessions() as session:
+        job = session.get(ImportJob, job_id)
+        return job.status, job.current_stage, dict(job.stage_outputs or {}), job.error_code
+
+
+def _run_stage_job(sessions, job_id: uuid.UUID) -> bool:
+    with sessions() as session:
+        return run_import_job(session, job_id)
+
+
+def _install_failing_mineru(monkeypatch, code: str = "MINERU_REMOTE_FAILED") -> None:
+    monkeypatch.setattr(mineru_stage, "MinerUClient", lambda: _FailingMinerU(code))
+
+
+def _install_working_mineru(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(mineru_stage, "MinerUClient", lambda: FakeMinerUClient(mineru_result(tmp_path)))
+
+
+def _fail_labels(*args, **kwargs):
+    raise ImportStageError("REGION_LABELS_INVALID", "标签结果无法用于切题", retryable=True)
+
+
+def _stage_regions(sessions, job_id: uuid.UUID) -> dict:
+    return _stage_state(sessions, job_id)[2].get("regions") or {}
+
+
+def test_new_policy_mineru_failure_reaches_crop_review_with_a_pdf_only_draft(sessions, tmp_path, monkeypatch):
+    """MinerU 失败不落成死胡同：派发器自动生成 PDF-only 草稿，可读可保存，零额外模型调用。"""
+    job_id = _seed_stage_job(sessions, tmp_path, monkeypatch, policy=POLICY)
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    _install_failing_mineru(monkeypatch)
+
+    assert _run_stage_job(sessions, job_id) is False
+
+    status, stage, _outputs, code = _stage_state(sessions, job_id)
+    assert status is ImportJobStatus.awaiting_region_review, code
+    assert stage is ImportJobStage.awaiting_region_review
+    regions = _stage_regions(sessions, job_id)
+    assert regions["recovery"]["schema_version"] == "crop-review-draft-v1"
+    assert regions["recovery"]["policy"] == POLICY
+    assert regions["recovery"]["source_mode"] == "pdf_only"
+    assert regions["recovery"]["reason_code"] == "MINERU_REMOTE_FAILED"
+
+    detail = asyncio.run(call("GET", f"/imports/{job_id}"))
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["workflow"] == {"phase": "crop_review", "manual_content_required": False}
+    draft = asyncio.run(call("GET", f"/imports/{job_id}/regions"))
+    assert draft.status_code == 200, draft.text
+    assert draft.json()["questions"] == []
+    assert draft.json()["recovery"]["source_mode"] == "pdf_only"
+    saved = asyncio.run(call("PUT", f"/imports/{job_id}/regions", {
+        "expected_revision": draft.json()["revision"],
+        "manifest": {"schema_version": "question-regions-v2", "questions": [], "shared_materials": [],
+                     "block_overrides": [], "manual_regions": []},
+    }))
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["questions"] == []
+    assert gateway.label_calls == 0 and gateway.vision_calls == 0
+
+
+def test_new_policy_locating_failure_stays_failed_without_crop_recovery_draft(sessions, tmp_path, monkeypatch):
+    """定位协议失败不再自动降级为手工裁图草稿，任务保持 failed 且不生成恢复草稿。"""
+    job_id = _seed_stage_job(sessions, tmp_path, monkeypatch, policy=POLICY)
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    _install_working_mineru(monkeypatch, tmp_path)
+    assert _run_stage_job(sessions, job_id) is True  # MinerU 成功，拨到定位
+
+    monkeypatch.setattr(layout, "_request_labels", _fail_labels)
+    assert _run_stage_job(sessions, job_id) is False  # 定位失败保持 failed，不再降级为裁图草稿
+
+    status, stage, _outputs, code = _stage_state(sessions, job_id)
+    assert status is ImportJobStatus.failed, code
+    assert stage is ImportJobStage.locating_questions
+    assert code == "REGION_LABELS_INVALID"
+    assert not _stage_regions(sessions, job_id)
+
+    detail = asyncio.run(call("GET", f"/imports/{job_id}"))
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["status"] == "failed"
+    assert detail.json()["stage"] == "locating_questions"
+    assert detail.json()["error_code"] == "REGION_LABELS_INVALID"
+    assert (detail.json().get("workflow") or {}).get("phase") != "crop_review"
+    draft = asyncio.run(call("GET", f"/imports/{job_id}/regions"))
+    assert draft.status_code != 200 or not (draft.json().get("recovery") or {})
+    assert gateway.label_calls == 0 and gateway.vision_calls == 0
+
+
+@pytest.mark.parametrize("stage", ["mineru", "locating"])
+def test_legacy_jobs_keep_the_failed_retry_behaviour_without_upgrade(sessions, tmp_path, monkeypatch, stage):
+    """无策略的历史任务：同一失败保持 failed，不生成草稿、不被派发器悄悄升级。"""
+    job_id = _seed_stage_job(sessions, tmp_path, monkeypatch, policy=None)
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    if stage == "mineru":
+        _install_failing_mineru(monkeypatch)
+        assert _run_stage_job(sessions, job_id) is False
+        expected = "MINERU_REMOTE_FAILED"
+    else:
+        _install_working_mineru(monkeypatch, tmp_path)
+        assert _run_stage_job(sessions, job_id) is True
+        monkeypatch.setattr(layout, "_request_labels", _fail_labels)
+        assert _run_stage_job(sessions, job_id) is False
+        expected = "REGION_LABELS_INVALID"
+
+    status, _current, outputs, code = _stage_state(sessions, job_id)
+    assert status is ImportJobStatus.failed
+    assert code == expected
+    assert "regions" not in outputs
+    detail = asyncio.run(call("GET", f"/imports/{job_id}"))
+    assert detail.json().get("workflow") is None
+    # 历史任务允许显式免费接管，但普通 retry/dispatch 不得自动生成草稿。
+    assert (detail.json().get("crop_recovery") or {}).get("available") is True
+    assert _run_stage_job(sessions, job_id) is False
+    assert _stage_state(sessions, job_id)[0] is ImportJobStatus.failed
+    assert "regions" not in _stage_state(sessions, job_id)[2]
+    assert gateway.label_calls == 0 and gateway.vision_calls == 0
+
+
+def test_cancelled_job_is_not_washed_into_a_ready_draft(sessions, tmp_path, monkeypatch):
+    """取消请求先于失败落库：任务必须停在 cancelled，不生成可操作草稿。"""
+    job_id = _seed_stage_job(sessions, tmp_path, monkeypatch, policy=POLICY)
+    with sessions() as session:
+        job = session.get(ImportJob, job_id)
+        job.cancel_requested = True
+        session.commit()
+    _install_failing_mineru(monkeypatch)
+
+    assert _run_stage_job(sessions, job_id) is False
+
+    status, _stage, outputs, _code = _stage_state(sessions, job_id)
+    assert status is ImportJobStatus.cancelled
+    assert "regions" not in outputs
+
+
+@pytest.mark.parametrize("code", ["MINERU_CONFIG_MISMATCH", "STANDARD_ARTIFACT_MISMATCH"])
+def test_non_recoverable_storage_or_config_errors_stay_failed(sessions, tmp_path, monkeypatch, code):
+    """未知/存储/配置类错误不在恢复白名单内，必须保持 failed 供人工处理。"""
+    job_id = _seed_stage_job(sessions, tmp_path, monkeypatch, policy=POLICY)
+    _install_failing_mineru(monkeypatch, code)
+
+    assert _run_stage_job(sessions, job_id) is False
+
+    status, _stage, outputs, error = _stage_state(sessions, job_id)
+    assert status is ImportJobStatus.failed
+    assert error == code
+    assert "regions" not in outputs
+
+
+# ---------------------------------------------- 真实人工恢复闭环与并发终审反例
+
+
+def _request(method, path, body=None):
+    return asyncio.run(call(method, path, body))
+
+
+def _ok(method, path, body=None):
+    response = _request(method, path, body)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _snapshot(candidate):
+    evidence = candidate["split_evidence"]
+    return {
+        "version": candidate["version"],
+        "bundle_hash": evidence["bundle_hash"],
+        "content_hash": evidence["content_hash"],
+    }
+
+
+def _context(candidate_id):
+    return _ok("GET", f"/question-candidates/{candidate_id}/review-context")["candidate"]
+
+
+def _formal_state(sessions, paper_id):
+    with sessions() as session:
+        paper = session.get(Paper, paper_id)
+        links = session.scalars(
+            select(PaperQuestion.question_id)
+            .where(PaperQuestion.paper_id == paper_id)
+            .order_by(PaperQuestion.source_order)
+        ).all()
+        return paper.current_result_job_id, links, session.scalar(select(func.count()).select_from(Question))
+
+
+def _create_and_confirm(sessions, tmp_path, monkeypatch, *, count=2, clear_current_result=False):
+    seeded, sha = _seed_failed(sessions, tmp_path, monkeypatch)
+    job_id = seeded["job_id"]
+    # 接管前已有更晚发布的旧结果：显式固定代际时序（同事务 now() 相同，不能靠 UUID 排序）。
+    with sessions() as session:
+        session.get(ImportJob, job_id).created_at = datetime.now(timezone.utc) - timedelta(days=1)
+        session.get(ImportJob, seeded["old_job_id"]).created_at = datetime.now(timezone.utc)
+        session.commit()
+
+    if clear_current_result:
+        # 首次导入形态：尚无正式结果指针/关系；旧 Question 实体保留，旧结果任务不再是本卷结果。
+        with sessions() as session:
+            paper = session.get(Paper, seeded["paper_id"])
+            paper.current_result_job_id = None
+            session.execute(delete(PaperQuestion).where(PaperQuestion.paper_id == seeded["paper_id"]))
+            session.execute(delete(ImportJob).where(ImportJob.id == seeded["old_job_id"]))
+            session.commit()
+    draft = _ok("POST", f"/imports/{job_id}/regions/recover", recover_body(sha))
+    assert draft["questions"] == []
+    questions = []
+    manual = []
+    for index in range(1, count + 1):
+        key = f"manualq{index}"
+        questions.append({
+            "question_key": key,
+            "source_order": index,
+            "question_no": str(index),
+            "section_key": None,
+            "shared_material_keys": [],
+            "answer_status": "source_absent",
+            "solution_status": "source_absent",
+            "reviewed": True,
+            "parts": [],
+        })
+        # 人工显式输入的 0..1000 显示空间坐标，不通过解析文本/邻接猜题。
+        top = 100 if index == 1 else 480
+        manual.append({
+            "manual_id": f"manualpart{index}",
+            "question_key": key,
+            "owner_type": "question",
+            "owner_key": key,
+            "role": "question",
+            "page_no": 1,
+            "rect": [80, top, 700, top + 150],
+            "reason": "人工对照原页圈定",
+        })
+    saved = _ok("PUT", f"/imports/{job_id}/regions", {
+        "expected_revision": draft["revision"],
+        "manifest": {
+            "schema_version": "question-regions-v2",
+            "questions": questions,
+            "shared_materials": [],
+            "manual_regions": manual,
+            "block_overrides": [],
+        },
+    })
+    assert len(saved["questions"]) == count
+    assert not saved["hard_errors"], saved
+    assert all(question["valid"] and question["preview_urls"] for question in saved["questions"])
+    for question in saved["questions"]:
+        for preview in question["preview_urls"]:
+            assert preview
+    tokens = saved["warning_tokens"]
+    body = {
+        "expected_revision": saved["revision"],
+        "evidence_hash": saved["evidence_hash"],
+        "bundle_hashes": saved["draft_bundle_hashes"],
+        "accepted_warnings": tokens,
+        "accepted_warning_reasons": {token: "逐页人工核对后保留" for token in tokens},
+        "page_reviewed": True,
+        "confirmation_mode": "individual",
+    }
+    confirmed = _ok("POST", f"/imports/{job_id}/regions/confirm", body)
+    assert confirmed["confirmed"] is True
+    assert confirmed["dispatched"] is False
+    assert confirmed["candidate_count"] == count
+    assert confirmed["workflow"]["phase"] == "manual_content_required"
+    # 受控重传只复核同一结果，不产生第二批候选。
+    assert _ok("POST", f"/imports/{job_id}/regions/confirm", body) == confirmed
+    with sessions() as session:
+        candidates = session.scalars(
+            select(QuestionCandidate)
+            .where(QuestionCandidate.import_job_id == job_id)
+            .order_by(QuestionCandidate.source_order)
+        ).all()
+        assert len(candidates) == count
+        assert all(row.status is CandidateStatus.review_required for row in candidates)
+        candidate_ids = [row.id for row in candidates]
+    return seeded, saved, candidate_ids
+
+
+def _record_queues(monkeypatch):
+    from celery.app.task import Task
+
+    from app.api import reviews
+
+    queue = []
+
+    def record_task(task, *args, **kwargs):
+        queue.append((task.name, args))
+        return SimpleNamespace(id=str(uuid.uuid4()))
+
+    # 即使产品错误派发了确认后的阶段任务，也只能记录，不能送入实际 broker。
+    monkeypatch.setattr(Task, "apply_async", record_task)
+    monkeypatch.setattr(reviews, "try_dispatch_embedding_refresh", lambda *args, **kwargs: queue.append(args))
+    return queue
+
+
+@pytest.mark.parametrize("clear_current_result", [False, True], ids=["published", "null-anchor"])
+def test_pdf_only_confirmation_source_edit_review_and_finalization(
+    sessions, tmp_path, monkeypatch, clear_current_result,
+):
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    queue = _record_queues(monkeypatch)
+    seeded, saved, ids = _create_and_confirm(
+        sessions, tmp_path, monkeypatch, clear_current_result=clear_current_result,
+    )
+    job_id, paper_id = seeded["job_id"], seeded["paper_id"]
+    original = _formal_state(sessions, paper_id)
+    if clear_current_result:
+        # NULL 指针不得让首次导入的恢复任务在按 paper 查询时整体不可见。
+        assert original[0] is None
+        assert original[1] == []
+        assert original[2] == 2
+    else:
+        assert original[0] == seeded["old_job_id"]
+        assert original[1] == seeded["old_question_ids"]
+        assert original[2] == 2
+    assert queue == []
+    assert (gateway.label_calls, gateway.vision_calls, gateway.embed_calls) == (0, 0, 0)
+
+    # 现有按 paper 打开的工作台必须选新恢复任务，不能因保留旧结果指针而掉回旧卷。
+    paper_rows = _ok("GET", f"/reviews/papers/{paper_id}/candidates")
+    assert {row["id"] for row in paper_rows["items"]} == {str(key) for key in ids}
+    for candidate_id in ids:
+        candidate = _context(candidate_id)
+        assert candidate["question_type"] == "unknown"
+        assert candidate["stem_text"] == ""
+        assert candidate["split_evidence"]["manual_content_required"] is True
+        assert candidate["split_evidence"]["requires_human_review"] is True
+        source = _ok("GET", f"/question-candidates/{candidate_id}/source-comparison")
+        assert source["source_type"] == "pdf_manual"
+        assert source["parts"]
+        pdf = _request("GET", source["crop_pdf_path"])
+        assert pdf.status_code == 200, pdf.text
+        assert pdf.content.startswith(b"%PDF")
+        for part in source["parts"]:
+            png = _request("GET", part["image_path"])
+            assert png.status_code == 200, png.text
+            assert png.content.startswith(b"\x89PNG\r\n\x1a\n")
+        missing = _request("POST", f"/question-candidates/{candidate_id}/approve", _snapshot(candidate))
+        assert missing.status_code in (400, 409), missing.text
+
+    assert _formal_state(sessions, paper_id) == original
+    first = _context(ids[0])
+    # 来源已经确认不等于题目语义完整；即使录入正文，unknown 也不能通过。
+    first = _ok("PATCH", f"/question-candidates/{ids[0]}", {
+        **_snapshot(first), "stem_text": "人工核对后的第一道题",
+    })
+    unknown = _request("POST", f"/question-candidates/{ids[0]}/approve", _snapshot(first))
+    assert unknown.status_code in (400, 409), unknown.text
+    assert _formal_state(sessions, paper_id) == original
+
+    for index, candidate_id in enumerate(ids):
+        candidate = _context(candidate_id)
+        edited = _ok("PATCH", f"/question-candidates/{candidate_id}", {
+            **_snapshot(candidate),
+            "stem_text": f"人工逐页核实的第{index + 1}题正文",
+            "question_type": "subjective",
+        })
+        assert edited["split_evidence"]["manual_content_required"] is False
+        assert edited["split_evidence"]["requires_human_review"] is True
+        assert "human_approval" not in edited["split_evidence"]
+        assert edited["status"] == "review_required"
+        approved = _ok("POST", f"/question-candidates/{candidate_id}/approve", _snapshot(edited))
+        if index == 0:
+            assert approved["formal_question"] is None
+            assert _formal_state(sessions, paper_id) == original
+
+    finalized = _ok("GET", f"/imports/{job_id}")
+    assert finalized["workflow"]["phase"] == "finalized"
+    assert finalized["status"] == "succeeded"
+    current_job, new_links, count = _formal_state(sessions, paper_id)
+    assert current_job == job_id
+    assert len(new_links) == 2
+    assert not set(new_links).intersection(seeded["old_question_ids"])
+    assert count == 4
+    with sessions() as session:
+        assert all(session.get(Question, key) is not None for key in seeded["old_question_ids"])
+    # 人工内容保存可投递现有向量刷新，但没有执行网络模型或恢复阶段隐式向量调用。
+    assert queue
+    assert (gateway.label_calls, gateway.vision_calls, gateway.embed_calls) == (0, 0, 0)
+    assert saved["revision"] >= 1
+
+
+def test_reopen_invalidates_confirmed_manual_candidates_and_materials(sessions, tmp_path, monkeypatch):
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    queue = _record_queues(monkeypatch)
+    seeded, saved, ids = _create_and_confirm(sessions, tmp_path, monkeypatch, count=1)
+    original = _formal_state(sessions, seeded["paper_id"])
+    old = _context(ids[0])
+    reopened = _ok("POST", f"/imports/{seeded['job_id']}/regions/reopen", {
+        "expected_revision": saved["revision"],
+    })
+    assert reopened["workflow"]["phase"] == "crop_review"
+    stale_source = _request("GET", f"/question-candidates/{ids[0]}/source-materials/pdf")
+    assert stale_source.status_code in (400, 403, 404, 409, 422), stale_source.text
+    if stale_source.status_code == 422:
+        assert stale_source.json()["error"]["code"] == "DRAFT_NOT_PUBLISHABLE"
+    stale_approval = _request("POST", f"/question-candidates/{ids[0]}/approve", _snapshot(old))
+    assert stale_approval.status_code in (400, 403, 404, 409, 422), stale_approval.text
+    if stale_approval.status_code == 422:
+        assert stale_approval.json()["error"]["code"] == "DRAFT_NOT_PUBLISHABLE"
+    stale_edit = _request("PATCH", f"/question-candidates/{ids[0]}", {
+        **_snapshot(old), "stem_text": "旧页面迟到的编辑",
+    })
+    assert stale_edit.status_code in (400, 403, 404, 409, 422), stale_edit.text
+    if stale_edit.status_code == 422:
+        assert stale_edit.json()["error"]["code"] == "DRAFT_NOT_PUBLISHABLE"
+    assert _formal_state(sessions, seeded["paper_id"]) == original
+    assert queue == []
+    assert (gateway.label_calls, gateway.vision_calls, gateway.embed_calls) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("tampered", ["source_pdf", "crop_pdf", "part_png"])
+def test_manual_material_tampering_is_rejected(sessions, tmp_path, monkeypatch, tampered):
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    queue = _record_queues(monkeypatch)
+    seeded, _saved, ids = _create_and_confirm(sessions, tmp_path, monkeypatch, count=1)
+    original = _formal_state(sessions, seeded["paper_id"])
+    candidate = _context(ids[0])
+    materials = candidate["split_evidence"]["materials"]
+    with sessions() as session:
+        job = session.get(ImportJob, seeded["job_id"])
+        if tampered == "source_pdf":
+            file = session.get(File, uuid.UUID(str(job.stage_outputs["preparing_pdf"]["file_id"])))
+        else:
+            wanted = materials["crop_pdf_sha256"] if tampered == "crop_pdf" else materials["image_sha256"][0]
+            file = session.scalars(select(File).where(File.sha256 == wanted)).one()
+        path = settings.STORAGE_ROOT / file.storage_key
+        path.write_bytes(path.read_bytes() + b"\n%tampered-asset\n")
+
+    material = _request("GET", f"/question-candidates/{ids[0]}/source-materials/pdf")
+    assert material.status_code in (400, 403, 404, 409, 422), material.text
+    bad_edit = _request("PATCH", f"/question-candidates/{ids[0]}", {
+        **_snapshot(candidate), "stem_text": "试图使用已换源的裁片",
+    })
+    assert bad_edit.status_code in (400, 403, 404, 409, 422), bad_edit.text
+    assert _formal_state(sessions, seeded["paper_id"]) == original
+    with sessions() as session:
+        row = session.get(QuestionCandidate, uuid.UUID(str(candidate["id"])))
+        assert row.stem_text == ""
+        assert row.version == candidate["version"]
+        # 被拒绝的编辑不得改写已确认资产摘要或 bundle 摘要。
+        assert row.split_evidence["materials"] == materials
+        assert row.split_evidence["bundle_hash"] == candidate["split_evidence"]["bundle_hash"]
+        assert session.scalar(select(func.count()).select_from(QuestionCandidate)) == 1
+    assert queue == []
+    assert (gateway.label_calls, gateway.vision_calls, gateway.embed_calls) == (0, 0, 0)
+
+
+def _publish_newer_result(sessions, seeded):
+    """在接管确认之后写入一份更新的 succeeded 结果，并切换当前正式结果。"""
+    with sessions() as session:
+        recovery = session.get(ImportJob, seeded["job_id"])
+        newer = ImportJob(
+            batch_id=recovery.batch_id,
+            paper_id=seeded["paper_id"],
+            job_type=ImportJobType.initial_import,
+            status=ImportJobStatus.succeeded,
+            current_stage=ImportJobStage.routing,
+            stage_inputs={"pipeline_version": "mineru-region-v1"},
+            stage_outputs={"question_review": {"status": "finalized"}},
+            stage_states={"routing": {"status": "succeeded"}},
+        )
+        session.add(newer)
+        session.flush()
+        link = PaperQuestion(
+            paper_id=seeded["paper_id"],
+            question_id=seeded["old_question_ids"][0],
+            linked_by_job_id=newer.id,
+            source_order=100,
+        )
+        session.add(link)
+        paper = session.get(Paper, seeded["paper_id"])
+        paper.current_result_job_id = newer.id
+        session.commit()
+        return newer.id
+
+
+def test_newer_success_after_confirmation_blocks_the_late_finalize(
+    sessions, tmp_path, monkeypatch,
+):
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    queue = _record_queues(monkeypatch)
+    seeded, _saved, ids = _create_and_confirm(sessions, tmp_path, monkeypatch, count=1)
+    candidate_id = ids[0]
+    # 先把正文补录完整，让终审走到"关系切换"门，而不是内容未就绪门。
+    edited = _ok("PATCH", f"/question-candidates/{candidate_id}", {
+        **_snapshot(_context(candidate_id)),
+        "stem_text": "人工核对的恢复题正文",
+        "question_type": "subjective",
+    })
+    snapshot = _snapshot(edited)
+
+    newer_job_id = _publish_newer_result(sessions, seeded)
+    before = _formal_state(sessions, seeded["paper_id"])
+    assert before[0] == newer_job_id
+
+    queued_before = len(queue)
+    approved = _request("POST", f"/question-candidates/{candidate_id}/approve", snapshot)
+    assert approved.status_code in (409, 422), approved.text
+    assert approved.json()["error"]["code"] in ("DRAFT_NOT_PUBLISHABLE", "VERSION_CONFLICT")
+
+    after = _formal_state(sessions, seeded["paper_id"])
+    assert after == before
+    with sessions() as session:
+        assert session.scalar(select(func.count()).select_from(Question)) == before[2]
+        assert session.scalar(select(func.count()).select_from(PaperQuestion)) == len(before[1])
+        assert session.get(ImportJob, seeded["job_id"]).status is ImportJobStatus.awaiting_region_review
+    # 内容编辑本身可以排队向量刷新；被拒绝的终审不得新增任何外发。
+    assert len(queue) == queued_before
+    assert (gateway.label_calls, gateway.vision_calls, gateway.embed_calls) == (0, 0, 0)
+
+
+def _recovery_state(sessions, job_id):
+    with sessions() as session:
+        regions = (session.get(ImportJob, job_id).stage_outputs or {}).get("regions") or {}
+        return dict(regions.get("recovery") or {})
+
+
+def _bump_paper_version(sessions, paper_id):
+    """模拟接管后试卷元数据被并发修改：乐观锁版本前进，正式结果指针不变。"""
+    with sessions() as session:
+        session.execute(text("update papers set version = version + 1 where id = :id"), {"id": paper_id})
+        session.commit()
+
+
+def _add_failed_generation(sessions, seeded):
+    """接管后同卷又出现一次失败处理：新的处理代际，正式结果指针不变。"""
+    with sessions() as session:
+        recovery = session.get(ImportJob, seeded["job_id"])
+        failed = ImportJob(
+            batch_id=recovery.batch_id,
+            paper_id=seeded["paper_id"],
+            job_type=ImportJobType.initial_import,
+            status=ImportJobStatus.failed,
+            current_stage=ImportJobStage.mineru,
+            error_code="REGION_LABELS_INVALID",
+            stage_inputs={"pipeline_version": "mineru-region-v1", "crop_recovery_policy": "pdf-draft-v1"},
+        )
+        session.add(failed)
+        session.commit()
+        return failed.id
+
+
+def _reject_edit_and_finalize(sessions, seeded, candidate_id, snapshot, gateway, queue, expected_stem=""):
+    queued_before = len(queue)
+    before = _formal_state(sessions, seeded["paper_id"])
+    edit = _request("PATCH", f"/question-candidates/{candidate_id}", {
+        **snapshot, "stem_text": "并发变化后仍试图写入的正文", "question_type": "subjective",
+    })
+    assert edit.status_code in (409, 422), edit.text
+    approved = _request("POST", f"/question-candidates/{candidate_id}/approve", snapshot)
+    assert approved.status_code in (409, 422), approved.text
+    assert approved.json()["error"]["code"] in ("DRAFT_NOT_PUBLISHABLE", "VERSION_CONFLICT")
+    assert _formal_state(sessions, seeded["paper_id"]) == before
+    with sessions() as session:
+        row = session.get(QuestionCandidate, uuid.UUID(str(candidate_id)))
+        assert row.stem_text == expected_stem
+        assert row.version == snapshot["version"]
+        assert session.scalar(select(func.count()).select_from(Question)) == before[2]
+        assert session.scalar(select(func.count()).select_from(PaperQuestion)) == len(before[1])
+    assert len(queue) == queued_before
+    assert (gateway.label_calls, gateway.vision_calls, gateway.embed_calls) == (0, 0, 0)
+
+
+def test_paper_version_change_after_takeover_rejects_write_and_finalize(
+    sessions, tmp_path, monkeypatch,
+):
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    queue = _record_queues(monkeypatch)
+    seeded, _saved, ids = _create_and_confirm(sessions, tmp_path, monkeypatch, count=1)
+    candidate = _context(ids[0])
+    _bump_paper_version(sessions, seeded["paper_id"])
+    _reject_edit_and_finalize(sessions, seeded, ids[0], _snapshot(candidate), gateway, queue)
+
+
+def test_new_failed_generation_after_takeover_rejects_write_and_finalize(
+    sessions, tmp_path, monkeypatch,
+):
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    queue = _record_queues(monkeypatch)
+    seeded, _saved, ids = _create_and_confirm(sessions, tmp_path, monkeypatch, count=1)
+    candidate = _context(ids[0])
+    _add_failed_generation(sessions, seeded)
+    _reject_edit_and_finalize(sessions, seeded, ids[0], _snapshot(candidate), gateway, queue)
+
+
+def test_recover_replay_does_not_recapture_newer_generations(
+    sessions, tmp_path, monkeypatch,
+):
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    queue = _record_queues(monkeypatch)
+    seeded, _saved, ids = _create_and_confirm(sessions, tmp_path, monkeypatch, count=1)
+    before = _recovery_state(sessions, seeded["job_id"])
+    assert before.get("operation_id") and before.get("source_sha256")
+    candidate = _context(ids[0])
+    _bump_paper_version(sessions, seeded["paper_id"])
+    _add_failed_generation(sessions, seeded)
+
+    replay = _request("POST", f"/imports/{seeded['job_id']}/regions/recover", {
+        "operation_id": before["operation_id"],
+        "expected_source_sha256": before["source_sha256"],
+        "expected_revision": None,
+        "expected_evidence_hash": None,
+    })
+    assert replay.status_code in (200, 409, 422), replay.text
+    # 幂等重放不得把新的代际/版本状态吸收为重新授权：持久恢复快照必须逐字段不变。
+    assert _recovery_state(sessions, seeded["job_id"]) == before
+
+    _reject_edit_and_finalize(sessions, seeded, ids[0], _snapshot(candidate), gateway, queue)
+
+
+def test_service_level_candidate_edit_rejects_tampered_crop_pdf_without_side_effects(
+    sessions, tmp_path, monkeypatch,
+):
+    """不经 HTTP 直接调用 update_candidate 也必须强读已确认裁片并拒绝篡改。"""
+    from app.api.dependencies import Identity, UserRole
+    from app.models import AuditEvent
+    from app.services.questions.review import update_candidate
+    from app.utils.errors import BusinessError, ErrorCode
+    from tests.conftest import USER_ID
+
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    queue = _record_queues(monkeypatch)
+    seeded, _saved, ids = _create_and_confirm(sessions, tmp_path, monkeypatch, count=1)
+    candidate_id = ids[0]
+    candidate = _context(candidate_id)
+    materials = candidate["split_evidence"]["materials"]
+    with sessions() as session:
+        file = session.scalars(select(File).where(File.sha256 == materials["crop_pdf_sha256"])).one()
+        path = settings.STORAGE_ROOT / file.storage_key
+        path.write_bytes(path.read_bytes() + b"\n%service-tamper\n")
+        before_audit = session.scalar(select(func.count()).select_from(AuditEvent))
+
+    async def edit():
+        async with TestSessionLocal() as session:
+            row = await session.get(QuestionCandidate, uuid.UUID(str(candidate_id)))
+            await update_candidate(
+                session,
+                candidate=row,
+                values={"stem_text": "绕过 HTTP 的编辑"},
+                identity=Identity(user_id=USER_ID, role=UserRole.admin),
+            )
+            await session.commit()
+
+    with pytest.raises(BusinessError) as caught:
+        asyncio.run(edit())
+    assert caught.value.code in {
+        ErrorCode.DRAFT_NOT_PUBLISHABLE,
+        ErrorCode.VERSION_CONFLICT,
+        ErrorCode.RESOURCE_NOT_FOUND,
+    }
+
+    with sessions() as session:
+        row = session.get(QuestionCandidate, uuid.UUID(str(candidate_id)))
+        assert row.stem_text == ""
+        assert row.version == candidate["version"]
+        assert row.split_evidence["materials"] == materials
+        assert session.scalar(select(func.count()).select_from(AuditEvent)) == before_audit
+        assert session.scalar(select(func.count()).select_from(QuestionCandidate)) == 1
+    assert queue == []
+    assert (gateway.label_calls, gateway.vision_calls, gateway.embed_calls) == (0, 0, 0)
+
+
+def test_confirmed_recovery_without_authority_fails_closed_on_save(
+    sessions, tmp_path, monkeypatch,
+):
+    """缺 authority 的已确认恢复不得热补或继续保存。"""
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    queue = _record_queues(monkeypatch)
+    seeded, saved, _ids = _create_and_confirm(sessions, tmp_path, monkeypatch, count=1)
+    job_id = seeded["job_id"]
+    with sessions() as session:
+        job = session.get(ImportJob, job_id)
+        outputs = dict(job.stage_outputs)
+        regions = dict(outputs["regions"])
+        recovery = dict(regions["recovery"])
+        recovery.pop("authority", None)
+        regions["recovery"] = recovery
+        outputs["regions"] = regions
+        job.stage_outputs = outputs
+        session.commit()
+        before_revision = regions["revision"]
+
+    response = _request("PUT", f"/imports/{job_id}/regions", {
+        "expected_revision": saved["revision"],
+        "manifest": {
+            "schema_version": "question-regions-v2",
+            "questions": saved["questions"],
+            "shared_materials": [],
+            "block_overrides": [],
+            "manual_regions": [],
+        },
+    })
+    assert response.status_code in (400, 409, 422), response.text
+    with sessions() as session:
+        job = session.get(ImportJob, job_id)
+        assert (job.stage_outputs["regions"]).get("revision") == before_revision
+        assert "authority" not in job.stage_outputs["regions"]["recovery"]
+    assert queue == []

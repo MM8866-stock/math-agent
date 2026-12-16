@@ -4,14 +4,19 @@
 只移动已确认原文片段，不调用模型、不解题、不推断缺失内容；无法可靠分类时
 必须保留可读原文并留下 problems，不得静默漏文或串字段。
 """
+from copy import deepcopy
 import json
+from types import SimpleNamespace
+import uuid
 
 import fitz
 import pytest
 
 from app.services.imports.block_field_assembly import assemble_fields
+from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6
+from app.services.imports.mineru_layout_adapter import adapt_mineru_layout, label_leaves
 from app.services.imports.mineru_reuse_content import ReuseUnavailable, extract_content, prepare_layout
-from app.services.imports.mineru_reuse_labels import validate_block_roles
+from app.services.imports.mineru_reuse_labels import question_block_roles, validate_block_roles
 from app.services.imports.reuse_versions import (
     BLOCK_FIELDS_VERSION,
     REUSE_POLICY,
@@ -20,7 +25,9 @@ from app.services.imports.reuse_versions import (
     reuse_enabled,
     reuse_extraction_version,
 )
+from app.services.imports.stages import layout as layout_stage
 from app.services.imports.stages.extract import validate_visual_result
+from app.services.questions.source_review import build_source_comparison
 from app.utils.errors import BusinessError
 
 
@@ -534,3 +541,416 @@ def test_rescued_discarded_figure_block_binds_asset_without_leaking_text_into_st
     assert assembled["stem_markdown"] == "20. 如图，给4个格子涂色。"
     assert "The image contains" not in assembled["stem_markdown"]
     assert assembled["figure_refs"] == [{"figure_id": "fig_rescued", "source_part_id": "p_fig", "role": "stem"}]
+
+
+# ------------------------------------------------ 跨字段原文边界与来源状态解析
+
+
+def mixed_source(field="answer", state="source_absent"):
+    opposite = "solution" if field == "answer" else "answer"
+    blocks = [
+        block("p1", "b1", "question_start", "1. 求值"),
+        block("p2", "b2", opposite, "【答案】42【解析】因为原条件。", part_role=opposite),
+    ]
+    target = bundle("p1", "p2", roles=[("p2", opposite)], block_roles=[
+        {k: row[k] for k in ("part_id", "block_id", "owner_type", "owner_key", "role")}
+        for row in blocks
+    ])
+    for part in target["parts"]:
+        part["block_ids"] = [b["block_id"] for b in blocks if b["part_id"] == part["part_id"]]
+    target.update({f"{field}_state": state, f"{opposite}_state": "selected"})
+    return target, assemble_fields(target, content(blocks), source_edition="annotated")
+
+
+def validate(target, raw):
+    return validate_visual_result(target, raw, source_order=1, source_edition="annotated", preserve_source_text=True)
+
+
+@pytest.mark.parametrize("field", ["answer", "solution"])
+def test_explicit_boundary_in_confirmed_opposite_field_resolves_coarse_absence(field):
+    target, raw = mixed_source(field)
+    before = deepcopy(target)
+    result = validate(target, raw)
+    assert result["answer"] == "42" and result["solution"] == "因为原条件。"
+    assert result["problems"] == []
+    assert result[f"{field}_state"] == "selected"
+    assert target == before and target[f"{field}_state"] == "source_absent"
+    candidate = SimpleNamespace(id=uuid.uuid4(), version=1, split_evidence={**result, "assembly": raw["assembly"]})
+    comparison = build_source_comparison(candidate, uuid.uuid4(), target)
+    assert comparison[f"{field}_state"] == "selected"
+    assert target == before
+
+
+@pytest.mark.parametrize("field", ["answer", "solution"])
+def test_explicit_not_selected_state_remains_a_conflict(field):
+    target, raw = mixed_source(field, state="not_selected")
+    result = validate(target, raw)
+    assert result[field].strip(), "原文仍保留可读，不能为消除冲突而删除"
+    assert f"{field}_source_state_conflict" in result["problems"]
+    assert result[f"{field}_state"] == "not_selected"
+
+
+@pytest.mark.parametrize("damage", ["no_mappings", "no_atoms", "wrong_block", "wrong_part", "other_owner", "unknown_method"])
+def test_absence_is_not_overridden_without_exact_confirmed_block_evidence(damage):
+    target, raw = mixed_source()
+    mappings = raw["assembly"]["field_sources"]
+    answer = next(m for m in mappings if m["field"] == "answer")
+    if damage == "no_mappings":
+        raw["assembly"]["field_sources"] = []
+    elif damage == "no_atoms":
+        answer["source_atoms"] = []
+    elif damage == "wrong_block":
+        answer["block_id"] = "unconfirmed-block"
+    elif damage == "wrong_part":
+        answer["part_id"] = "p1"
+        raw["source_refs"]["answer"] = ["p1"]
+    elif damage == "other_owner":
+        target["block_roles"][1]["owner_key"] = "other-question"
+    else:
+        raw["assembly"]["method"] = "unverified"
+    result = validate(target, raw)
+    assert result["answer"] == "42"
+    assert "answer_source_state_conflict" in result["problems"]
+    assert result["answer_state"] == "source_absent"
+    candidate = SimpleNamespace(id=uuid.uuid4(), version=1, split_evidence={**result, "assembly": raw["assembly"]})
+    assert build_source_comparison(candidate, uuid.uuid4(), target)["answer_state"] == "source_absent"
+
+
+def test_model_result_without_program_evidence_keeps_original_absence_contract():
+    target, raw = mixed_source()
+    raw.pop("assembly")
+    result = validate_visual_result(target, raw, source_order=1, source_edition="annotated")
+    assert result["answer"] == ""
+    assert result["answer_state"] == "source_absent"
+
+
+# ------------------------------------------------------- 选项标签与配图邻接绑定
+
+
+def assemble_graphics(label_rect, graphic_rects, *, second_anchor=None):
+    blocks = [
+        block("p1", "stem", "question_start", "题干"),
+        block("p1", "label-a", "option", "A.",
+              spans=[span(0, 2, atom="label-a:0", rect=label_rect)]),
+    ]
+    figures = []
+    for index, rect in enumerate(graphic_rects):
+        figure_id = f"figure-{index}"
+        block_id = f"graphic-{index}"
+        markdown = f"![{figure_id}](/api/v1/figures/{figure_id}.png)"
+        blocks.append(block("p1", block_id, "figure", markdown,
+                            spans=[span(0, len(markdown), atom=f"{block_id}:0",
+                                        figure_id=figure_id, rect=rect)]))
+        figures.append(asset(figure_id, "p1", block_ids=(block_id,), rect=rect))
+    if second_anchor is not None:
+        blocks.append(block("p1", "label-b", "option", "B.",
+                            spans=[span(0, 2, atom="label-b:0", rect=second_anchor)]))
+        blocks.append(block("p1", "remaining", "option", "C. 丙 D. 丁"))
+    else:
+        blocks.append(block("p1", "remaining", "option", "B. 乙 C. 丙 D. 丁"))
+    return assemble_fields(bundle("p1", figures=figures), content(blocks))
+
+
+@pytest.mark.parametrize("graphic_rect", [
+    (10, 40, 20, 50),  # 评审复现：相隔很远且不在同栏。
+    (0, 40, 10, 50),  # 同栏但远在下方。
+    (10, 3, 20, 4),   # 同行但跨越数个标签高度，不能猜为右侧选项图。
+])
+def test_distant_graphic_remains_visible_without_an_option_binding(graphic_rect):
+    result = assemble_graphics((0, 3, 1, 4), [graphic_rect])
+    assert result["figure_refs"] == [{
+        "figure_id": "figure-0", "source_part_id": "p1", "role": "stem",
+    }]
+    assert result["options"] == [
+        {"label": "A", "text": ""}, {"label": "B", "text": "乙"},
+        {"label": "C", "text": "丙"}, {"label": "D", "text": "丁"},
+    ]
+    assert "figure_binding_unresolved" in result["problems"]
+    assert result["stem_markdown"] == "题干"
+
+
+@pytest.mark.parametrize("graphic_rect", [
+    (12, 25, 60, 60),  # 同栏紧接下方。
+    (35, 8, 75, 35),  # 同行紧接右侧。
+])
+def test_unique_adjacent_graphic_preserves_pure_image_option(graphic_rect):
+    result = assemble_graphics((10, 10, 30, 20), [graphic_rect])
+    assert result["figure_refs"] == [{
+        "figure_id": "figure-0", "source_part_id": "p1", "role": "stem", "option_label": "A",
+    }]
+    assert result["problems"] == []
+
+
+def test_graphic_adjacent_to_two_labels_is_not_bound_by_reading_order():
+    result = assemble_graphics((10, 10, 30, 20), [(35, 15, 65, 28)],
+                               second_anchor=(10, 22, 30, 32))
+    assert all("option_label" not in ref for ref in result["figure_refs"])
+    assert len(result["figure_refs"]) == 1
+    assert "figure_binding_unresolved" in result["problems"]
+
+
+def test_two_graphics_adjacent_to_one_label_are_retained_as_unresolved():
+    result = assemble_graphics((10, 10, 30, 20), [(12, 25, 40, 40), (14, 26, 55, 50)])
+    assert {ref["figure_id"] for ref in result["figure_refs"]} == {"figure-0", "figure-1"}
+    assert all("option_label" not in ref for ref in result["figure_refs"])
+    assert "figure_binding_unresolved" in result["problems"]
+
+
+# ------------------------------------------------------- 粗粒度混排块与人工锁角色
+
+
+@pytest.mark.parametrize("role", ["question_start", "question_body"])
+@pytest.mark.parametrize("separator", ["\n", " "])
+def test_explicit_complete_options_split_inside_one_mixed_source_block(role, separator):
+    prefix = r"问题中的 $A.B.C.D.$ 是数学原文，选择正确命题。"
+    choices = [r"A. $x^{2}=1$", r"B. $x=1$", r"C. $x<y$", r"D. $x^{2}<y^{2}$"]
+    text = prefix + separator + separator.join(choices)
+    result = assemble_fields(bundle("p1"), content([block("p1", "b1", role, text)]))
+    assert result["stem_markdown"] == prefix
+    assert result["options"] == [
+        {"label": label, "text": text[3:]} for label, text in zip("ABCD", choices)
+    ]
+    assert result["problems"] == []
+    assert result["source_refs"]["stem_markdown"] == ["p1"]
+    assert result["source_refs"]["options"] == ["p1"]
+    # 同一原块仅按字符边界分字段，不复制或重新生成原文。
+    sources = result["assembly"]["field_sources"]
+    assert all(row["block_id"] == "b1" for row in sources)
+    assert any(row["field"] == "options" and row["option_label"] == "D" for row in sources)
+
+
+def test_mixed_abc_and_confirmed_cross_page_d_form_four_options():
+    blocks = [
+        block("p1", "b1", "question_start", "26. 命题的否定是？\nA. 甲\nB. 乙\nC. 丙"),
+        block("p2", "b2", "option", "D. 丁", page_no=2, part_role="continuation"),
+    ]
+    result = assemble_fields(bundle("p1", "p2"), content(blocks))
+    assert result["stem_markdown"] == "26. 命题的否定是？"
+    assert result["options"] == [
+        {"label": label, "text": text} for label, text in zip("ABCD", "甲乙丙丁")
+    ]
+    assert result["source_refs"]["options"] == ["p1", "p2"]
+    assert result["problems"] == []
+
+
+def test_uncertain_mixed_option_order_keeps_readable_original_and_problem():
+    text = "问题\nA. 甲\nC. 丙"
+    result = assemble_fields(bundle("p1"), content([block("p1", "b1", "question_start", text)]))
+    assert result["stem_markdown"] == text
+    assert result["options"] == []
+    assert "option_labels_unresolved" in result["problems"]
+
+
+def test_explicit_manual_role_is_not_reclassified_by_mixed_block_rules():
+    text = "人工确认全部属于题干\nA. 甲 B. 乙 C. 丙 D. 丁"
+    row = {**block("p1", "b1", "question_body", text), "role_locked": True}
+    result = assemble_fields(bundle("p1"), content([row]))
+    assert result["stem_markdown"] == text
+    assert result["options"] == []
+    assert result["problems"] == []
+
+
+def test_math_and_table_option_like_letters_remain_in_the_stem():
+    text = r"证明 $A. B. C. D.$ 与表格" + "<table><tr><td>A. B. C. D.</td></tr></table>"
+    result = assemble_fields(bundle("p1"), content([block("p1", "b1", "question_start", text)]))
+    assert result["stem_markdown"] == text
+    assert result["options"] == []
+    assert result["problems"] == []
+
+
+def test_teacher_annotations_do_not_leak_into_answer_after_explicit_boundary():
+    """教师备注独立成 notes_text：不进答案、也不混进解析正文。"""
+
+    text = "【备注】量词说明。\n【答案】（1）假命题；（2）真命题。\n【标注】【知识点】命题的真假判断"
+    result = assemble_fields(bundle("p1", "p2"), content([
+        block("p1", "b1", "question_start", "13. 判断命题"),
+        block("p2", "b2", "solution", text, part_role="solution"),
+    ]))
+    assert result["answer"] == "（1）假命题；（2）真命题。"
+    assert result["solution"] == ""
+    assert result["notes_text"] == "【备注】量词说明。\n\n【标注】【知识点】命题的真假判断"
+    assert "【备注】量词说明。" not in result["solution"]
+    assert result["assembly"]["notes_source_refs"] == ["p2"]
+    assert "notes_text" not in result["source_refs"]
+    assert result["problems"] == []
+
+
+@pytest.mark.parametrize("kind,delimiter", [("inline_equation", "$"), ("interline_equation", "$$")])
+def test_formula_text_is_preserved_when_mineru_also_returns_an_image_path(kind, delimiter):
+    latex = r"- 1, - 2, - 3"
+    layout = prepared([[[(10, 10, 40, 20), latex, kind]]])
+    next(iter(layout["by_id"].values()))["content_spans"][0]["image_path"] = "redundant-ocr-formula.jpg"
+    selected = role_bundle(layout)
+    source = extract_content(selected, layout, block_roles=role_rows(layout))
+    assert source["issues"] == []
+    assert source["blocks"][0]["markdown"] == delimiter + latex + delimiter
+    result = assemble_fields(selected, source)
+    assert result["formulas"] == [latex]
+    assert result["figure_refs"] == []
+    assert result["problems"] == []
+
+
+def test_manual_role_lock_is_sealed_and_strictly_validated():
+    part = {"part_id": "p1", "role": "question", "block_ids": ["b1"]}
+    question = {"question_key": "q1", "parts": [{"source": "blocks"}]}
+    labels = {"b1": {"role": "question_body", "owner_type": "question", "owner_key": "q1"}}
+    original = question_block_roles(question, [part], labels, {})
+    locked = question_block_roles(question, [part], labels, {
+        "block_overrides": [{"block_id": "b1", "role": "question_body"}],
+    })
+    assert "role_locked" not in original[0]
+    assert locked[0]["role_locked"] is True
+    assert original != locked  # 进入材料摘要，不能把人工明确分类视为相同输入。
+    with pytest.raises(BusinessError):
+        validate_block_roles([{**locked[0], "role_locked": "true"}], [part])
+
+
+# ---------------------------------------------- 数字 PDF 漏检补齐与局部修补围栏
+
+
+def _pdf_with_lines(lines: list[tuple[float, float, str]], *, width=400, height=500):
+    with fitz.open() as document:
+        page = document.new_page(width=width, height=height)
+        for x, y, text in lines:
+            page.insert_text((x, y), text)
+        return document.tobytes(), (page.rect.width, page.rect.height)
+
+
+def _mineru_layout(size, blocks):
+    return {
+        "_version_name": "3.4.4",
+        "_backend": "hybrid",
+        "pdf_info": [
+            {
+                "page_idx": 0,
+                "page_size": [size[0], size[1]],
+                "para_blocks": blocks,
+                "discarded_blocks": [],
+                "preproc_blocks": blocks,
+            }
+        ],
+    }
+
+
+def _mineru_text_block(bbox, text="covered header"):
+    return {"type": "text", "bbox": bbox, "lines": [{"spans": [{"bbox": bbox, "content": text, "type": "text"}]}]}
+
+
+def _supplements(result):
+    return [b for b in label_leaves(result) if b["bbox_source"].startswith("pdf_text_supplement:")]
+
+
+def test_two_columns_same_height_are_not_merged_across_gutter():
+    """双栏同高的两行即使纵中心一致，也不得合并成同一补充行。"""
+    pdf, size = _pdf_with_lines([(20, 150, "left column"), (220, 150, "right column")])
+    result = adapt_mineru_layout(_mineru_layout(size, [_mineru_text_block([30, 40, 300, 80])]), pdf)
+
+    assert result["ok"] is True
+    supplements = _supplements(result)
+    assert len(supplements) == 2
+    texts = sorted(b["text"] for b in supplements)
+    assert texts == ["left column", "right column"]
+    assert all(("left column" in text) ^ ("right column" in text) for text in texts)
+
+
+def test_two_column_rows_are_not_clustered_into_one_cross_column_block():
+    """左右两栏并排的多行不得因纵向间距接近而聚成跨栏块。"""
+    pdf, size = _pdf_with_lines(
+        [
+            (20, 150, "left one"),
+            (20, 164, "left two"),
+            (220, 150, "right one"),
+            (220, 164, "right two"),
+        ]
+    )
+    result = adapt_mineru_layout(_mineru_layout(size, [_mineru_text_block([30, 40, 300, 80])]), pdf)
+
+    assert result["ok"] is True
+    supplements = _supplements(result)
+    assert len(supplements) == 4
+    for row in supplements:
+        text = row["text"]
+        assert not ("left" in text and "right" in text), text
+
+
+def test_whole_page_miss_is_supplemented_when_no_mineru_leaves():
+    """整页没有 MinerU 叶子块时仍要用原生文字层补齐，而不是整页跳过。"""
+    pdf, size = _pdf_with_lines([(40, 120, "whole page answer")])
+    result = adapt_mineru_layout(_mineru_layout(size, []), pdf)
+
+    assert result["ok"] is True
+    supplements = _supplements(result)
+    assert len(supplements) == 1
+    assert "whole page answer" in supplements[0]["text"]
+    assert result["pages"][0]["block_count"] == 1
+
+
+def test_single_character_answers_are_kept_but_punctuation_is_filtered():
+    """单字符选项字母/数字是有效答案，必须保留；孤立标点仍应过滤。"""
+    pdf, size = _pdf_with_lines([(40, 120, "A"), (40, 220, "0"), (40, 320, ".")])
+    result = adapt_mineru_layout(_mineru_layout(size, []), pdf)
+
+    assert result["ok"] is True
+    texts = [row["text"] for row in _supplements(result)]
+    assert "A" in texts
+    assert "0" in texts
+    assert "." not in texts
+
+
+def test_p1_layout_targeted_patch_rejects_excluded_conflict():
+    """P1-2: 重复块涉及 excluded 时必须回退整卷纠错，不得在题目单侧误删真实题干。"""
+    leaves = [
+        {"id": f"b{i}", "page_no": 1, "kind": "text", "rect": [0, i * 10, 100, i * 10 + 9], "text": f"t{i}"}
+        for i in range(1, 8)
+    ]
+    payload = {
+        "schema_version": LABEL_SCHEMA_VERSION_V6,
+        "questions": [
+            {
+                "blocks": {"question_start": ["b1"], "question_body": ["b2", "b3"]},
+                "graphic_bindings": [],
+                "text_bindings": [],
+            }
+        ],
+        "shared_materials": [],
+        "excluded": [{"block_id": "b3", "reason": "header"}],
+    }
+    diagnostic_with_excluded_path = {
+        "issues": [
+            {
+                "code": "DUPLICATE_BLOCK_ID",
+                "count": 1,
+                "examples": [
+                    {
+                        "block_id": "b3",
+                        "paths": ["$.questions[0].blocks.question_body", "$.excluded[0]"],
+                    }
+                ],
+            }
+        ]
+    }
+    assert layout_stage._build_targeted_patch_plan(payload, leaves, diagnostic_with_excluded_path) is None
+
+    # 即使 diagnostic 只给了 block_ids 未给 paths，只要该块出现在 excluded 中也必须拒绝局部修补。
+    diagnostic_block_ids_only = {
+        "issues": [{"code": "DUPLICATE_BLOCK_ID", "count": 1, "block_ids": ["b3"]}],
+    }
+    assert layout_stage._build_targeted_patch_plan(payload, leaves, diagnostic_block_ids_only) is None
+
+
+def test_p2_malformed_excluded_entry_falls_back_to_full_correction_without_type_error():
+    """P2: excluded 结构畸形（如 block_ids=42）时返回 None 回退整卷纠错，不抛 TypeError。"""
+    leaves = [
+        {"id": f"b{i}", "page_no": 1, "kind": "text", "rect": [0, i * 10, 100, i * 10 + 9], "text": f"t{i}"}
+        for i in range(1, 8)
+    ]
+    payload = {
+        "schema_version": LABEL_SCHEMA_VERSION_V6,
+        "questions": [
+            {"blocks": {"question_start": ["b1"], "question_body": ["b2", "b3"]}, "graphic_bindings": [], "text_bindings": []}
+        ],
+        "shared_materials": [],
+        "excluded": [{"block_ids": 42}],
+    }
+    diagnostic = {"issues": [{"code": "TEXT_BINDING_MISSING", "count": 1, "block_ids": ["b2"]}]}
+    assert layout_stage._build_targeted_patch_plan(payload, leaves, diagnostic) is None
