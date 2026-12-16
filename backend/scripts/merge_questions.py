@@ -107,8 +107,12 @@ def plan(db, protected=()):
     for group in by_key.values():
         if len(group) < 2:
             continue
-        if any(r['id'] in busy for r in group):
-            excluded['busy'].extend(r['id'] for r in group)
+        # 同组还有未参与在途任务的题次时，仍能安全归并这些独立记录。
+        waiting = [r for r in group if r['id'] in busy or str(r['id']) in protected]
+        for r in waiting:
+            excluded['busy' if r['id'] in busy else 'in_flight_offline'].append(r['id'])
+        group = [r for r in group if r not in waiting]
+        if len(group) < 2:
             continue
         if sum(r['manual'] for r in group) > 1:
             excluded['manual_conflict'].extend(r['id'] for r in group)
@@ -117,9 +121,6 @@ def plan(db, protected=()):
             excluded['image_mismatch'].extend(r['id'] for r in group)
             continue
         winner = choose(group)
-        if any(str(r['id']) in protected and r != winner for r in group):
-            excluded['in_flight_offline'].extend(r['id'] for r in group)
-            continue
         if any(r[k] and not winner[k] for k in ('ready','knowledge','difficulty','linked') for r in group):
             excluded['complementary_results'].extend(r['id'] for r in group)
             continue
