@@ -169,6 +169,10 @@ function QuestionDetailContent({
         ])
         if (cancelled) return
         if (questionResult.id !== questionId) {
+          if (!embedded && questionResult.merged_from_id === questionId && UUID_PATTERN.test(questionResult.id)) {
+            window.location.replace(`/questions/${questionResult.id}${window.location.search}${window.location.hash}`)
+            return
+          }
           setError('题目不匹配，请刷新页面。')
           return
         }

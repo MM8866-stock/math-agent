@@ -852,6 +852,7 @@ export interface TextbookDecision {
 
 /** 题目详情，用于题目列表、详情页与编辑器。 */
 export interface QuestionDto {
+  merged_from_id?: UUID
   textbook?: TextbookView
   content_provenance?: ContentProvenanceDto | null
   id: UUID
