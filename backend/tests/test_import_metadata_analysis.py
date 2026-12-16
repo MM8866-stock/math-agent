@@ -14,6 +14,7 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import func, select
 
 from app.api import imports as imports_api
@@ -64,9 +65,13 @@ from tests.test_question_metadata_concurrency import (
     make_question,
 )
 from tests.test_question_metadata_pipeline import FakeGateway, _prepare as _prepare_metadata_models
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import USER_ID
 
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
+pytestmark = pytest.mark.usefixtures("committed_case")
 
 SCOPE = "hs_required"
 OTHER_SCOPE = "hs_required_plus_selective"
@@ -77,12 +82,13 @@ DETAIL_URL = "https://zujuan.xkw.com/gzsx/shijuan/950001p1.html"
 
 
 @pytest.fixture(autouse=True)
-async def configured_import_models(clean_business_tables, db_session, monkeypatch):
+async def configured_import_models(committed_case, db_session, monkeypatch):
     """满足现行识别准入；保留真实上传/DB 路径，不派发真实任务。
 
-    显式依赖 ``clean_business_tables`` 且排在 ``db_session`` 之前：setup 先清表，
-    teardown 时本夹具先回滚会话、再轮到全局 TRUNCATE，避免读事务阻塞清表。
+    显式依赖 ``committed_case`` 且排在 ``db_session`` 之前：模块入口清一次表，
+    teardown 时本夹具先回滚会话、再轮到 ``committed_case`` 独占 TRUNCATE，避免读事务阻塞清表。
     """
+    del committed_case
     try:
         await seed_chat(db_session, with_review=False)
         await db_session.commit()
@@ -92,6 +98,19 @@ async def configured_import_models(clean_business_tables, db_session, monkeypatc
         yield
     finally:
         await db_session.rollback()
+
+
+@pytest_asyncio.fixture
+async def active_embedding_binding(committed_case):
+    """覆盖 conftest 默认夹具，复用本模块 committed_case 基线避免二次清表冲掉种子模型。"""
+    from tests import conftest
+
+    generator = conftest.active_embedding_binding.__wrapped__(committed_case)
+    binding_id = await anext(generator)
+    try:
+        yield binding_id
+    finally:
+        await generator.aclose()
 
 
 @pytest.fixture

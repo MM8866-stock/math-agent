@@ -186,28 +186,47 @@ def test_render_script_disables_javascript_and_blocks_all_network_protocols(tmp_
     }
 
 
-def test_process_group_timeout_terminates_child_tree(tmp_path):
+def test_process_group_timeout_terminates_child_tree(tmp_path, monkeypatch):
     """验证超时后整个进程组连同子进程树都被清理。
 
-    超时值必须留出「解释器启动 + 拉起孙进程 + 落盘 pid」的余量：0.3s 在负载高的机器上
-    会把组长进程在写 pid 之前就杀掉，`child_pid_path.read_text()` 随即抛
-    FileNotFoundError，测试变成随机失败。这里的断言只依赖「组长会一直睡到超时」，
-    与超时具体多长无关，因此放大到 3s 不削弱验证强度。
+    子进程拉起孙进程并以原子重命名落盘 pid 后再推进超时计时器，既避免高负载下
+    0.2s 短超时在写 pid 前误杀组长，又保留真实的进程组超时与 SIGTERM/SIGKILL 清理。
     """
     child_pid_path = tmp_path / "child.pid"
+    child_pid_tmp = tmp_path / "child.pid.tmp"
     command = [
         sys.executable,
         "-c",
         (
-            "import pathlib,subprocess,sys,time; "
+            "import os,pathlib,subprocess,sys,time; "
             "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); "
-            f"pathlib.Path({str(child_pid_path)!r}).write_text(str(p.pid)); "
+            f"tmp=pathlib.Path({str(child_pid_tmp)!r}); "
+            "tmp.write_text(str(p.pid)); "
+            f"os.replace(tmp,{str(child_pid_path)!r}); "
             "time.sleep(60)"
         ),
     ]
 
-    with pytest.raises(subprocess.TimeoutExpired):
-        run_process_group(command, timeout_seconds=3.0, terminate_grace_seconds=0.5)
+    real_monotonic = time.monotonic
+    base = real_monotonic()
+    ready_at: float | None = None
+
+    def monotonic_after_child_ready() -> float:
+        nonlocal ready_at
+        now = real_monotonic()
+        if ready_at is None:
+            if child_pid_path.exists():
+                ready_at = now
+            elif now - base < 5.0:
+                return base
+            else:
+                ready_at = now
+        return base + (now - ready_at)
+
+    with monkeypatch.context() as scoped_patch:
+        scoped_patch.setattr(paper_renderer.time, "monotonic", monotonic_after_child_ready)
+        with pytest.raises(subprocess.TimeoutExpired):
+            run_process_group(command, timeout_seconds=0.2, terminate_grace_seconds=0.2)
 
     child_pid = int(child_pid_path.read_text())
     deadline = time.monotonic() + 5

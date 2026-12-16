@@ -20,6 +20,12 @@ from app.models import (
     QuestionQuality,
     QuestionType,
 )
+from app.services.questions.normalization import extract_answer_solution
+from app.utils.errors import ErrorCode
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import USER_ID
 
 
@@ -312,6 +318,8 @@ async def test_paper_questions_preserve_original_number_and_candidate_state(
             "question_number": question.question_number,
             "source_order": 3,
             "question_no": "三、2",
+            "has_zjw_annotated_source": False,
+            "solution_source_id": None,
             "question_type": "subjective",
             "stem_text": question.stem_text,
             "quality_status": "active",
@@ -744,6 +752,13 @@ async def test_paper_list_source_filter_is_exact_and_only_imported(
     assert await ids("zjw") == [str(zjw.id)]
     assert await ids("local") == []
     assert str(pending.id) not in await ids("local_upload")
+    unfiltered = await client.get(
+        "/api/v1/papers", params={"region": region, "page_size": 100}
+    )
+    assert unfiltered.status_code == 200, unfiltered.text
+    unfiltered_ids = {item["id"] for item in unfiltered.json()["items"]}
+    assert unfiltered_ids == {str(local.id), str(zjw.id)}
+    assert str(pending.id) not in unfiltered_ids
 
 
 @pytest.mark.asyncio
@@ -770,3 +785,50 @@ async def test_paper_list_search_escapes_wildcards(client, db_session):
     assert [item["id"] for item in percent.json()["items"]] == [str(literal.id)]
     assert under.status_code == 200
     assert [item["id"] for item in under.json()["items"]] == [str(underscore.id)]
+
+
+@pytest.mark.asyncio
+async def test_batch_delete_removes_selected_papers_and_reports_missing(
+    committed_case, client, db_session
+):
+    """校验批量删除试卷支持重复 ID 去重并逐条报告不存在的 ID。"""
+    del committed_case
+    first, _ = await _make_paper(
+        db_session, title=f"批量甲-{uuid.uuid4().hex[:8]}", succeeded=True
+    )
+    second, _ = await _make_paper(
+        db_session, title=f"批量乙-{uuid.uuid4().hex[:8]}", succeeded=True
+    )
+    missing = uuid.uuid4()
+
+    response = await client.post(
+        "/api/v1/papers/batch-delete",
+        json={
+            "paper_ids": [str(first.id), str(second.id), str(missing), str(first.id)]
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["deleted_count"] == 2
+    assert body["failed_count"] == 1
+    assert await db_session.get(Paper, first.id) is None
+    assert await db_session.get(Paper, second.id) is None
+    failed = next(item for item in body["results"] if item["status"] == "failed")
+    assert failed["paper_id"] == str(missing)
+    assert failed["code"] == ErrorCode.RESOURCE_NOT_FOUND.value
+
+
+def test_split_text_keeps_labeled_answer_and_solution():
+    """校验带标签的答案与解析被正确提取，无标签时为 None。"""
+    answer, solution = extract_answer_solution(
+        "1. 求解 2x+3=7。\n【答案】x=2\n【解析】移项后得到 2x=4。"
+    )
+    assert answer == "x=2"
+    assert solution == "移项后得到 2x=4。"
+
+    unlabeled_answer, unlabeled_solution = extract_answer_solution(
+        "只有题干，没有标签。"
+    )
+    assert unlabeled_answer is None
+    assert unlabeled_solution is None

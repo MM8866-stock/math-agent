@@ -9,10 +9,19 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import json
+from types import SimpleNamespace
+import uuid
 
+import httpx
 import pytest
 
+from app.services.imports import ai_review
+from app.services.imports.ai_review_compact import (
+    COMPACT_SCHEMA,
+    serialize_compact_result,
+)
 from app.services.imports.ai_review_contract import (
     CHECK_NAMES,
     SCHEMA,
@@ -22,6 +31,12 @@ from app.services.imports.ai_review_contract import (
     parse_response,
     private_raw_result,
     public_model,
+)
+from app.services.questions.content_provenance import serialize_ai_review
+from app.services.settings.model_providers import (
+    ModelProviderHttpGateway,
+    _apply_thinking_level,
+    _parse_chat_sse_stream,
 )
 
 INPUT_HASH = "a" * 64
@@ -45,6 +60,9 @@ def _request(
     solution_state: str | None = "source_absent",
     answer_in_source: bool | None = None,
     solution_in_source: bool | None = None,
+    question_type: str = "subjective",
+    options_json: object = None,
+    figure_assets: list | None = None,
     parts: tuple[tuple[str, str], ...] = (("stem", "question"),),
     context: dict | None = None,
     source_type: str | None = None,
@@ -62,7 +80,7 @@ def _request(
         "solution_in_source": solution_in_source,
         "problems": [],
         "parts": [_part(part_id, role) for part_id, role in parts],
-        "figure_assets": [],
+        "figure_assets": list(figure_assets or []),
     }
     if source_type is not None:
         bundle["source_type"] = source_type
@@ -74,9 +92,9 @@ def _request(
         "bundle_hash": BUNDLE_HASH,
         "input_content_hash": INPUT_HASH,
         "candidate": {
-            "question_type": "subjective",
+            "question_type": question_type,
             "stem_text": "题干",
-            "options_json": None,
+            "options_json": options_json,
             "answer_text": answer_text,
             "solution_text": solution_text,
             "formulas": None,
@@ -557,3 +575,804 @@ def test_public_model_projection_excludes_credentials():
         "purpose": "question_review", "binding_id": "b1", "config_version": 2,
         "model_name": "m", "provider_id": "p", "provider_version": 3, "process_policy_version": 4,
     }
+
+
+# --------------------------------------------------------- compact-v2 契约与门禁
+
+
+def _compact_evidence(request: dict) -> dict:
+    return {"image_ids": [request["images"][0]["image_id"]], "observation": "真实图片中的短证据"}
+
+
+def _compact(request: dict, **overrides) -> dict:
+    """一份「全部正常且可生成」的 compact 响应，测试按需覆盖单点。"""
+
+    payload = {
+        "schema_version": COMPACT_SCHEMA,
+        "candidate_id": request["candidate_id"],
+        "bundle_hash": request["bundle_hash"],
+        "input_content_hash": request["input_content_hash"],
+        "inspected_image_ids": [image["image_id"] for image in request["images"]],
+        "content_checks": {
+            "source_completeness": "complete",
+            "transcription": "consistent",
+            "figure_correspondence": "not_applicable",
+            "answer_correctness": "correct",
+            "solution_consistency": "consistent",
+        },
+        "source_content": {"answer": "absent", "solution": "absent"},
+        "field_checks": {
+            "stem_text": "ok", "options_json": "not_applicable", "answer_text": "missing",
+            "solution_text": "missing", "figures": "not_applicable",
+        },
+        "corrections": [],
+        "source_conflicts": [],
+        "issues": [],
+        "generated_content": {
+            "answer_text": {"text": "42", "source": "ai_generated", "reason": "原图无答案，独立求解"},
+            "solution_text": {"text": "因为 6×7=42", "source": "ai_generated", "reason": "原图无解析，独立推导"},
+        },
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _response_all_present(request: dict, **overrides) -> dict:
+    """已存在非空答案、只需核对的一致性响应。"""
+
+    payload = _compact(
+        request,
+        source_content={"answer": "present", "solution": "absent"},
+        field_checks={
+            "stem_text": "ok", "options_json": "not_applicable", "answer_text": "ok",
+            "solution_text": "missing", "figures": "not_applicable",
+        },
+        generated_content={
+            "answer_text": None,
+            "solution_text": {"text": "推导", "source": "ai_generated", "reason": "原图无解析"},
+        },
+    )
+    payload.update(overrides)
+    return payload
+
+
+def _evaluate_compact(payload: dict, request: dict, blockers: list[str] | None = None):
+    return evaluate_response(payload, request, blockers=blockers or [])
+
+
+def test_all_fields_present_passes_without_generating():
+    """原图答案、解析齐全且数学正确时，只核对不生成，结果正常通过。"""
+
+    request = _request(
+        answer_text="42", solution_text="因为 6×7=42",
+        answer_state="selected", solution_state="selected",
+        parts=(("stem", "question"), ("answer", "answer"), ("solution", "solution")),
+    )
+    payload = _compact(
+        request,
+        source_content={"answer": "present", "solution": "present"},
+        field_checks={
+            "stem_text": "ok", "options_json": "not_applicable", "answer_text": "ok",
+            "solution_text": "ok", "figures": "not_applicable",
+        },
+        generated_content={"answer_text": None, "solution_text": None},
+    )
+    decision = _evaluate_compact(payload, request)
+    assert decision.status == "passed" and decision.issues == []
+    assert decision.additions == {}
+    assert decision.result is not None
+    assert set(decision.result) == {
+        "content_checks", "source_content", "field_checks", "corrections",
+        "source_conflicts", "issues", "generated_content",
+    }
+    assert set(decision.checks) == {
+        "source_completeness", "question_completeness", "figure_correspondence",
+        "transcription", "options_and_formulas", "answer_presence", "solution_presence",
+        "solvable", "answer_correctness", "solution_consistency",
+    }
+    # 正常项不需要模型逐项证据，投影只来自枚举。
+    assert all(
+        check["evidence"] and check["image_ids"] == [] and check.get("_states")
+        for check in decision.checks.values()
+    )
+    assert decision.checks["source_completeness"]["evidence"] == "原图完整"
+    assert decision.checks["answer_correctness"]["evidence"] == "答案正确"
+    assert decision.checks["solution_consistency"]["evidence"] == "解析一致"
+    assert "图文转写一致" in decision.checks["transcription"]["evidence"]
+
+
+def test_existing_answer_is_only_verified_and_missing_solution_generated():
+    """已有非空答案只核对不覆盖；原图确无解析时按原权限补解析。"""
+
+    request = _request(
+        answer_text="42", answer_state="selected",
+        parts=(("stem", "question"), ("answer", "answer")),
+    )
+    decision = _evaluate_compact(_response_all_present(request), request)
+    assert decision.status == "passed" and decision.additions == {"solution_text": "推导"}
+    assert decision.result["generated_content"]["answer_text"] is None
+
+
+def test_absent_source_with_generation_still_respects_generation_allowed():
+    """无图/未选入/未送达时，即使模型声称 absent 并生成也不能补写。"""
+
+    request = _request(answer_state="selected", solution_state="selected")
+    try:
+        decision = _evaluate_compact(_compact(request), request)
+    except ReviewFailure as error:
+        # 契约允许格式拒绝或补阻断：未送审材料上的生成请求必须失败关闭。
+        assert error.code == "ai_review_invalid_response"
+    else:
+        assert decision.status == "needs_review" and decision.additions == {}
+        assert _codes(decision) >= {
+            "ai_review_answer_source_unconfirmed", "ai_review_solution_source_unconfirmed",
+        }
+
+
+def test_answer_correct_but_candidate_empty_is_never_passed():
+    """核心回归：答案数学正确、图含 C，但候选 answer_text 为空且存在原文修正建议。
+
+    模型给出 answer_correctness=correct、field_checks.answer_text=missing 以及
+    correction(original)+source_conflict；服务端必须转人工、additions 为空，
+    不能自动清空/修正，也不能被「correct + field ok」吞掉。
+    """
+
+    request = _request(
+        solution_text="解析：由勾股定理得 C", solution_state="selected",
+        parts=(("stem", "question"), ("merged", "answer_solution")),
+    )
+    payload = _compact(
+        request,
+        content_checks={
+            "source_completeness": "complete", "transcription": "consistent",
+            "figure_correspondence": "not_applicable", "answer_correctness": "correct",
+            "solution_consistency": "consistent",
+        },
+        source_content={"answer": "present", "solution": "present"},
+        field_checks={
+            "stem_text": "ok", "options_json": "not_applicable", "answer_text": "missing",
+            "solution_text": "ok", "figures": "not_applicable",
+        },
+        corrections=[{
+            "field": "answer_text", "value": "C", "source": "original",
+            "reason": "候选答案字段为空，但答案已存在于解析裁图中",
+            "evidence": _compact_evidence(request),
+        }],
+        source_conflicts=[{
+            "field": "bundle.answer_state", "declared": "source_absent", "observed": "present",
+            "evidence": _compact_evidence(request),
+        }],
+        generated_content={"answer_text": None, "solution_text": None},
+    )
+    decision = _evaluate_compact(payload, request)
+    assert decision.status == "needs_review"
+    assert decision.additions == {}
+    assert _codes(decision) >= {"ai_review_correction_pending", "ai_review_source_conflict"}
+    # correction 仅是建议：结果里保留建议，但绝不进入 additions。
+    assert decision.result["corrections"][0]["value"] == "C"
+    assert "answer_text" not in decision.additions
+
+
+def test_field_ok_with_empty_candidate_answer_is_rejected():
+    """answer_correctness=correct + field_checks.answer_text=ok 不能掩盖候选为空。"""
+
+    request = _request()
+    payload = _compact(
+        request,
+        content_checks={
+            "source_completeness": "complete", "transcription": "consistent",
+            "figure_correspondence": "not_applicable", "answer_correctness": "correct",
+            "solution_consistency": "consistent",
+        },
+        source_content={"answer": "present", "solution": "absent"},
+        field_checks={
+            "stem_text": "ok", "options_json": "not_applicable", "answer_text": "ok",
+            "solution_text": "missing", "figures": "not_applicable",
+        },
+        generated_content={"answer_text": None, "solution_text": None},
+    )
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(payload, request)
+
+
+def test_not_checked_cannot_skip_existing_or_generated_answer():
+    """答案已存在或将要生成时，answer_correctness=not_checked 不得通过。"""
+
+    request = _request(
+        answer_text="42", answer_state="selected",
+        parts=(("stem", "question"), ("answer", "answer")),
+    )
+    payload = _response_all_present(
+        request,
+        content_checks={
+            "source_completeness": "complete", "transcription": "consistent",
+            "figure_correspondence": "not_applicable", "answer_correctness": "not_checked",
+            "solution_consistency": "consistent",
+        },
+    )
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(payload, request)
+
+    empty_request = _request()
+    generated_payload = _compact(
+        empty_request,
+        content_checks={
+            "source_completeness": "complete", "transcription": "consistent",
+            "figure_correspondence": "not_applicable", "answer_correctness": "not_checked",
+            "solution_consistency": "consistent",
+        },
+    )
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(generated_payload, empty_request)
+
+
+@pytest.mark.parametrize("field", ["stem_text", "answer_text", "solution_text"])
+def test_not_applicable_cannot_skip_key_text_fields(field):
+    """题干/答案/解析的关键文本字段不允许标 not_applicable。"""
+
+    request = _request(
+        answer_text="42", solution_text="解析",
+        answer_state="selected", solution_state="selected",
+        parts=(("stem", "question"), ("answer", "answer"), ("solution", "solution")),
+    )
+    payload = _compact(
+        request,
+        source_content={"answer": "present", "solution": "present"},
+        field_checks={
+            "stem_text": "ok", "options_json": "not_applicable", "answer_text": "ok",
+            "solution_text": "ok", "figures": "not_applicable",
+            **{field: "not_applicable"},
+        },
+        generated_content={"answer_text": None, "solution_text": None},
+    )
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(payload, request)
+
+
+def test_not_applicable_options_and_figures_require_absent_material():
+    """选择题/确有配图时，选项或配图的 not_applicable 属跳过核对。"""
+
+    choice = _request(question_type="choice", options_json=["A", "B"])
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(_compact(choice), choice)
+
+    figure_request = _request(figure_assets=[{
+        "figure_id": "fig-1", "source_part_id": "stem", "page_no": 1,
+        "rect": [0, 0, 1, 1], "sha256": "d" * 64, "kind": "question_figure",
+    }])
+    payload = _compact(figure_request)
+    payload["content_checks"]["figure_correspondence"] = "not_applicable"
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(payload, figure_request)
+
+
+def test_generation_never_overwrites_existing_content():
+    """已有非空答案时回传 generated_content.answer_text 属覆盖企图，失败关闭。"""
+
+    request = _request(
+        answer_text="42", answer_state="selected",
+        parts=(("stem", "question"), ("answer", "answer")),
+    )
+    payload = _response_all_present(
+        request,
+        generated_content={
+            "answer_text": {"text": "43", "source": "ai_generated", "reason": "覆盖"},
+            "solution_text": {"text": "推导", "source": "ai_generated", "reason": "补解析"},
+        },
+    )
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(payload, request)
+
+
+def test_generation_and_original_correction_are_mutually_exclusive():
+    """同一字段既给原文 correction 又给 AI 生成属来源冒充。"""
+
+    request = _request(
+        answer_state="selected", parts=(("stem", "question"), ("answer", "answer")),
+    )
+    payload = _compact(
+        request,
+        source_content={"answer": "present", "solution": "absent"},
+        field_checks={
+            "stem_text": "ok", "options_json": "not_applicable", "answer_text": "missing",
+            "solution_text": "missing", "figures": "not_applicable",
+        },
+        corrections=[{
+            "field": "answer_text", "value": "C", "source": "original",
+            "reason": "原图已有答案", "evidence": _compact_evidence(request),
+        }],
+    )
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(payload, request)
+
+
+def test_source_absent_but_present_requires_conflict():
+    """bundle 声明 source_absent、模型却观察 present 时，不能吞掉矛盾。"""
+
+    request = _request()
+
+    payload = _compact(
+        request,
+        source_content={"answer": "present", "solution": "absent"},
+        field_checks={
+            "stem_text": "ok", "options_json": "not_applicable", "answer_text": "missing",
+            "solution_text": "missing", "figures": "not_applicable",
+        },
+        generated_content={"answer_text": None, "solution_text": None},
+    )
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(payload, request)
+
+
+def test_source_conflict_must_match_bundle_and_observation():
+    """冲突的 declared/observed 必须与 bundle 和 source_content 严格一致。"""
+
+    request = _request(
+        answer_state="selected", parts=(("stem", "question"), ("answer", "answer")),
+    )
+    payload = _compact(
+        request,
+        source_content={"answer": "present", "solution": "absent"},
+        field_checks={
+            "stem_text": "ok", "options_json": "not_applicable", "answer_text": "missing",
+            "solution_text": "missing", "figures": "not_applicable",
+        },
+        source_conflicts=[{
+            "field": "bundle.answer_state", "declared": "source_absent", "observed": "present",
+            "evidence": _compact_evidence(request),
+        }],
+        generated_content={"answer_text": None, "solution_text": None},
+    )
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(payload, request)
+
+
+def test_uncertain_content_or_source_needs_specific_issue():
+    """uncertain 字段与不确定的来源必须带具体 issue，否则不得放过。"""
+
+    request = _request(
+        answer_text="42", answer_state="selected",
+        parts=(("stem", "question"), ("answer", "answer")),
+    )
+    payload = _response_all_present(request)
+    payload["field_checks"]["answer_text"] = "uncertain"
+    payload["generated_content"]["solution_text"] = None
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(payload, request)
+
+    source_payload = _response_all_present(
+        request, source_content={"answer": "uncertain", "solution": "absent"}
+    )
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(source_payload, request)
+
+
+def test_math_incorrect_or_inconsistent_never_passes():
+    """数学错误/解析不一致即使模型正常枚举也必须转人工。"""
+
+    request = _request(
+        answer_text="42", solution_text="解析",
+        answer_state="selected", solution_state="selected",
+        parts=(("stem", "question"), ("answer", "answer"), ("solution", "solution")),
+    )
+    for name, state, issue_field in (
+        ("answer_correctness", "incorrect", "answer_text"),
+        ("solution_consistency", "inconsistent", "solution_text"),
+    ):
+        payload = _response_all_present(
+            request,
+            content_checks={
+                "source_completeness": "complete", "transcription": "consistent",
+                "figure_correspondence": "not_applicable", "answer_correctness": "correct",
+                "solution_consistency": "consistent", **{name: state},
+            },
+            field_checks={
+                "stem_text": "ok", "options_json": "not_applicable", "answer_text": "ok",
+                "solution_text": "ok", "figures": "not_applicable",
+            },
+            generated_content={"answer_text": None, "solution_text": None},
+            issues=[{
+                "code": "math_problem", "field": issue_field, "certainty": "confirmed",
+                "message": "答案或解析存在数学问题", "evidence": _compact_evidence(request),
+            }],
+        )
+        decision = _evaluate_compact(payload, request)
+        assert decision.status == "needs_review" and decision.additions == {}
+        assert f"ai_review_{name}" in _codes(decision)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("answer_text", ""), ("answer_text", "   "), ("stem_text", ""), ("options_json", "A,B")],
+)
+def test_correction_value_must_be_nonempty_text_or_object(field, value):
+    """correction 的值必须是非空文本或结构化对象，且不能是 no-op。"""
+
+    request = _request(
+        answer_text="42", solution_text="解析",
+        answer_state="selected", solution_state="selected",
+        parts=(("stem", "question"), ("answer", "answer"), ("solution", "solution")),
+    )
+    fields = {"stem_text": "ok", "options_json": "ok", "answer_text": "ok",
+              "solution_text": "ok", "figures": "not_applicable"}
+    fields[field] = "missing"
+    payload = _compact(
+        request,
+        source_content={"answer": "present", "solution": "present"},
+        field_checks=fields,
+        corrections=[{
+            "field": field, "value": value, "source": "original",
+            "reason": "归位", "evidence": _compact_evidence(request),
+        }],
+        generated_content={"answer_text": None, "solution_text": None},
+    )
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(payload, request)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("candidate_id", "other"), ("bundle_hash", "d" * 64), ("input_content_hash", "e" * 64)],
+)
+def test_compact_identity_mismatch_is_rejected(field, value):
+    request = _request()
+    with pytest.raises(ReviewFailure) as error:
+        _evaluate_compact(_compact(request, **{field: value}), request)
+    assert error.value.code == "ai_review_identity_mismatch"
+
+
+def test_missing_duplicate_or_forged_images_are_rejected():
+    """漏图、重复、伪造图片 ID 都按原严格覆盖规则拒绝。"""
+
+    request = _request(parts=(("stem", "question"), ("answer", "answer")))
+    with pytest.raises(ReviewFailure) as error:
+        _evaluate_compact(_compact(request, inspected_image_ids=["part:stem"]), request)
+    assert error.value.code == "ai_review_image_coverage"
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(_compact(request, inspected_image_ids=["part:stem", "part:stem"]), request)
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(_compact(request, inspected_image_ids=["part:stem", "part:ghost"]), request)
+    bad_evidence = _compact(request)
+    bad_evidence["issues"] = [{
+        "code": "x", "field": "answer_text", "certainty": "confirmed", "message": "疑问",
+        "evidence": {"image_ids": ["part:ghost"], "observation": "伪造"},
+    }]
+    with pytest.raises(ReviewFailure):
+        _evaluate_compact(bad_evidence, request)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "not json",
+        "[]",
+        '{"a":1,"a":2}',
+        '{"schema_version": "question-ai-review-compact-v2", "answer_correctness": NaN}',
+        json.dumps(_compact(_request(), extra="x")),
+        json.dumps({**_compact(_request()), "status": "passed"}),
+    ],
+)
+def test_malformed_compact_responses_fail_closed(raw):
+    """非法 JSON、重复键、NaN、额外字段（含旧整体 status）都失败关闭。"""
+
+    with pytest.raises(ReviewFailure) as error:
+        evaluate_response(raw, _request(), blockers=[])
+    assert error.value.code == "ai_review_invalid_response"
+
+    # 新请求显式声明 compact wire 后，旧 v1 形状不能被当成 fallback 放行。
+    request = _request()
+    legacy_v1 = _response(request, generated_answer="42", generated_solution="推导")
+    marked = {**request, "response_schema": COMPACT_SCHEMA}
+    with pytest.raises(ReviewFailure):
+        evaluate_response(legacy_v1, marked, blockers=[])
+    # 历史记录没有 marker，仍按原 v1 契约验证（旧缓存兼容，不因本次简化作废）。
+    legacy_decision = evaluate_response(legacy_v1, request, blockers=[])
+    assert legacy_decision.status == "passed"
+    assert legacy_decision.result is None
+
+
+def test_serialize_compact_result_whitelists_seven_groups_and_scrubs_private_keys():
+    request = _request()
+    result = _evaluate_compact(_compact(request), request).result
+    assert serialize_compact_result(result) == result
+    # 七组之外、私有响应与凭证字段不能经由白名单打开。
+    leaked = deepcopy(result)
+    leaked["_validated_response"] = {"api_key": "secret"}
+    leaked["raw_response"] = "secret"
+    assert serialize_compact_result(leaked) is None
+    assert serialize_compact_result({**result, "status": "passed"}) is None
+    public = serialize_compact_result(result)
+    structured = serialize_compact_result({
+        **result,
+        "corrections": [{
+            "field": "options_json", "value": {"options": ["A"], "api_key": "secret"}, "source": "original",
+            "reason": "归位", "evidence": {"image_ids": ["part:stem"], "observation": "图中选项"},
+        }],
+    })
+    assert structured["corrections"][0]["value"] == {"options": ["A"]}
+    # figures correction 的合法条目（artifact_id/path/role/option_label）完整保留，私有键剔除。
+    figures = serialize_compact_result({
+        **result,
+        "corrections": [{
+            "field": "figures", "source": "original", "reason": "归位配图",
+            "value": {"figures": [{
+                "figure_id": "fig-1", "artifact_id": "art-1", "path": "figures/1.png",
+                "role": "question_figure", "option_label": "A", "caption": "图1",
+                "api_key": "secret", "api_url": "https://example.invalid", "messages": ["raw"],
+            }]},
+            "evidence": {"image_ids": ["part:stem"], "observation": "图中 A 选项配图"},
+        }],
+    })
+    assert figures["corrections"][0]["value"] == {"figures": [{
+        "figure_id": "fig-1", "artifact_id": "art-1", "path": "figures/1.png",
+        "role": "question_figure", "option_label": "A", "caption": "图1",
+    }]}
+    assert "secret" not in json.dumps(public, ensure_ascii=False)
+
+
+def test_serialize_ai_review_keeps_v1_shape_and_adds_whitelisted_result_only_for_v2():
+    """旧记录无 result 不变；v2 记录只公开白名单 result，不带私有键。"""
+
+    legacy = {"schema": "question-ai-review-v1", "status": "passed", "checks": {"solvable": {"status": "passed"}}}
+    public_legacy = serialize_ai_review(legacy)
+    assert public_legacy is not None and "result" not in public_legacy
+
+    request = _request()
+    decision = _evaluate_compact(_compact(request), request)
+    record = {
+        "schema": "question-ai-review-v1", "status": decision.status, "result": decision.result,
+        "bundle_hash": BUNDLE_HASH, "input_content_hash": INPUT_HASH,
+        "_validated_response": decision.response, "api_key": "secret",
+        "messages": [{"role": "system", "content": "prompt"}],
+    }
+    public = serialize_ai_review(record)
+    assert set(public["result"]) == {
+        "content_checks", "source_content", "field_checks", "corrections",
+        "source_conflicts", "issues", "generated_content",
+    }
+    dumped = json.dumps(public, ensure_ascii=False)
+    assert "api_key" not in dumped and "_validated_response" not in dumped and "messages" not in dumped
+    # 历史 v1 字段仍保留。
+    assert public["schema"] == "question-ai-review-v1" and public["status"] == "passed"
+
+
+def _legacy_review_cache(session, job, candidate, *, payload: dict) -> dict:
+    """按基线 cd8cb74f 的 `_save` 形状构造历史缓存，只用于重放验收。
+
+    当前 `_save` 已禁止新生成；这里不调用它，也不调用 run，只把「当年已保存的
+    record + 已写内容 + 生成来源」按历史真值构造出来，验证 `current_ai_review_passed`
+    仍能重放，而不是要求产品放回生成。
+    """
+
+    from datetime import datetime, timezone
+
+    from app.services.imports import ai_review as review_module
+    from app.services.imports.ai_review_contract import SCHEMA as REVIEW_SCHEMA, canonical_hash
+    from app.services.imports.ai_review_materials import image_manifest, prepare_request
+    from app.services.questions.content_provenance import field_content_hash
+    from app.services.questions.fingerprint import question_fingerprint
+    from app.services.questions.source_review import content_hash_of
+
+    binding = job.stage_inputs["ai_review"]["binding"]
+    request = prepare_request(session, job, candidate, binding=binding)
+    request.pop("response_schema", None)  # 历史请求没有 v3 标记
+    blockers = [*review_module._blockers(candidate, job),
+                *(review_module._problem_code(item) for item in request["bundle"].get("problems") or [])]
+    decision = evaluate_response(payload, request, blockers=blockers)
+    assert decision.status == "passed", decision.issues
+
+    original = request["candidate"]
+    input_hash = content_hash_of(candidate)
+    claim_version = int(candidate.version)
+    stamp = datetime.now(timezone.utc).isoformat()
+    provenance = dict(request["content_provenance"])
+    for field, value in decision.additions.items():
+        setattr(candidate, field, value)
+        provenance[field.removesuffix("_text")] = {
+            "source": "ai_generated", "content_hash": field_content_hash(value),
+            "model_name": binding["model_name"], "provider_id": binding["provider_id"],
+            "generated_at": stamp, "review_schema": REVIEW_SCHEMA,
+        }
+    candidate.content_fingerprint = question_fingerprint({**original, **decision.additions})
+    candidate.embedding_status = "stale"
+    session.flush()
+
+    content_hash = content_hash_of(candidate)
+    evidence = dict(candidate.split_evidence)
+    record = {
+        "schema": REVIEW_SCHEMA, "status": decision.status, "issues": decision.issues,
+        "checks": decision.checks, "bundle_hash": request["bundle_hash"],
+        "input_content_hash": input_hash, "content_hash": content_hash,
+        "model": public_model(binding), "reviewed_at": stamp,
+        "candidate_id": str(candidate.id), "job_id": str(job.id),
+        "candidate_version": claim_version, "result_version": claim_version + 1,
+        "config_fingerprint": review_module._configuration(job.stage_inputs),
+        "source_fingerprint": review_module._material_pointer(candidate, job),
+        "input_fingerprint": canonical_hash({
+            "config": review_module._configuration(job.stage_inputs),
+            "source": review_module._material_pointer(candidate, job),
+            "bundle": request["bundle_hash"], "content": input_hash,
+        }),
+        "attempt_token": "legacy-cache", "model_calls": 0, "logical_call_id": None,
+        "_original_content": original, "_primary_content": original,
+        "_validated_response": decision.response, "_attempts": [],
+        "_source_context": request["source_context"],
+        "_input_provenance": request["content_provenance"],
+        "_bundle": request["bundle"], "_image_manifest": image_manifest(request),
+    }
+    if decision.result is not None:
+        record["result"] = decision.result
+    evidence["content_hash"] = content_hash
+    evidence["content_provenance"] = provenance
+    evidence["ai_review"] = record
+    candidate.split_evidence = evidence
+    session.flush()
+    return record
+
+
+# ------------------------------------------------------- 出站网关、SSE 与思考参数回归
+
+
+class _PublicResolver:
+    async def resolve(self, hostname: str, port: int = 443) -> list[str]:
+        return ["1.1.1.1"]
+
+
+@pytest.mark.asyncio
+async def test_p1_generic_https_non_reasoning_endpoint_stays_non_streaming():
+    """P1-3: 普通 HTTPS OpenAI 兼容端点不因 HTTPS 被强制切流式或注入 stream_options。"""
+    seen = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        body = {
+            "id": "chatcmpl-plain",
+            "model": "custom-model",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": '{"ok":true}'}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
+        }
+        return httpx.Response(200, json=body)
+
+    gateway = ModelProviderHttpGateway(resolver=_PublicResolver(), transport=httpx.MockTransport(respond))
+    result = await gateway.chat(
+        api_url="https://api.custom-vendor.example/v1",
+        api_key="k",
+        model="custom-model",
+        messages=[{"role": "user", "content": "hi"}],
+        max_output_tokens=2048,
+    )
+    assert seen[0]["stream"] is False
+    assert "stream_options" not in seen[0]
+    assert result["choices"][0]["message"]["content"] == '{"ok":true}'
+
+
+def test_p2_sse_parser_rejects_error_events_and_incomplete_streams():
+    """P2-4: SSE 聚合器必须拦截流内 error 事件及缺失结束标记的半截流。"""
+    errored_after_content = (
+        'data: {"id":"c1","model":"m","choices":[{"index":0,"delta":{"content":"{\\"ok\\":true}"},"finish_reason":null}]}\n\n'
+        'event: error\n'
+        'data: {"message":"upstream aborted"}\n\n'
+    ).encode("utf-8")
+    with pytest.raises(ValueError, match="sse_stream_error"):
+        _parse_chat_sse_stream(errored_after_content, "m")
+
+    json_error_chunk = (
+        'data: {"id":"c1","model":"m","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}]}\n\n'
+        'data: {"error":{"message":"rate limit"}}\n\n'
+    ).encode("utf-8")
+    with pytest.raises(ValueError, match="sse_stream_error"):
+        _parse_chat_sse_stream(json_error_chunk, "m")
+
+    truncated_no_done = (
+        'data: {"id":"c1","model":"m","choices":[{"index":0,"delta":{"content":"{\\"ok\\":true}"},"finish_reason":null}]}\n\n'
+    ).encode("utf-8")
+    with pytest.raises(ValueError, match="incomplete_sse_stream"):
+        _parse_chat_sse_stream(truncated_no_done, "m")
+
+    # 流错误和断流按外部传输失败退避重试。
+    assert ai_review._call_failure(ValueError("sse_stream_error")).code == "ai_review_call_failed"
+    assert ai_review._call_failure(ValueError("incomplete_sse_stream")).code == "ai_review_call_failed"
+
+
+@pytest.mark.parametrize("envelope,expected", [
+    ({"error": {"message": "private provider error"}}, "ai_review_call_failed"),
+    ({"status": "failed"}, "ai_review_call_failed"),
+    ({"choices": [{"finish_reason": "failed"}]}, "ai_review_call_failed"),
+    ({"choices": [{"finish_reason": "length"}]}, "ai_review_invalid_response"),
+])
+def test_review_gateway_distinguishes_provider_failure_and_model_truncation(monkeypatch, envelope, expected):
+    async def chat(**_kwargs):
+        return envelope
+
+    monkeypatch.setattr(ai_review, "get_model_http_gateway", lambda: SimpleNamespace(chat=chat))
+    run = SimpleNamespace(job_id=uuid.uuid4(), binding={"request_parameters": {"timeout_seconds": 5}})
+    model = SimpleNamespace(api_url="https://example.invalid", api_key="key", model_name="review", temperature=0,
+                            top_p=1, max_output_tokens=1000, api_path="/chat/completions", api_style="chat_completions",
+                            custom_headers={}, default_thinking_level=None, provider_id=uuid.uuid4(),
+                            binding_id=uuid.uuid4(), revision_id=uuid.uuid4())
+    with pytest.raises(ai_review.ReviewFailure) as exc:
+        ai_review._network_review(run, model, {"messages": []}, uuid.uuid4())
+    assert exc.value.code == expected
+    assert "private provider error" not in exc.value.message
+
+
+def test_review_gateway_folds_system_instructions_into_user_message_without_mutating_request(monkeypatch):
+    """验证 AI 审核出站时把 system 规范折叠进首条 user 消息且不篡改原 request。"""
+    seen_messages = []
+
+    async def chat(**kwargs):
+        seen_messages.append(kwargs["messages"])
+        return {"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}
+
+    monkeypatch.setattr(ai_review, "get_model_http_gateway", lambda: SimpleNamespace(chat=chat))
+    run = SimpleNamespace(job_id=uuid.uuid4(), binding={"request_parameters": {"timeout_seconds": 5}})
+    model = SimpleNamespace(api_url="https://example.invalid", api_key="key", model_name="review", temperature=0,
+                            top_p=1, max_output_tokens=1000, api_path="/chat/completions", api_style="chat_completions",
+                            custom_headers={}, default_thinking_level=None, provider_id=uuid.uuid4(),
+                            binding_id=uuid.uuid4(), revision_id=uuid.uuid4())
+    request = {
+        "messages": [
+            {"role": "system", "content": "STRICT SCHEMA RULES"},
+            {"role": "user", "content": [{"type": "text", "text": "QUESTION JSON"}]},
+        ]
+    }
+    ai_review._network_review(run, model, request, uuid.uuid4())
+    assert len(seen_messages) == 1
+    sent = seen_messages[0]
+    assert len(sent) == 1 and sent[0]["role"] == "user"
+    assert sent[0]["content"] == [
+        {"type": "text", "text": "STRICT SCHEMA RULES"},
+        {"type": "text", "text": "QUESTION JSON"},
+    ]
+    assert request["messages"][0]["role"] == "system"
+    assert len(request["messages"][1]["content"]) == 1
+
+
+def test_p2_gemini_explicit_off_sets_thinking_budget_zero():
+    """P2: Gemini Flash 保留已保存的默认 off；Gemini Pro 跳过默认 off、显式 off 抛不可重试 BusinessError。"""
+    from app.utils.errors import BusinessError
+
+    # 1. Gemini 2.5 Pro 自动填充的默认 off（非显式覆盖）不注入 thinkingBudget=0。
+    pro_default: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
+    _apply_thinking_level(
+        pro_default, "google_generative_ai", "off",
+        supports_reasoning=True, explicit_override=False, model="gemini-2.5-pro",
+    )
+    assert "thinkingConfig" not in pro_default["generationConfig"]
+
+    # 2. Gemini 2.5 Flash 已保存的默认 off（supports_reasoning=True, 跟随默认）保留 thinkingBudget=0。
+    flash_default: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
+    _apply_thinking_level(
+        flash_default, "google_generative_ai", "off",
+        supports_reasoning=True, explicit_override=False, model="gemini-2.5-flash",
+    )
+    assert flash_default["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+    # 3. 用户显式覆盖 off + Gemini 2.5 Flash -> 下发 thinkingBudget=0。
+    flash_explicit: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
+    _apply_thinking_level(
+        flash_explicit, "google_generative_ai", "off", explicit_override=True, model="gemini-2.5-flash",
+    )
+    assert flash_explicit["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+    # 4. 用户显式覆盖 off + Gemini 2.5 Pro -> 显式抛不可重试 BusinessError。
+    pro_explicit: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
+    with pytest.raises(BusinessError):
+        _apply_thinking_level(
+            pro_explicit, "google_generative_ai", "off", explicit_override=True, model="gemini-2.5-pro",
+        )
+
+
+def test_p2_dashscope_regional_maas_endpoint_enables_streaming():
+    """P2: 阿里云 Model Studio 官方区域端点（如新加坡 maas.aliyuncs.com）保留流式，但不顺带注入 enable_thinking=False。"""
+    from app.services.settings.model_providers import _should_stream_chat
+
+    sg_target = SimpleNamespace(hostname="dashscope.ap-southeast-1.maas.aliyuncs.com")
+    assert _should_stream_chat("chat_completions", sg_target, supports_reasoning=True) is True
+    assert _should_stream_chat("chat_completions", SimpleNamespace(hostname="api.unknown.example"), supports_reasoning=False) is False
+    sg_payload: dict[str, object] = {"model": "qwen3.7-plus"}
+    _apply_thinking_level(
+        sg_payload, "chat_completions", "off",
+        hostname="dashscope.ap-southeast-1.maas.aliyuncs.com", supports_reasoning=False,
+    )
+    assert "enable_thinking" not in sg_payload

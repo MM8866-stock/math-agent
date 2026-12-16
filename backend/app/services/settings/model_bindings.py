@@ -581,6 +581,10 @@ async def activate_chat_binding(
     new_binding.effective_at = datetime.now(timezone.utc)
     new_binding.updated_by = actor.user_id
     await db.flush()
+    # 必须在 commit 释放用途咨询锁前完成 refresh 与响应序列化，避免并发切换在
+    # commit 后立即删除刚生效行导致 db.refresh 报 InvalidRequestError (HTTP 500)。
+    await db.refresh(new_binding)
+    response = to_binding_response(new_binding)
     # 变更记录只描述这次真正发生的状态变化，供审计核对原始状态。
     changes: dict[str, dict[str, object]] = {}
     if previous_status is not ModelBindingStatus.active:
@@ -591,8 +595,7 @@ async def activate_chat_binding(
     if not previous_enabled:
         changes["is_enabled"] = {"old": previous_enabled, "new": True}
     await db.commit()
-    await db.refresh(new_binding)
-    return to_binding_response(new_binding)
+    return response
 
 async def set_model_binding_enabled(
     db: AsyncSession,
@@ -637,9 +640,10 @@ async def set_model_binding_enabled(
     binding.is_enabled = enabled
     binding.updated_by = actor.user_id
     await db.flush()
-    await db.commit()
     await db.refresh(binding)
-    return to_binding_response(binding)
+    response = to_binding_response(binding)
+    await db.commit()
+    return response
 
 
 async def _validate_binding_deletable(

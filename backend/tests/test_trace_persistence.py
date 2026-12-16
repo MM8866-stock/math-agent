@@ -19,10 +19,16 @@ from app.models import (
     ImportJobType,
     Paper,
 )
+from app.models.audit_event import AuditEvent
 from app.models.question import Question, QuestionQuality, QuestionType
 from app.models.question_metadata import QuestionMetadataRun
+from app.services.audit import _UnsetCorrelationId, append_audit_event
 from app.services.imports.worker_leases import restore_import_trace
 from app.utils.tracing import get_trace_id, trace_context
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import TestSessionLocal, USER_ID
 
 TRACE_A = "a" * 32
@@ -30,7 +36,71 @@ TRACE_B = "b" * 32
 identity = Identity(user_id=USER_ID, role=UserRole.admin)
 
 
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
+pytestmark = pytest.mark.usefixtures("committed_case")
+
+
+@pytest.fixture
+def active_embedding_binding(committed_case, sync_session_factory):
+    """在 committed_case 基线上补种最小活跃向量绑定，避免回退至每例双清。"""
+    from app.models import (
+        ModelBinding,
+        ModelBindingStatus,
+        ModelProvider,
+        ModelProviderRevision,
+    )
+
+    provider = ModelProvider(
+        display_name=f"trace-embedding-{uuid.uuid4()}",
+        provider_type="siliconflow",
+        api_base_url="https://api.siliconflow.cn/v1",
+        api_key_ciphertext=b"test-ciphertext",
+        api_key_mask="***-test",
+        is_enabled=True,
+        version=1,
+        created_by=USER_ID,
+        updated_by=USER_ID,
+    )
+    with sync_session_factory() as session:
+        session.add(provider)
+        session.flush()
+        revision = ModelProviderRevision(
+            provider_id=provider.id,
+            provider_version=provider.version,
+            provider_type=provider.provider_type,
+            api_base_url=provider.api_base_url,
+            api_key_ciphertext=provider.api_key_ciphertext,
+            api_key_mask=provider.api_key_mask,
+            created_by=USER_ID,
+        )
+        session.add(revision)
+        session.flush()
+        binding = ModelBinding(
+            purpose="question_embedding",
+            provider_id=provider.id,
+            provider_revision_id=revision.id,
+            model_name="Qwen/Qwen3-Embedding-8B",
+            parameters={
+                "dimension": 1024,
+                "encoding_format": "float",
+                "batch_size": 16,
+                "max_concurrency": 1,
+                "timeout_seconds": 60,
+                "max_attempts": 3,
+                "max_input_tokens": 8192,
+                "batch_token_budget": 32768,
+                "vector_text_version": "question-v1",
+                "api_path": "/embeddings",
+            },
+            embedding_version="question-v1",
+            config_version=1,
+            status=ModelBindingStatus.active,
+            is_enabled=True,
+            created_by=USER_ID,
+            updated_by=USER_ID,
+        )
+        session.add(binding)
+        session.commit()
+        return binding.id
 
 
 def _batch_job(session, *, trace_id=None, batch_trace=None, status=ImportJobStatus.failed):
@@ -579,11 +649,12 @@ def test_embedding_stale_scan_does_not_share_scanner_trace(sync_session_factory)
 
 def _rebuild_bindings(session):
     """种子：同一用途的 active 旧绑定与 ready 新绑定，供重建任务创建。"""
+    from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
     from app.models.model_binding import ModelBinding, ModelBindingStatus
     from app.models.model_provider_revision import ModelProviderRevision
     from app.models.model_provider import ModelProvider
 
-    purpose = f"question_embedding_{uuid.uuid4().hex[:8]}"
+    purpose = QUESTION_EMBEDDING_PURPOSE
     provider = ModelProvider(
         display_name=f"trace-rebuild-{uuid.uuid4().hex[:8]}",
         provider_type="siliconflow",
@@ -672,7 +743,11 @@ def test_embedding_rebuild_job_keeps_its_own_trace(sync_session_factory):
             )
             session.flush()
             rebuild = create_embedding_rebuild(
-                session, new.id, expected_version=new.config_version, actor=identity
+                session,
+                new.id,
+                expected_version=new.config_version,
+                actor=identity,
+                confirm_rebuild=True,
             )
             assert rebuild is not None
             rebuild_id = rebuild.id
@@ -739,7 +814,11 @@ def test_rebuild_trace_restore_preserves_updated_at_but_real_changes_advance_it(
             )
             session.flush()
             rebuild = create_embedding_rebuild(
-                session, new.id, expected_version=new.config_version, actor=identity
+                session,
+                new.id,
+                expected_version=new.config_version,
+                actor=identity,
+                confirm_rebuild=True,
             )
             rebuild_id = rebuild.id
 
@@ -860,7 +939,7 @@ async def test_real_create_reprocess_job_issues_new_trace_and_persists(
     from app.services.imports import execution_config
     from app.services.imports.reprocessing import create_reprocess_job
 
-    async def inherit(_db, inputs, _target, *, requested_pipeline=None):
+    async def inherit(_db, inputs, _target, *, requested_pipeline=None, **_kwargs):
         # 配置继承与重跑准入无关；不引入真实模型或网络。
         return {"pipeline_version": inputs["pipeline_version"]}
 
@@ -913,7 +992,11 @@ async def test_real_create_reprocess_job_issues_new_trace_and_persists(
     async with TestSessionLocal() as db:
         with trace_context(TRACE_B):
             child = await create_reprocess_job(
-                db, job_id=parent_id, mode="reparse", identity=identity
+                db,
+                job_id=parent_id,
+                mode="reparse",
+                identity=identity,
+                configuration_mode="inherit",
             )
         assert child.parent_job_id == parent_id
         assert child.status is ImportJobStatus.queued
@@ -1019,3 +1102,102 @@ def test_real_dispatch_import_job_prefers_persisted_trace_over_message(
         str(traced_id): TRACE_A,
         str(legacy_id): legacy_id.hex,
     }
+
+
+# ---------------------------------------------------------------------------
+# 审计事件 trace 捕获：构造期快照、flush 上下文隔离与显式值权威
+# ---------------------------------------------------------------------------
+
+
+def test_audit_event_direct_construction_snapshots_context():
+    """需求：AuditEvent 构造期捕获，request_id 与 trace_id 同值。"""
+    with trace_context(TRACE_A):
+        event = AuditEvent(
+            entity_type="question", entity_id=uuid.uuid4(), action="review.rejected"
+        )
+    assert event.trace_id == TRACE_A
+    assert event.request_id == TRACE_A
+
+    # 显式值（含 None 与历史 ID）保持权威。
+    with trace_context(TRACE_A):
+        explicit = AuditEvent(
+            entity_type="question",
+            entity_id=uuid.uuid4(),
+            action="review.rejected",
+            trace_id="legacy-request-1",
+            request_id="legacy-request-1",
+        )
+    assert explicit.trace_id == "legacy-request-1"
+    assert explicit.request_id == "legacy-request-1"
+
+    with trace_context(TRACE_A):
+        cleared = AuditEvent(
+            entity_type="question",
+            entity_id=uuid.uuid4(),
+            action="review.rejected",
+            trace_id=None,
+            request_id=None,
+        )
+    assert cleared.trace_id is None
+    assert cleared.request_id is None
+
+
+async def test_audit_event_flush_is_context_safe(db_session):
+    """需求：构造与 flush 分离安全。flush 发生在别的上下文，仍写构造时的 trace。"""
+    question_id = uuid.uuid4()
+    with trace_context(TRACE_A):
+        event = AuditEvent(
+            entity_type="question", entity_id=question_id, action="question.updated"
+        )
+    assert get_trace_id() is None
+
+    with trace_context(TRACE_B):
+        db_session.add(event)
+        await db_session.flush()
+    assert event.trace_id == TRACE_A
+
+    stored = await db_session.scalar(
+        select(AuditEvent).where(AuditEvent.id == event.id)
+    )
+    assert stored.trace_id == TRACE_A
+
+
+async def test_append_audit_event_uses_ambient_trace_by_default(db_session):
+    """append_audit_event 缺省取当前上下文；显式 legacy/None 必须保留。"""
+    with trace_context(TRACE_A):
+        defaulted = await append_audit_event(
+            db_session,
+            entity_type="question",
+            entity_id=uuid.uuid4(),
+            action="question.updated",
+            actor=identity,
+        )
+    assert defaulted.trace_id == TRACE_A
+    assert defaulted.request_id == TRACE_A
+
+    with trace_context(TRACE_A):
+        explicit = await append_audit_event(
+            db_session,
+            entity_type="question",
+            entity_id=uuid.uuid4(),
+            action="question.updated",
+            actor=identity,
+            request_id="legacy-1",
+            trace_id="legacy-1",
+        )
+    assert explicit.trace_id == "legacy-1"
+
+    with trace_context(TRACE_A):
+        cleared = await append_audit_event(
+            db_session,
+            entity_type="question",
+            entity_id=uuid.uuid4(),
+            action="question.updated",
+            actor=identity,
+            request_id=None,
+            trace_id=None,
+        )
+    assert cleared.trace_id is None
+    assert cleared.request_id is None
+    # 哨兵只用于区分「未传」，不能泄漏进数据行。
+    assert _UnsetCorrelationId.UNSET not in (cleared.trace_id, cleared.request_id)

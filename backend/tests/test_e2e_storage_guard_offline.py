@@ -17,6 +17,7 @@ replacement) are performed with ``ctypes`` libc calls so they bypass the Python
 audit hooks exactly like an unrelated process would; they simulate an external
 actor, they are not the subject.
 """
+from concurrent.futures import ThreadPoolExecutor
 import errno
 import json
 import os
@@ -278,51 +279,234 @@ def report(result):
 '''
 
 
-class StorageGuardOfflineTests(unittest.TestCase):
-    def _run_child(self, body, *, prelude=PRELUDE, timeout=240, root=None):
-        temporary = None
-        if root is None:
-            temporary = tempfile.TemporaryDirectory(prefix='mathagent-guard-offline-')
-            root = Path(os.path.realpath(temporary.name))
-            os.chmod(root, 0o700)
-        else:
-            root = Path(os.path.realpath(root))
+_MAX_WORKERS = min(4, max(1, os.cpu_count() or 1))
+_SINGLE_SPECS: dict[str, str] = {}
+_MULTI_SPECS: dict[str, list[tuple[str, str]]] = {}
+_CUSTOM_RUNNERS: dict[str, object] = {}
+_PREFETCHED: dict[tuple, object] = {}
+
+
+def _with_child(body: str):
+    def decorator(method):
+        _SINGLE_SPECS[method.__name__] = body
+        return method
+    return decorator
+
+
+def _with_multi_children(specs: list[tuple[str, str]]):
+    def decorator(method):
+        _MULTI_SPECS[method.__name__] = list(specs)
+        return method
+    return decorator
+
+
+def _with_custom_runner(runner):
+    def decorator(method):
+        _CUSTOM_RUNNERS[method.__name__] = runner
+        return method
+    return decorator
+
+
+def _execute_child_process(body, *, prelude=PRELUDE, timeout=240, root=None):
+    temporary = None
+    if root is None:
+        temporary = tempfile.TemporaryDirectory(prefix='mathagent-guard-offline-')
+        root = Path(os.path.realpath(temporary.name))
+        os.chmod(root, 0o700)
+    else:
+        root = Path(os.path.realpath(root))
+    try:
+        source = (
+            'import pathlib\nROOT = pathlib.Path({!r})\n'.format(str(REPO))
+            + prelude
+            + textwrap.dedent(body)
+        )
+        env = {
+            'PATH': os.defpath,
+            'HOME': str(root),
+            'TMPDIR': str(root),
+            'LANG': 'en_US.UTF-8',
+            'LC_ALL': 'en_US.UTF-8',
+            'PYTHONDONTWRITEBYTECODE': '1',
+            'GUARD_TEST_ROOT': str(root),
+        }
+        return subprocess.run(
+            [sys.executable, '-I', '-B', '-c', source],
+            cwd=str(root),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    finally:
+        if temporary is not None:
+            temporary.cleanup()
+
+
+def _run_worker_read_pair():
+    with tempfile.TemporaryDirectory(prefix='mathagent-worker-read-') as directory:
+        root = Path(os.path.realpath(directory))
+        os.chmod(root, 0o700)
+        api_completed = _execute_child_process(r'''
+backend._storage_guard(GRANT)
+make_staging(data=b'%PDF-1.7\nWORKER READ\n%%EOF\n')
+result = {'promote': promote()}
+result['final'] = entry(UPLOADS / FINAL)
+report(result)
+''', root=root)
+        if api_completed.returncode != 0:
+            return api_completed, None
+        worker_completed = _execute_child_process(r'''
+WORKER = dict(GRANT, purpose='worker', run_id='c' * 32)
+backend._PURPOSE = 'worker'
+backend.require_backend_context = lambda: dict(WORKER)
+backend.require_setup_context = lambda: dict(WORKER)
+backend._storage_guard(WORKER)
+from app.models.file import File
+from app.services.imports.stages import prepare_pdf
+file_rec = File(
+    storage_key='uploads/' + FINAL,
+    original_filename='original.pdf',
+    mime_type='application/pdf',
+    size_bytes=30,
+    sha256='0' * 64,
+    file_type='standard_pdf',
+)
+trace = []
+real_mkdir = os.mkdir
+
+
+def mkdir(value, mode=0o777, *, dir_fd=None):
+    trace.append(['mkdir', os.fsdecode(value)])
+    return real_mkdir(value, mode, dir_fd=dir_fd)
+
+
+os.mkdir = mkdir
+real_open = os.open
+
+
+def open_(value, flags, mode=0o777, *, dir_fd=None):
+    trace.append(['open', os.fsdecode(value), flags])
+    return real_open(value, flags, mode, dir_fd=dir_fd)
+
+
+os.open = open_
+result = {}
+try:
+    fd = prepare_pdf._open_file_record(file_rec)
+except BaseException as exc:
+    result['error_type'] = type(exc).__name__
+    result['error_code'] = getattr(exc, 'code', None)
+    result['error'] = str(exc)
+else:
+    data = b''
+    try:
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        os.close(fd)
+    result['read_size'] = len(data)
+    result['read_sha256'] = __import__('hashlib').sha256(data).hexdigest()
+result['trace'] = trace
+report(result)
+''', root=root)
+        return api_completed, worker_completed
+
+
+if 'pytest' in sys.modules:
+    import pytest as _pytest
+
+    @_pytest.fixture(scope='module', autouse=True)
+    def _prefetch_selected_guard_children(request):
+        this_file = Path(__file__).resolve()
+        selected = {
+            item.originalname
+            for item in request.session.items
+            if Path(item.path).resolve() == this_file
+        }
+        if len(selected) > 1:
+            tasks: list[tuple[tuple, object]] = []
+            for name in sorted(selected):
+                if name in _SINGLE_SPECS:
+                    body = _SINGLE_SPECS[name]
+                    tasks.append(((name,), lambda body=body: _execute_child_process(body)))
+                elif name in _MULTI_SPECS:
+                    for label, body in _MULTI_SPECS[name]:
+                        tasks.append(((name, label), lambda body=body: _execute_child_process(body)))
+                elif name in _CUSTOM_RUNNERS:
+                    tasks.append(((name,), _CUSTOM_RUNNERS[name]))
+            if tasks:
+                with ThreadPoolExecutor(max_workers=min(len(tasks), _MAX_WORKERS)) as pool:
+                    futures = [(key, pool.submit(runner)) for key, runner in tasks]
+                    for key, future in futures:
+                        try:
+                            _PREFETCHED[key] = (future.result(), None)
+                        except Exception as exc:
+                            _PREFETCHED[key] = (None, exc)
         try:
-            source = (
-                'import pathlib\nROOT = pathlib.Path({!r})\n'.format(str(REPO))
-                + prelude
-                + textwrap.dedent(body)
-            )
-            env = {
-                'PATH': os.defpath,
-                'HOME': str(root),
-                'TMPDIR': str(root),
-                'LANG': 'en_US.UTF-8',
-                'LC_ALL': 'en_US.UTF-8',
-                'PYTHONDONTWRITEBYTECODE': '1',
-                'GUARD_TEST_ROOT': str(root),
-            }
-            completed = subprocess.run(
-                [sys.executable, '-I', '-B', '-c', source],
-                cwd=str(root),
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-            )
-            self.assertEqual(
-                completed.returncode,
-                0,
-                'child failed:\nstdout={}\nstderr={}'.format(completed.stdout, completed.stderr),
-            )
-            try:
-                return json.loads(completed.stdout)
-            except json.JSONDecodeError:
-                self.fail('child produced no JSON:\nstdout={}\nstderr={}'.format(
-                    completed.stdout, completed.stderr))
+            yield
         finally:
-            if temporary is not None:
-                temporary.cleanup()
+            _PREFETCHED.clear()
+
+
+class StorageGuardOfflineTests(unittest.TestCase):
+    def _parse_completed(self, completed):
+        self.assertEqual(
+            completed.returncode,
+            0,
+            'child failed:\nstdout={}\nstderr={}'.format(completed.stdout, completed.stderr),
+        )
+        try:
+            return json.loads(completed.stdout)
+        except json.JSONDecodeError:
+            self.fail('child produced no JSON:\nstdout={}\nstderr={}'.format(
+                completed.stdout, completed.stderr))
+
+    def _run_child(self, body, *, prelude=PRELUDE, timeout=240, root=None):
+        completed = _execute_child_process(body, prelude=prelude, timeout=timeout, root=root)
+        return self._parse_completed(completed)
+
+    def _pop_prefetched(self, key):
+        entry = _PREFETCHED.pop(key, None)
+        if entry is None:
+            return None
+        value, error = entry
+        if error is not None:
+            raise error
+        return value
+
+    def _get_child(self):
+        name = self._testMethodName
+        completed = self._pop_prefetched((name,))
+        if completed is None:
+            completed = _execute_child_process(_SINGLE_SPECS[name])
+        return self._parse_completed(completed)
+
+    def _get_multi_children(self):
+        name = self._testMethodName
+        specs = _MULTI_SPECS[name]
+        missing = [(label, body) for label, body in specs if (name, label) not in _PREFETCHED]
+        if len(missing) > 1:
+            with ThreadPoolExecutor(max_workers=min(len(missing), _MAX_WORKERS)) as pool:
+                futures = [
+                    (label, pool.submit(_execute_child_process, body))
+                    for label, body in missing
+                ]
+                for label, future in futures:
+                    try:
+                        _PREFETCHED[(name, label)] = (future.result(), None)
+                    except Exception as exc:
+                        _PREFETCHED[(name, label)] = (None, exc)
+        results = []
+        for label, body in specs:
+            completed = self._pop_prefetched((name, label))
+            if completed is None:
+                completed = _execute_child_process(body)
+            results.append((label, self._parse_completed(completed)))
+        return results
 
     # -- shared assertions -------------------------------------------------
 
@@ -360,16 +544,16 @@ class StorageGuardOfflineTests(unittest.TestCase):
 
     # -- red / green: real production promotion under the real guard ------
 
-    def test_real_promotion_succeeds_under_the_real_storage_guard(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 STAGING_INO = os.lstat(UPLOADS / STAGING).st_ino
 backend._storage_guard(GRANT)
 result = promote()
 result['staging_ino'] = STAGING_INO
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_real_promotion_succeeds_under_the_real_storage_guard(self):
+        summary = self._get_child()
         self.assertIsNone(
             summary.get('error'),
             'real production promotion failed under the guard: error={!r} files={}'.format(
@@ -384,8 +568,7 @@ report(result)
                          __import__('hashlib').sha256(b'%PDF-1.7\n%%EOF\n').hexdigest())
         self.assertEqual(summary['open_fds'], [], 'descriptors leaked: {}'.format(summary))
 
-    def test_successful_promotion_is_followed_by_the_real_cleanup_entry(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 backend._storage_guard(GRANT)
 result = promote()
@@ -394,8 +577,9 @@ if result.get('ok'):
 result['uploads_exists'] = UPLOADS.exists()
 result['storage_exists'] = STORAGE.exists()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_successful_promotion_is_followed_by_the_real_cleanup_entry(self):
+        summary = self._get_child()
         self.assertTrue(summary.get('ok'), summary)
         self.assertTrue(summary.get('cleanup_ok'), summary)
         self.assertEqual(summary['files'], {}, summary)
@@ -404,8 +588,7 @@ report(result)
 
     # -- red: final replaced between the two cleanup unlinks ----------------
 
-    def test_cleanup_between_its_two_unlinks_rejects_replaced_final(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 make_staging(name='replacement', data=b'REPLACED')
 backend._storage_guard(GRANT)
@@ -417,8 +600,9 @@ if 'cleanup_error' in result:
 result['uploads_exists'] = UPLOADS.exists()
 result['storage_exists'] = STORAGE.exists()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_cleanup_between_its_two_unlinks_rejects_replaced_final(self):
+        summary = self._get_child()
         self.assertIsNot(summary.get('cleanup_ok'), True, summary)
         self.assert_guard_error(summary)
         files = summary['files']
@@ -430,8 +614,7 @@ report(result)
         self.assertTrue(summary['uploads_exists'], summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_cleanup_after_successful_promotion_rejects_replaced_final(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 backend._storage_guard(GRANT)
 result = promote()
@@ -445,8 +628,9 @@ if result.get('ok'):
 result['uploads_exists'] = UPLOADS.exists()
 result['storage_exists'] = STORAGE.exists()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_cleanup_after_successful_promotion_rejects_replaced_final(self):
+        summary = self._get_child()
         self.assertTrue(summary.get('ok'), summary)
         self.assertIsNot(summary.get('cleanup_ok'), True, summary)
         self.assert_guard_error(summary)
@@ -459,8 +643,7 @@ report(result)
         self.assertTrue(summary['uploads_exists'], summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_cleanup_after_failed_promotion_preserves_an_existing_final(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 make_staging(name=FINAL, data=b'EXISTING')
 EXISTING_INO = os.lstat(UPLOADS / FINAL).st_ino
@@ -476,8 +659,9 @@ if 'cleanup_error' in result:
 result['uploads_exists'] = UPLOADS.exists()
 result['storage_exists'] = STORAGE.exists()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_cleanup_after_failed_promotion_preserves_an_existing_final(self):
+        summary = self._get_child()
         self.assertIsNot(summary.get('ok'), True, summary)
         self.assertEqual(summary.get('promote_error_type'), 'FileExistsError', summary)
         promote_error = summary.get('promote_error') or ''
@@ -499,8 +683,7 @@ report(result)
 
     # -- red: builtin write-open parked across the transient pair -----------
 
-    def test_stale_builtin_write_open_cannot_land_between_link_and_unlink(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 ORIGINAL = (UPLOADS / STAGING).read_bytes()
 backend._storage_guard(GRANT)
@@ -565,8 +748,9 @@ OUTCOME['blocked_before_link'] = STATE['blocked_before_link']
 OUTCOME['a_paused'] = PAUSED.is_set()
 OUTCOME['original_sha256'] = __import__('hashlib').sha256(ORIGINAL).hexdigest()
 report(OUTCOME)
-'''
-        summary = self._run_child(body)
+''')
+    def test_stale_builtin_write_open_cannot_land_between_link_and_unlink(self):
+        summary = self._get_child()
         self.assertFalse(summary.get('truncated_while_pair_pending'), summary)
         self.assertEqual(summary.get('a_error_type'), 'RuntimeError', summary)
         a_error = summary.get('a_error') or ''
@@ -584,8 +768,7 @@ report(OUTCOME)
 
     # -- real seams around the install point --------------------------------
 
-    def test_fresh_creation_after_guard_install_promotes_and_cleans_up(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 make_staging()
 result = promote()
@@ -594,8 +777,9 @@ if result.get('ok'):
 result['uploads_exists'] = UPLOADS.exists()
 result['storage_exists'] = STORAGE.exists()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_fresh_creation_after_guard_install_promotes_and_cleans_up(self):
+        summary = self._get_child()
         self.assertTrue(summary.get('ok'), summary)
         self.assertTrue(summary.get('cleanup_ok'), summary)
         self.assertEqual(summary['files'], {}, summary)
@@ -603,8 +787,7 @@ report(result)
         self.assertFalse(summary['storage_exists'], summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_io_open_on_an_existing_uploads_file_is_denied(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 ORIGINAL = (UPLOADS / STAGING).read_bytes()
 backend._storage_guard(GRANT)
@@ -621,8 +804,9 @@ else:
 result['sha256'] = __import__('hashlib').sha256((UPLOADS / STAGING).read_bytes()).hexdigest()
 result['original_sha256'] = __import__('hashlib').sha256(ORIGINAL).hexdigest()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_io_open_on_an_existing_uploads_file_is_denied(self):
+        summary = self._get_child()
         self.assertIsNot(summary.get('ok'), True, summary)
         self.assertEqual(summary.get('error_type'), 'RuntimeError', summary)
         error = summary.get('error') or ''
@@ -632,8 +816,7 @@ report(result)
         self.assertEqual(summary['sha256'], summary['original_sha256'], summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_saved_original_open_reference_is_still_denied(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 ORIGINAL = (UPLOADS / STAGING).read_bytes()
 SAVED_OS_OPEN = os.open
@@ -659,8 +842,9 @@ attempt('io_open', lambda: SAVED_IO_OPEN(UPLOADS / STAGING, 'wb'))
 RESULT['sha256'] = __import__('hashlib').sha256((UPLOADS / STAGING).read_bytes()).hexdigest()
 RESULT['original_sha256'] = __import__('hashlib').sha256(ORIGINAL).hexdigest()
 report(RESULT)
-'''
-        summary = self._run_child(body)
+''')
+    def test_saved_original_open_reference_is_still_denied(self):
+        summary = self._get_child()
         for label in ('os_open', 'io_open'):
             with self.subTest(call=label):
                 self.assertIsNot(summary.get(label + '_ok'), True, summary)
@@ -673,8 +857,7 @@ report(RESULT)
         self.assertEqual(summary['sha256'], summary['original_sha256'], summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_promotion_with_a_live_staging_writer_fd_is_denied_until_close(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 fd = prod._open_staging_file(STAGING)
 prod._write_chunk(fd, b'%PDF-1.7\n%%EOF\n')
@@ -688,8 +871,9 @@ result = {
     'after': after,
 }
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_promotion_with_a_live_staging_writer_fd_is_denied_until_close(self):
+        summary = self._get_child()
         blocked = summary['blocked']
         self.assertIsNot(blocked.get('ok'), True, blocked)
         self.assertEqual(blocked.get('error_type'), 'RuntimeError', blocked)
@@ -714,8 +898,7 @@ report(result)
 
     # -- writer descriptors: duplicates, dup2, revocation, replacement -------
 
-    def test_promotion_stays_denied_until_every_duplicate_writer_fd_is_closed(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 fd = prod._open_staging_file(STAGING)
 prod._write_chunk(fd, b'%PDF-1.7\n%%EOF\n')
@@ -726,8 +909,9 @@ staging = entry(UPLOADS / STAGING)
 os.close(duplicate)
 after = promote()
 report({'blocked': blocked, 'staging': staging, 'after': after})
-'''
-        summary = self._run_child(body)
+''')
+    def test_promotion_stays_denied_until_every_duplicate_writer_fd_is_closed(self):
+        summary = self._get_child()
         blocked = summary['blocked']
         self.assertIsNot(blocked.get('ok'), True, blocked)
         self.assertEqual(blocked.get('error_type'), 'RuntimeError', blocked)
@@ -747,8 +931,7 @@ report({'blocked': blocked, 'staging': staging, 'after': after})
                          __import__('hashlib').sha256(b'%PDF-1.7\n%%EOF\n').hexdigest())
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_dup2_cannot_overwrite_another_live_writer(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 first = prod._open_staging_file(STAGING)
 prod._write_chunk(first, b'%PDF-1.7\n%%EOF\n')
@@ -769,8 +952,9 @@ os.close(second)
 result['promote'] = promote()
 result['cleanup_other'] = cleanup(staging=OTHER_STAGING, final=OTHER_FINAL)
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_dup2_cannot_overwrite_another_live_writer(self):
+        summary = self._get_child()
         self.assertIsNot(summary.get('dup2_ok'), True, summary)
         self.assertEqual(summary.get('dup2_error_type'), 'RuntimeError', summary)
         self.assertEqual(summary.get('dup2_error'), COMPONENT_ERROR, summary)
@@ -788,8 +972,7 @@ report(result)
         self.assertEqual(files[FINAL]['nlink'], 1, summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_dup2_cannot_overwrite_a_held_uploads_directory_fd(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 fd = prod._open_staging_file(STAGING)
 prod._write_chunk(fd, b'%PDF-1.7\n%%EOF\n')
@@ -818,8 +1001,9 @@ for value in candidates:
 os.close(fd)
 result['promote'] = promote()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_dup2_cannot_overwrite_a_held_uploads_directory_fd(self):
+        summary = self._get_child()
         self.assertGreaterEqual(summary['candidates'], 1, summary)
         for attempt in summary['attempts']:
             with self.subTest(fd=attempt['fd']):
@@ -833,8 +1017,7 @@ report(result)
         self.assertEqual(files[FINAL]['nlink'], 1, summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_revocation_during_write_preserves_the_unknown_scene(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 fd = prod._open_staging_file(STAGING)
 prod._write_chunk(fd, b'%PDF-1.7\n%%EOF\n')
@@ -861,8 +1044,9 @@ result['original_sha256'] = __import__('hashlib').sha256(original).hexdigest()
 result['sha256'] = __import__('hashlib').sha256((UPLOADS / STAGING).read_bytes()).hexdigest()
 result['uploads_exists'] = UPLOADS.exists()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_revocation_during_write_preserves_the_unknown_scene(self):
+        summary = self._get_child()
         self.assertIsNot(summary.get('write_ok'), True, summary)
         self.assertEqual(summary.get('write_error_type'), 'RuntimeError', summary)
         self.assertEqual(summary.get('write_error'), COMPONENT_ERROR, summary)
@@ -875,8 +1059,7 @@ report(result)
         self.assertTrue(summary['uploads_exists'], summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_replacement_of_the_staging_name_during_write_preserves_the_scene(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 fd = prod._open_staging_file(STAGING)
 prod._write_chunk(fd, b'%PDF-1.7\n%%EOF\n')
@@ -902,8 +1085,9 @@ else:
 result['files'] = snapshot()
 result['promote'] = promote()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_replacement_of_the_staging_name_during_write_preserves_the_scene(self):
+        summary = self._get_child()
         self.assertIsNot(summary.get('write_ok'), True, summary)
         self.assertEqual(summary.get('write_error'), COMPONENT_ERROR, summary)
         self.assertIsNot(summary.get('close_ok'), True, summary)
@@ -918,8 +1102,7 @@ report(result)
         self.assertEqual(summary['promote'].get('error'), COMPONENT_ERROR, summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_reused_descriptor_is_not_closed_as_an_unknown_inode(self):
-        body = r'''
+    @_with_child(r'''
 SAVED_DUP2 = os.dup2
 backend._storage_guard(GRANT)
 fd = prod._open_staging_file(STAGING)
@@ -959,8 +1142,9 @@ REAL_CLOSE(fd)
 if fd in OPEN_FDS:
     OPEN_FDS.remove(fd)
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_reused_descriptor_is_not_closed_as_an_unknown_inode(self):
+        summary = self._get_child()
         self.assertTrue(summary.get('reused'), summary)
         self.assertIsNot(summary.get('close_ok'), True, summary)
         self.assertEqual(summary.get('close_error_type'), 'RuntimeError', summary)
@@ -969,8 +1153,7 @@ report(result)
         self.assertEqual(summary['tmp_bytes'], b'cache-bytes'.hex(), summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_run_tmp_writes_and_cache_style_mutations_stay_compatible(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 tmp = RUN / 'tmp'
 result = {}
@@ -997,8 +1180,9 @@ result['mtime_ok'] = True
 with open(tmp / 'moved.bin', 'rb') as handle:
     result['reread'] = handle.read().hex()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_run_tmp_writes_and_cache_style_mutations_stay_compatible(self):
+        summary = self._get_child()
         self.assertEqual(summary['plain'], b'plain'.hex(), summary)
         self.assertEqual(summary['io'], b'io'.hex(), summary)
         self.assertEqual(summary['raw'], b'raw'.hex(), summary)
@@ -1010,8 +1194,7 @@ report(result)
 
     # -- rmdir seams: kernel ENOTEMPTY vs guarded refusals -------------------
 
-    def test_a_published_upload_survives_a_second_uploads_rollback(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 make_staging()
 result = {'promote': promote()}
@@ -1028,8 +1211,9 @@ result['files_after_cleanup'] = snapshot()
 result['uploads_exists'] = UPLOADS.exists()
 result['storage_exists'] = STORAGE.exists()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_a_published_upload_survives_a_second_uploads_rollback(self):
+        summary = self._get_child()
         self.assertTrue(summary['promote'].get('ok'), summary)
         self.assertEqual(summary['rollback_other'], 'ok', summary)
         files = summary['files_after_rollback']
@@ -1042,8 +1226,7 @@ report(result)
         self.assertFalse(summary['storage_exists'], summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_rollback_preserves_a_staged_writer_and_its_promotion(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 fd = prod._open_staging_file(STAGING)
 prod._write_chunk(fd, b'%PDF-1.7\n%%EOF\n')
@@ -1059,8 +1242,9 @@ result['staging_alive'] = entry(UPLOADS / STAGING)
 prod._sync_and_close(fd)
 result['promote'] = promote()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_rollback_preserves_a_staged_writer_and_its_promotion(self):
+        summary = self._get_child()
         self.assertEqual(summary['rollback_other'], 'ok', summary)
         staging = summary['staging_alive']
         self.assert_private_file(staging)
@@ -1076,8 +1260,7 @@ report(result)
                          __import__('hashlib').sha256(b'%PDF-1.7\n%%EOF\n').hexdigest())
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_rollback_between_link_and_staging_unlink_preserves_the_pending_pair(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 make_staging()
 make_staging(name=OTHER_STAGING)
@@ -1098,8 +1281,9 @@ def unlink(value, *, dir_fd=None):
 os.unlink = unlink
 result['promote'] = promote()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_rollback_between_link_and_staging_unlink_preserves_the_pending_pair(self):
+        summary = self._get_child()
         self.assertEqual(summary['rollback_other'], 'ok', summary)
         pair = summary['pair_during_rollback']
         self.assertEqual(sorted(pair), sorted([STAGING, FINAL]), summary)
@@ -1115,8 +1299,7 @@ report(result)
                          __import__('hashlib').sha256(b'%PDF-1.7\n%%EOF\n').hexdigest())
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_direct_rmdir_of_a_non_empty_uploads_directory_keeps_the_kernel_error(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 make_staging()
 result = {'promote': promote()}
@@ -1132,8 +1315,9 @@ else:
 os.close(root_fd)
 result['cleanup'] = cleanup()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_direct_rmdir_of_a_non_empty_uploads_directory_keeps_the_kernel_error(self):
+        summary = self._get_child()
         self.assertTrue(summary['promote'].get('ok'), summary)
         self.assertIsNot(summary.get('rmdir_ok'), True, summary)
         self.assertEqual(summary.get('rmdir_error_type'), 'OSError', summary)
@@ -1142,8 +1326,7 @@ report(result)
         self.assertEqual(summary['files'], {}, summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_rmdir_of_an_empty_uploads_directory_with_an_unretired_publication_is_denied(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 make_staging()
 external('unlink', UPLOADS / STAGING)
@@ -1159,16 +1342,16 @@ else:
 os.close(root_fd)
 result['uploads_exists'] = UPLOADS.exists()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_rmdir_of_an_empty_uploads_directory_with_an_unretired_publication_is_denied(self):
+        summary = self._get_child()
         self.assertIsNot(summary.get('rmdir_ok'), True, summary)
         self.assertEqual(summary.get('rmdir_error_type'), 'RuntimeError', summary)
         self.assertEqual(summary.get('rmdir_error'), COMPONENT_ERROR, summary)
         self.assertTrue(summary['uploads_exists'], summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_rmdir_of_a_replaced_uploads_directory_is_denied(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 make_staging()
 result = {'promote': promote()}
@@ -1186,8 +1369,9 @@ os.close(root_fd)
 result['old_files'] = snapshot(STORAGE / 'uploads-old')
 result['uploads_exists'] = UPLOADS.exists()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_rmdir_of_a_replaced_uploads_directory_is_denied(self):
+        summary = self._get_child()
         self.assertTrue(summary['promote'].get('ok'), summary)
         self.assertIsNot(summary.get('rmdir_ok'), True, summary)
         self.assertEqual(summary.get('rmdir_error_type'), 'RuntimeError', summary)
@@ -1199,8 +1383,7 @@ report(result)
         self.assertTrue(summary['uploads_exists'], summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_rmdir_after_revocation_is_denied(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 make_staging()
 result = {'promote': promote()}
@@ -1217,8 +1400,9 @@ backend.require_backend_context = live
 os.close(root_fd)
 result['cleanup'] = cleanup()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_rmdir_after_revocation_is_denied(self):
+        summary = self._get_child()
         self.assertTrue(summary['promote'].get('ok'), summary)
         self.assertIsNot(summary.get('rmdir_ok'), True, summary)
         self.assertEqual(summary.get('rmdir_error_type'), 'RuntimeError', summary)
@@ -1229,15 +1413,15 @@ report(result)
 
     # -- preserved: multiply linked / symlinked / outside / foreign files --
 
-    def test_ordinary_hardlinked_source_is_rejected(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 os.link(UPLOADS / STAGING, UPLOADS / 'source.link')
 backend._storage_guard(GRANT)
 result = promote()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_ordinary_hardlinked_source_is_rejected(self):
+        summary = self._get_child()
         self.assert_fixed_error(summary)
         files = summary['files']
         self.assertEqual(sorted(files), sorted(['source.link', STAGING]), summary)
@@ -1245,8 +1429,7 @@ report(result)
         self.assertEqual(files[STAGING]['nlink'], 2, summary)
         self.assertNotIn(FINAL, files, summary)
 
-    def test_unknown_hardlink_pair_cannot_be_unlinked(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 os.link(UPLOADS / STAGING, UPLOADS / 'unknown.link')
 backend._storage_guard(GRANT)
@@ -1259,15 +1442,15 @@ except BaseException as exc:
 else:
     result['ok'] = True
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_unknown_hardlink_pair_cannot_be_unlinked(self):
+        summary = self._get_child()
         self.assert_fixed_error(summary)
         files = summary['files']
         self.assertEqual(sorted(files), sorted(['unknown.link', STAGING]), summary)
         self.assertEqual(files[STAGING]['nlink'], 2, summary)
 
-    def test_symlinked_staging_is_rejected(self):
-        body = r'''
+    @_with_child(r'''
 target = BASE / 'target.pdf'
 target.write_bytes(b'%PDF-1.7\n%%EOF\n')
 os.chmod(target, 0o600)
@@ -1277,16 +1460,16 @@ backend._storage_guard(GRANT)
 result = promote()
 result['target_hex'] = target.read_bytes().hex()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_symlinked_staging_is_rejected(self):
+        summary = self._get_child()
         self.assert_fixed_error(summary)
         files = summary['files']
         self.assertTrue(files[STAGING]['symlink'], summary)
         self.assertNotIn(FINAL, files, summary)
         self.assertEqual(summary['target_hex'], b'%PDF-1.7\n%%EOF\n'.hex())
 
-    def test_outside_staging_path_is_rejected(self):
-        body = r'''
+    @_with_child(r'''
 outside = BASE / 'outside.staging'
 outside.write_bytes(b'%PDF-1.7\n%%EOF\n')
 os.chmod(outside, 0o600)
@@ -1295,16 +1478,16 @@ backend._storage_guard(GRANT)
 result = promote(str(outside))
 result['outside_hex'] = outside.read_bytes().hex()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_outside_staging_path_is_rejected(self):
+        summary = self._get_child()
         self.assert_fixed_error(summary, OUTSIDE_ERROR)
         files = summary['files']
         self.assertEqual(sorted(files), [STAGING], summary)
         self.assertEqual(files[STAGING]['nlink'], 1, summary)
         self.assertEqual(summary['outside_hex'], b'%PDF-1.7\n%%EOF\n'.hex())
 
-    def test_foreign_uid_source_is_rejected(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 backend._storage_guard(GRANT)
 REAL_LSTAT = Path.lstat
@@ -1323,8 +1506,9 @@ Path.lstat = fake_lstat
 result = promote()
 Path.lstat = REAL_LSTAT
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_foreign_uid_source_is_rejected(self):
+        summary = self._get_child()
         self.assert_fixed_error(summary)
         files = summary['files']
         self.assertEqual(sorted(files), [STAGING], summary)
@@ -1332,8 +1516,7 @@ report(result)
 
     # -- existing destination / no overwrite ------------------------------
 
-    def test_existing_destination_is_not_overwritten(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 (UPLOADS / FINAL).write_bytes(b'ORIGINAL')
 os.chmod(UPLOADS / FINAL, 0o600)
@@ -1341,8 +1524,9 @@ backend._storage_guard(GRANT)
 result = promote()
 result['final_hex'] = (UPLOADS / FINAL).read_bytes().hex()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_existing_destination_is_not_overwritten(self):
+        summary = self._get_child()
         self.assertIsNot(summary.get('ok'), True, summary)
         self.assertEqual(summary.get('error_type'), 'FileExistsError', summary)
         self.assertEqual(summary['final_hex'], b'ORIGINAL'.hex())
@@ -1354,43 +1538,57 @@ report(result)
 
     # -- role / case / live authority gates --------------------------------
 
+    @_with_child(r'''
+make_staging()
+backend._storage_guard(GRANT)
+BASE_GRANT = dict(GRANT)
+CASES = {}
+for label, purpose, mutate in (
+    ('setup_role', 'setup', lambda g: g.__setitem__('purpose', 'setup')),
+    ('worker_role', 'worker', lambda g: g.__setitem__('purpose', 'worker')),
+    ('other_case', 'api', lambda g: g.__setitem__('fake_cases', 'other')),
+    ('missing_case', 'api', lambda g: g.pop('fake_cases', None)),
+    ('metadata_case', 'api', lambda g: g.__setitem__('metadata', True)),
+):
+    GRANT.clear()
+    GRANT.update(BASE_GRANT)
+    backend._PURPOSE = purpose
+    mutate(GRANT)
+    res = promote()
+    res['files'] = snapshot()
+    res['open_fds'] = list(OPEN_FDS)
+    CASES[label] = res
+GRANT.clear()
+GRANT.update(BASE_GRANT)
+backend._PURPOSE = 'api'
+report({'cases': CASES})
+''')
     def test_non_api_role_or_other_case_gets_no_promotion_exception(self):
-        scenarios = {
-            'setup_role': "backend._PURPOSE = 'setup'\nGRANT['purpose'] = 'setup'",
-            'worker_role': "backend._PURPOSE = 'worker'\nGRANT['purpose'] = 'worker'",
-            'other_case': "GRANT['fake_cases'] = 'other'",
-            'missing_case': "GRANT.pop('fake_cases', None)",
-            'metadata_case': "GRANT['metadata'] = True",
-        }
-        for label, mutation in scenarios.items():
+        summary = self._get_child()
+        for label in ('setup_role', 'worker_role', 'other_case', 'missing_case', 'metadata_case'):
             with self.subTest(label=label):
-                body = (
-                    'make_staging()\n'
-                    'backend._storage_guard(GRANT)\n'
-                    + mutation + '\n'
-                    'result = promote()\n'
-                    'report(result)\n'
-                )
-                summary = self._run_child(body)
-                self.assert_not_published(summary)
+                self.assert_not_published(summary['cases'][label])
 
+    @_with_multi_children([
+        (
+            case,
+            'make_staging()\n'
+            "GRANT['fake_cases'] = " + repr(case) + '\n'
+            'backend._storage_guard(GRANT)\n'
+            'staging = snapshot()[STAGING]\n'
+            'result = promote()\n'
+            "result['staging'] = staging\n"
+            'if result.get("ok"):\n'
+            '    result["final"] = snapshot()[FINAL]\n'
+            '    result["same_inode"] = result["final"]["ino"] == staging["ino"]\n'
+            '    result.update(cleanup())\n'
+            'report(result)\n',
+        )
+        for case in ('import_pipeline', 'import_worker_takeover')
+    ])
     def test_exact_takeover_case_promotes_and_cleans_up_like_the_pipeline_case(self):
-        for case in ('import_pipeline', 'import_worker_takeover'):
+        for case, summary in self._get_multi_children():
             with self.subTest(case=case):
-                body = (
-                    'make_staging()\n'
-                    "GRANT['fake_cases'] = " + repr(case) + '\n'
-                    'backend._storage_guard(GRANT)\n'
-                    'staging = snapshot()[STAGING]\n'
-                    'result = promote()\n'
-                    "result['staging'] = staging\n"
-                    'if result.get("ok"):\n'
-                    '    result["final"] = snapshot()[FINAL]\n'
-                    '    result["same_inode"] = result["final"]["ino"] == staging["ino"]\n'
-                    '    result.update(cleanup())\n'
-                    'report(result)\n'
-                )
-                summary = self._run_child(body)
                 self.assertIsNone(summary.get('error'), summary)
                 self.assertTrue(summary.get('ok'), summary)
                 self.assertTrue(summary.get('same_inode'), summary)
@@ -1403,8 +1601,18 @@ report(result)
                 self.assertEqual(summary['files'], {}, summary)
                 self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_takeover_case_variants_are_not_published(self):
-        variants = (
+    @_with_multi_children([
+        (
+            repr(variant),
+            'make_staging()\n'
+            "GRANT['fake_cases'] = " + repr(variant) + '\n'
+            'backend._storage_guard(GRANT)\n'
+            'before = snapshot()\n'
+            'result = promote()\n'
+            "result['before'] = before\n"
+            'report(result)\n',
+        )
+        for variant in (
             'import_worker_takeover_v2',
             'import_worker_takeover,plain_with_source_tag',
             'Import_Worker_Takeover',
@@ -1413,64 +1621,70 @@ report(result)
             'import_worker_takeover/import_pipeline',
             ['import_worker_takeover'],
         )
-        for variant in variants:
-            with self.subTest(case=repr(variant)):
-                body = (
-                    'make_staging()\n'
-                    "GRANT['fake_cases'] = " + repr(variant) + '\n'
-                    'backend._storage_guard(GRANT)\n'
-                    'before = snapshot()\n'
-                    'result = promote()\n'
-                    "result['before'] = before\n"
-                    'report(result)\n'
-                )
-                summary = self._run_child(body)
+    ])
+    def test_takeover_case_variants_are_not_published(self):
+        for variant_repr, summary in self._get_multi_children():
+            with self.subTest(case=variant_repr):
                 self.assert_not_published(summary)
                 self.assertEqual(summary['files'], summary['before'], summary)
                 self.assertEqual(summary['files'][STAGING]['nlink'], 1, summary)
 
-    def test_takeover_case_revocation_or_replaced_scope_denies_without_mutation(self):
-        scenarios = {
-            'case_revoked': (
-                "make_staging()\n"
-                "GRANT['fake_cases'] = 'import_worker_takeover'\n"
-                "backend._storage_guard(GRANT)\n"
-                "GRANT['fake_cases'] = 'import_worker_takeover_v2'\n"
-            ),
-            'scope_replaced': (
-                "make_staging()\n"
-                "GRANT['fake_cases'] = 'import_worker_takeover'\n"
-                "backend._storage_guard(GRANT)\n"
-                "REPLACED = dict(GRANT)\n"
-                "REPLACED['run_id'] = 'e' * 32\n"
-                "backend.require_backend_context = lambda: dict(REPLACED)\n"
-            ),
-            'live_revoked': (
-                "make_staging()\n"
-                "GRANT['fake_cases'] = 'import_worker_takeover'\n"
-                "backend._storage_guard(GRANT)\n"
-                "def deny():\n"
-                "    raise RuntimeError('E2E_CONTROL: live grant closed')\n"
-                "backend.require_backend_context = deny\n"
-            ),
-        }
-        for label, prefix in scenarios.items():
-            with self.subTest(label=label):
-                body = (
-                    prefix
-                    + 'before = snapshot()\n'
-                    'result = promote()\n'
-                    "result['before'] = before\n"
-                    'report(result)\n'
-                )
-                summary = self._run_child(body)
-                self.assertIsNot(summary.get('ok'), True, summary)
-                self.assertEqual(summary['files'], summary['before'], summary)
-                self.assertEqual(summary['files'][STAGING]['nlink'], 1, summary)
-                self.assertEqual(summary['open_fds'], [], summary)
+    @_with_child(r'''
+make_staging()
+GRANT['fake_cases'] = 'import_worker_takeover'
+backend._storage_guard(GRANT)
+BASE_GRANT = dict(GRANT)
+CASES = {}
 
-    def test_revoked_live_authority_stops_before_the_staging_unlink(self):
-        body = r'''
+
+def run_case(label, setup):
+    GRANT.clear()
+    GRANT.update(BASE_GRANT)
+    backend.require_backend_context = live
+    setup()
+    before = snapshot()
+    res = promote()
+    res['before'] = before
+    res['files'] = snapshot()
+    res['open_fds'] = list(OPEN_FDS)
+    CASES[label] = res
+
+
+run_case('case_revoked', lambda: GRANT.__setitem__('fake_cases', 'import_worker_takeover_v2'))
+
+
+def replace_scope():
+    replaced = dict(BASE_GRANT)
+    replaced['run_id'] = 'e' * 32
+    backend.require_backend_context = lambda: dict(replaced)
+
+
+run_case('scope_replaced', replace_scope)
+
+
+def deny_live():
+    def deny():
+        raise RuntimeError('E2E_CONTROL: live grant closed')
+    backend.require_backend_context = deny
+
+
+run_case('live_revoked', deny_live)
+GRANT.clear()
+GRANT.update(BASE_GRANT)
+backend.require_backend_context = live
+report({'cases': CASES})
+''')
+    def test_takeover_case_revocation_or_replaced_scope_denies_without_mutation(self):
+        summary = self._get_child()
+        for label in ('case_revoked', 'scope_replaced', 'live_revoked'):
+            with self.subTest(label=label):
+                case = summary['cases'][label]
+                self.assertIsNot(case.get('ok'), True, case)
+                self.assertEqual(case['files'], case['before'], case)
+                self.assertEqual(case['files'][STAGING]['nlink'], 1, case)
+                self.assertEqual(case['open_fds'], [], case)
+
+    @_with_child(r'''
 make_staging()
 backend._storage_guard(GRANT)
 REVOKED = {'value': False}
@@ -1496,15 +1710,15 @@ def link(src, dst, *, src_dir_fd=None, dst_dir_fd=None, follow_symlinks=True):
 os.link = link
 result = promote()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_revoked_live_authority_stops_before_the_staging_unlink(self):
+        summary = self._get_child()
         self.assert_fixed_error(summary, 'E2E_CONTROL: live grant closed')
         files = summary['files']
         self.assertEqual(sorted(files), sorted([FINAL, STAGING]), summary)
         self.assertEqual(files[STAGING]['nlink'], 2, summary)
 
-    def test_no_live_authority_gets_no_promotion_exception(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 backend._storage_guard(GRANT)
 
@@ -1517,8 +1731,9 @@ backend.require_backend_context = deny
 backend.require_setup_context = deny
 result = promote()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_no_live_authority_gets_no_promotion_exception(self):
+        summary = self._get_child()
         self.assert_fixed_error(summary, 'E2E_CONTROL: no live backend context')
         files = summary['files']
         self.assertEqual(sorted(files), [STAGING], summary)
@@ -1526,14 +1741,14 @@ report(result)
 
     # -- wrong names / pairs ------------------------------------------------
 
-    def test_wrong_uuid_pair_is_not_published(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 backend._storage_guard(GRANT)
 result = promote(final=OTHER_UUID + '.pdf')
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_wrong_uuid_pair_is_not_published(self):
+        summary = self._get_child()
         self.assert_not_published(summary)
         files = summary['files']
         wrong_final = OTHER_UUID + '.pdf'
@@ -1543,64 +1758,71 @@ report(result)
             self.assertEqual(files[wrong_final]['ino'], files[STAGING]['ino'], summary)
             self.assertGreaterEqual(files[wrong_final]['nlink'], 2, summary)
 
+    @_with_multi_children([
+        (
+            label,
+            'make_staging(' + repr(staging_name) + ')\n'
+            'os.makedirs(UPLOADS / "sub", mode=0o700, exist_ok=True)\n'
+            'backend._storage_guard(GRANT)\n'
+            'result = promote(' + repr(staging_name) + ', ' + repr(final_name) + ')\n'
+            'report(result)\n',
+        )
+        for label, (staging_name, final_name) in (
+            ('uppercase_uuid', ('.' + UUID.upper() + '.staging', UUID.upper() + '.pdf')),
+            ('wrong_extension', (STAGING, UUID + '.txt')),
+            ('subdirectory_final', (STAGING, 'sub/' + FINAL)),
+        )
+    ])
     def test_non_canonical_pairs_are_not_published(self):
-        scenarios = {
-            'uppercase_uuid': (
-                '.' + UUID.upper() + '.staging', UUID.upper() + '.pdf'),
+        pairs = {
+            'uppercase_uuid': ('.' + UUID.upper() + '.staging', UUID.upper() + '.pdf'),
             'wrong_extension': (STAGING, UUID + '.txt'),
             'subdirectory_final': (STAGING, 'sub/' + FINAL),
         }
-        for label, (staging_name, final_name) in scenarios.items():
+        for label, summary in self._get_multi_children():
+            staging_name, final_name = pairs[label]
             with self.subTest(label=label):
-                body = (
-                    'make_staging(' + repr(staging_name) + ')\n'
-                    'os.makedirs(UPLOADS / "sub", mode=0o700, exist_ok=True)\n'
-                    'backend._storage_guard(GRANT)\n'
-                    'result = promote(' + repr(staging_name) + ', ' + repr(final_name) + ')\n'
-                    'report(result)\n'
-                )
-                summary = self._run_child(body)
                 self.assert_not_published_pair(summary, staging_name, final_name)
 
-    def test_outside_destination_is_rejected(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 backend._storage_guard(GRANT)
 result = promote(final=str(BASE / 'outside.pdf'))
 result['outside_exists'] = (BASE / 'outside.pdf').exists()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_outside_destination_is_rejected(self):
+        summary = self._get_child()
         self.assert_fixed_error(summary, OUTSIDE_ERROR)
         files = summary['files']
         self.assertEqual(sorted(files), [STAGING], summary)
         self.assertEqual(files[STAGING]['nlink'], 1, summary)
         self.assertFalse(summary['outside_exists'], summary)
 
-    def test_non_canonical_staging_name_is_not_published(self):
-        body = r'''
+    @_with_child(r'''
 make_staging('plain.staging')
 backend._storage_guard(GRANT)
 result = promote(staging='plain.staging')
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_non_canonical_staging_name_is_not_published(self):
+        summary = self._get_child()
         self.assertIsNot(summary.get('ok'), True, summary)
         self.assertIn('plain.staging', summary['files'], summary)
         self.assert_guard_error(summary)
 
     # -- external tampering between link and unlink ------------------------
 
-    def test_third_link_between_link_and_unlink_is_rejected(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 backend._storage_guard(GRANT)
 inject_after_link(lambda: external('link', UPLOADS / FINAL, UPLOADS / 'third.link'))
 result = promote()
 result.update(cleanup())
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_third_link_between_link_and_unlink_is_rejected(self):
+        summary = self._get_child()
         self.assert_fixed_error(summary)
         self.assertEqual(summary.get('cleanup_error'), COMPONENT_ERROR, summary)
         files = summary['files']
@@ -1609,22 +1831,24 @@ report(result)
         self.assertEqual(files[FINAL]['ino'], files['third.link']['ino'], summary)
         self.assertEqual(files[STAGING]['nlink'], 3, summary)
 
+    @_with_multi_children([
+        (
+            label,
+            'make_staging()\n'
+            'backend._storage_guard(GRANT)\n'
+            'inject_after_link(lambda: ' + action + ')\n'
+            'result = promote()\n'
+            'report(result)\n',
+        )
+        for label, action in (
+            ('chmod', 'os.chmod(UPLOADS / FINAL, 0o644)'),
+            ('open_write', 'os.open(UPLOADS / FINAL, os.O_WRONLY)'),
+            ('rename', "os.rename(UPLOADS / FINAL, UPLOADS / 'moved.pdf')"),
+        )
+    ])
     def test_chmod_open_write_or_rename_on_the_transient_pair_is_rejected(self):
-        scenarios = {
-            'chmod': "os.chmod(UPLOADS / FINAL, 0o644)",
-            'open_write': "os.open(UPLOADS / FINAL, os.O_WRONLY)",
-            'rename': "os.rename(UPLOADS / FINAL, UPLOADS / 'moved.pdf')",
-        }
-        for label, action in scenarios.items():
+        for label, summary in self._get_multi_children():
             with self.subTest(label=label):
-                body = (
-                    'make_staging()\n'
-                    'backend._storage_guard(GRANT)\n'
-                    'inject_after_link(lambda: ' + action + ')\n'
-                    'result = promote()\n'
-                    'report(result)\n'
-                )
-                summary = self._run_child(body)
                 self.assert_fixed_error(summary)
                 files = summary['files']
                 self.assertIn(STAGING, files, summary)
@@ -1635,8 +1859,7 @@ report(result)
                 if label == 'chmod':
                     self.assertEqual(files[FINAL]['mode'], 0o600, summary)
 
-    def test_replaced_destination_between_link_and_unlink_is_rejected(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 backend._storage_guard(GRANT)
 
@@ -1651,8 +1874,9 @@ def replace_destination():
 inject_after_link(replace_destination)
 result = promote()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_replaced_destination_between_link_and_unlink_is_rejected(self):
+        summary = self._get_child()
         self.assertIsNot(summary.get('ok'), True,
                          'promotion reported success after the destination was replaced: {}'.format(summary))
         self.assert_guard_error(summary)
@@ -1664,8 +1888,7 @@ report(result)
                          __import__('hashlib').sha256(b'REPLACED').hexdigest(), summary)
         self.assertNotEqual(files[FINAL]['ino'], files[STAGING]['ino'], summary)
 
-    def test_replaced_source_between_link_and_unlink_is_rejected(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 backend._storage_guard(GRANT)
 
@@ -1680,8 +1903,9 @@ def replace_source():
 inject_after_link(replace_source)
 result = promote()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_replaced_source_between_link_and_unlink_is_rejected(self):
+        summary = self._get_child()
         self.assertIsNot(summary.get('ok'), True,
                          'promotion reported success after the source was replaced: {}'.format(summary))
         self.assert_guard_error(summary)
@@ -1692,8 +1916,7 @@ report(result)
         self.assertEqual(files[FINAL]['sha256'],
                          __import__('hashlib').sha256(b'%PDF-1.7\n%%EOF\n').hexdigest(), summary)
 
-    def test_replaced_uploads_directory_between_link_and_unlink_is_rejected(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 backend._storage_guard(GRANT)
 
@@ -1708,8 +1931,9 @@ result = promote()
 result['old_files'] = snapshot(STORAGE / 'uploads-old')
 result['new_files'] = snapshot(UPLOADS)
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_replaced_uploads_directory_between_link_and_unlink_is_rejected(self):
+        summary = self._get_child()
         self.assertIsNot(summary.get('ok'), True,
                          'promotion reported success after the uploads directory was replaced: {}'.format(summary))
         self.assert_guard_error(summary)
@@ -1721,8 +1945,7 @@ report(result)
 
     # -- permit retirement / replay ---------------------------------------
 
-    def test_promotion_permit_does_not_authorize_a_new_transient_pair(self):
-        body = r'''
+    @_with_child(r'''
 make_staging()
 backend._storage_guard(GRANT)
 result = promote()
@@ -1741,8 +1964,9 @@ if result.get('ok'):
         else:
             result['replay_ok'] = True
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_promotion_permit_does_not_authorize_a_new_transient_pair(self):
+        summary = self._get_child()
         self.assertTrue(summary.get('ok'), summary)
         self.assertIsNot(summary.get('replay_ok'), True, summary)
         if 'link_error' in summary:
@@ -1756,8 +1980,7 @@ report(result)
 
     # -- concurrency -------------------------------------------------------
 
-    def test_two_independent_promotions_run_concurrently(self):
-        body = r'''
+    @_with_child(r'''
 FIRST_DATA = b'%PDF-1.7\nFIRST\n%%EOF\n'
 SECOND_DATA = b'%PDF-1.7\nSECOND\n%%EOF\n'
 make_staging(STAGING, FIRST_DATA)
@@ -1787,8 +2010,9 @@ for thread in threads:
     thread.join()
 result = {'threads': results}
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_two_independent_promotions_run_concurrently(self):
+        summary = self._get_child()
         self.assertEqual(summary['threads']['first'], {'ok': True}, summary)
         self.assertEqual(summary['threads']['second'], {'ok': True}, summary)
         files = summary['files']
@@ -1805,103 +2029,42 @@ report(result)
 
     # -- read-only uploads access and the worker read path -----------------
 
+    @_with_custom_runner(_run_worker_read_pair)
     def test_worker_read_of_a_promoted_upload_does_not_require_creating_uploads(self):
         payload = b'%PDF-1.7\nWORKER READ\n%%EOF\n'
         digest = __import__('hashlib').sha256(payload).hexdigest()
-        with tempfile.TemporaryDirectory(prefix='mathagent-worker-read-') as directory:
-            root = Path(os.path.realpath(directory))
-            os.chmod(root, 0o700)
-            api = self._run_child(r'''
-backend._storage_guard(GRANT)
-make_staging(data=b'%PDF-1.7\nWORKER READ\n%%EOF\n')
-result = {'promote': promote()}
-result['final'] = entry(UPLOADS / FINAL)
-report(result)
-''', root=root)
-            self.assertTrue(api['promote'].get('ok'), api)
-            self.assert_private_file(api['final'])
-            self.assertEqual(api['final']['nlink'], 1, api)
-            self.assertEqual(api['final']['sha256'], digest, api)
+        pair = self._pop_prefetched((self._testMethodName,))
+        if pair is None:
+            pair = _run_worker_read_pair()
+        api_completed, worker_completed = pair
+        api = self._parse_completed(api_completed)
+        self.assertTrue(api['promote'].get('ok'), api)
+        self.assert_private_file(api['final'])
+        self.assertEqual(api['final']['nlink'], 1, api)
+        self.assertEqual(api['final']['sha256'], digest, api)
 
-            worker = self._run_child(r'''
-WORKER = dict(GRANT, purpose='worker', run_id='c' * 32)
-backend._PURPOSE = 'worker'
-backend.require_backend_context = lambda: dict(WORKER)
-backend.require_setup_context = lambda: dict(WORKER)
-backend._storage_guard(WORKER)
-from app.models.file import File
-from app.services.imports.stages import prepare_pdf
-file_rec = File(
-    storage_key='uploads/' + FINAL,
-    original_filename='original.pdf',
-    mime_type='application/pdf',
-    size_bytes=30,
-    sha256='0' * 64,
-    file_type='standard_pdf',
-)
-trace = []
-real_mkdir = os.mkdir
+        worker = self._parse_completed(worker_completed)
+        self.assertIsNone(
+            worker.get('error'),
+            'worker read of the promoted upload failed: error={!r} code={!r} '
+            'trace={} files={}'.format(worker.get('error'), worker.get('error_code'),
+                                       worker.get('trace'),
+                                       json.dumps(worker['files'], sort_keys=True)))
+        self.assertEqual(worker['read_size'], len(payload), worker)
+        self.assertEqual(worker['read_sha256'], digest, worker)
+        self.assertEqual([item for item in worker['trace'] if item[0] == 'mkdir'], [],
+                         'worker read attempted to create a directory: {}'.format(
+                             worker['trace']))
+        self.assertTrue(
+            any(item[0] == 'open' and item[1] == FINAL for item in worker['trace']),
+            'worker read never opened the final upload: {}'.format(worker['trace']))
+        final = worker['files'][FINAL]
+        self.assert_private_file(final)
+        self.assertEqual(final['nlink'], 1, worker)
+        self.assertEqual(final['sha256'], digest, worker)
+        self.assertEqual(worker['open_fds'], [], worker)
 
-
-def mkdir(value, mode=0o777, *, dir_fd=None):
-    trace.append(['mkdir', os.fsdecode(value)])
-    return real_mkdir(value, mode, dir_fd=dir_fd)
-
-
-os.mkdir = mkdir
-real_open = os.open
-
-
-def open_(value, flags, mode=0o777, *, dir_fd=None):
-    trace.append(['open', os.fsdecode(value), flags])
-    return real_open(value, flags, mode, dir_fd=dir_fd)
-
-
-os.open = open_
-result = {}
-try:
-    fd = prepare_pdf._open_file_record(file_rec)
-except BaseException as exc:
-    result['error_type'] = type(exc).__name__
-    result['error_code'] = getattr(exc, 'code', None)
-    result['error'] = str(exc)
-else:
-    data = b''
-    try:
-        while True:
-            chunk = os.read(fd, 1 << 20)
-            if not chunk:
-                break
-            data += chunk
-    finally:
-        os.close(fd)
-    result['read_size'] = len(data)
-    result['read_sha256'] = __import__('hashlib').sha256(data).hexdigest()
-result['trace'] = trace
-report(result)
-''', root=root)
-            self.assertIsNone(
-                worker.get('error'),
-                'worker read of the promoted upload failed: error={!r} code={!r} '
-                'trace={} files={}'.format(worker.get('error'), worker.get('error_code'),
-                                           worker.get('trace'),
-                                           json.dumps(worker['files'], sort_keys=True)))
-            self.assertEqual(worker['read_size'], len(payload), worker)
-            self.assertEqual(worker['read_sha256'], digest, worker)
-            self.assertEqual([item for item in worker['trace'] if item[0] == 'mkdir'], [],
-                             'worker read attempted to create a directory: {}'.format(
-                                 worker['trace']))
-            self.assertTrue(
-                any(item[0] == 'open' and item[1] == FINAL for item in worker['trace']),
-                'worker read never opened the final upload: {}'.format(worker['trace']))
-            final = worker['files'][FINAL]
-            self.assert_private_file(final)
-            self.assertEqual(final['nlink'], 1, worker)
-            self.assertEqual(final['sha256'], digest, worker)
-            self.assertEqual(worker['open_fds'], [], worker)
-
-    def test_read_only_uploads_helper_does_not_create_a_missing_uploads_directory(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 result = {'uploads_before': UPLOADS.exists()}
 try:
@@ -1916,8 +2079,9 @@ else:
     result['opened'] = True
 result['uploads_after'] = UPLOADS.exists()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_read_only_uploads_helper_does_not_create_a_missing_uploads_directory(self):
+        summary = self._get_child()
         self.assertFalse(summary['uploads_before'], summary)
         self.assertIsNot(summary.get('opened'), True,
                          'read-only helper created a missing uploads directory: {}'.format(summary))
@@ -1925,8 +2089,7 @@ report(result)
         self.assertFalse(summary['uploads_after'], summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_read_only_uploads_helper_does_not_create_a_missing_storage_root(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 external('rmdir', STORAGE)
 result = {'storage_before': STORAGE.exists()}
@@ -1942,16 +2105,16 @@ else:
     result['opened'] = True
 result['storage_after'] = STORAGE.exists()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_read_only_uploads_helper_does_not_create_a_missing_storage_root(self):
+        summary = self._get_child()
         self.assertFalse(summary['storage_before'], summary)
         self.assertIsNot(summary.get('opened'), True, summary)
         self.assertEqual(summary.get('error_type'), 'FileNotFoundError', summary)
         self.assertFalse(summary['storage_after'], summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_creating_uploads_helper_still_creates_the_root_and_promotes(self):
-        body = r'''
+    @_with_child(r'''
 backend._storage_guard(GRANT)
 external('rmdir', STORAGE)
 result = {'storage_before': STORAGE.exists()}
@@ -1960,8 +2123,9 @@ result['promote'] = promote()
 result['storage_after'] = STORAGE.exists()
 result['uploads_after'] = UPLOADS.exists()
 report(result)
-'''
-        summary = self._run_child(body)
+''')
+    def test_creating_uploads_helper_still_creates_the_root_and_promotes(self):
+        summary = self._get_child()
         self.assertFalse(summary['storage_before'], summary)
         self.assertTrue(summary['promote'].get('ok'), summary)
         self.assertTrue(summary['storage_after'], summary)
@@ -1972,10 +2136,7 @@ report(result)
         self.assertEqual(files[FINAL]['nlink'], 1, summary)
         self.assertEqual(summary['open_fds'], [], summary)
 
-    def test_worker_gets_no_mkdir_link_or_write_permissions(self):
-        payload = b'%PDF-1.7\nWORKER DENIED\n%%EOF\n'
-        digest = __import__('hashlib').sha256(payload).hexdigest()
-        body = r'''
+    @_with_child(r'''
 make_staging(data=b'%PDF-1.7\nWORKER DENIED\n%%EOF\n')
 prod._promote_staging_file(STAGING, FINAL)
 WORKER = dict(GRANT, purpose='worker', run_id='c' * 32)
@@ -2013,8 +2174,11 @@ attempt('write_open', write_open)
 attempt('read_open', read_open)
 os.close(uploads_fd)
 report(results)
-'''
-        summary = self._run_child(body)
+''')
+    def test_worker_gets_no_mkdir_link_or_write_permissions(self):
+        payload = b'%PDF-1.7\nWORKER DENIED\n%%EOF\n'
+        digest = __import__('hashlib').sha256(payload).hexdigest()
+        summary = self._get_child()
         for label in ('mkdir', 'link', 'write_open'):
             self.assertEqual(summary[label]['error_type'], 'RuntimeError', summary)
             self.assertEqual(summary[label]['error'], COMPONENT_ERROR, summary)

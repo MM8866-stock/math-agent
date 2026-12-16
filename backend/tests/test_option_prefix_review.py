@@ -147,12 +147,14 @@ def test_routing_only_approves_verified_prefix_repair(sync_session_factory, clea
     from app.models import CandidateStatus, Question, QuestionCandidate
     from app.models.question import QuestionType
     from app.services.imports.ai_review import current_ai_review_passed, run_ai_review
+    from tests.test_ai_review_engine import _seed_secondary_review_binding
     from tests.test_rule_assembly_review import (
         _FakeEmbeddingClient, _seed_rule_region, run_embedding, run_extracting_questions, run_import_job, run_route,
     )
 
     with sync_session_factory() as db:
         job, *_ = _seed_rule_region(db, tmp_path, monkeypatch)
+        _seed_secondary_review_binding(db, job)
         inputs = deepcopy(job.stage_inputs)
         inputs["ai_review"]["response_schema"] = TRANSCRIPTION_V7_SCHEMA
         inputs["ai_review"]["binding"]["request_parameters"]["max_attempts"] = 2

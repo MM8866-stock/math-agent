@@ -28,7 +28,13 @@ from app.models import (
 from app.services.imports.deletion import delete_import, delete_job_result
 from app.services.questions.deletion import delete_question
 from app.utils.errors import BusinessError, ErrorCode
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import USER_ID
+
+pytestmark = pytest.mark.usefixtures("committed_case")
 
 
 ADMIN = Identity(user_id=USER_ID, role=UserRole.admin)

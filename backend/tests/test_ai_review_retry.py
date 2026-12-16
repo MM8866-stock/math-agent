@@ -15,8 +15,12 @@
 
 from __future__ import annotations
 
+import asyncio
+from copy import deepcopy
 import json
+import threading
 import time as real_time
+from types import SimpleNamespace
 import uuid
 
 import pytest
@@ -29,17 +33,28 @@ from app.services.imports.ai_review import is_ai_review_retryable, run_ai_review
 from app.services.imports.ai_review_config import AI_REVIEW_PROMPT_VERSION
 from app.services.imports.ai_review_contract import SYSTEM_PROMPT
 from app.services.imports.ai_review_safeguards import POST_REPAIR_VERIFY_SCHEMA
-from tests import mineru_region_fixtures
-from tests.test_ai_review_current_model_recovery import _v6_response
+from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
+from tests import conftest, mineru_region_fixtures
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
+from tests.test_ai_review_current_model_recovery import _v6_pass, _v6_response
 from tests.test_ai_review_engine import (
     _confirmed_candidates,
     _seed_review_binding,
-    sessions as _sessions,
 )
+from tests.test_ai_review_recovery import _build_recoverable, _submit
+from tests.test_transcription_v6_contract import token_response
 
-sessions = _sessions
 
-# 数据库用例由 ``sessions`` fixture 自行依赖 ``clean_business_tables``；纯提示词
+@pytest.fixture
+def sessions(committed_case):
+    """同步会话工厂：模块基线 + 每例结束后独占清理（N+1），每会话独立连接。"""
+    del committed_case
+    return conftest._get_sync_session_factory()
+
+# 数据库用例由 ``sessions`` fixture 自行依赖 ``committed_case``；纯提示词
 # 契约用例不连库，因此这里不放模块级 usefixtures，避免把不依赖数据库的断言也拖进
 # 迁移引导。
 
@@ -636,3 +651,320 @@ def test_prompt_requires_latex_and_strict_json_self_check():
     assert "不依赖宽松解析" in SYSTEM_PROMPT
     assert "修复JSON" in SYSTEM_PROMPT
     assert AI_REVIEW_PROMPT_VERSION == "question-ai-review-v1"
+
+
+# ---------------------------------------------- 失败间隔取消/CAS 与重审断点预算
+
+
+@pytest.mark.parametrize("change", ["cancel", "attempt_token"])
+def test_retry_wait_revalidates_job_before_another_paid_call(sessions, tmp_path, monkeypatch, change):
+    """另一真实连接在等待时取消/换 token，第二次模型调用不得发生。"""
+    with sessions() as db:
+        _, job_id, candidates, _ = _confirmed_candidates(db, tmp_path, monkeypatch)
+        _seed_review_binding(db, db.get(ImportJob, job_id))
+        _set_review_parameters(db, db.get(ImportJob, job_id), max_attempts=5, retry_delay_seconds=10)
+        calls = []
+
+        def change_job(_seconds):
+            assert not db.in_transaction()
+            with sessions() as other:
+                job = other.get(ImportJob, job_id, with_for_update=True)
+                if change == "cancel":
+                    job.cancel_requested = True
+                else:
+                    states = deepcopy(job.stage_states)
+                    states["ai_review"]["attempt_token"] = str(uuid.uuid4())
+                    job.stage_states = states
+                other.commit()
+
+        monkeypatch.setattr(ai_review_module, "time", _RecordingClock(probe=change_job))
+
+        def timeout(request):
+            calls.append(request["candidate_id"])
+            raise TimeoutError("failure before concurrent change")
+
+        with pytest.raises(ImportStageSuperseded):
+            ai_review_module.run_ai_review(db, job_id, reviewer=timeout)
+        assert len(calls) == 1
+        db.expire_all()
+        for row in candidates:
+            current = db.get(QuestionCandidate, row.id)
+            assert not current.answer_text
+            assert not current.solution_text
+        assert db.get(ImportJob, job_id).stage_states["ai_review"]["questions"][calls[0]]["model_calls"] == 1
+
+
+def test_retry_wait_preserves_concurrent_human_edit(sessions, tmp_path, monkeypatch):
+    """等待中人工改正文升版，旧 claim 不再付费或覆盖新正文；其他题继续。"""
+    with sessions() as db:
+        _, job_id, candidates, _ = _confirmed_candidates(db, tmp_path, monkeypatch)
+        _seed_review_binding(db, db.get(ImportJob, job_id))
+        _set_review_parameters(db, db.get(ImportJob, job_id), max_attempts=5, retry_delay_seconds=10)
+        target = str(candidates[0].id)
+        calls = []
+
+        def edit(_seconds):
+            assert not db.in_transaction()
+            with sessions() as other:
+                row = other.get(QuestionCandidate, uuid.UUID(target), with_for_update=True)
+                row.stem_text = "人工修订后的题干，不允许旧审核覆盖"
+                other.commit()
+
+        monkeypatch.setattr(ai_review_module, "time", _RecordingClock(probe=edit))
+
+        def reviewer(request):
+            calls.append(request["candidate_id"])
+            if request["candidate_id"] == target:
+                raise TimeoutError("failure before human edit")
+            return token_response(_v6_pass(request), request)
+
+        ai_review_module.run_ai_review(db, job_id, reviewer=reviewer)
+        db.expire_all()
+        row = db.get(QuestionCandidate, uuid.UUID(target))
+        assert row.stem_text == "人工修订后的题干，不允许旧审核覆盖"
+        assert not row.answer_text and not row.solution_text
+        assert calls.count(target) == 1
+        assert len(calls) == len(candidates)
+        job = db.get(ImportJob, job_id)
+        assert job.stage_states["ai_review"]["questions"][target]["status"] == "stale"
+        assert all(
+            ai_review_module.current_ai_review_passed(candidate, job)
+            for candidate in candidates
+            if str(candidate.id) != target
+        )
+
+
+class _WorkerInterrupted(BaseException):
+    """模拟 run 异常退出，不由单题 Exception 分类吞掉。"""
+
+
+def test_same_operation_resume_keeps_spent_budget_logical_id_and_deadline(sessions, tmp_path, monkeypatch):
+    """失败后的等待中断，重提同 op 不刷新预算，恢复仍共五次而非重新五次。"""
+    with sessions() as db:
+        job_id, candidates, _ = _build_recoverable(db, tmp_path, monkeypatch)
+        operation = uuid.uuid4()
+        _, dispatch = asyncio.run(_submit(job_id, operation))
+        assert dispatch is True
+        db.expire_all()
+        target = str(candidates[0].id)
+        frozen_inputs = deepcopy(db.get(ImportJob, job_id).stage_inputs)
+        db.commit()
+        calls = []
+        interrupted = {}
+
+        def interrupt(_seconds):
+            assert not db.in_transaction()
+            with sessions() as other:
+                state = other.get(ImportJob, job_id).stage_states["ai_review"]
+                interrupted.update(deepcopy(state["questions"][target]))
+            raise _WorkerInterrupted()
+
+        monkeypatch.setattr(ai_review_module, "time", _RecordingClock(probe=interrupt))
+
+        def reviewer(request):
+            calls.append(request["candidate_id"])
+            if request["candidate_id"] == target:
+                raise TimeoutError("recoverable transport timeout")
+            return token_response(_v6_pass(request), request)
+
+        with pytest.raises(_WorkerInterrupted):
+            ai_review_module.run_ai_review(db, job_id, reviewer=reviewer)
+        assert calls == [target]
+        assert interrupted["model_calls"] == 1
+        assert interrupted["retry_not_before"]
+        _, replay_dispatch = asyncio.run(_submit(job_id, operation))
+        assert replay_dispatch is False
+        db.expire_all()
+        pending = db.get(ImportJob, job_id).stage_states["ai_review"]
+        assert pending["status"] == "pending"
+        assert pending["questions"][target]["retry_not_before"] == interrupted["retry_not_before"]
+        db.commit()
+        resumed_entries = []
+
+        def inspect_resume(_seconds):
+            assert not db.in_transaction()
+            with sessions() as other:
+                entry = other.get(ImportJob, job_id).stage_states["ai_review"]["questions"][target]
+                resumed_entries.append(deepcopy(entry))
+
+        clock = _RecordingClock(probe=inspect_resume)
+        monkeypatch.setattr(ai_review_module, "time", clock)
+        ai_review_module.run_ai_review(db, job_id, reviewer=reviewer)
+        db.expire_all()
+        first_resume = resumed_entries[0]
+        assert first_resume["retry_not_before"] == interrupted["retry_not_before"]
+        assert first_resume["logical_call_id"] == interrupted["logical_call_id"]
+        assert first_resume["model_calls"] == 1
+        assert calls.count(target) == 5
+        record = db.get(QuestionCandidate, uuid.UUID(target)).split_evidence["ai_review"]
+        assert record["status"] == "failed" and record["model_calls"] == 5
+        assert record["logical_call_id"] == interrupted["logical_call_id"]
+        assert len(record["_attempts"]) == 5
+        assert len(clock.waits) == 4
+        assert db.get(ImportJob, job_id).stage_inputs == frozen_inputs
+
+
+# ---------------------------------------------- 并发重试队列、反馈预算与派发去重（纯单测）
+
+
+def test_p1_ai_review_retry_queue_caps_prepared_requests_and_rolls_back_before_wait(monkeypatch):
+    """P1+P2: 等待重试的已准备请求与在途请求合计不超过并发上限；异常退出时先 rollback 再等线程。"""
+
+    active_prepared = 0
+    peak_prepared = 0
+    cids = tuple(uuid.uuid4() for _ in range(10))
+    run = ai_review_module._Run(
+        job_id=uuid.uuid4(), token="tok", owner="own", executor="exe",
+        config_fingerprint="cfg", source_fingerprint="src",
+        binding={"request_parameters": {"max_attempts": 2, "retry_delay_seconds": 0.05}},
+        candidate_ids=cids,
+    )
+
+    class DummyDb:
+        def __init__(self):
+            self.events: list[str] = []
+
+        def rollback(self):
+            self.events.append("rollback")
+
+    monkeypatch.setattr(ai_review_module, "_claim_candidate", lambda db, r, cid: SimpleNamespace(candidate_id=cid, blockers=()))
+    monkeypatch.setattr(ai_review_module, "_reserve", lambda db, r, claim: (1, uuid.uuid4()))
+    monkeypatch.setattr(ai_review_module, "_note_attempt", lambda db, r, claim, attempt, *, retry: None)
+    monkeypatch.setattr(ai_review_module, "evaluate_response", lambda raw, req, *, blockers: SimpleNamespace(status="passed"))
+
+    def fake_prepare(db, r, claim, *, injected):
+        nonlocal active_prepared, peak_prepared
+        active_prepared += 1
+        peak_prepared = max(peak_prepared, active_prepared)
+        return {"candidate_id": str(claim.candidate_id), "bundle": {"problems": []}, "messages": []}, SimpleNamespace()
+
+    def fake_save(db, r, claim, request, decision, attempts, *, post_repair_verification=None):
+        nonlocal active_prepared
+        active_prepared -= 1
+
+    monkeypatch.setattr(ai_review_module, "_prepare", fake_prepare)
+    monkeypatch.setattr(ai_review_module, "_save", fake_save)
+
+    seen_calls: dict[str, int] = {}
+
+    def flaky_network(r, model, request, logical_id):
+        cid = request["candidate_id"]
+        seen_calls[cid] = seen_calls.get(cid, 0) + 1
+        if seen_calls[cid] == 1:
+            raise TimeoutError("fast transient error")
+        return {"ok": True}
+
+    monkeypatch.setattr(ai_review_module, "_network_review", flaky_network)
+    ai_review_module._run_candidates_concurrently(DummyDb(), run, concurrency=3)
+    assert peak_prepared <= 3
+
+    # 验证异常退出时先 rollback 再等待慢线程结束（由 rollback 释放慢线程，确定性同步无时间竞态）。
+    slow_started = threading.Event()
+    slow_release = threading.Event()
+
+    class SyncDb(DummyDb):
+        def rollback(self):
+            super().rollback()
+            slow_release.set()
+
+    db = SyncDb()
+    cids2 = tuple(uuid.uuid4() for _ in range(2))
+    run2 = ai_review_module._Run(
+        job_id=uuid.uuid4(), token="tok", owner="own", executor="exe",
+        config_fingerprint="cfg", source_fingerprint="src",
+        binding={"request_parameters": {"max_attempts": 2, "retry_delay_seconds": 0}},
+        candidate_ids=cids2,
+    )
+
+    def net_slow_and_fast(r, model, request, logical_id):
+        if request["candidate_id"] == str(cids2[0]):
+            slow_started.set()
+            assert slow_release.wait(timeout=2.0)
+            db.events.append("slow_done")
+            return {"ok": True}
+        assert slow_started.wait(timeout=2.0)
+        return {"ok": True}
+
+    def note_raises(db_arg, r, claim, attempt, *, retry):
+        if claim.candidate_id == cids2[1]:
+            raise ImportStageSuperseded("STALE", "cancelled", retryable=False)
+
+    monkeypatch.setattr(ai_review_module, "_network_review", net_slow_and_fast)
+    monkeypatch.setattr(ai_review_module, "_note_attempt", note_raises)
+    with pytest.raises(ImportStageSuperseded):
+        ai_review_module._run_candidates_concurrently(db, run2, concurrency=2)
+    assert "rollback" in db.events and "slow_done" in db.events
+    assert db.events.index("rollback") < db.events.index("slow_done")
+
+
+def test_p2_ai_review_retry_feedback_respects_frozen_char_budget():
+    """P2-7: 逐题审核重试反馈必须计入冻结的 max_input_chars 预算，剩余空间不足时省略。"""
+    tight_request = {
+        "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "data"}],
+        "_prompt_char_count": 995,
+        "_max_input_chars": 1000,
+    }
+    res_tight = ai_review_module._with_retry_feedback(tight_request, "field_checks.stem_text invalid")
+    assert len(res_tight["messages"]) == 2
+
+    roomy_request = {
+        "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "data"}],
+        "_prompt_char_count": 900,
+        "_max_input_chars": 1000,
+    }
+    res_roomy = ai_review_module._with_retry_feedback(roomy_request, "x" * 300)
+    assert len(res_roomy["messages"]) == 3
+    appended = res_roomy["messages"][-1]["content"]
+    assert 900 + len(appended) <= 1000
+
+
+def test_duplicate_mineru_dispatch_raises_superseded_and_does_not_fail_running_job(monkeypatch):
+    """重复派发命中 MINERU_IN_PROGRESS 必须作为 ImportStageSuperseded 退出，不得把运行中的任务误杀为 IMPORT_STAGE_UNEXPECTED。"""
+    from app.models import ImportJobStage
+    from app.services.imports.layout_config import mineru_layout_config
+    from app.services.imports.stages.prepare_pdf import ImportStageError
+    from app.tasks.import_pipeline import dispatcher
+
+    job_id = uuid.uuid4()
+    job = SimpleNamespace(
+        id=job_id,
+        paper_id=uuid.uuid4(),
+        status=ImportJobStatus.running,
+        current_stage=ImportJobStage.mineru,
+        cancel_requested=False,
+        error_code=None,
+        error_detail=None,
+        trace_id="0" * 32,
+        stage_inputs={
+            "pipeline_version": "mineru-region-v1",
+            "recognition_mode": "rule_assembly",
+            "layout_config": mineru_layout_config(),
+        },
+        stage_states={"mineru": {"status": "running", "attempt_token": "live-token"}},
+        stage_outputs={},
+    )
+
+    class FakeDb:
+        def get(self, model, ident, **kwargs):
+            return job if ident == job_id else None
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def add(self, obj):
+            pass
+
+    def raise_in_progress(_db, _job_id, _stage):
+        exc = ImportStageSuperseded("MINERU_IN_PROGRESS", "MinerU 阶段仍在处理中", retryable=False)
+        assert isinstance(exc, ImportStageError)
+        raise exc
+
+    monkeypatch.setattr(dispatcher, "_run_stage", raise_in_progress)
+    monkeypatch.setattr(dispatcher, "restore_import_trace", lambda _db, _job: "0" * 32)
+    assert dispatcher.run_import_job(FakeDb(), job_id) is False
+    assert job.status is ImportJobStatus.running
+    assert job.error_code is None
+    assert job.stage_states["mineru"]["status"] == "running"

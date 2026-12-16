@@ -4,10 +4,18 @@ import importlib.util
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, func, select
 
+from app.config import settings
+from app.database import get_async_session
 from app.models import AuditEvent, ModelBinding
 from app.models.process_policy import ProcessPolicy
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.test_settings_api import (
     ADMIN_ID,
     USER_ID,
@@ -24,7 +32,41 @@ SECONDARY = "question_secondary_review"
 SOLUTION = "question_solution_generation"
 ROLES = {VISION, REVIEW, SECONDARY, SOLUTION}
 
-_uses_business_tables = pytest.mark.usefixtures("clean_business_tables")
+_uses_business_tables = pytest.mark.usefixtures("committed_case")
+
+
+class _UnexpectedDbSession:
+    """零写 422 校验客户端的数据库哨兵：拒绝任何数据库访问。"""
+
+    def __getattr__(self, name: str):
+        raise AssertionError(f"纯 422 校验用例不应访问数据库: {name}")
+
+
+@pytest_asyncio.fixture
+async def no_db_http_client(monkeypatch):
+    """与真实设置接口一致的 JWT 校验客户端，不连库不清表。"""
+    from app.main import app
+
+    monkeypatch.setitem(settings.__dict__, "AUTH_BYPASS_FOR_TEST", "0")
+    monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
+    monkeypatch.setattr(
+        settings,
+        "JWT_SECRET",
+        "test-jwt-secret-at-least-64-bytes-long-for-all-hmac-algorithms-1234",
+    )
+
+    async def reject_session():
+        yield _UnexpectedDbSession()
+
+    saved = app.dependency_overrides.copy()
+    app.dependency_overrides[get_async_session] = reject_session
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(saved)
 
 
 @_uses_business_tables
@@ -87,7 +129,6 @@ async def test_policy_update_keeps_one_current_row_and_no_model_audit(db_session
     assert await db_session.scalar(select(AuditEvent).where(AuditEvent.action == "process_policy.updated")) is None
 
 
-@_uses_business_tables
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "parameters",
@@ -105,17 +146,14 @@ async def test_policy_update_keeps_one_current_row_and_no_model_audit(db_session
     ],
 )
 async def test_policy_rejects_fixed_unknown_and_invalid(
-    db_session, http_client, parameters
+    no_db_http_client, parameters
 ):
-    before_count = await db_session.scalar(select(func.count()).select_from(ProcessPolicy))
-    response = await http_client.patch(
+    response = await no_db_http_client.patch(
         f"{URL}/{VISION}",
         headers=_authorization(ADMIN_ID, "admin"),
         json={"version": 1, "parameters": parameters},
     )
     assert response.status_code == 422, response.text
-    assert before_count == len(ROLES)
-    assert await db_session.scalar(select(func.count()).select_from(ProcessPolicy)) == before_count
 
 
 @_uses_business_tables

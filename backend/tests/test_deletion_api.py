@@ -17,7 +17,13 @@ from app.models import (
     QuestionQuality,
     QuestionType,
 )
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import USER_ID
+
+pytestmark = pytest.mark.usefixtures("committed_case")
 
 
 async def _jobs(db_session):

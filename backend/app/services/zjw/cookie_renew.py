@@ -510,7 +510,7 @@ def _find_browser_pgids_for_profile(profile_dir: Path | None) -> set[int]:
         return set()
     try:
         proc = subprocess.run(
-            ["ps", "-axo", "pid=,pgid=,args="],
+            ["ps", "-axww", "-o", "pid=,pgid=,args="],
             capture_output=True,
             text=True,
             timeout=3.0,

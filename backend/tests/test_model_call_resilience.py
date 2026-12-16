@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from app.clients.provider_gateway import ProviderHttpStatusError
 from app.clients.retry_policy import (
     compute_backoff_seconds,
     is_non_retryable_http_status,
@@ -21,6 +20,14 @@ from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.settings import model_providers
 from app.services.zjw import question_llm
 from tests.test_region_layout_labels import _locate_env, v4_sample
+
+
+class _DirectRetryAfterError(Exception):
+    """本地鸭子类型桩：验证退避策略直接读取 retry_after_seconds，不依赖已废弃网关类。"""
+
+    def __init__(self, retry_after_seconds: float) -> None:
+        super().__init__("rate limited")
+        self.retry_after_seconds = retry_after_seconds
 
 
 def _status_error(status: int, *, retry_after: str | None = None) -> httpx.HTTPStatusError:
@@ -50,7 +57,7 @@ def test_retry_policy_classification_and_backoff():
     ra = compute_backoff_seconds(_status_error(429, retry_after="7"), 0, rng=lambda _a, _b: 0.0)
     assert ra == 7.0
 
-    direct = ProviderHttpStatusError(429, method="POST", retry_after_seconds=12.0)
+    direct = _DirectRetryAfterError(12.0)
     assert compute_backoff_seconds(direct, 0, rng=lambda _a, _b: 0.0) == 12.0
 
 

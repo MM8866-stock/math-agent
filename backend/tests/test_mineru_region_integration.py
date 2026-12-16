@@ -12,9 +12,7 @@ from pathlib import Path
 
 import fitz
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import select
 
 from app.config import settings
 from app.models import (
@@ -48,8 +46,13 @@ from app.services.imports.stages.mineru import run_mineru
 from app.services.imports.stages.route import run_route
 from app.services.questions.review import approve_candidate, link_duplicate, update_candidate
 from app.services.questions.source_review import content_hash_of
-from app.utils.errors import BusinessError
-from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal
+from app.utils.errors import BusinessError, ErrorCode
+from tests import conftest
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
+from tests.conftest import TestSessionLocal
 from tests.mineru_region_fixtures import (
     ADMIN,
     FakeMinerUClient,
@@ -63,14 +66,10 @@ from tests.mineru_region_fixtures import (
 
 
 @pytest.fixture
-def sessions(clean_business_tables):
-    """提供绑定测试库的同步 session 工厂，用完释放连接池。"""
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
+def sessions(committed_case):
+    """提供复用共享 NullPool 引擎的同步 sessionmaker，并在每例退出后由 committed_case 清理。"""
+    del committed_case
+    return conftest._get_sync_session_factory()
 
 
 def test_visual_pipeline_keeps_old_relations_until_every_review(
@@ -582,3 +581,294 @@ def test_frozen_v3_job_fails_closed_before_any_label_request(sessions, tmp_path,
         ).all() == []
     assert gateway.label_calls == 0
     assert gateway.label_instructions == []
+
+
+def test_db_two_sessions_share_expected_revision_and_only_dispatch_once(
+    sessions, tmp_path, monkeypatch
+):
+    """两个真实 Session 持同一 expected_revision：后到的保存被拒且不覆盖，确认只调度一次。"""
+
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    with sessions() as session:
+        seeded = seed_region_job(session, settings.STORAGE_ROOT)
+        job_id = seeded["job_id"]
+        run_mineru(session, job_id, client=FakeMinerUClient(mineru_result(tmp_path)))
+        run_locating_questions(session, job_id)
+        job = session.get(ImportJob, job_id)
+        assert job.status is ImportJobStatus.awaiting_region_review, job.error_detail
+        detail = region_detail(session, job_id, ADMIN)
+        assert detail["hard_errors"] == [], detail["hard_errors"]
+        expected_revision = detail["revision"]
+        block_id = _question_block_id(detail, "q0002")
+        winner = manifest_payload(
+            detail,
+            manual_regions=[_manual_region(block_id, "manual-winner", [90, 470, 520, 680])],
+        )
+        loser = manifest_payload(
+            detail,
+            manual_regions=[_manual_region(block_id, "manual-loser", [95, 300, 520, 690])],
+        )
+
+    # 两个会话同时打开（各一条连接），都拿着同一个 expected_revision 提交保存。
+    with sessions() as first, sessions() as second:
+        saved = save_regions(first, job_id, expected_revision, winner, ADMIN)
+        assert saved["revision"] == expected_revision + 1
+        with pytest.raises(BusinessError) as conflict:
+            save_regions(second, job_id, expected_revision, loser, ADMIN)
+        assert conflict.value.code is ErrorCode.VERSION_CONFLICT
+        # 拒绝原因必须是修订号已被别人推进，不是载荷不合法。
+        assert "已被其他人更新" in conflict.value.message
+
+    with sessions() as check:
+        stored = region_detail(check, job_id, ADMIN)
+        # 失败方既没有推进修订，也没有把自己的框写进清单。
+        assert stored["revision"] == expected_revision + 1
+        assert [region["manual_id"] for region in stored["manual_regions"]] == ["manual-winner"]
+        assert stored["manual_regions"][0]["rect"] == [90.0, 470.0, 520.0, 680.0]
+        assert stored["draft_bundle_hashes"] == saved["draft_bundle_hashes"]
+
+    with sessions() as first, sessions() as second:
+        current = region_detail(first, job_id, ADMIN)
+        accepted = list(current["warning_tokens"])
+        dispatched = confirm_regions(
+            first, job_id, current["revision"], accepted, ADMIN, **confirm_kwargs(current)
+        )
+        assert dispatched["dispatched"] is True
+        queued = _job_snapshot(first, job_id)
+        assert (queued["status"], queued["current_stage"]) == (
+            ImportJobStatus.queued.value,
+            ImportJobStage.extracting_questions.value,
+        )
+        repeated = confirm_regions(
+            second, job_id, current["revision"], accepted, ADMIN, **confirm_kwargs(current)
+        )
+        # 重复确认幂等：不再第二次调度识别，也不改写任何任务状态。
+        assert repeated["dispatched"] is False
+        assert _job_snapshot(second, job_id) == queued
+        # 另一会话拿同一修订、不同证据摘要确认：乐观锁拒绝，也不会第二次调度。
+        with pytest.raises(BusinessError) as stale:
+            confirm_regions(
+                second,
+                job_id,
+                current["revision"],
+                accepted,
+                ADMIN,
+                **{**confirm_kwargs(current), "evidence_hash": "0" * 64},
+            )
+        assert stale.value.code is ErrorCode.VERSION_CONFLICT
+        assert stale.value.message == "证据摘要与当前修订不一致"
+        assert _job_snapshot(second, job_id) == queued
+
+    with sessions() as check:
+        run_extracting_questions(check, job_id)
+        job = check.get(ImportJob, job_id)
+        assert job.status is not ImportJobStatus.failed, job.error_detail
+    # 一次调度只带来一轮识别：两道题各认一次，没有第二轮。
+    assert gateway.vision_calls == 2
+
+
+def _question_block_id(detail: dict, question_key: str) -> str:
+    question = next(item for item in detail["questions"] if item["question_key"] == question_key)
+    return question["parts"][0]["block_ids"][0]
+
+
+def _manual_region(block_id: str, manual_id: str, rect: list[float]) -> dict:
+    return {
+        "manual_id": manual_id,
+        "page_no": 1,
+        "rect": rect,
+        "role": "question",
+        "reason": f"并发保存用例 {manual_id}",
+        "owner_type": "question",
+        "owner_key": "q0002",
+        "question_key": "q0002",
+        "replaces_block_ids": [block_id],
+    }
+
+
+def _job_snapshot(session, job_id) -> dict:
+    """任务上可观测的调度状态：状态、阶段与已落库的识别进度。"""
+
+    job = session.get(ImportJob, job_id)
+    session.refresh(job)
+    return json.loads(
+        json.dumps(
+            {
+                "status": job.status.value,
+                "current_stage": job.current_stage.value,
+                "progress": str(job.progress),
+                "stage_states": job.stage_states,
+                "stage_outputs": job.stage_outputs,
+            },
+            sort_keys=True,
+            default=str,
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_relocate_reuses_verified_mineru_artifacts_and_skips_to_locating(
+    committed_case, db_session, monkeypatch
+):
+    """mineru-region-v1 relocate 复用已校验 MinerU 产物并跳过解析直达定位。"""
+    from copy import deepcopy
+    from datetime import datetime, timezone
+    import uuid
+
+    from app.api.dependencies import Identity, UserRole
+    from app.models import ImportBatch, ImportJobType
+    from app.services.imports.artifact_versions import (
+        MINERU_ARTIFACT_VERSION,
+        STANDARD_PDF_ARTIFACT_VERSION,
+    )
+    from app.services.imports.mineru_snapshot import (
+        mineru_config_snapshot,
+        mineru_fingerprint,
+    )
+    from app.services.imports.recognition import PIPELINE_MINERU_REGION
+    from app.services.imports.reprocessing import (
+        _load_reusable_mineru_artifacts,
+        create_reprocess_job,
+    )
+
+    del committed_case
+    admin = Identity(user_id=uuid.UUID("00000000-0000-0000-0000-000000000001"), role=UserRole.admin)
+    mineru_cfg = mineru_config_snapshot()
+    pdf_sha = hashlib.sha256(b"fake-standard-pdf").hexdigest()
+    fp = mineru_fingerprint(pdf_sha, mineru_cfg)
+
+    batch = ImportBatch(created_by=admin.user_id, source="local_upload", input_payload={})
+    paper = Paper(paper_title="指数函数讲义", source_provider="local_upload")
+    db_session.add_all([batch, paper])
+    await db_session.flush()
+
+    def make_file(name: str, payload: bytes, ftype: str) -> File:
+        return File(
+            storage_key=f"test/{uuid.uuid4()}-{name}",
+            original_filename=name,
+            mime_type="application/octet-stream",
+            size_bytes=len(payload),
+            sha256=hashlib.sha256(payload).hexdigest(),
+            file_type=ftype,
+        )
+
+    f_pdf = make_file("std.pdf", b"fake-standard-pdf", "standard_pdf")
+    f_md = make_file("full.md", b"# math", "mineru_markdown")
+    f_cl = make_file("content_list.json", b"[]", "mineru_content_list")
+    f_layout = make_file("layout.json", b'{"pdf_info":[]}', "mineru_raw_json")
+    f_img = make_file("fig1.jpg", b"\xff\xd8\xff\xd9", "mineru_image")
+    db_session.add_all([f_pdf, f_md, f_cl, f_layout, f_img])
+    await db_session.flush()
+
+    parent = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.failed,
+        current_stage=ImportJobStage.locating_questions,
+        stage_inputs={
+            "pipeline_version": PIPELINE_MINERU_REGION,
+            "mineru_config": mineru_cfg,
+        },
+        stage_states={},
+        stage_outputs={},
+    )
+    db_session.add(parent)
+    await db_session.flush()
+
+    art_pdf = ProcessingArtifact(
+        import_job_id=parent.id, file_id=f_pdf.id, stage="preparing_pdf",
+        artifact_type="standard_pdf", artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
+        checksum=f_pdf.sha256, artifact_metadata={"size_bytes": f_pdf.size_bytes},
+    )
+    art_md = ProcessingArtifact(
+        import_job_id=parent.id, file_id=f_md.id, stage="mineru",
+        artifact_type="mineru_markdown", artifact_version=MINERU_ARTIFACT_VERSION,
+        checksum=f_md.sha256, artifact_metadata={"mineru_fingerprint": fp},
+    )
+    art_cl = ProcessingArtifact(
+        import_job_id=parent.id, file_id=f_cl.id, stage="mineru",
+        artifact_type="mineru_content_list", artifact_version=MINERU_ARTIFACT_VERSION,
+        checksum=f_cl.sha256, artifact_metadata={"relative_path": "content_list.json"},
+    )
+    art_layout = ProcessingArtifact(
+        import_job_id=parent.id, file_id=f_layout.id, stage="mineru",
+        artifact_type="mineru_raw_json", artifact_version=f"{MINERU_ARTIFACT_VERSION}:layout",
+        checksum=f_layout.sha256, artifact_metadata={"relative_path": "layout.json"},
+    )
+    art_img = ProcessingArtifact(
+        import_job_id=parent.id, file_id=f_img.id, stage="mineru",
+        artifact_type="mineru_image", artifact_version=f"{MINERU_ARTIFACT_VERSION}:img1",
+        checksum=f_img.sha256, artifact_metadata={"relative_path": "images/fig1.jpg"},
+    )
+    db_session.add_all([art_pdf, art_md, art_cl, art_layout, art_img])
+    await db_session.flush()
+
+    parent.stage_states = {
+        "mineru": {
+            "status": "succeeded",
+            "progress": 1.0,
+            "standard_pdf_checksum": f_pdf.sha256,
+            "mineru_fingerprint": fp,
+            "batch_id": "mineru-batch-1",
+            "quality": {"contract": "mineru-layout-3.4.4-v1"},
+            "artifact_ids": {
+                "markdown": str(art_md.id),
+                "content_list": str(art_cl.id),
+                "raw_json": [str(art_layout.id)],
+                "images": [str(art_img.id)],
+            },
+            "finished_at": datetime.now(timezone.utc).isoformat(),
+        }
+    }
+    await db_session.commit()
+
+    mismatched_cfg = deepcopy(mineru_cfg)
+    mismatched_cfg["request_parameters"]["model_version"] = "other"
+    with pytest.raises(BusinessError):
+        await _load_reusable_mineru_artifacts(
+            db_session,
+            artifact_job=parent,
+            standard=art_pdf,
+            selection={"mineru_config": mismatched_cfg},
+        )
+
+    async def fake_inherit_config(db, inputs, target_pipeline, *, requested_pipeline=None, require_mineru_token=True):
+        assert require_mineru_token is False
+        return {
+            "pipeline_version": PIPELINE_MINERU_REGION,
+            "mineru_config": mineru_cfg,
+            "configuration_mode": "inherit",
+        }
+
+    monkeypatch.setattr("app.services.imports.execution_config.inherit_config", fake_inherit_config)
+    child = await create_reprocess_job(
+        db_session,
+        job_id=parent.id,
+        mode="relocate",
+        identity=admin,
+        pipeline_version=PIPELINE_MINERU_REGION,
+        configuration_mode="inherit",
+    )
+    child_id = child.id
+    parent_id = str(parent.id)
+    pdf_file_id = str(f_pdf.id)
+    pdf_sha = f_pdf.sha256
+    art_md_id = str(art_md.id)
+    db_session.expire_all()
+    persisted = await db_session.get(ImportJob, child_id)
+    assert persisted is not None
+    assert persisted.current_stage == ImportJobStage.locating_questions
+    assert persisted.stage_states["preparing_pdf"]["status"] == "succeeded"
+    assert persisted.stage_states["preparing_pdf"]["reused_from_job_id"] == parent_id
+    assert persisted.stage_states["mineru"]["status"] == "succeeded"
+    assert persisted.stage_states["mineru"]["reused_from_job_id"] == parent_id
+    assert persisted.stage_states["mineru"]["mineru_fingerprint"] == fp
+    assert persisted.stage_inputs["source_job_id"] == parent_id
+    assert persisted.stage_inputs["standard_file_id"] == pdf_file_id
+    assert persisted.stage_outputs["mineru"]["markdown"] != art_md_id
+    assert len(persisted.stage_outputs["mineru"]["raw_json"]) == 1
+    assert len(persisted.stage_outputs["mineru"]["images"]) == 1
+    assert persisted.stage_outputs["preparing_pdf"]["checksum"] == pdf_sha

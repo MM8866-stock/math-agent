@@ -35,8 +35,16 @@ from app.services.question_processing.pipeline import SOLUTION_SYSTEM, SYSTEM, e
 from app.services.settings.usage_accounting import BeforeModelSendTimeout
 from app.services.secrets import encrypt_secret
 from app.utils.errors import BusinessError
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
+
+@pytest.fixture(autouse=True)
+def _isolated_database(request):
+    if "db_session" in request.fixturenames:
+        request.getfixturevalue("committed_case")
 
 SCOPE = "hs_required"
 RUBRIC_KEY = "hs_math_rubric_v1"

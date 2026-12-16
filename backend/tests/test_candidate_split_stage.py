@@ -38,9 +38,20 @@ from app.services.imports.stages.split import (
 from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.normalization import extract_formulas, extract_options, normalize_question, normalize_stem
 from app.services.zjw.paper_rule_splitter import StableSplitChunk
+from tests import conftest
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+
+@pytest.fixture
+def sync_session_factory(committed_case):
+    """覆盖本模块 DB 用例的同步会话工厂，确保已提交行每例结束后清理且纯单测零触库。"""
+    return conftest._get_sync_session_factory()
 
 
 @pytest.fixture(autouse=True)

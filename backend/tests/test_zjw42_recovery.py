@@ -319,7 +319,6 @@ def _setup_extract_harness(monkeypatch, *, num_questions: int, concurrency: int,
     monkeypatch.setattr(pipeline, "_validate_parsed_response", lambda _bundle, raw, **kw: raw)
     monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: Gateway())
     monkeypatch.setattr(pipeline, "_should_pause_between_questions", lambda *_: False)
-    monkeypatch.setattr(pipeline, "_pause", lambda *a, **kw: None)
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
     return db, job, calls, events
 
@@ -349,10 +348,10 @@ _SETTLEMENT_CASES = [
     ("429", "rejected", True, False, 2, "QUESTION_EXTRACT_FAILED"),
     ("ConnectTimeout", "not_sent", True, False, 2, "QUESTION_EXTRACT_FAILED"),
     ("PoolTimeout", "not_sent", True, False, 2, "QUESTION_EXTRACT_FAILED"),
-    ("ReadTimeout", "interrupted", False, True, 1, "ZJW_VISION_RESULT_UNKNOWN"),
+    ("ReadTimeout", "interrupted", False, True, 3, "ZJW_VISION_RESULT_UNKNOWN"),
     ("502", "rejected", True, False, 2, "QUESTION_EXTRACT_FAILED"),
     ("503", "rejected", True, False, 2, "QUESTION_EXTRACT_FAILED"),
-    ("504", "interrupted", False, True, 1, "ZJW_VISION_RESULT_UNKNOWN"),
+    ("504", "interrupted", False, True, 3, "ZJW_VISION_RESULT_UNKNOWN"),
 ]
 
 
@@ -431,11 +430,17 @@ def test_concurrent_other_question_failure_during_backoff_does_not_reissue_and_p
         raise _make_error(other_kind)
 
     db, job, calls, events = _setup_extract_harness(monkeypatch, num_questions=2, concurrency=2, chat_fn=chat_fn)
+    monkeypatch.setattr(
+        pipeline,
+        "_retry_delay_seconds",
+        lambda exc, _attempt: 0.001 if isinstance(exc, httpx.ReadTimeout) else 10.0,
+    )
     monkeypatch.setattr(pipeline, "_settle_question_call", spy_settle)
     pipeline.run_zjw_question_extract(db, cast(uuid.UUID, job.id), fetcher=object(), renderer=lambda *_a, **_kw: _png(16), sleeper=lambda *_: None)
 
     q_map = job.stage_states["extracting_questions"]["questions"]
-    assert calls["q0001"] == 1 and calls["q0002"] == 1
+    expected_q2_calls = 3 if other_kind == "ReadTimeout" else 1
+    assert calls["q0001"] == 1 and calls["q0002"] == expected_q2_calls
     assert q_map["q0001"]["status"] == "failed"
     assert q_map["q0001"]["substage"] == ("rejected" if backoff_kind in {"429", "502"} else "not_sent")
     assert q_map["q0001"].get("receipt_unconfirmed") is False
@@ -443,6 +448,7 @@ def test_concurrent_other_question_failure_during_backoff_does_not_reissue_and_p
     assert q_map["q0002"]["status"] == "failed"
     assert q_map["q0002"]["substage"] == ("interrupted" if other_kind == "ReadTimeout" else "rejected")
     assert bool(q_map["q0002"].get("receipt_unconfirmed")) is (other_kind == "ReadTimeout")
+    assert q_map["q0002"]["model_calls"] == expected_q2_calls
     assert job.status == ImportJobStatus.failed
     assert job.error_code == ("ZJW_VISION_RESULT_UNKNOWN" if other_kind == "ReadTimeout" else "QUESTION_EXTRACT_FAILED")
     assert job.error_detail["retryable"] is False

@@ -1,6 +1,6 @@
 """模块职责：后端自动化测试（backend/tests/test_question_embedding_tasks.py）。"""
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 import uuid
 
@@ -8,9 +8,13 @@ import pytest
 from sqlalchemy.exc import OperationalError
 
 from app.clients.embedding import EmbeddingError
+from app.models import ImportJob, ImportJobStatus, QuestionCandidate, QuestionEmbedding, QuestionType
+from app.models.model_binding import ModelBinding
 from app.services.questions.embeddings import (
+    EmbeddingBindingSnapshot,
     EmbeddingRefreshScope,
     EmbeddingRepositoryError,
+    refresh_candidate_embedding,
 )
 from app.tasks import question_embedding_tasks as task_module
 
@@ -227,3 +231,179 @@ def _scope(entity_id, *, candidate=False):
         embedding_version="question-v1:binding:test",
         content_fingerprint="a" * 64,
     )
+
+
+# ------------------------------------------------------- 候选向量补偿写回竞态
+
+
+class _EmptyScalars:
+    def all(self) -> list[object]:
+        return []
+
+
+class _FakeSession:
+    """只实现 refresh_candidate_embedding 用到的会话表面。"""
+
+    def __init__(self, *, job, candidate, binding, embeddings=None):
+        self.job = job
+        self.candidate = candidate
+        self.binding = binding
+        self.embeddings = list(embeddings or [])
+        self.executed: list[object] = []
+        self.commits = 0
+        self.rollbacks = 0
+
+    def scalar(self, statement):
+        entity = statement.column_descriptions[0].get("entity")
+        if entity is ImportJob:
+            return self.job
+        if entity is QuestionCandidate:
+            return self.candidate
+        if entity is ModelBinding:
+            return self.binding
+        if entity is QuestionEmbedding:
+            return self.embeddings[0] if self.embeddings else None
+        raise AssertionError(f"unexpected scalar entity: {entity!r}")
+
+    def scalars(self, statement):
+        return _EmptyScalars()
+
+    def execute(self, statement):
+        self.executed.append(statement)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        self.rollbacks += 1
+
+    @contextmanager
+    def no_autoflush(self):
+        yield
+
+
+def _snapshot() -> EmbeddingBindingSnapshot:
+    return EmbeddingBindingSnapshot(
+        binding_id=uuid.uuid4(),
+        binding_config_version=1,
+        provider_revision_id=uuid.uuid4(),
+        provider_revision_version=1,
+        model_name="test-embedding-model",
+        embedding_version="test-embedding-v1",
+        api_path="/embeddings",
+        max_input_tokens=8192,
+        batch_token_budget=16384,
+        batch_size=8,
+        max_concurrency=1,
+        timeout_seconds=30,
+        max_attempts=2,
+    )
+
+
+def _vector() -> list[float]:
+    return [0.0] * 1024
+
+
+def _embedding_fixture(*, status=ImportJobStatus.succeeded):
+    snapshot = _snapshot()
+    job = ImportJob(
+        id=uuid.uuid4(),
+        status=status,
+        retry_count=0,
+        stage_states={},
+        stage_inputs={"embedding_binding_snapshot": snapshot.to_stage_state()},
+    )
+    candidate = QuestionCandidate(
+        id=uuid.uuid4(),
+        import_job_id=job.id,
+        question_type=QuestionType.choice,
+        stem_text="stem text",
+        options_json=None,
+        formulas=None,
+        content_fingerprint="fingerprint-1",
+        embedding_status="stale",
+    )
+    candidate.embedding_trace_id = candidate.id.hex
+    binding = SimpleNamespace(
+        id=snapshot.binding_id,
+        embedding_version=snapshot.embedding_version,
+        embedding_namespace_state="trusted",
+    )
+    return snapshot, job, candidate, binding
+
+
+def _refresh(*, mutate):
+    _snapshot_obj, job, candidate, binding = _embedding_fixture()
+    session = _FakeSession(job=job, candidate=candidate, binding=binding)
+
+    def embed(_text, _snapshot):
+        if mutate is not None:
+            mutate(session)
+        return _vector()
+
+    changed = refresh_candidate_embedding(session, candidate.id, embed=embed)
+    return changed, session, job, candidate
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(
+            lambda session: setattr(session.job, "status", ImportJobStatus.queued),
+            id="job-requeued",
+        ),
+        pytest.param(
+            lambda session: setattr(
+                session.job,
+                "stage_states",
+                {"embedding": {"status": "running"}},
+            ),
+            id="embedding-stage-running",
+        ),
+        pytest.param(
+            lambda session: setattr(session.job, "retry_count", 1),
+            id="job-generation-bumped",
+        ),
+        pytest.param(
+            lambda session: setattr(
+                session.job,
+                "stage_inputs",
+                {
+                    "embedding_binding_snapshot": {
+                        **session.job.stage_inputs["embedding_binding_snapshot"],
+                        "model_name": "another-embedding-model",
+                    }
+                },
+            ),
+            id="binding-snapshot-changed",
+        ),
+        pytest.param(
+            lambda session: setattr(session.candidate, "stem_text", "edited stem"),
+            id="candidate-content-changed",
+        ),
+        pytest.param(
+            lambda session: setattr(session.candidate, "content_fingerprint", "fingerprint-2"),
+            id="candidate-fingerprint-changed",
+        ),
+        pytest.param(
+            lambda session: session.embeddings.append(object()),
+            id="current-embedding-appeared",
+        ),
+    ],
+)
+def test_candidate_embedding_discards_stale_result_after_outbound_call(mutate):
+    changed, session, _job, candidate = _refresh(mutate=mutate)
+
+    assert changed is False
+    assert session.executed == []
+    assert session.commits == 0
+    assert candidate.embedding_status == "stale"
+
+
+def test_candidate_embedding_writes_result_when_nothing_changed():
+    changed, session, _job, candidate = _refresh(mutate=None)
+
+    assert changed is True
+    assert len(session.executed) == 1
+    assert session.commits == 1
+    assert candidate.embedding_status == "succeeded"

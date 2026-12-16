@@ -16,6 +16,7 @@ import logging
 import re
 import threading
 import uuid
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
@@ -28,7 +29,7 @@ from httpx import ASGITransport, AsyncClient
 from app.main import app
 from app.services.settings.purpose_controls import PurposeSelection
 from app.services.settings.runtime_selection import RuntimeSelectionCache
-from app.utils.errors import BusinessError, ErrorCode
+from app.utils.errors import BusinessError, ErrorCode, error_response
 from app.utils.tracing import get_trace_id, trace_context
 from app.utils.tracing_logging import install_trace_logging
 
@@ -310,6 +311,56 @@ async def test_context_is_cleared_after_every_http_outcome(raw_client, temp_rout
         assert get_trace_id() is None
 
 
+async def test_validation_error_keeps_detail_and_adds_trace(raw_client):
+    """真实业务端点 422 保留 FastAPI detail 结构，同时在 body 顶层与响应头补编号。"""
+    from app.api.dependencies import Identity, UserRole, get_current_identity
+
+    previous = app.dependency_overrides.get(get_current_identity)
+    app.dependency_overrides[get_current_identity] = lambda: Identity(
+        user_id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
+        role=UserRole.admin,
+    )
+    try:
+        response = await raw_client.get("/api/v1/imports/not-a-uuid")
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(get_current_identity, None)
+        else:
+            app.dependency_overrides[get_current_identity] = previous
+    assert response.status_code == 422
+    trace_id = _assert_trace_pair(response)
+    body = response.json()
+    assert body["trace_id"] == trace_id
+    assert body["request_id"] == trace_id
+    assert isinstance(body["detail"], list) and body["detail"]
+
+
+async def test_cors_exposes_trace_headers_for_browser_clients(raw_client):
+    """浏览器跨域请求要能读到 trace 头，否则前端无法上报编号。"""
+    response = await raw_client.get(
+        "/api/v1/health",
+        headers={"Origin": "http://localhost:3000"},
+    )
+    assert response.status_code == 200
+    exposed = {
+        item.strip().lower()
+        for item in response.headers.get("access-control-expose-headers", "").split(",")
+        if item.strip()
+    }
+    assert {"x-trace-id", "x-request-id"} <= exposed
+
+
+async def test_error_response_falls_back_to_context_without_request():
+    """脱离 HTTP 的调用（如任务内构造错误）用当前上下文编号，不返回空值。"""
+    with trace_context(TRACE_A):
+        response = error_response(None, ErrorCode.VALIDATION_ERROR, "bad input")
+    body = response.body.decode()
+    assert TRACE_A in body
+
+    response = error_response(None, ErrorCode.VALIDATION_ERROR, "bad input")
+    assert '"trace_id":null' in response.body.decode().replace(" ", "")
+
+
 # ---------------------------------------------------------------------------
 # 日志：trace/task/stage、Uvicorn access 路径、异常文本最小化
 # ---------------------------------------------------------------------------
@@ -378,7 +429,63 @@ def test_third_party_client_loggers_are_quieted():
 # ---------------------------------------------------------------------------
 
 
-def _make_app(name: str):
+def _prune_stale_celery_trace_receivers() -> None:
+    """清理其它用例 reload ``app.tasks.celery_app`` 遗留的重复信号接收器，并保持当前 trace 接收器唯一挂载。"""
+    import app.tasks.celery_app as celery_module
+
+    managed_signals = (
+        signals.before_task_publish,
+        signals.task_prerun,
+        signals.task_postrun,
+        signals.after_setup_logger,
+        signals.after_setup_task_logger,
+        signals.worker_init,
+        signals.worker_process_init,
+        signals.worker_process_shutdown,
+    )
+    for sig in managed_signals:
+        stale = []
+        for _key, ref in list(sig.receivers):
+            target = ref() if isinstance(ref, weakref.ReferenceType) else ref
+            if target is None:
+                continue
+            if getattr(target, "__module__", None) == celery_module.__name__:
+                canonical = getattr(celery_module, getattr(target, "__name__", ""), None)
+                if target is not canonical:
+                    stale.append(target)
+        for target in stale:
+            sig.disconnect(target)
+
+    signals.before_task_publish.connect(celery_module._inject_trace_header, weak=False)
+    signals.task_prerun.connect(celery_module._enter_task_trace, weak=False)
+    signals.task_postrun.connect(celery_module._exit_task_trace, weak=False)
+    signals.after_setup_logger.connect(celery_module._setup_trace_logging, weak=False)
+    signals.after_setup_task_logger.connect(celery_module._setup_trace_logging, weak=False)
+
+
+@pytest.fixture(autouse=True)
+def _reset_trace_and_celery_state():
+    """在每个用例前后复位 trace ContextVar、重试记录及全局 Celery trace 信号，杜绝跨用例污染。"""
+    import app.utils.tracing as tracing_module
+    import app.utils.tracing_logging as tracing_logging_module
+
+    def reset_context() -> None:
+        tracing_module._trace_id.set(None)
+        tracing_module._task_id.set(None)
+        tracing_module._stage.set(None)
+        tracing_logging_module._request_scope.set(None)
+        _RETRY_ATTEMPTS.clear()
+
+    _prune_stale_celery_trace_receivers()
+    reset_context()
+    try:
+        yield
+    finally:
+        reset_context()
+        _prune_stale_celery_trace_receivers()
+
+
+def _make_app(name: str, *, queue: str | None = None):
     """内存 broker 的独立 Celery 应用；复用真实 TraceTask 与全局信号。"""
     from celery import Celery
 
@@ -394,7 +501,7 @@ def _make_app(name: str):
     fresh.conf.update(
         task_always_eager=False,
         task_eager_propagates=True,
-        task_default_queue="trace-foundation",
+        task_default_queue=queue or name,
     )
     return fresh
 
@@ -459,18 +566,19 @@ def _without_publish_injection():
         signals.before_task_publish.connect(celery_module._inject_trace_header, weak=False)
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def worker():
-    """真实 worker 循环（solo 池）；只关掉与 trace 无关的租约/Redis 监听副作用。"""
+    """真实 worker 循环（solo 池）；模块级复用一次启停，并关掉与 trace 无关的租约/Redis 监听副作用。"""
     import app.tasks.celery_app as celery_module
 
-    app = _WORKER_APP
+    _prune_stale_celery_trace_receivers()
+    worker_app = _WORKER_APP
     signals.worker_init.disconnect(celery_module.initialize_worker)
     signals.worker_process_init.disconnect(celery_module._start_runtime_selection_listener)
     signals.worker_process_shutdown.disconnect(celery_module._stop_runtime_selection_listener)
     try:
-        with start_worker(app, pool="solo", concurrency=1, loglevel="ERROR", perform_ping_check=False):
-            yield app
+        with start_worker(worker_app, pool="solo", concurrency=1, loglevel="ERROR", perform_ping_check=False):
+            yield worker_app
     finally:
         signals.worker_init.connect(celery_module.initialize_worker, weak=False)
         signals.worker_process_init.connect(celery_module._start_runtime_selection_listener)
@@ -548,29 +656,29 @@ def test_eager_respects_explicit_header_and_cleans_context(log_lines):
 def test_worker_honors_message_trace_and_never_inherits_residue(worker, log_lines):
     """worker：合法 header 恢复、缺失/非法重建且不继承进程残留，异常后清理。"""
     assert worker_echo.apply_async(headers={"trace_id": "9" * 32}, task_id="worker-task-1").get(
-        timeout=15
+        timeout=15, interval=0.02
     ) == "9" * 32
     assert get_trace_id() is None
 
     with _without_publish_injection():
         with trace_context(TRACE_C):
             headerless = worker.send_task("trace_foundation.worker_echo", task_id="worker-task-2").get(
-                timeout=15
+                timeout=15, interval=0.02
             )
             assert get_trace_id() == TRACE_C
         assert get_trace_id() is None
         headerless_again = worker.send_task(
             "trace_foundation.worker_echo", task_id="worker-task-3"
-        ).get(timeout=15)
+        ).get(timeout=15, interval=0.02)
         invalid = worker.send_task(
             "trace_foundation.worker_echo", headers={"trace_id": "bogus"}, task_id="worker-task-4"
-        ).get(timeout=15)
+        ).get(timeout=15, interval=0.02)
     assert HEX32.fullmatch(headerless) and headerless != TRACE_C
     assert HEX32.fullmatch(headerless_again) and headerless_again != headerless
     assert HEX32.fullmatch(invalid) and invalid != "bogus"
 
     failed = worker_fail.apply_async(headers={"trace_id": "e" * 32}, task_id="worker-task-5")
-    assert isinstance(failed.get(timeout=15, propagate=False), RuntimeError)
+    assert isinstance(failed.get(timeout=15, interval=0.02, propagate=False), RuntimeError)
     assert failed.state == "FAILURE"
     assert get_trace_id() is None
 
@@ -586,9 +694,9 @@ def test_worker_child_task_inherits_parent_trace(worker):
     """子任务通过 before_task_publish 继承父任务的 trace。"""
     with _capture_publishes() as captured:
         child_id = worker_parent.apply_async(headers={"trace_id": TRACE_A}, task_id="worker-parent-1").get(
-            timeout=15
+            timeout=15, interval=0.02
         )
-        child_trace = AsyncResult(child_id, app=worker).get(timeout=15)
+        child_trace = AsyncResult(child_id, app=worker).get(timeout=15, interval=0.02)
     assert child_trace == TRACE_A
     published = {item["name"]: item["trace_id"] for item in captured}
     assert published == {
@@ -602,7 +710,7 @@ def test_worker_retry_keeps_same_trace(worker):
     """重试的再次执行沿用同一条 trace，并在结束后清理上下文。"""
     _RETRY_ATTEMPTS.clear()
     result = worker_retry.apply_async(headers={"trace_id": TRACE_D}, task_id="worker-retry-1").get(
-        timeout=15
+        timeout=15, interval=0.02
     )
     assert result == TRACE_D
     assert _RETRY_ATTEMPTS == [TRACE_D, TRACE_D]

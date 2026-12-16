@@ -10,7 +10,7 @@ def test_import_job_routes_are_registered():
     assert "/imports/{job_id}" in paths
 
 
-async def test_import_list_and_detail_project_safe_job_fields(client, db_session):
+async def test_import_list_and_detail_project_safe_job_fields(clean_business_tables, client, db_session):
     """校验导入列表与详情只返回安全字段，不泄露密钥。"""
     import uuid
     from app.models import ImportBatch, ImportBatchDiscoveryStatus, ImportJob, ImportJobStatus, ImportJobType, Paper
@@ -75,7 +75,7 @@ async def test_cancel_and_retry_enforce_ownership_audit_and_job_id_dispatch(acti
     assert {"import.cancel_requested", "import.retry_requested"} <= actions
 
 
-async def test_admin_reprocess_validates_real_artifacts_and_dispatches_after_commit(client, db_session, monkeypatch):
+async def test_admin_reprocess_validates_real_artifacts_and_dispatches_after_commit(clean_business_tables, client, db_session, monkeypatch):
     """校验管理员重处理会校验真实产物并在提交后派发。"""
     import hashlib
     import uuid
@@ -151,7 +151,7 @@ async def test_admin_reprocess_validates_real_artifacts_and_dispatches_after_com
     assert resplit_job.stage_states["mineru"]["artifact_version"] == "mineru-v2"
 
 
-async def test_non_admin_cannot_control_admin_reprocess_job(client, db_session):
+async def test_non_admin_cannot_control_admin_reprocess_job(clean_business_tables, client, db_session):
     """校验非管理员不能操作管理员重处理任务。"""
     import uuid
 

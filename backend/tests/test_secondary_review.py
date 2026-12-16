@@ -14,7 +14,7 @@ from app.models.process_policy import ProcessPolicy
 from app.services.imports import ai_review, recognition
 from app.services.imports.ai_review_config import ai_review_enabled
 from app.services.imports.ai_review_safeguards import POST_REPAIR_VERIFY_SCHEMA
-from app.utils.errors import BusinessError
+from app.utils.errors import BusinessError, ErrorCode
 from tests.test_ai_review_config import _freeze, _patch_credentials, _seed_models
 from tests.test_ai_review_native_transport import _messages
 from tests.test_transcription_v4_contract import _request
@@ -71,7 +71,8 @@ async def test_freeze_optional_role_independently(active_embedding_binding, db_s
             await db_session.run_sync(load)
     else:
         actual = await db_session.run_sync(load)
-        assert actual.binding_id == secondary.id and actual.thinking_level == "off"
+        # 4befb1b1 热切换契约：load_frozen_model 实时读取最新 ProcessPolicy（inherit -> None）。
+        assert actual.binding_id == secondary.id and actual.thinking_level is None
 
 
 @pytest.mark.parametrize("concurrent", [False, True])
@@ -85,7 +86,11 @@ def test_optional_review_transport_and_decision(monkeypatch, concurrent, mode):
             "image_ids": ["part:p1"], "observation": "原图模糊",
         }}
     elif mode != "clean":
-        data["fields"]["solution_text"] = repair("原图的解析文字。" * 9)
+        data["fields"]["solution_text"] = {
+            **repair("原图的解析文字。" * 9),
+            "issue_type": "text_missing",
+            "action": "add",
+        }
     missing = mode in {"unconfigured", "disabled", "unavailable"}
     reason = "secondary_review_" + mode if missing else None
     binding = {**req["model"], "request_parameters": {"timeout_seconds": 9, "max_attempts": 1}}
@@ -97,7 +102,8 @@ def test_optional_review_transport_and_decision(monkeypatch, concurrent, mode):
     model = SimpleNamespace(api_url="https://example.invalid", api_key="fake", api_style="chat_completions",
                             api_path="/chat/completions", custom_headers=None, temperature=0, top_p=1,
                             model_name=binding["model_name"], default_thinking_level="off", timeout_seconds=9,
-                            binding_id=UUID(binding["binding_id"]), max_output_tokens=512, provider_id=uuid4(),
+                            binding_id=UUID(binding["binding_id"]), config_version=binding["config_version"],
+                            max_input_chars=64000, max_output_tokens=512, provider_id=uuid4(),
                             revision_id=uuid4())
     other = SimpleNamespace(**{**vars(model), "binding_id": UUID(secondary["binding_id"]),
                                "model_name": "secondary", "timeout_seconds": 7})
@@ -107,7 +113,8 @@ def test_optional_review_transport_and_decision(monkeypatch, concurrent, mode):
         calls.append(kwargs)
         response = data
         if len(calls) > 1:
-            descriptor = json.loads(kwargs["messages"][1]["content"][0]["text"].split("\n", 1)[1])
+            user_content = kwargs["messages"][0]["content"]
+            descriptor = json.loads(user_content[1]["text"].split("\n", 1)[1])
             response = {
                 "schema_version": POST_REPAIR_VERIFY_SCHEMA,
                 "echo_token": descriptor["echo_token"], "inspected_image_ids": ["part:p1"],
@@ -119,7 +126,12 @@ def test_optional_review_transport_and_decision(monkeypatch, concurrent, mode):
     transport = Mock(wraps=ai_review._network_review)
     monkeypatch.setattr(ai_review, "_network_review", transport)
     save = Mock()
-    load = Mock(return_value=other)
+    load = Mock(
+        side_effect=BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "二次审核模型不可用")
+        if missing
+        else None,
+        return_value=other,
+    )
     monkeypatch.setattr(ai_review, "_claim_candidate", lambda *args: claim)
     monkeypatch.setattr(ai_review, "_prepare", lambda *args, **kwargs: (req, model))
     monkeypatch.setattr(ai_review, "_reserve", Mock(side_effect=[(1, uuid4()), (2, uuid4())]))
@@ -137,16 +149,19 @@ def test_optional_review_transport_and_decision(monkeypatch, concurrent, mode):
     assert calls[0]["context"].role == REVIEW_PURPOSE and calls[0]["timeout_seconds"] == 9
     assert len(calls) == len(attempts) == (1 if missing or mode == "clean" else 2)
     if missing or mode == "clean":
-        load.assert_not_called()
         if missing:
+            # 4befb1b1 热切换契约：冻结为空时仍实时查询当前二审绑定，不可用则回落冻结 skip_reason。
+            load.assert_called_once()
+            assert load.call_args.kwargs == {"purpose": SECONDARY_REVIEW_PURPOSE, "images": True}
             assert meta["skip_reason"] == reason and not meta["verified"]
         else:
+            load.assert_not_called()
             assert meta is None
     else:
         load.assert_called_once_with(db, secondary, purpose=SECONDARY_REVIEW_PURPOSE, images=True)
         assert calls[1]["model"] == "secondary" and calls[1]["timeout_seconds"] == 7
         assert calls[1]["context"].role == calls[1]["context"].purpose == SECONDARY_REVIEW_PURPOSE
-        assert calls[1]["messages"][1]["content"][1:] == req["messages"][1]["content"][1:]
+        assert calls[1]["messages"][0]["content"][2:] == req["messages"][1]["content"][1:]
         assert meta["verified"] == (mode != "rejected")
         assert meta["thinking_level"] == "off"
         identifier = transport.call_args.args[2]["model"]

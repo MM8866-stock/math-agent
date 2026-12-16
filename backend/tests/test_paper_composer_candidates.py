@@ -44,7 +44,10 @@ from app.schemas.paper_composer import ComposerConditions
 from app.services.metadata.snapshot import current_snapshot_hash
 from app.services.paper_composer.types import Candidate, CandidatePool
 from app.utils.errors import BusinessError, ErrorCode
+from tests.committed_support import committed_module_baseline  # noqa: F401
 from tests.conftest import USER_ID
+
+_uses_candidates_baseline = pytest.mark.usefixtures("committed_module_baseline")
 
 SCOPE = "hs_required"
 PLUS_SCOPE = "hs_required_plus_selective"
@@ -522,9 +525,8 @@ def _selected(version, knowledge_ids: list[str]) -> ComposerConditions:
 # --- all 模式 ---------------------------------------------------------------
 
 
-async def test_all_mode_collects_full_pool_without_tags_or_difficulty(
-    clean_business_tables, db_session
-):
+@_uses_candidates_baseline
+async def test_all_mode_collects_full_pool_without_tags_or_difficulty(db_session):
     """brief：all 模式不要求知识标签/assessment、不用难度过滤、不 LIMIT 截断。"""
 
     questions = [await _make_question(db_session) for _ in range(12)]
@@ -559,9 +561,8 @@ async def test_all_mode_collects_full_pool_without_tags_or_difficulty(
         assert candidate.content_fingerprint
 
 
-async def test_all_mode_excludes_ineligible_questions_with_reason_counts(
-    clean_business_tables, db_session
-):
+@_uses_candidates_baseline
+async def test_all_mode_excludes_ineligible_questions_with_reason_counts(db_session):
     """brief：非高中/非数学/非 active/非四型题目排除，diagnostics 记录原因计数。"""
 
     good = await _make_question(db_session)
@@ -585,7 +586,8 @@ async def test_all_mode_excludes_ineligible_questions_with_reason_counts(
     assert all(question.id not in pool.matching_basis_by_question for question in excluded)
 
 
-async def test_diagnostics_do_not_leak_question_content(clean_business_tables, db_session):
+@_uses_candidates_baseline
+async def test_diagnostics_do_not_leak_question_content(db_session):
     """brief：diagnostics 只有原因与计数，不含题文、题号或路径。"""
 
     marker = "独特题干标记-7f3a"
@@ -604,9 +606,8 @@ async def test_diagnostics_do_not_leak_question_content(clean_business_tables, d
 # --- selected 模式：目录与知识 OR -------------------------------------------
 
 
-async def test_selected_expands_selected_node_descendants_and_or_semantics(
-    clean_business_tables, db_session
-):
+@_uses_candidates_baseline
+async def test_selected_expands_selected_node_descendants_and_or_semantics(db_session):
     """brief：同版本展开所选节点及后代；多选 OR 任一命中即可，不要求全 core。"""
 
     version = await _seed_taxonomy(db_session)
@@ -648,9 +649,8 @@ async def test_selected_expands_selected_node_descendants_and_or_semantics(
         assert token in scope_text
 
 
-async def test_selected_rejects_invalid_taxonomy_or_knowledge_id(
-    clean_business_tables, db_session
-):
+@_uses_candidates_baseline
+async def test_selected_rejects_invalid_taxonomy_or_knowledge_id(db_session):
     """brief：非法目录/知识ID/非 knowledge 节点 -> BusinessError，不得当零候选。"""
 
     version = await _seed_taxonomy(db_session)
@@ -686,7 +686,8 @@ def _selected_by_id(taxonomy_version_id, knowledge_ids: list[str]) -> ComposerCo
     )
 
 
-async def test_selected_ignores_method_and_pitfall_nodes(clean_business_tables, db_session):
+@_uses_candidates_baseline
+async def test_selected_ignores_method_and_pitfall_nodes(db_session):
     """brief：method/pitfall 不参加知识命中，即使 assessment 显式列了它们。"""
 
     version = await _seed_taxonomy(db_session)
@@ -711,9 +712,8 @@ async def test_selected_ignores_method_and_pitfall_nodes(clean_business_tables, 
     assert pool.diagnostics
 
 
-async def test_selected_does_not_match_same_stable_id_in_another_taxonomy(
-    clean_business_tables, db_session
-):
+@_uses_candidates_baseline
+async def test_selected_does_not_match_same_stable_id_in_another_taxonomy(db_session):
     """brief：跨目录相同 stable_id 不命中。"""
 
     selected_version = await _seed_taxonomy(db_session)
@@ -741,9 +741,8 @@ async def test_selected_does_not_match_same_stable_id_in_another_taxonomy(
     assert _ids(pool) == {same_taxonomy_question.id}
 
 
-async def test_duplicate_associations_and_auxiliary_roles_yield_single_candidate(
-    clean_business_tables, db_session
-):
+@_uses_candidates_baseline
+async def test_duplicate_associations_and_auxiliary_roles_yield_single_candidate(db_session):
     """brief：重复关联只产生一个候选；core/tool/auxiliary 均可命中。"""
 
     version = await _seed_taxonomy(db_session)
@@ -771,9 +770,8 @@ async def test_duplicate_associations_and_auxiliary_roles_yield_single_candidate
 # --- 当前 assessment --------------------------------------------------------
 
 
-async def test_manual_assessment_without_run_is_eligible_when_course_and_hash_trusted(
-    clean_business_tables, db_session
-):
+@_uses_candidates_baseline
+async def test_manual_assessment_without_run_is_eligible_when_course_and_hash_trusted(db_session):
     """brief：manual 无 run 本身不是拒绝原因；课程与摘要可信即合格。"""
 
     version = await _seed_taxonomy(db_session)
@@ -799,9 +797,8 @@ async def test_manual_assessment_without_run_is_eligible_when_course_and_hash_tr
     assert "hs.manual.topic" in _flatten(basis)
 
 
-async def test_manual_assessment_without_taxonomy_content_hash_is_excluded(
-    clean_business_tables, db_session
-):
+@_uses_candidates_baseline
+async def test_manual_assessment_without_taxonomy_content_hash_is_excluded(db_session):
     """brief：既有 manual 未存 taxonomy_content_hash，缺可信摘要仍排除。"""
 
     version = await _seed_taxonomy(db_session)
@@ -821,9 +818,8 @@ async def test_manual_assessment_without_taxonomy_content_hash_is_excluded(
     assert pool.diagnostics
 
 
-async def test_assessment_pointing_to_another_question_is_excluded(
-    clean_business_tables, db_session
-):
+@_uses_candidates_baseline
+async def test_assessment_pointing_to_another_question_is_excluded(db_session):
     """brief：current_knowledge_assessment_id 必须指向同题 assessment。"""
 
     version = await _seed_taxonomy(db_session)
@@ -842,9 +838,8 @@ async def test_assessment_pointing_to_another_question_is_excluded(
     assert _ids(pool) == {second.id}
 
 
-async def test_stale_hash_or_taxonomy_mismatch_is_excluded(
-    clean_business_tables, db_session
-):
+@_uses_candidates_baseline
+async def test_stale_hash_or_taxonomy_mismatch_is_excluded(db_session):
     """brief：旧 input_hash、目录 hash 不符、目录指错、review/applicability 不符均排除。"""
 
     version = await _seed_taxonomy(db_session)
@@ -894,9 +889,8 @@ async def test_stale_hash_or_taxonomy_mismatch_is_excluded(
     assert sum(pool.diagnostics.values()) >= 6
 
 
-async def test_confirmed_assessment_survives_question_version_bump(
-    clean_business_tables, db_session
-):
+@_uses_candidates_baseline
+async def test_confirmed_assessment_survives_question_version_bump(db_session):
     """brief：确认过程递增 Question.version，但快照摘要不含 version，旧分析仍可用。"""
 
     version = await _seed_taxonomy(db_session)
@@ -923,9 +917,8 @@ async def test_confirmed_assessment_survives_question_version_bump(
 # --- 课程来源 ---------------------------------------------------------------
 
 
-async def test_model_course_scope_comes_from_run_and_conflict_is_excluded(
-    clean_business_tables, db_session
-):
+@_uses_candidates_baseline
+async def test_model_course_scope_comes_from_run_and_conflict_is_excluded(db_session):
     """brief：model 课程取 run.course_scope；computed 冲突/不受控或 run 属别题则排除。"""
 
     version = await _seed_taxonomy(db_session)
@@ -987,9 +980,8 @@ async def test_model_course_scope_comes_from_run_and_conflict_is_excluded(
     assert sum(pool.diagnostics.values()) >= 4
 
 
-async def test_required_course_scope_excludes_plus_only_knowledge(
-    clean_business_tables, db_session
-):
+@_uses_candidates_baseline
+async def test_required_course_scope_excludes_plus_only_knowledge(db_session):
     """brief：hs_required 不纳入只 plus 的关联；plus 可包含 required；tool_prerequisite 可用。"""
 
     version = await _seed_taxonomy(db_session)
@@ -1025,7 +1017,8 @@ async def test_required_course_scope_excludes_plus_only_knowledge(
 # --- 题干与图片引用 ---------------------------------------------------------
 
 
-async def test_stem_figure_must_be_explicit_stem_role(clean_business_tables, db_session):
+@_uses_candidates_baseline
+async def test_stem_figure_must_be_explicit_stem_role(db_session):
     """brief：非空可读题干或明确 stem 角色题干图才算题干；选项图/解答图不能冒充。"""
 
     text_question = await _make_question(db_session)
@@ -1046,9 +1039,8 @@ async def test_stem_figure_must_be_explicit_stem_role(clean_business_tables, db_
     assert solution_figure_question.id not in _ids(pool)
 
 
-async def test_suspicious_figure_references_raise_business_error(
-    clean_business_tables, db_session
-):
+@_uses_candidates_baseline
+async def test_suspicious_figure_references_raise_business_error(db_session):
     """brief：必要图引用明显缺失或冲突 -> 内容完整性 BusinessError。"""
 
     await _make_question(

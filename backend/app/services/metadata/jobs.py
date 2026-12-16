@@ -29,7 +29,6 @@ from app.services.metadata.snapshot import (
     freeze_rubric_sync,
     metadata_error,
     normalize_course_scope,
-    resolve_course_scope,
 )
 from app.utils.errors import ErrorCode
 from app.utils.tracing import get_trace_id, new_trace_id, normalize_trace_id, trace_context
@@ -175,7 +174,19 @@ async def create_run(
     # 新建 run 之前，最近一次 run 的范围就是先前的有效范围；没有可比的先前范围时
     # （存量题目首次分析）不动存量投影，沿用 §3.3 的存量兼容行为。失效复用既有
     # legacy 保存 + stale 写法，历史评估与决策记录保留。
-    previous_scope = await resolve_course_scope(db, question.id)
+    latest_row = (
+        await db.execute(
+            select(QuestionMetadataRun.course_scope, QuestionMetadataRun.created_at)
+            .where(QuestionMetadataRun.question_id == question.id)
+            .order_by(
+                QuestionMetadataRun.created_at.desc(),
+                QuestionMetadataRun.enqueued_at.desc(),
+            )
+            .limit(1)
+        )
+    ).first()
+    previous_scope = latest_row[0] if latest_row is not None else None
+    previous_created_at = latest_row[1] if latest_row is not None else None
     if previous_scope is not None and previous_scope != scope:
         from app.services.metadata.application import mark_metadata_stale
 
@@ -183,6 +194,14 @@ async def create_run(
             db, question=question, reason="course_scope_changed", course_scope=scope
         )
 
+    now = _now()
+    # 已持有题目行锁：显式保证同题 run 的 created_at 严格递增，避免同事务或同微秒内
+    # 多次创建 run 时 Postgres NOW() 返回相同事务时间戳导致最新范围查询不确定。
+    created_at = (
+        max(now, previous_created_at + timedelta(microseconds=1))
+        if previous_created_at is not None
+        else now
+    )
     run = QuestionMetadataRun(
         question_id=question.id,
         trace_id=get_trace_id() or new_trace_id(),
@@ -204,7 +223,8 @@ async def create_run(
         generation=0,
         idempotency_key=idempotency_key,
         requested_by=requested_by,
-        enqueued_at=_now(),
+        enqueued_at=now,
+        created_at=created_at,
     )
     db.add(run)
     await db.flush()

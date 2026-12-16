@@ -990,18 +990,11 @@ def test_live_duplicate_during_visual_calls_preserves_per_question_budget(monkey
 
 
 @pytest.fixture
-def database_extract_sessions(setup_database):
+def database_extract_sessions(clean_business_tables):
     """真实 Session 用例需单独选择；纯测试运行使用 -k 'not database'。"""
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
-    from sqlalchemy.pool import NullPool
-    from tests.conftest import TEST_DB_SYNC_URL
+    from tests import conftest
 
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    try:
-        yield sessionmaker(bind=engine, expire_on_commit=False)
-    finally:
-        engine.dispose()
+    return conftest._get_sync_session_factory()
 
 
 def _database_extract_job(db, monkeypatch):

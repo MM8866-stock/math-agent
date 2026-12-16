@@ -10,10 +10,12 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
-from httpx import AsyncClient
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select, update
 
 from app.config import settings
@@ -23,17 +25,21 @@ from app.models import (
     File,
     ProcessingArtifact,
 )
+from tests.committed_support import (
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import TestSessionLocal, USER_ID
 from tests.difficulty_reference_api_support import (
     ADMIN_USER_ID,
     OTHER_USER_ID,
     REFERENCE_PREFIX,
+    TEST_JWT_SECRET,
     auth_headers,
     create_body,
     error_code,
     label_body,
     real_reference_jwt,
-    reference_client,
     token_for,
 )
 from tests.paper_composer_support import (
@@ -47,6 +53,67 @@ from tests.paper_composer_support import (
 )
 
 CREATE = f"{REFERENCE_PREFIX}/sets"
+
+
+class _UnexpectedDbSession:
+    """纯 HTTP 校验/鉴权夹具的数据库哨兵：一旦发生任何数据库调用立即断言失败。"""
+
+    def __getattr__(self, name: str):
+        raise AssertionError(f"纯 HTTP 校验用例不应访问数据库: {name}")
+
+
+@pytest_asyncio.fixture
+async def reference_client(
+    committed_case: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """本模块 DB 夹具改用 committed_case（N+1 独占清理），复用原支架实现。"""
+    from tests import difficulty_reference_api_support
+
+    generator = difficulty_reference_api_support.reference_client.__wrapped__(
+        committed_case, tmp_path, monkeypatch
+    )
+    client_instance = await anext(generator)
+    try:
+        yield client_instance
+    finally:
+        await generator.aclose()
+
+
+@pytest_asyncio.fixture
+async def no_db_reference_client(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """仅测真实 JWT 验签与 Pydantic 422 校验的 HTTP 客户端，不触发数据库连接与清表。"""
+    from app.api.dependencies import get_current_identity
+    from app.database import get_async_session
+    from app.main import app
+    from app.services.difficulty_calibration.session import get_reference_session
+
+    root = tmp_path / "storage"
+    root.mkdir()
+    monkeypatch.setattr(settings, "STORAGE_ROOT", root)
+    monkeypatch.setattr(settings, "AUTH_BYPASS_FOR_TEST", "0")
+    monkeypatch.setattr(settings, "JWT_SECRET", TEST_JWT_SECRET)
+    monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
+    saved_overrides = dict(app.dependency_overrides)
+
+    async def reject_session():
+        yield _UnexpectedDbSession()
+
+    app.dependency_overrides.pop(get_current_identity, None)
+    app.dependency_overrides[get_reference_session] = reject_session
+    app.dependency_overrides[get_async_session] = reject_session
+
+    transport = ASGITransport(app=app)
+    try:
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(saved_overrides)
 
 RESULT_KEYS = {
     "result_status",
@@ -400,7 +467,7 @@ async def test_owner_scope_includes_admin_self_but_never_other_owner(
 
 @pytest.mark.asyncio
 async def test_missing_bad_or_expired_jwt_is_401(
-    reference_client: AsyncClient, real_reference_jwt: None,
+    no_db_reference_client: AsyncClient,
 ) -> None:
     key = uuid.uuid4()
     for headers in (
@@ -409,7 +476,7 @@ async def test_missing_bad_or_expired_jwt_is_401(
         auth_headers(token_for(USER_ID, secret="wrong-test-secret-0123456789")),
         auth_headers(token_for(USER_ID, expires_in=timedelta(hours=-1))),
     ):
-        response = await reference_client.post(
+        response = await no_db_reference_client.post(
             CREATE, headers=headers, json=create_body(key)
         )
         assert response.status_code == 401
@@ -417,7 +484,7 @@ async def test_missing_bad_or_expired_jwt_is_401(
 
 @pytest.mark.asyncio
 async def test_create_rejects_unknown_fields_and_bad_scope_422(
-    reference_client: AsyncClient, real_reference_jwt: None,
+    no_db_reference_client: AsyncClient,
 ) -> None:
     key = uuid.uuid4()
     for payload in (
@@ -430,7 +497,7 @@ async def test_create_rejects_unknown_fields_and_bad_scope_422(
         {"course_scope": "hs_required"},
         {},
     ):
-        response = await reference_client.post(CREATE, headers=_headers(), json=payload)
+        response = await no_db_reference_client.post(CREATE, headers=_headers(), json=payload)
         assert response.status_code == 422, payload
 
 
@@ -897,10 +964,7 @@ async def test_creation_and_labels_do_not_touch_sources_models_or_tasks(
         assert "步骤" not in serialized
 
 
-@pytest.mark.asyncio
-async def test_openapi_exposes_only_the_five_reference_routes(
-    reference_client: AsyncClient, real_reference_jwt: None,
-) -> None:
+def test_openapi_exposes_only_the_five_reference_routes() -> None:
     from app.main import app
 
     paths = {

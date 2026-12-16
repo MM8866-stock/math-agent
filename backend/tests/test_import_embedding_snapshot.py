@@ -44,13 +44,17 @@ from app.services.settings.model_providers import (
 )
 from app.schemas.settings import ModelProviderUpdate
 from app.utils.errors import BusinessError, http_status_for
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def model_secret_key(monkeypatch, clean_business_tables):
+async def model_secret_key(monkeypatch, committed_case):
     """独立配置冻结需同时具备切题与向量模型；使用本地假凭证。"""
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
     from tests.test_execution_config import seed_chat
@@ -257,27 +261,6 @@ async def test_failed_key_replacement_keeps_embedding_jobs_on_verified_revisions
     assert first_snapshot["provider_revision_id"] != second_snapshot["provider_revision_id"]
     assert all("key" not in key and "url" not in key for key in first_snapshot)
     assert all("key" not in key and "url" not in key for key in second_snapshot)
-    await db_session.execute(
-        delete(ImportBatch).where(ImportBatch.id.in_([first.batch_id, second.batch_id]))
-    )
-    await db_session.execute(
-        delete(Paper).where(Paper.id.in_([first.paper_id, second.paper_id]))
-    )
-    await db_session.execute(
-        delete(File).where(
-            File.storage_key.in_(
-                [
-                    "uploads/failed-replacement-first.pdf",
-                    "uploads/failed-replacement-second.pdf",
-                ]
-            )
-        )
-    )
-    await db_session.execute(delete(ModelBinding).where(ModelBinding.id == binding.id))
-    await db_session.execute(
-        delete(ModelProvider).where(ModelProvider.id == binding.provider_id)
-    )
-    await db_session.commit()
 
 
 @pytest.mark.asyncio
@@ -302,6 +285,7 @@ async def test_provider_write_rewraps_historical_snapshot_revisions(
     expected_current_secret,
 ):
     """确认更新 provider 会按当前加密密钥重包被快照引用的历史修订，当前修订写入请求指定的密钥。"""
+    await db_session.execute(delete(ImportJob))
     await db_session.execute(delete(ImportBatch))
     await db_session.execute(delete(Paper))
     await db_session.execute(delete(File))
@@ -360,12 +344,6 @@ async def test_provider_write_rewraps_historical_snapshot_revisions(
     assert result.provider.version == 2
     assert decrypt_secret(historical_revision.api_key_ciphertext) == "test-key"
     assert decrypt_secret(current_revision.api_key_ciphertext) == expected_current_secret
-    await db_session.execute(delete(ImportBatch))
-    await db_session.execute(delete(Paper))
-    await db_session.execute(delete(File))
-    await db_session.execute(delete(ModelBinding))
-    await db_session.execute(delete(ModelProvider))
-    await db_session.commit()
 
 
 @pytest.mark.asyncio
@@ -374,6 +352,7 @@ async def test_replacing_previous_key_keeps_new_provider_key_and_rewraps_history
     monkeypatch,
 ):
     """确认替换密钥后 provider 与历史修订各自可解出正确密钥，掩码随新密钥更新。"""
+    await db_session.execute(delete(ImportJob))
     await db_session.execute(delete(ImportBatch))
     await db_session.execute(delete(Paper))
     await db_session.execute(delete(File))
@@ -440,12 +419,6 @@ async def test_replacing_previous_key_keeps_new_provider_key_and_rewraps_history
     assert stored_provider.api_key_mask == "****-key"
     assert decrypt_secret(stored_history.api_key_ciphertext) == "historical-provider-key"
     assert result.provider.key_mask == "****-key"
-    await db_session.execute(delete(ImportBatch))
-    await db_session.execute(delete(Paper))
-    await db_session.execute(delete(File))
-    await db_session.execute(delete(ModelBinding))
-    await db_session.execute(delete(ModelProvider))
-    await db_session.commit()
 
 
 @pytest.mark.asyncio

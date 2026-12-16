@@ -44,6 +44,7 @@ async def configured_import_models(active_embedding_binding, db_session, monkeyp
     """满足现行识别准入；保留真实上传/DB路径，不派发真实任务。"""
     await seed_chat(db_session)
     await db_session.commit()
+    monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
     monkeypatch.setattr(settings, "MINERU_TOKEN", "offline-test-placeholder")
     monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "0")
     monkeypatch.setattr(imports_api.dispatch_import_job, "delay", lambda *_: None)
@@ -133,6 +134,7 @@ async def test_pdf_upload_creates_complete_immutable_relationships(
         "exam_type": None,
         "content_hash": file_rec.sha256,
         "size_bytes": len(content),
+        "crop_recovery_policy": "pdf-draft-v1",
     }
     assert paper.source_provider == "local_upload"
     assert paper.original_filename == "2026徐汇期末.pdf"
@@ -577,15 +579,16 @@ async def test_preexisting_staging_symlink_is_not_followed_or_overwritten(
     outside_file.write_bytes(b"do-not-overwrite")
     (uploads / f".{fixed_id}.staging").symlink_to(outside_file)
     monkeypatch.setattr(settings, "STORAGE_ROOT", storage_root)
-    monkeypatch.setattr(import_files.uuid, "uuid4", lambda: fixed_id)
     upload = UploadFile(
         filename="paper.pdf",
         file=io.BytesIO(_pdf("preexisting-symlink")),
         headers={"content-type": "application/pdf"},
     )
 
-    with pytest.raises(Exception):
-        await import_files.save_pdf_upload(upload)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(import_files.uuid, "uuid4", lambda: fixed_id)
+        with pytest.raises(Exception):
+            await import_files.save_pdf_upload(upload)
 
     assert outside_file.read_bytes() == b"do-not-overwrite"
     assert (uploads / f".{fixed_id}.staging").is_symlink()

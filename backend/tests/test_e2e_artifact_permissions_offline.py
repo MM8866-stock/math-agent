@@ -37,6 +37,8 @@ sealed settings, and only the live-grant supplier simulated.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import copy
 import hashlib
 import json
 import os
@@ -45,6 +47,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import traceback
 import unittest
 
@@ -214,8 +217,9 @@ if os.environ.get("ARTIFACT_TEST_PRODUCER") == "1":
 
     e2e_artifact_permissions.install_artifact_permissions()
 
-import app.services.imports.files as prod
-import app.services.imports.stages.prepare_pdf as prepare_pdf
+if os.environ.get("ARTIFACT_TEST_LOAD_APP", "1") == "1":
+    import app.services.imports.files as prod
+    import app.services.imports.stages.prepare_pdf as prepare_pdf
 
 # Single source of truth for the child-side failure projection: the parent
 # module owns the allow-lists, the children import the same function.
@@ -1327,8 +1331,9 @@ import asyncio
 import errno
 
 import app.services.imports.artifacts as artifact_store
-import app.services.imports.files as prod
-import app.services.imports.stages.prepare_pdf as prepare_pdf
+if os.environ.get("ARTIFACT_TEST_LOAD_APP", "1") == "1":
+    import app.services.imports.files as prod
+    import app.services.imports.stages.prepare_pdf as prepare_pdf
 
 
 def sha(path):
@@ -2251,7 +2256,315 @@ def _failure_report(completed: subprocess.CompletedProcess[str]) -> dict:
     }
 
 
+_MAX_WORKERS = min(4, max(1, os.cpu_count() or 1))
+_TEMPLATE_LOCK = threading.Lock()
+_PROMOTED_TEMPLATE: tuple[dict, bytes] | None = None
+_GENERATION_LOCK = threading.Lock()
+_GENERATION_REPORT: dict | None = None
+_PREFETCHED: dict[tuple, subprocess.CompletedProcess[str]] = {}
+
+
+def _execute_child_process(
+    role: str,
+    body: str,
+    root: Path,
+    *,
+    producer: bool = False,
+    env: dict[str, str] | None = None,
+    case: str = "import_pipeline",
+    load_app: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    environment = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(root),
+        "TMPDIR": str(root / "tmp"),
+        "LANG": "C.UTF-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "ARTIFACT_TEST_ROOT": str(root),
+        "ARTIFACT_TEST_REPO": str(ROOT),
+        "ARTIFACT_TEST_ROLE": role,
+        "ARTIFACT_TEST_PRODUCER": "1" if producer else "0",
+        "ARTIFACT_TEST_CASE": case,
+        "ARTIFACT_TEST_LOAD_APP": "1" if load_app else "0",
+    }
+    if env:
+        environment.update(env)
+    return subprocess.run(
+        [sys.executable, "-I", "-B", "-c", PRELUDE + body],
+        cwd=str(root),
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+
+def _seed_promoted_upload(root: Path, payload: bytes) -> None:
+    storage = root / "storage"
+    storage.mkdir(mode=0o700, exist_ok=True)
+    uploads = storage / "uploads"
+    uploads.mkdir(mode=0o700, exist_ok=True)
+    destination = uploads / FINAL
+    fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(payload)
+
+
+def _get_promoted_api_template() -> tuple[dict, bytes]:
+    """Run one real -I -B API promotion child and cache its verified report + promoted bytes."""
+    global _PROMOTED_TEMPLATE
+    with _TEMPLATE_LOCK:
+        if _PROMOTED_TEMPLATE is None:
+            with tempfile.TemporaryDirectory(prefix="mathagent-artifact-seed-") as directory:
+                root = Path(os.path.realpath(directory))
+                completed = _execute_child_process("api", API_PROMOTE_BODY, root)
+                if completed.returncode != 0:
+                    raise AssertionError(json.dumps(_failure_report(completed), sort_keys=True))
+                report = json.loads(completed.stdout.strip().splitlines()[-1])
+                assert report["ok"] is True
+                assert report["nlink"] == 1
+                assert report["mode"] == 0o600
+                assert report["open_fds"] == []
+                promoted_bytes = (root / "storage" / "uploads" / FINAL).read_bytes()
+                assert hashlib.sha256(promoted_bytes).hexdigest() == report["sha256"]
+                _PROMOTED_TEMPLATE = (report, promoted_bytes)
+        report, promoted_bytes = _PROMOTED_TEMPLATE
+        return copy.deepcopy(report), promoted_bytes
+
+
+def _run_isolated_child(
+    role: str,
+    body: str,
+    *,
+    producer: bool = False,
+    env: dict[str, str] | None = None,
+    case: str = "import_pipeline",
+    load_app: bool = True,
+    prefix: str = "mathagent-artifact-",
+    seed_promoted: bool = False,
+    existing_final: bytes | None = None,
+) -> subprocess.CompletedProcess[str]:
+    promoted_bytes = _get_promoted_api_template()[1] if seed_promoted else None
+    with tempfile.TemporaryDirectory(prefix=prefix) as directory:
+        root = Path(os.path.realpath(directory))
+        if promoted_bytes is not None:
+            _seed_promoted_upload(root, promoted_bytes)
+        elif existing_final is not None:
+            _seed_promoted_upload(root, existing_final)
+        return _execute_child_process(
+            role,
+            body,
+            root,
+            producer=producer,
+            env=env,
+            case=case,
+            load_app=load_app,
+        )
+
+
+def _run_live_api_then_worker() -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
+    with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
+        root = Path(os.path.realpath(directory))
+        api_completed = _execute_child_process("api", API_PROMOTE_BODY, root)
+        if api_completed.returncode != 0:
+            return api_completed, api_completed
+        worker_completed = _execute_child_process("worker", WORKER_BODY, root)
+        return api_completed, worker_completed
+
+
+_CLEANUP_REJECT_CASES = (
+    "unregistered_pair",
+    "original_upload_final",
+    "replaced_final",
+    "revoked",
+    "directory_changed",
+)
+_TAKEOVER_CASES = ("import_pipeline", "import_worker_takeover")
+
+
+def _prefetch_tasks_for(test_names: set[str]) -> list[tuple[tuple, object]]:
+    # Longest-first (LPT) scheduling: `late_from_import` blocks for a 20s race
+    # window at ~0% CPU, so starting it first overlaps the rest of the suite.
+    tasks: list[tuple[tuple, object]] = []
+    if "test_a_concurrent_import_cannot_observe_the_wrapper_in_the_window" in test_names:
+        tasks.append((
+            ("late_from_import",),
+            lambda: _run_isolated_child("api", LATE_FROM_IMPORT_BODY),
+        ))
+    if "test_worker_reads_a_promoted_upload_and_has_no_artifact_scope" in test_names:
+        tasks.append((("worker_reads_live",), _run_live_api_then_worker))
+    if "test_api_upload_promotes_then_cleans_up" in test_names:
+        tasks.append((("api_lifecycle",), lambda: _run_isolated_child("api", API_LIFECYCLE_BODY)))
+    if "test_existing_final_is_preserved_when_a_promotion_collides" in test_names:
+        tasks.append((
+            ("api_existing_final",),
+            lambda: _run_isolated_child("api", API_EXISTING_FINAL_BODY, existing_final=b"EXISTING"),
+        ))
+    if "test_child_failure_report_keeps_types_and_redacts_secrets" in test_names:
+        tasks.append((
+            ("sentinel",),
+            lambda: _run_isolated_child("probe", SENTINEL_BODY, load_app=False),
+        ))
+    if "test_worker_persists_markdown_and_json_through_the_real_producer" in test_names:
+        tasks.append((
+            ("worker_persist",),
+            lambda: _run_isolated_child(
+                "worker", WORKER_PERSIST_BODY, producer=True, seed_promoted=True
+            ),
+        ))
+    if "test_worker_stores_binary_assets_through_the_real_producer" in test_names:
+        tasks.append((
+            ("worker_binary",),
+            lambda: _run_isolated_child(
+                "worker", WORKER_BINARY_BODY, producer=True, seed_promoted=True
+            ),
+        ))
+    if "test_api_material_edit_uses_the_same_producer" in test_names:
+        tasks.append((
+            ("api_binary",),
+            lambda: _run_isolated_child("api", API_BINARY_BODY, producer=True),
+        ))
+    if "test_takeover_case_promotes_reads_and_cleans_up_an_api_upload" in test_names:
+        for case in _TAKEOVER_CASES:
+            tasks.append((
+                ("takeover_api_upload", case),
+                lambda case=case: _run_isolated_child(
+                    "api", TAKEOVER_API_UPLOAD_BODY, producer=True, case=case
+                ),
+            ))
+    if "test_takeover_case_api_producer_writes_publishes_reads_and_cleans_up" in test_names:
+        for case in _TAKEOVER_CASES:
+            tasks.append((
+                ("takeover_api_producer", case),
+                lambda case=case: _run_isolated_child(
+                    "api", TAKEOVER_API_PRODUCER_BODY, producer=True, case=case
+                ),
+            ))
+    if "test_takeover_case_gate_rejects_approximate_cases_without_mutation" in test_names:
+        tasks.append((
+            ("takeover_case_gate",),
+            lambda: _run_isolated_child(
+                "api", TAKEOVER_CASE_GATE_BODY, case="import_worker_takeover"
+            ),
+        ))
+    if "test_takeover_case_gate_rejects_a_matching_scope_with_a_non_exact_case" in test_names:
+        tasks.append((
+            ("takeover_install_case_only",),
+            lambda: _run_isolated_child(
+                "api",
+                TAKEOVER_INSTALL_CASE_ONLY_BODY,
+                case="import_worker_takeover_v2",
+                load_app=False,
+            ),
+        ))
+    if "test_installer_rejects_noncanonical_scope_and_stays_atomic" in test_names:
+        tasks.append((
+            ("install_reject",),
+            lambda: _run_isolated_child("worker", INSTALL_REJECT_BODY, seed_promoted=True),
+        ))
+    if "test_cleanup_entry_deletes_only_the_registered_pair" in test_names:
+        tasks.append((
+            ("cleanup_positive",),
+            lambda: _run_isolated_child(
+                "worker", CLEANUP_POSITIVE_BODY, producer=True, seed_promoted=True
+            ),
+        ))
+    if "test_cleanup_entry_refuses_unknown_or_replaced_scenes" in test_names:
+        for case in _CLEANUP_REJECT_CASES:
+            tasks.append((
+                ("cleanup_reject", case),
+                lambda case=case: _run_isolated_child(
+                    "worker",
+                    CLEANUP_REJECT_BODY,
+                    producer=True,
+                    env={"CLEANUP_CASE": case},
+                    prefix="mathagent-artifact-cleanup-",
+                    seed_promoted=True,
+                ),
+            ))
+    if "test_frozen_artifact_fd_cannot_change_bytes_after_promotion" in test_names:
+        tasks.append((
+            ("frozen_fd",),
+            lambda: _run_isolated_child(
+                "worker", FROZEN_FD_BODY, producer=True, seed_promoted=True
+            ),
+        ))
+    if "test_partial_freeze_failure_keeps_the_scene_and_the_foreign_fd" in test_names:
+        tasks.append((
+            ("partial_freeze",),
+            lambda: _run_isolated_child(
+                "worker", PARTIAL_FREEZE_BODY, producer=True, seed_promoted=True
+            ),
+        ))
+    if "test_a_tombstoned_duplicate_cannot_close_a_new_binary_writer" in test_names:
+        tasks.append((
+            ("partial_freeze_writer_reuse",),
+            lambda: _run_isolated_child(
+                "worker", PARTIAL_FREEZE_WRITER_REUSE_BODY, producer=True
+            ),
+        ))
+    if "test_a_late_close_of_a_frozen_duplicate_cannot_close_a_new_upload_writer" in test_names:
+        tasks.append((
+            ("api_upload_writer_reuse",),
+            lambda: _run_isolated_child(
+                "api", API_UPLOAD_WRITER_REUSE_BODY, producer=True
+            ),
+        ))
+    if test_names & {
+        "test_public_descriptors_are_int_compatible_owned_objects",
+        "test_a_numerically_equal_stale_token_is_routed_by_identity",
+    }:
+        tasks.append((
+            ("generation_token",),
+            lambda: _run_isolated_child("api", GENERATION_TOKEN_BODY, load_app=False),
+        ))
+    if "test_an_explicit_int_drops_the_generation_and_fails_closed" in test_names:
+        tasks.append((
+            ("int_drop_tainted",),
+            lambda: _run_isolated_child("api", INT_DROP_TAINTED_BODY, producer=True),
+        ))
+    return tasks
+
+
+if "pytest" in sys.modules:
+    import pytest as _pytest
+
+    @_pytest.fixture(scope="module", autouse=True)
+    def _prefetch_selected_artifact_children(request):
+        global _PROMOTED_TEMPLATE, _GENERATION_REPORT
+        this_file = Path(__file__).resolve()
+        selected = {
+            item.originalname
+            for item in request.session.items
+            if Path(item.path).resolve() == this_file
+        }
+        if len(selected) > 1:
+            tasks = _prefetch_tasks_for(selected)
+            if tasks:
+                with ThreadPoolExecutor(max_workers=min(len(tasks), _MAX_WORKERS)) as pool:
+                    futures = [(key, pool.submit(runner)) for key, runner in tasks]
+                    for key, future in futures:
+                        try:
+                            _PREFETCHED[key] = (future.result(), None)
+                        except Exception as exc:
+                            _PREFETCHED[key] = (None, exc)
+        try:
+            yield
+        finally:
+            _PREFETCHED.clear()
+            _PROMOTED_TEMPLATE = None
+            _GENERATION_REPORT = None
+
+
 class ArtifactPermissionsOfflineTests(unittest.TestCase):
+    def _parse_completed(self, completed: subprocess.CompletedProcess[str]) -> dict:
+        self.assertEqual(
+            completed.returncode,
+            0,
+            json.dumps(_failure_report(completed), sort_keys=True),
+        )
+        return json.loads(completed.stdout.strip().splitlines()[-1])
+
     def _run_child(
         self,
         role: str,
@@ -2261,40 +2574,49 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         producer: bool = False,
         env: dict[str, str] | None = None,
         case: str = "import_pipeline",
+        load_app: bool = True,
     ) -> dict:
-        environment = {
-            "PATH": os.environ["PATH"],
-            "HOME": str(root),
-            "TMPDIR": str(root / "tmp"),
-            "LANG": "C.UTF-8",
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "ARTIFACT_TEST_ROOT": str(root),
-            "ARTIFACT_TEST_REPO": str(ROOT),
-            "ARTIFACT_TEST_ROLE": role,
-            "ARTIFACT_TEST_PRODUCER": "1" if producer else "0",
-            "ARTIFACT_TEST_CASE": case,
-        }
-        if env:
-            environment.update(env)
-        completed = subprocess.run(
-            [sys.executable, "-I", "-B", "-c", PRELUDE + body],
-            cwd=str(root),
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
+        completed = _execute_child_process(
+            role,
+            body,
+            root,
+            producer=producer,
+            env=env,
+            case=case,
+            load_app=load_app,
         )
-        self.assertEqual(
-            completed.returncode,
-            0,
-            json.dumps(_failure_report(completed), sort_keys=True),
-        )
-        return json.loads(completed.stdout.strip().splitlines()[-1])
+        return self._parse_completed(completed)
+
+    def _pop_prefetched(self, key: tuple):
+        entry = _PREFETCHED.pop(key, None)
+        if entry is None:
+            return None
+        value, error = entry
+        if error is not None:
+            raise error
+        return value
+
+    def _consume_child(self, key: tuple, fallback) -> dict:
+        completed = self._pop_prefetched(key)
+        if completed is None:
+            completed = fallback()
+        return self._parse_completed(completed)
+
+    def _generation_token_report(self) -> dict:
+        global _GENERATION_REPORT
+        with _GENERATION_LOCK:
+            if _GENERATION_REPORT is None:
+                completed = self._pop_prefetched(("generation_token",))
+                if completed is None:
+                    completed = _run_isolated_child("api", GENERATION_TOKEN_BODY, load_app=False)
+                _GENERATION_REPORT = self._parse_completed(completed)
+            return copy.deepcopy(_GENERATION_REPORT)
 
     def test_api_upload_promotes_then_cleans_up(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            result = self._run_child("api", API_LIFECYCLE_BODY, root)
+        result = self._consume_child(
+            ("api_lifecycle",),
+            lambda: _run_isolated_child("api", API_LIFECYCLE_BODY),
+        )
 
         promoted = result["promoted"]
         self.assertTrue(result["ok"])
@@ -2306,16 +2628,10 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         self.assertEqual(result["open_fds"], [])
 
     def test_existing_final_is_preserved_when_a_promotion_collides(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            storage = root / "storage"
-            storage.mkdir(mode=0o700)
-            uploads = storage / "uploads"
-            uploads.mkdir(mode=0o700)
-            existing = uploads / FINAL
-            existing.write_bytes(b"EXISTING")
-            existing.chmod(0o600)
-            result = self._run_child("api", API_EXISTING_FINAL_BODY, root)
+        result = self._consume_child(
+            ("api_existing_final",),
+            lambda: _run_isolated_child("api", API_EXISTING_FINAL_BODY, existing_final=b"EXISTING"),
+        )
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["error_type"], "FileExistsError")
@@ -2330,10 +2646,12 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         self.assertEqual(result["open_fds"], [])
 
     def test_worker_reads_a_promoted_upload_and_has_no_artifact_scope(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            promoted = self._run_child("api", API_PROMOTE_BODY, root)
-            worker = self._run_child("worker", WORKER_BODY, root)
+        pair = self._pop_prefetched(("worker_reads_live",))
+        if pair is None:
+            pair = _run_live_api_then_worker()
+        api_completed, worker_completed = pair
+        promoted = self._parse_completed(api_completed)
+        worker = self._parse_completed(worker_completed)
 
         self.assertTrue(worker["ok"])
         self.assertTrue(worker["read_ok"])
@@ -2351,10 +2669,11 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         self.assertEqual(worker["open_fds"], [])
 
     def test_child_failure_report_keeps_types_and_redacts_secrets(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            with self.assertRaises(AssertionError) as captured:
-                self._run_child("probe", SENTINEL_BODY, root)
+        with self.assertRaises(AssertionError) as captured:
+            self._consume_child(
+                ("sentinel",),
+                lambda: _run_isolated_child("probe", SENTINEL_BODY, load_app=False),
+            )
 
         message = str(captured.exception)
         for secret in (
@@ -2380,10 +2699,13 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         self.assertIn("stderr_lines", message)
 
     def test_worker_persists_markdown_and_json_through_the_real_producer(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            api = self._run_child("api", API_PROMOTE_BODY, root)
-            worker = self._run_child("worker", WORKER_PERSIST_BODY, root, producer=True)
+        api, _ = _get_promoted_api_template()
+        worker = self._consume_child(
+            ("worker_persist",),
+            lambda: _run_isolated_child(
+                "worker", WORKER_PERSIST_BODY, producer=True, seed_promoted=True
+            ),
+        )
 
         self.assertEqual(api["nlink"], 1)
         self.assertEqual(api["mode"], 0o600)
@@ -2416,19 +2738,23 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
             self.assertIn(artifact["final_name"], names)
 
     def test_worker_stores_binary_assets_through_the_real_producer(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            api = self._run_child("api", API_PROMOTE_BODY, root)
-            worker = self._run_child("worker", WORKER_BINARY_BODY, root, producer=True)
+        api, _ = _get_promoted_api_template()
+        worker = self._consume_child(
+            ("worker_binary",),
+            lambda: _run_isolated_child(
+                "worker", WORKER_BINARY_BODY, producer=True, seed_promoted=True
+            ),
+        )
 
         self.assertEqual(api["nlink"], 1)
         self.assertEqual(api["mode"], 0o600)
         self._assert_binary_results(worker)
 
     def test_api_material_edit_uses_the_same_producer(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            report = self._run_child("api", API_BINARY_BODY, root, producer=True)
+        report = self._consume_child(
+            ("api_binary",),
+            lambda: _run_isolated_child("api", API_BINARY_BODY, producer=True),
+        )
 
         self._assert_binary_results(report)
 
@@ -2461,13 +2787,35 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
             self.assertIn(item["final_name"], names)
 
     def test_takeover_case_promotes_reads_and_cleans_up_an_api_upload(self) -> None:
-        for case in ("import_pipeline", "import_worker_takeover"):
-            with self.subTest(case=case):
-                with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-                    root = Path(os.path.realpath(directory))
-                    result = self._run_child(
-                        "api", TAKEOVER_API_UPLOAD_BODY, root, producer=True, case=case
+        missing = [
+            case for case in _TAKEOVER_CASES if ("takeover_api_upload", case) not in _PREFETCHED
+        ]
+        if len(missing) > 1:
+            with ThreadPoolExecutor(max_workers=min(len(missing), _MAX_WORKERS)) as pool:
+                futures = {
+                    case: pool.submit(
+                        _run_isolated_child,
+                        "api",
+                        TAKEOVER_API_UPLOAD_BODY,
+                        producer=True,
+                        case=case,
                     )
+                    for case in missing
+                }
+                for case, future in futures.items():
+                    try:
+                        _PREFETCHED[("takeover_api_upload", case)] = (future.result(), None)
+                    except Exception as exc:
+                        _PREFETCHED[("takeover_api_upload", case)] = (None, exc)
+
+        for case in _TAKEOVER_CASES:
+            with self.subTest(case=case):
+                result = self._consume_child(
+                    ("takeover_api_upload", case),
+                    lambda case=case: _run_isolated_child(
+                        "api", TAKEOVER_API_UPLOAD_BODY, producer=True, case=case
+                    ),
+                )
 
                 self.assertTrue(result["ok"], result)
                 self.assertEqual(result["case"], case, result)
@@ -2484,13 +2832,35 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
                 self.assertEqual(result["open_fds"], [], result)
 
     def test_takeover_case_api_producer_writes_publishes_reads_and_cleans_up(self) -> None:
-        for case in ("import_pipeline", "import_worker_takeover"):
-            with self.subTest(case=case):
-                with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-                    root = Path(os.path.realpath(directory))
-                    report = self._run_child(
-                        "api", TAKEOVER_API_PRODUCER_BODY, root, producer=True, case=case
+        missing = [
+            case for case in _TAKEOVER_CASES if ("takeover_api_producer", case) not in _PREFETCHED
+        ]
+        if len(missing) > 1:
+            with ThreadPoolExecutor(max_workers=min(len(missing), _MAX_WORKERS)) as pool:
+                futures = {
+                    case: pool.submit(
+                        _run_isolated_child,
+                        "api",
+                        TAKEOVER_API_PRODUCER_BODY,
+                        producer=True,
+                        case=case,
                     )
+                    for case in missing
+                }
+                for case, future in futures.items():
+                    try:
+                        _PREFETCHED[("takeover_api_producer", case)] = (future.result(), None)
+                    except Exception as exc:
+                        _PREFETCHED[("takeover_api_producer", case)] = (None, exc)
+
+        for case in _TAKEOVER_CASES:
+            with self.subTest(case=case):
+                report = self._consume_child(
+                    ("takeover_api_producer", case),
+                    lambda case=case: _run_isolated_child(
+                        "api", TAKEOVER_API_PRODUCER_BODY, producer=True, case=case
+                    ),
+                )
 
                 self.assertTrue(report["ok"], report)
                 self.assertEqual(report["case"], case, report)
@@ -2530,14 +2900,12 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
                 self.assertEqual(len(inodes), 4, report)
 
     def test_takeover_case_gate_rejects_approximate_cases_without_mutation(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            report = self._run_child(
-                "api",
-                TAKEOVER_CASE_GATE_BODY,
-                root,
-                case="import_worker_takeover",
-            )
+        report = self._consume_child(
+            ("takeover_case_gate",),
+            lambda: _run_isolated_child(
+                "api", TAKEOVER_CASE_GATE_BODY, case="import_worker_takeover"
+            ),
+        )
 
         self.assertTrue(report["ok"], report)
         self.assertEqual(len(report["rejected"]), 8, report)
@@ -2584,14 +2952,15 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         self.assertEqual(report["open_fds"], [], report)
 
     def test_takeover_case_gate_rejects_a_matching_scope_with_a_non_exact_case(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            report = self._run_child(
+        report = self._consume_child(
+            ("takeover_install_case_only",),
+            lambda: _run_isolated_child(
                 "api",
                 TAKEOVER_INSTALL_CASE_ONLY_BODY,
-                root,
                 case="import_worker_takeover_v2",
-            )
+                load_app=False,
+            ),
+        )
 
         self.assertNotIn("ok", report, report)
         self.assertTrue(report["scope_matches"], report)
@@ -2606,10 +2975,11 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         self.assertEqual(report["files"], [], report)
 
     def test_installer_rejects_noncanonical_scope_and_stays_atomic(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            api = self._run_child("api", API_PROMOTE_BODY, root)
-            report = self._run_child("worker", INSTALL_REJECT_BODY, root)
+        api, _ = _get_promoted_api_template()
+        report = self._consume_child(
+            ("install_reject",),
+            lambda: _run_isolated_child("worker", INSTALL_REJECT_BODY, seed_promoted=True),
+        )
 
         self.assertTrue(api["ok"])
         self.assertEqual(report["pdf_sha256"], api["sha256"])
@@ -2660,12 +3030,13 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         self.assertTrue(all(report["final_aliases"].values()), report["final_aliases"])
 
     def test_cleanup_entry_deletes_only_the_registered_pair(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            api = self._run_child("api", API_PROMOTE_BODY, root)
-            report = self._run_child(
-                "worker", CLEANUP_POSITIVE_BODY, root, producer=True
-            )
+        api, _ = _get_promoted_api_template()
+        report = self._consume_child(
+            ("cleanup_positive",),
+            lambda: _run_isolated_child(
+                "worker", CLEANUP_POSITIVE_BODY, producer=True, seed_promoted=True
+            ),
+        )
 
         self.assertTrue(report["ok"])
         self.assertEqual(report["pdf_sha"], api["sha256"])
@@ -2686,27 +3057,43 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         # Every case gets its own worker process and its own scratch root: the
         # replaced/revoked/directory-changed tampering must not poison the next
         # scene, and no invalid record is force-restored.
-        cases = (
-            "unregistered_pair",
-            "original_upload_final",
-            "replaced_final",
-            "revoked",
-            "directory_changed",
-        )
-        for case in cases:
-            with self.subTest(case=case):
-                with tempfile.TemporaryDirectory(
-                    prefix="mathagent-artifact-cleanup-"
-                ) as directory:
-                    root = Path(os.path.realpath(directory))
-                    api = self._run_child("api", API_PROMOTE_BODY, root)
-                    report = self._run_child(
+        api, _ = _get_promoted_api_template()
+        missing = [
+            case for case in _CLEANUP_REJECT_CASES if ("cleanup_reject", case) not in _PREFETCHED
+        ]
+        if len(missing) > 1:
+            with ThreadPoolExecutor(max_workers=min(len(missing), _MAX_WORKERS)) as pool:
+                futures = {
+                    case: pool.submit(
+                        _run_isolated_child,
                         "worker",
                         CLEANUP_REJECT_BODY,
-                        root,
                         producer=True,
                         env={"CLEANUP_CASE": case},
+                        prefix="mathagent-artifact-cleanup-",
+                        seed_promoted=True,
                     )
+                    for case in missing
+                }
+                for case, future in futures.items():
+                    try:
+                        _PREFETCHED[("cleanup_reject", case)] = (future.result(), None)
+                    except Exception as exc:
+                        _PREFETCHED[("cleanup_reject", case)] = (None, exc)
+
+        for case in _CLEANUP_REJECT_CASES:
+            with self.subTest(case=case):
+                report = self._consume_child(
+                    ("cleanup_reject", case),
+                    lambda case=case: _run_isolated_child(
+                        "worker",
+                        CLEANUP_REJECT_BODY,
+                        producer=True,
+                        env={"CLEANUP_CASE": case},
+                        prefix="mathagent-artifact-cleanup-",
+                        seed_promoted=True,
+                    ),
+                )
                 self.assertTrue(report["ok"], report)
                 self.assertEqual(report["case"], case)
                 self.assertEqual(report["pdf_sha"], api["sha256"])
@@ -2737,10 +3124,13 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
     def test_frozen_artifact_fd_cannot_change_bytes_after_promotion(self) -> None:
         # The child saves os.write/os.dup/os.dup2 and an existing raw duplicate
         # inside the real producer's fsync, i.e. before the held-RDWR freeze.
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            api = self._run_child("api", API_PROMOTE_BODY, root)
-            report = self._run_child("worker", FROZEN_FD_BODY, root, producer=True)
+        api, _ = _get_promoted_api_template()
+        report = self._consume_child(
+            ("frozen_fd",),
+            lambda: _run_isolated_child(
+                "worker", FROZEN_FD_BODY, producer=True, seed_promoted=True
+            ),
+        )
 
         self.assertTrue(report["ok"], report)
         self.assertTrue(report["pdf_read_ok"])
@@ -2767,10 +3157,13 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         self.assertEqual(report["final_sha"], report["final_expected"])
 
     def test_partial_freeze_failure_keeps_the_scene_and_the_foreign_fd(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            api = self._run_child("api", API_PROMOTE_BODY, root)
-            report = self._run_child("worker", PARTIAL_FREEZE_BODY, root, producer=True)
+        api, _ = _get_promoted_api_template()
+        report = self._consume_child(
+            ("partial_freeze",),
+            lambda: _run_isolated_child(
+                "worker", PARTIAL_FREEZE_BODY, producer=True, seed_promoted=True
+            ),
+        )
 
         self.assertTrue(report["refused"], report)
         self.assertEqual(report["error_type"], "RuntimeError", report)
@@ -2791,9 +3184,10 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         self.assertEqual(report["open_fds"], [])
 
     def test_a_concurrent_import_cannot_observe_the_wrapper_in_the_window(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            report = self._run_child("api", LATE_FROM_IMPORT_BODY, root)
+        report = self._consume_child(
+            ("late_from_import",),
+            lambda: _run_isolated_child("api", LATE_FROM_IMPORT_BODY),
+        )
 
         self.assertEqual(report["install_error"], "RuntimeError", report)
         # The importer is serialized by the guard audit lock: it cannot reach the
@@ -2810,11 +3204,12 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         self.assertTrue(report["captured_is_original"], report)
 
     def test_a_tombstoned_duplicate_cannot_close_a_new_binary_writer(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            report = self._run_child(
-                "worker", PARTIAL_FREEZE_WRITER_REUSE_BODY, root, producer=True
-            )
+        report = self._consume_child(
+            ("partial_freeze_writer_reuse",),
+            lambda: _run_isolated_child(
+                "worker", PARTIAL_FREEZE_WRITER_REUSE_BODY, producer=True
+            ),
+        )
 
         self.assertEqual(report["a_error"], "RuntimeError", report)
         self.assertTrue(report["a_control"], report)
@@ -2827,11 +3222,12 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         self.assertEqual(report["open_fds"], [])
 
     def test_a_late_close_of_a_frozen_duplicate_cannot_close_a_new_upload_writer(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            report = self._run_child(
-                "api", API_UPLOAD_WRITER_REUSE_BODY, root, producer=True
-            )
+        report = self._consume_child(
+            ("api_upload_writer_reuse",),
+            lambda: _run_isolated_child(
+                "api", API_UPLOAD_WRITER_REUSE_BODY, producer=True
+            ),
+        )
 
         self.assertIsNone(report["a_error"], report)
         self.assertEqual(report["a_sha"], report["pdf_sha"])
@@ -2844,11 +3240,8 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         self.assertTrue(report["b_bytes_ok"], report)
         self.assertEqual(report["open_fds"], [])
 
-
     def test_public_descriptors_are_int_compatible_owned_objects(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            report = self._run_child("api", GENERATION_TOKEN_BODY, root)
+        report = self._generation_token_report()
 
         self.assertTrue(report["open_is_int"], report)
         self.assertFalse(report["open_plain_int"], report)
@@ -2859,9 +3252,7 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         self.assertEqual(report["open_fds"], [])
 
     def test_a_numerically_equal_stale_token_is_routed_by_identity(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            report = self._run_child("api", GENERATION_TOKEN_BODY, root)
+        report = self._generation_token_report()
 
         self.assertTrue(report["reused"], report)
         self.assertNotEqual(report["stale_close"], "returned", report)
@@ -2870,11 +3261,10 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         self.assertTrue(report["new_writable"], report)
 
     def test_an_explicit_int_drops_the_generation_and_fails_closed(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
-            root = Path(os.path.realpath(directory))
-            report = self._run_child(
-                "api", INT_DROP_TAINTED_BODY, root, producer=True
-            )
+        report = self._consume_child(
+            ("int_drop_tainted",),
+            lambda: _run_isolated_child("api", INT_DROP_TAINTED_BODY, producer=True),
+        )
 
         self.assertTrue(report["ok"], report)
         self.assertTrue(report["saved_is_int"], report)

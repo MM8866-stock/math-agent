@@ -84,7 +84,21 @@ def test_source_edition_is_frozen_and_copied_across_pipelines():
     mineru = {
         "pipeline_version": "mineru-region-v1", "recognition_mode": "vision_llm",
         "review_policy": "two-human-gates-v1", "source_edition": "student",
-        "layout_binding": {}, "extract_binding": {}, "mineru_config": {}, "layout_config": {},
+        "layout_binding": {
+            "purpose": "question_extract_vision",
+            "requested_purpose": "question_layout",
+            "provider_version": 1,
+            "process_policy_version": 1,
+            "request_parameters": {},
+        },
+        "extract_binding": {
+            "purpose": "question_extract_vision",
+            "requested_purpose": "question_extract_vision",
+            "provider_version": 1,
+            "process_policy_version": 1,
+            "request_parameters": {},
+        },
+        "mineru_config": {}, "layout_config": {},
     }
     assert recognition_fields(mineru)["source_edition"] == "student"
     assert "source_edition" not in recognition_fields({"pipeline_version": "legacy_markdown"})

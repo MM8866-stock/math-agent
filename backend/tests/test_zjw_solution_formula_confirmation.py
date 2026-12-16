@@ -48,6 +48,9 @@ async def verified_formula_paper(
             }
 
         run_ai_review(db, job.id, reviewer=independently_verify)
+        # 4befb1b1 起开启 ai_review 的任务需进入 routing（awaiting_human_review）才纳入待审集合。
+        job.stage_states = {**dict(job.stage_states or {}), "routing": {"status": "awaiting_human_review"}}
+        db.commit()
         db.refresh(candidate)
         record = candidate.split_evidence["ai_review"]
         assert record["status"] == "passed", record["issues"]

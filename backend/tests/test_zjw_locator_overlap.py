@@ -121,6 +121,8 @@ def test_overlap_recovery_preserves_receipt_and_never_repacks(db, monkeypatch, p
         job.stage_outputs = outputs
         db.commit()
     monkeypatch.setattr(solution_mineru, "write_batch", lambda *_: pytest.fail("不得重打包"))
+    job.status = ImportJobStatus.queued
+    db.commit()
     run(concurrent=True)
     assert len(calls["extract"]) == 2
     if phase == "submitted":
@@ -181,6 +183,9 @@ def test_locator_success_survives_incomplete_vision(db, monkeypatch):
     assert "q0003" not in job.stage_outputs["zjw_questions"]["questions"]
     monkeypatch.setattr(solution_mineru, "write_batch", lambda *_: pytest.fail("不得重打包"))
     before = {key: calls["extract"].count(key) for key in job.stage_outputs["zjw_questions"]["questions"]}
+    job.status = ImportJobStatus.queued
+    job.retry_count += 1
+    db.commit()
     run(concurrent=True)
     assert job.current_stage is ImportJobStage.embedding, job.error_detail
     assert calls["submit"] == [3] and calls["poll"] == ["offline-mineru-fixture"]
@@ -201,6 +206,7 @@ def test_unknown_receipt_stops_before_refetch_and_vision(db, monkeypatch):
     outputs = deepcopy(job.stage_outputs)
     del outputs["zjw_questions"]["questions"]["q0002"]
     job.stage_outputs = outputs
+    job.status = ImportJobStatus.queued
     db.commit()
     monkeypatch.setattr(pipeline, "_cookie_for", lambda *_: pytest.fail("未核实回执前不能再抓来源"))
     run(concurrent=True)

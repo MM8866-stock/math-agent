@@ -42,9 +42,13 @@ from app.services.secrets import encrypt_secret
 from app.utils.errors import BusinessError, ErrorCode
 from cryptography.fernet import Fernet
 
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.test_question_processing_pipeline import seed_binding
 
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
+pytestmark = pytest.mark.usefixtures("committed_case")
 
 OPERATOR_ID = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
 SCOPE = "hs_required"
@@ -248,7 +252,7 @@ def seed_review_binding_sync(session, *, purpose=SOLUTION_GENERATION_PURPOSE):
 
 @pytest.mark.parametrize("automatic", [False, True])
 def test_publish_candidate_leaves_todo_only_when_enabled(
-    clean_business_tables, sync_session_factory, monkeypatch, automatic,
+    sync_session_factory, monkeypatch, automatic,
 ):
     """同一审核角色配置下，自动开关决定发布事务是否留下待办。"""
 
@@ -321,7 +325,7 @@ def test_publish_candidate_leaves_todo_only_when_enabled(
 
 @pytest.mark.parametrize("purpose", [QUESTION_ENRICHMENT_PURPOSE, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE])
 def test_publish_candidate_skips_todo_when_only_legacy_binding_exists(
-    clean_business_tables, sync_session_factory, monkeypatch, purpose,
+    sync_session_factory, monkeypatch, purpose,
 ):
     """旧初加工或初审模型均不能替代二次复核角色。"""
 
@@ -376,7 +380,7 @@ def test_publish_candidate_skips_todo_when_only_legacy_binding_exists(
         assert session.scalars(select(QuestionProcessingIdempotencyKey)).all() == []
 
 
-def test_publish_rollback_leaves_no_todo(clean_business_tables, sync_session_factory, monkeypatch):
+def test_publish_rollback_leaves_no_todo(sync_session_factory, monkeypatch):
     """已配置初加工用途时，发布事务回滚后待办一并回滚，不遗留孤儿任务。"""
 
     from app.models import ImportBatch, ImportJob, ImportJobStatus, ImportJobType, Paper

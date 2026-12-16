@@ -65,9 +65,13 @@ def test_prompt_has_one_compact_complete_live_v6_template():
     assert set(template) == (set(TranscriptionV6Response.model_fields) - set(IDENTITY_FIELDS)) | {"echo_token"}
     assert template["solution_regeneration"] is None and template["confirmed_formula_figure_ids"] == []
     assert template["source_content"] == dict.fromkeys(SourceContent.model_fields, "present/absent/uncertain")
+    required_field_checks = [
+        name for name, field in FieldChecks.model_fields.items() if field.is_required()
+    ]
     assert template["field_checks"] == dict.fromkeys(
-        FieldChecks.model_fields, "ok/missing/misplaced/incorrect/uncertain/not_applicable",
+        required_field_checks, "ok/missing/misplaced/incorrect/uncertain/not_applicable",
     )
+    assert set(FieldChecks.model_fields) - set(required_field_checks) == {"analysis_text", "key_point_text"}
     assert '"S"' not in SYSTEM_PROMPT and '"F"' not in SYSTEM_PROMPT
     for name, schema in (("issues", V6Issue), ("unresolved", V6Unresolved)):
         line = next(line for line in SYSTEM_PROMPT.splitlines() if line.startswith(f"{name} 元素 "))

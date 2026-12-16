@@ -4,17 +4,16 @@ import enum
 import importlib
 from pathlib import Path
 import pkgutil
-import time
 import uuid
 import warnings
 from datetime import datetime, timezone
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import MetaData, Table, create_mock_engine, inspect
+from sqlalchemy import MetaData, Table, create_engine, create_mock_engine, inspect
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
 
 import app.models as registered_models
 from app.database import Base
@@ -38,7 +37,9 @@ from app.models.question_candidate import CandidateStatus, QuestionCandidate
 from app.models.question_embedding import QuestionEmbedding
 from app.models.question_figure_reference import QuestionFigureReference
 from app.models.review_policy import ReviewPolicy
-from tests.migration_support import current_migration_head, temporary_migration_database
+from tests import conftest
+from tests.migration_support import current_migration_head
+from tests.rollback_support import rollback_session
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -106,20 +107,24 @@ ACTIVE_MODEL_TABLES = {
 
 
 @pytest.fixture(scope="module")
-def migrated_engine():
-    with temporary_migration_database(
-        "models",
-        unavailable_message="PostgreSQL 完全不可连接，跳过共享 ORM 契约测试",
-    ) as (_, database_engine):
-        yield database_engine
+def migrated_engine(setup_database):
+    """复用 session 级 setup_database 已升至 head 的测试库，避免重复创建临时迁移库。"""
+    conftest._truncate_business_tables(setup_database)
+    engine = create_engine(conftest.TEST_DB_SYNC_URL, poolclass=NullPool)
+    try:
+        yield engine
+    finally:
+        try:
+            engine.dispose()
+        finally:
+            conftest._truncate_business_tables(setup_database)
 
 
 @pytest.fixture
 def db_session(migrated_engine):
-    """提供绑定该迁移库的会话，用例结束后回滚。"""
-    with Session(migrated_engine, expire_on_commit=False) as session:
+    """提供外层事务 + 保存点会话，用例结束后整事务回滚。"""
+    with rollback_session(migrated_engine) as session:
         yield session
-        session.rollback()
 
 
 def _create_import_job(db_session):
@@ -336,7 +341,7 @@ def test_foreign_key_ondelete_actions_match_migration():
         ("embedding_refresh_failures", "candidate_id"): "CASCADE",
         ("embedding_refresh_failures", "provider_revision_id"): "RESTRICT",
         ("embedding_refresh_failures", "question_id"): "CASCADE",
-        ("import_jobs", "batch_id"): "CASCADE",
+        ("import_jobs", "batch_id"): "SET NULL",
         ("import_jobs", "paper_id"): "RESTRICT",
         ("import_jobs", "parent_job_id"): "SET NULL",
         ("model_bindings", "provider_id"): "RESTRICT",
@@ -440,14 +445,17 @@ def test_editable_model_updates_increment_version_and_touch_updated_at(db_sessio
         updated_by=uuid.uuid4(),
     )
     db_session.add_all([candidate, provider])
-    db_session.commit()
-
+    db_session.flush()
+    past = datetime(2020, 1, 1, tzinfo=timezone.utc)
     versioned_models = (batch, paper, question, candidate, provider)
     updated_models = (batch, paper, question, candidate, provider)
+    for model in updated_models:
+        model.updated_at = past
+    db_session.commit()
+
     original_versions = {model: model.version for model in versioned_models}
     original_updated_at = {model: model.updated_at for model in updated_models}
 
-    time.sleep(0.02)
     batch.pages_scanned = 1
     paper.paper_title = "已更新测试试卷"
     question.stem_text = "已更新正式题"

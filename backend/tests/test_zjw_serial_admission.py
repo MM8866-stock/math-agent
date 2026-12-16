@@ -4,9 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import create_engine, func, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import func, select
 
 from app.api.dependencies import Identity, UserRole
 from app.models import (
@@ -31,17 +29,15 @@ from app.services.imports.embedding_snapshot import freeze_embedding_binding_sna
 from app.services.imports.mineru_snapshot import mineru_config_snapshot
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION, _freeze_binding
 from app.tasks.import_pipeline import dispatcher
-from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal, USER_ID
+from tests.conftest import TestSessionLocal, USER_ID
 from tests.test_execution_config import seed_chat
 
 identity = Identity(user_id=USER_ID, role=UserRole.admin)
 
 
 @pytest.fixture
-def sync_factory():
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    yield sessionmaker(engine, expire_on_commit=False)
-    engine.dispose()
+def sync_factory(sync_session_factory):
+    return sync_session_factory
 
 
 @pytest_asyncio.fixture
@@ -510,7 +506,7 @@ async def test_succeeded_single_item_batch_immediately_wakes_next_pending_batch(
 
 
 @pytest_asyncio.fixture
-async def settings_http_client(monkeypatch):
+async def settings_http_client(clean_business_tables, monkeypatch):
     from httpx import ASGITransport, AsyncClient
     from app.database import get_async_session
     from app.main import app

@@ -167,13 +167,31 @@ def test_confirmed_extraction_publishes_only_after_every_question_succeeds(sessi
 
 
 def test_confirm_reports_replaced_model_configuration(sessions, tmp_path, monkeypatch):
+    """4befb1b1 热切换契约：停用当前绑定仍拒绝确认；更新启用绑定版本后热切换放行确认。"""
+    from app.services.imports.recognition import extraction_purpose, load_frozen_model
+    from app.utils.errors import ErrorCode
+
     with sessions() as session:
         job = _history(session, tmp_path, monkeypatch)
         binding = session.get(ModelBinding, uuid.UUID(job.stage_inputs["extract_binding"]["binding_id"]))
+        binding.is_enabled = False
+        session.commit()
+        with pytest.raises(BusinessError, match="停用") as exc:
+            confirm_regions(session, job.id, 1, ["q0002:low_confidence"], ADMIN)
+        assert exc.value.code is ErrorCode.RECOGNITION_MODEL_UNAVAILABLE
+
+        binding.is_enabled = True
         binding.config_version += 1
         session.commit()
-        with pytest.raises(BusinessError, match="重试"):
-            confirm_regions(session, job.id, 1, ["q0002:low_confidence"], ADMIN)
+        confirmed = confirm_regions(session, job.id, 1, ["q0002:low_confidence"], ADMIN)
+        assert confirmed["confirmed"] is True and confirmed["dispatched"] is True
+        resolved = load_frozen_model(
+            session,
+            job.stage_inputs["extract_binding"],
+            purpose=extraction_purpose(job.stage_inputs or {}),
+            images=False,
+        )
+        assert resolved.config_version == binding.config_version
 
 
 def test_running_extraction_holds_a_lease_so_reconcile_keeps_hands_off(sessions, tmp_path, monkeypatch):

@@ -5,8 +5,10 @@ import uuid
 
 import pytest
 
+from app.clients.split_constants import LAYOUT_PURPOSE, REVIEW_PURPOSE, VISION_PURPOSE
 from app.models import CandidateStatus, QuestionType
 from app.services.imports import recognition_execution
+from app.services.imports.recognition import frozen_model_role, retired_recognition_error
 from app.services.imports.review_mode import automatic_review_enabled
 from app.services.questions.automatic_review import approve_automatically, valid_system_decision
 from app.services.questions import publishing
@@ -133,3 +135,30 @@ def test_direct_publish_cannot_ship_a_candidate_whose_source_figure_was_cleared(
     with pytest.raises(publishing.PublishingError):
         publishing.publish_candidate(Mock(), candidate=candidate, paper_id=uuid.uuid4(), job_id=uuid.uuid4(),
                                      kind="active", embedding_version=None, human_approval=approval)
+
+
+def test_layout_and_review_use_their_own_roles():
+    """冻结的业务动作必须使用其角色，不得跨角色混用。"""
+    snapshot = {
+        "purpose": VISION_PURPOSE,
+        "requested_purpose": LAYOUT_PURPOSE,
+        "process_policy_version": 2,
+        "provider_version": 5,
+        "request_parameters": {},
+    }
+    assert frozen_model_role(snapshot, LAYOUT_PURPOSE) == VISION_PURPOSE
+    with pytest.raises(BusinessError):
+        frozen_model_role(snapshot, REVIEW_PURPOSE)
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [
+        {"recognition_review": {}},
+        {"recognition_evaluation": True},
+        {"layout_binding": {"purpose": LAYOUT_PURPOSE}},
+    ],
+)
+def test_retired_pipeline_cannot_resume(inputs):
+    """退役的识别快照不得再恢复执行。"""
+    assert retired_recognition_error(inputs)

@@ -153,7 +153,10 @@ async def resolve_course_scope(db, question_id: uuid.UUID) -> str | None:
     return await db.scalar(
         select(QuestionMetadataRun.course_scope)
         .where(QuestionMetadataRun.question_id == question_id)
-        .order_by(QuestionMetadataRun.created_at.desc())
+        .order_by(
+            QuestionMetadataRun.created_at.desc(),
+            QuestionMetadataRun.enqueued_at.desc(),
+        )
         .limit(1)
     )
 

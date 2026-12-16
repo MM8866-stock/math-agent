@@ -140,11 +140,15 @@ def test_zjw_request_keeps_empty_schema_and_explicit_resource_decisions(kinds):
     schema = _schema_from_prompt(prompt)
     _assert_empty_shape(schema, bundle)
     assert schema["asset_decisions"] == []
-    assert f"figure_assets count: {len(kinds)}" in prompt
+    content_assets = [asset for asset in bundle["figure_assets"] if asset["kind"] != "formula_asset"]
+    formula_assets = [asset for asset in bundle["figure_assets"] if asset["kind"] == "formula_asset"]
+    assert f"content_asset count: {len(content_assets)}" in prompt
     assert "f0001" not in prompt and "part01" not in prompt
-    for asset in bundle["figure_assets"]:
+    for asset in content_assets:
         assert f"figure_id: {asset['figure_id']} source_part_id: {asset['source_part_id']} kind: {asset['kind']}" in prompt
-    for term in ("content_asset", "formula_asset", "asset_decisions", "uncertain", "role 必须为 stem", "JSON", "LaTeX"):
+    for asset in formula_assets:
+        assert asset["figure_id"] not in prompt
+    for term in ("content_asset", "已知公式资源", "asset_decisions", "uncertain", "role 必须为 stem", "JSON", "LaTeX"):
         assert term in prompt
 
 

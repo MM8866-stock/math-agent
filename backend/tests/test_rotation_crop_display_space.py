@@ -55,19 +55,60 @@ def _pdf(**options):
     return _document([(options.pop("markers", MARKERS), options)])
 
 
-def _color_bbox(pixmap, color):
+def _matching_pixel_bytes(pixmap, color, color_counts=None) -> list[bytes]:
+    rgb = _rgb(color)
+    counts = pixmap.color_count(colors=True) if color_counts is None else color_counts
+    return [
+        pixel
+        for pixel in counts
+        if len(pixel) >= 3
+        and abs(pixel[0] - rgb[0]) <= TOLERANCE
+        and abs(pixel[1] - rgb[1]) <= TOLERANCE
+        and abs(pixel[2] - rgb[2]) <= TOLERANCE
+    ]
+
+
+def _find_aligned(data: bytes, needle: bytes, step: int, start: int = 0) -> int:
+    pos = data.find(needle, start)
+    while pos != -1 and pos % step != 0:
+        pos = data.find(needle, pos + 1)
+    return pos
+
+
+def _rfind_aligned(data: bytes, needle: bytes, step: int, end: int | None = None) -> int:
+    stop = len(data) if end is None else end
+    pos = data.rfind(needle, 0, stop)
+    while pos != -1 and pos % step != 0:
+        pos = data.rfind(needle, 0, pos + len(needle) - 1)
+    return pos
+
+
+def _color_bbox(pixmap, color, *, samples=None, channels=None, color_counts=None):
     """整页渲染图里该纯色的像素 bbox；1px=1pt 渲染时同时是显示空间的 point bbox。"""
     rgb = _rgb(color)
-    samples, stride = pixmap.samples, pixmap.width * pixmap.n
-    left = top = max(pixmap.width, pixmap.height)
+    width, height = pixmap.width, pixmap.height
+    step = pixmap.n if channels is None else channels
+    stride = width * step
+    raw = pixmap.samples if samples is None else samples
+    left = top = max(width, height)
     right = bottom = -1
-    for y in range(pixmap.height):
-        row = samples[y * stride:(y + 1) * stride]
-        for x in range(pixmap.width):
-            offset = x * pixmap.n
-            if all(abs(row[offset + index] - rgb[index]) <= TOLERANCE for index in range(3)):
-                left, right = min(left, x), max(right, x)
-                top, bottom = min(top, y), max(bottom, y)
+    for needle in _matching_pixel_bytes(pixmap, color, color_counts):
+        first_byte = _find_aligned(raw, needle, step)
+        if first_byte == -1:
+            continue
+        last_byte = _rfind_aligned(raw, needle, step)
+        first_y = first_byte // stride
+        last_y = last_byte // stride
+        top = min(top, first_y)
+        bottom = max(bottom, last_y)
+        for y in range(first_y, last_y + 1):
+            row = raw[y * stride : (y + 1) * stride]
+            row_left = _find_aligned(row, needle, step)
+            if row_left == -1:
+                continue
+            row_right = _rfind_aligned(row, needle, step)
+            left = min(left, row_left // step)
+            right = max(right, row_right // step)
     assert right >= 0, f"渲染图里找不到色块 {rgb}"
     return pymupdf.Rect(left, top, right + 1, bottom + 1)
 
@@ -75,7 +116,15 @@ def _color_bbox(pixmap, color):
 def _truth(page, markers=MARKERS):
     """按渲染像素得到每个色块在显示空间的位置（MinerU 取框用的那套坐标）。"""
     pixmap = page.get_pixmap(dpi=PREVIEW_DPI, alpha=False)
-    return {name: _color_bbox(pixmap, color) for name, _box, color in markers}
+    samples = pixmap.samples
+    channels = pixmap.n
+    color_counts = pixmap.color_count(colors=True)
+    return {
+        name: _color_bbox(
+            pixmap, color, samples=samples, channels=channels, color_counts=color_counts
+        )
+        for name, _box, color in markers
+    }
 
 
 def _layout(pages):
@@ -118,23 +167,29 @@ def _present_markers(pixmap, markers=MARKERS):
     """一次扫描列出裁图里出现的色块名；用来证明既没有裁偏也没有裁到重复区域。"""
     colors = {name: _rgb(color) for name, _box, color in markers}
     present: set[str] = set()
-    samples, stride = pixmap.samples, pixmap.width * pixmap.n
-    for y in range(pixmap.height):
-        row = samples[y * stride:(y + 1) * stride]
-        for x in range(pixmap.width):
-            offset = x * pixmap.n
-            for name, rgb in colors.items():
-                if name in present:
-                    continue
-                if all(abs(row[offset + index] - rgb[index]) <= TOLERANCE for index in range(3)):
-                    present.add(name)
+    for pixel in pixmap.color_count(colors=True):
+        if len(pixel) < 3:
+            continue
+        for name, rgb in colors.items():
+            if name in present:
+                continue
+            if (
+                abs(pixel[0] - rgb[0]) <= TOLERANCE
+                and abs(pixel[1] - rgb[1]) <= TOLERANCE
+                and abs(pixel[2] - rgb[2]) <= TOLERANCE
+            ):
+                present.add(name)
     return present
 
 
 def _pixel_window(pixmap, left, top, right, bottom):
-    stride = pixmap.width * pixmap.n
+    channels = pixmap.n
+    stride = pixmap.width * channels
+    samples = pixmap.samples
+    left_offset = left * channels
+    right_offset = right * channels
     return b"".join(
-        pixmap.samples[row * stride + left * pixmap.n:row * stride + right * pixmap.n]
+        samples[row * stride + left_offset : row * stride + right_offset]
         for row in range(top, bottom)
     )
 

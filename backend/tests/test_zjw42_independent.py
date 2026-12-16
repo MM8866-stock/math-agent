@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import closing
 import hashlib
+import json
 import socket
 
 import fitz
@@ -10,8 +11,8 @@ import httpx
 import pytest
 
 from app.services.imports.stages.prepare_pdf import ImportStageError
-from app.services.zjw import question_fetch, question_llm, question_ready, restrictions
-from app.services.zjw.question_cookie import ANSWER_IMAGE_HOST, PAGE_HOST
+from app.services.zjw import question_fetch, question_llm, question_ready, restrictions, source_gate
+from app.services.zjw.question_cookie import ANSWER_IMAGE_HOST, PAGE_HOST, ZjwCookieJar
 from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError
 
 _HEADER = "user_token=fixture-token; bankId=11"
@@ -387,3 +388,70 @@ def test_run_backfill_tick_disabled_by_default_skips_without_network_or_error(mo
     assert db.committed is True
     assert db.cfg is not None and db.cfg.enabled is False
     assert calls == []
+
+
+@pytest.fixture(autouse=True)
+def _isolate_zjw_source_gate(monkeypatch, tmp_path):
+    """确保 --noconftest 运行时同样隔离 zjw source_gate，不污染工作树存储目录。"""
+    monkeypatch.setattr(source_gate, "_root", lambda: tmp_path / "zjw_source_gate")
+
+
+def _sample_png() -> bytes:
+    with fitz.open() as doc:
+        return doc.new_page(width=40, height=40).get_pixmap().tobytes("png")
+
+
+@pytest.mark.parametrize(
+    ("scenario", "request_kind", "status"),
+    [
+        ("expired", "json", 401),
+        ("forbidden", "json", 403),
+        ("rate_limit", "json", 429),
+        ("no_grant", "json", 200),
+        ("image_denied", "image", 403),
+        ("local_denied", "session", None),
+    ],
+)
+def test_answer_restriction_logs_question_and_real_status(scenario, request_kind, status, caplog):
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        if request.url.host == PAGE_HOST:
+            assert request.url.path == "/zujuan-api/check_ques_parse"
+            if scenario == "image_denied":
+                return httpx.Response(200, json={"key": "private-signed-key"})
+            return httpx.Response(status, json={"message": "private-body"})
+        assert scenario == "image_denied"
+        return httpx.Response(403, json={"message": "private-body"})
+
+    fetcher = QuestionFetcher(transport=httpx.MockTransport(handle), resolver=_Resolver())
+    fetcher.answer_base = f"https://{ANSWER_IMAGE_HOST}/answer"
+    jar = None if scenario == "local_denied" else ZjwCookieJar({PAGE_HOST: "user_token=private-token; bankId=11"})
+    question = {
+        "question_key": "q0003", "question_no": "3", "source_order": 3, "content_html": "<p>题干</p>",
+        "detail_url": f"https://{PAGE_HOST}/11q456.html",
+    }
+    with pytest.raises(ImportStageError) as raised:
+        question_llm._prepare_question(
+            question, edition="annotated", jar=jar, fetcher=fetcher,
+            renderer=lambda *_args, **_kwargs: _sample_png(), cancel_requested=lambda: False,
+        )
+
+    assert raised.value.code == "ZJW_SOURCE_RESTRICTED"
+    assert raised.value.retryable is False
+    assert len(requests) == (0 if scenario == "local_denied" else 2 if scenario == "image_denied" else 1)
+    diagnostic = getattr(raised.value, "asset_diagnostic")
+    assert diagnostic["source_orders"] == [3]
+    assert diagnostic["question_keys"] == ["q0003"]
+    assert diagnostic["request_kind"] == request_kind
+    if status is None:
+        assert "http_status" not in diagnostic
+    else:
+        assert diagnostic["http_status"] == status
+        assert f"HTTP {status}" in raised.value.safe_message
+    serialized = json.dumps(diagnostic, ensure_ascii=False)
+    for secret in ("private-body", "private-token", "private-signed-key"):
+        assert secret not in serialized
+        assert secret not in raised.value.safe_message
+        assert secret not in caplog.text

@@ -34,6 +34,10 @@ from app.services.imports.recognition import (
 from app.services.imports.stages import extract
 from app.services.questions import regeneration, source_review
 from app.services.questions.automatic_review import approve_automatically
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import USER_ID
 from tests.test_review_api import _make_import, _make_provisional
 
@@ -43,8 +47,8 @@ PDF = b"test-single-question-pdf"
 
 @pytest.fixture(autouse=True)
 def isolated_database(request):
-    if "db_session" in request.fixturenames:
-        request.getfixturevalue("clean_business_tables")
+    if "db_session" in request.fixturenames or "client" in request.fixturenames:
+        request.getfixturevalue("committed_case")
 
 
 @pytest.fixture

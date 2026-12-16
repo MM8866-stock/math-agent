@@ -6,9 +6,6 @@ import asyncio
 import uuid
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
 
 from app.models import ImportBatch, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper
 from app.services.imports.control import retry_job
@@ -16,18 +13,19 @@ from app.services.imports.layout_config import mineru_layout_config
 from app.services.imports.stages import layout
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
 from app.utils.errors import BusinessError, ErrorCode
-from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal, USER_ID
+from tests import conftest
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
+from tests.conftest import TestSessionLocal, USER_ID
 from tests.mineru_region_fixtures import ADMIN
 
 
 @pytest.fixture
-def sessions(setup_database):
-    """提供连接测试库的同步 sessionmaker，供各用例独立开会话验证租约与预算。"""
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    try:
-        yield sessionmaker(bind=engine, expire_on_commit=False)
-    finally:
-        engine.dispose()
+def sessions(committed_case):
+    """提供连接测试库的同步 sessionmaker，供各用例独立开会话验证租约与预算并在用例后清理。"""
+    return conftest._get_sync_session_factory()
 
 
 def _new_job(db, *, layout_config=None):
@@ -127,18 +125,33 @@ def test_label_claim_refreshes_a_previously_loaded_job(sessions):
 
 
 def test_label_retry_resets_per_execution_calls_and_counts_attempts(sessions):
-    """确认重试领取租约时单次执行的调用计数重置，并累加定位执行领取次数。"""
+    """LABEL_CONTRACT_SOURCE_COMPLETE 下已有预占拒绝自动重发；未预占的失败才允许领取新租约。"""
     with sessions() as db:
         job = _new_job(db)
         job.status = ImportJobStatus.failed
         job.stage_states = {"locating_questions": {"status": "failed", "external_calls": 2}}
         db.commit()
-        attempt = layout._claim(db, job.id)
-        assert attempt["external_calls"] == 0
+        assert layout._claim(db, job.id) is None
         db.refresh(job)
+        assert job.status is ImportJobStatus.failed
+        assert job.error_code == "REGION_LAYOUT_DELIVERY_UNKNOWN"
         state = job.stage_states["locating_questions"]
-        assert state["external_calls"] == 0
-        assert state["label_attempts"] == 1
+        assert state["status"] == "failed"
+        assert state["error"]["code"] == "REGION_LAYOUT_DELIVERY_UNKNOWN"
+        assert state["external_calls"] == 2
+        assert "label_attempts" not in state
+
+        # 上次失败前尚未发出外部请求（external_calls=0）时，重试可安全领取租约并计数。
+        clean_job = _new_job(db)
+        clean_job.status = ImportJobStatus.failed
+        clean_job.stage_states = {"locating_questions": {"status": "failed", "external_calls": 0}}
+        db.commit()
+        attempt = layout._claim(db, clean_job.id)
+        assert attempt is not None and attempt["external_calls"] == 0
+        db.refresh(clean_job)
+        clean_state = clean_job.stage_states["locating_questions"]
+        assert clean_state["external_calls"] == 0
+        assert clean_state["label_attempts"] == 1
 
 
 def test_label_call_budget_is_saved_before_external_work(sessions):
@@ -154,8 +167,12 @@ def test_label_call_budget_is_saved_before_external_work(sessions):
                 assert state["attempt_token"] == attempt["token"]
             raise RuntimeError("simulated provider failure")
 
-        with pytest.raises(RuntimeError, match="simulated provider failure"):
+        with pytest.raises(ImportStageError) as caught:
             layout._call(attempt, provider, db=worker)
+        assert caught.value.code == "REGION_LAYOUT_DELIVERY_UNKNOWN"
+        assert not caught.value.retryable
+        assert isinstance(caught.value.__cause__, RuntimeError)
+        assert "simulated provider failure" in str(caught.value.__cause__)
         with sessions() as observer:
             assert observer.get(ImportJob, job.id).stage_states["locating_questions"]["external_calls"] == 1
 

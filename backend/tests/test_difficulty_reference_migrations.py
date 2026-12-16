@@ -18,9 +18,8 @@ import pytest
 from alembic import command
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import MetaData, Table, create_engine, func, inspect, select, table, text
 from sqlalchemy.exc import IntegrityError, OperationalError
-from sqlalchemy.orm import Session
 
 from tests.migration_support import (
     admin_database_url,
@@ -29,6 +28,7 @@ from tests.migration_support import (
 )
 
 BASELINE_REVISION = "0049_composed_papers"
+REFERENCE_REVISION = "0050_difficulty_reference_sets"
 REFERENCE_TABLES = {
     "difficulty_reference_requests",
     "difficulty_reference_sets",
@@ -96,14 +96,19 @@ def _jsonable(value):
     return value
 
 
-def _table_manifest(engine, table_name):
-    """按 id 排序、序列化全部列后取 SHA-256，返回 (行数, 摘要)。"""
-    columns = [column["name"] for column in inspect(engine).get_columns(table_name)]
+def _table_manifest(engine, table_name, columns=None):
+    """按 id 排序、序列化指定列（默认全列）后取 SHA-256，返回 (行数, 摘要)。"""
+    reflected = Table(table_name, MetaData(), autoload_with=engine)
+    selected_columns = (
+        list(columns)
+        if columns is not None
+        else [column.name for column in reflected.columns]
+    )
     with engine.connect() as connection:
         rows = connection.execute(
-            text(f'SELECT * FROM "{table_name}" ORDER BY id')
+            select(reflected).order_by(reflected.c.id)
         ).mappings().all()
-    payload = [[_jsonable(row[name]) for name in columns] for row in rows]
+    payload = [[_jsonable(row[name]) for name in selected_columns] for row in rows]
     digest = sha256(
         json.dumps(
             payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
@@ -112,47 +117,71 @@ def _table_manifest(engine, table_name):
     return len(rows), digest
 
 
-def _seed_legacy_rows(engine):
-    """用现有 Question/Paper/PaperQuestion ORM 在 0049 临时库写入旧数据。"""
-    from app.models.paper import Paper
-    from app.models.paper_question import PaperQuestion
-    from app.models.question import Question, QuestionQuality, QuestionType
+def _assert_added_columns_null(engine, baseline_columns):
+    """确认升级 head 后在历史表新增的列未对历史行做意外回填。"""
+    with engine.connect() as connection:
+        for table_name, before_cols in baseline_columns.items():
+            reflected = Table(table_name, MetaData(), autoload_with=engine)
+            after_cols = [column.name for column in reflected.columns]
+            assert set(before_cols) <= set(after_cols), f"{table_name} 丢失基线列"
+            added_cols = [name for name in after_cols if name not in before_cols]
+            if not added_cols:
+                continue
+            rows = connection.execute(
+                select(reflected).order_by(reflected.c.id)
+            ).mappings().all()
+            for row in rows:
+                for col in added_cols:
+                    assert row[col] is None, f"{table_name}.{col} 不应回填历史行"
 
-    with Session(engine) as session:
-        question = Question(
-            id=QUESTION_ID,
-            question_type=QuestionType.choice,
-            stem_text="已知 x=1，求 x+1。",
-            options_json={"options": [{"label": "A", "text": "2"}]},
-            answer_text="A",
-            solution_text="代入得 2。",
-            content_fingerprint=HEX64,
-            subject="math",
-            stage="high_school",
-            grade="high_school",
-            quality_status=QuestionQuality.active,
-            version=1,
+
+def _seed_legacy_rows(engine):
+    """用 0049 兼容的显式 SQL 在 0049 临时库写入旧数据，避免受后续新增 ORM 列影响。"""
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO questions ("
+                "id, question_type, stem_text, options_json, answer_text, solution_text, "
+                "content_fingerprint, subject, stage, grade, quality_status, version"
+                ") VALUES ("
+                ":id, 'choice', :stem_text, CAST(:options_json AS jsonb), :answer_text, "
+                ":solution_text, :content_fingerprint, 'math', 'high_school', 'high_school', "
+                "'active', 1)"
+            ),
+            {
+                "id": QUESTION_ID,
+                "stem_text": "已知 x=1，求 x+1。",
+                "options_json": json.dumps({"options": [{"label": "A", "text": "2"}]}),
+                "answer_text": "A",
+                "solution_text": "代入得 2。",
+                "content_fingerprint": HEX64,
+            },
         )
-        paper = Paper(
-            id=PAPER_ID,
-            paper_title="迁移保全测试卷",
-            source_provider="local_upload",
-            subject="math",
-            stage="high_school",
-            version=1,
+        connection.execute(
+            text(
+                "INSERT INTO papers ("
+                "id, paper_title, source_provider, subject, stage, version"
+                ") VALUES ("
+                ":id, :paper_title, 'local_upload', 'math', 'high_school', 1)"
+            ),
+            {
+                "id": PAPER_ID,
+                "paper_title": "迁移保全测试卷",
+            },
         )
-        session.add_all([question, paper])
-        session.flush()
-        session.add(
-            PaperQuestion(
-                id=PAPER_QUESTION_ID,
-                paper_id=PAPER_ID,
-                question_id=QUESTION_ID,
-                source_order=1,
-                question_no="1",
-            )
+        connection.execute(
+            text(
+                "INSERT INTO paper_questions ("
+                "id, paper_id, question_id, source_order, question_no"
+                ") VALUES ("
+                ":id, :paper_id, :question_id, 1, '1')"
+            ),
+            {
+                "id": PAPER_QUESTION_ID,
+                "paper_id": PAPER_ID,
+                "question_id": QUESTION_ID,
+            },
         )
-        session.commit()
 
 
 def _require_reference_tables(engine):
@@ -179,7 +208,7 @@ def test_empty_baseline_upgrades_to_single_head_with_reference_schema():
         with engine.connect() as connection:
             before = {
                 name: connection.execute(
-                    text(f'SELECT count(*) FROM "{name}"')
+                    select(func.count()).select_from(table(name))
                 ).scalar_one()
                 for name in LEGACY_TABLES
             }
@@ -270,13 +299,13 @@ def test_empty_baseline_upgrades_to_single_head_with_reference_schema():
         with engine.connect() as connection:
             after = {
                 name: connection.execute(
-                    text(f'SELECT count(*) FROM "{name}"')
+                    select(func.count()).select_from(table(name))
                 ).scalar_one()
                 for name in LEGACY_TABLES
             }
             reference_counts = {
                 name: connection.execute(
-                    text(f'SELECT count(*) FROM "{name}"')
+                    select(func.count()).select_from(table(name))
                 ).scalar_one()
                 for name in REFERENCE_TABLES
             }
@@ -294,14 +323,21 @@ def test_reference_migration_has_single_head_and_preserves_existing_rows():
         with engine.connect() as connection:
             before_counts = {
                 name: connection.execute(
-                    text(f'SELECT count(*) FROM "{name}"')
+                    select(func.count()).select_from(table(name))
                 ).scalar_one()
                 for name in LEGACY_TABLES
             }
         assert before_counts == {name: 1 for name in LEGACY_TABLES}, (
             "非空升级用例必须真的写入旧 Question/Paper/PaperQuestion"
         )
-        before = {name: _table_manifest(engine, name) for name in LEGACY_TABLES}
+        baseline_columns = {
+            name: [column["name"] for column in inspect(engine).get_columns(name)]
+            for name in LEGACY_TABLES
+        }
+        before = {
+            name: _table_manifest(engine, name, baseline_columns[name])
+            for name in LEGACY_TABLES
+        }
         assert all(count == 1 for count, _ in before.values())
 
         command.upgrade(config, "head")
@@ -314,10 +350,14 @@ def test_reference_migration_has_single_head_and_preserves_existing_rows():
             )
         _require_reference_tables(engine)
 
-        after = {name: _table_manifest(engine, name) for name in LEGACY_TABLES}
+        after = {
+            name: _table_manifest(engine, name, baseline_columns[name])
+            for name in LEGACY_TABLES
+        }
         assert after == before, (
-            "升级后旧三表全列摘要必须逐字节一致，count 相等不算保全"
+            "升级后旧三表基线全列摘要必须逐字节一致，count 相等不算保全"
         )
+        _assert_added_columns_null(engine, baseline_columns)
 
         with engine.connect() as connection:
             question = connection.execute(
@@ -360,20 +400,46 @@ def test_reference_migration_downgrade_round_trip_keeps_legacy_rows():
         "reference_contract", target_revision=BASELINE_REVISION
     ) as (config, engine):
         _seed_legacy_rows(engine)
-        before = {name: _table_manifest(engine, name) for name in LEGACY_TABLES}
+        baseline_columns = {
+            name: [column["name"] for column in inspect(engine).get_columns(name)]
+            for name in LEGACY_TABLES
+        }
+        before = {
+            name: _table_manifest(engine, name, baseline_columns[name])
+            for name in LEGACY_TABLES
+        }
 
-        command.upgrade(config, "head")
+        # 0053..0060 含不可逆迁移，0050 自身的降级往返验证应锁定在 0050 <-> 0049。
+        command.upgrade(config, REFERENCE_REVISION)
         _require_reference_tables(engine)
+        assert {
+            name: _table_manifest(engine, name, baseline_columns[name])
+            for name in LEGACY_TABLES
+        } == before
 
         command.downgrade(config, BASELINE_REVISION)
         assert not (REFERENCE_TABLES & set(inspect(engine).get_table_names())), (
             "降级到 0049 后参考批次四表应被移除"
         )
-        assert {name: _table_manifest(engine, name) for name in LEGACY_TABLES} == before
+        assert {
+            name: _table_manifest(engine, name, baseline_columns[name])
+            for name in LEGACY_TABLES
+        } == before
+
+        command.upgrade(config, REFERENCE_REVISION)
+        _require_reference_tables(engine)
+        assert {
+            name: _table_manifest(engine, name, baseline_columns[name])
+            for name in LEGACY_TABLES
+        } == before
 
         command.upgrade(config, "head")
         _require_reference_tables(engine)
-        assert {name: _table_manifest(engine, name) for name in LEGACY_TABLES} == before
+        assert {
+            name: _table_manifest(engine, name, baseline_columns[name])
+            for name in LEGACY_TABLES
+        } == before
+        _assert_added_columns_null(engine, baseline_columns)
         command.check(config)
 
 

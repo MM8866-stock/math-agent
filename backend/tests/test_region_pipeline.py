@@ -192,6 +192,7 @@ def _seed(session, tmp_path, monkeypatch) -> ImportJob:
         api_base_url=provider.api_base_url,
         api_key_ciphertext=provider.api_key_ciphertext,
         api_key_mask=provider.api_key_mask,
+        model_configs=[{"id": "test/text-model", "supports_images": False}],
         created_by=USER_ID,
     )
     session.add(revision)
@@ -217,6 +218,25 @@ def _seed(session, tmp_path, monkeypatch) -> ImportJob:
             updated_by=USER_ID,
         )
         session.add(binding)
+        session.flush()
+    model_row = session.scalar(
+        select(ModelProviderModel).where(
+            ModelProviderModel.provider_id == binding.provider_id,
+            ModelProviderModel.model_id == binding.model_name,
+        )
+    )
+    if model_row is None:
+        session.add(
+            ModelProviderModel(
+                provider_id=binding.provider_id,
+                model_id=binding.model_name,
+                display_name=binding.model_name,
+                is_configured=True,
+                supports_images=False,
+                context_window=128000,
+                max_output_tokens=8192,
+            )
+        )
         session.flush()
     config_version = binding.config_version
     job = ImportJob(
@@ -298,67 +318,14 @@ def test_frozen_binding_reason_requires_image_support_for_vision(sessions, tmp_p
     with sessions() as session:
         job = _seed(session, tmp_path, monkeypatch)
         snapshot = job.stage_inputs["extract_binding"]
-        assert frozen_binding_reason(session, snapshot, images=False) is None
-        reason = frozen_binding_reason(session, snapshot, images=True)
-        assert reason is not None and "图片能力" in reason
-
-
-def _layout_binding(session, *, supports_images: bool) -> ModelBinding:
-    """建（或复用）一条布局用途的绑定；图片能力只写在绑定参数里。"""
-
-    binding = session.scalar(
-        select(ModelBinding).where(
-            ModelBinding.purpose == "question_layout",
-            ModelBinding.status == ModelBindingStatus.active,
+        assert frozen_binding_reason(session, snapshot, purpose="question_extract_text", images=False) is None
+        reason = frozen_binding_reason(
+            session,
+            {**snapshot, "requested_purpose": "question_extract_vision"},
+            purpose="question_extract_vision",
+            images=True,
         )
-    )
-    parameters = {"timeout_seconds": 30, "supports_images": supports_images}
-    if binding is not None:
-        binding.parameters = parameters
-        revision = session.get(ModelProviderRevision, binding.provider_revision_id)
-        revision.model_configs = [{"id": binding.model_name, "supports_images": supports_images}]
-        session.flush()
-        return binding
-    provider = ModelProvider(
-        display_name=f"layout-provider-{uuid.uuid4()}",
-        provider_type="custom",
-        api_base_url="https://api.example.invalid/v1",
-        api_key_ciphertext=b"test-ciphertext",
-        api_key_mask="***-test",
-        is_enabled=True,
-        version=1,
-        created_by=USER_ID,
-        updated_by=USER_ID,
-    )
-    session.add(provider)
-    session.flush()
-    revision = ModelProviderRevision(
-        provider_id=provider.id,
-        provider_version=provider.version,
-        provider_type=provider.provider_type,
-        api_base_url=provider.api_base_url,
-        api_key_ciphertext=provider.api_key_ciphertext,
-        api_key_mask=provider.api_key_mask,
-        model_configs=[{"id": "test/layout-model", "supports_images": supports_images}],
-        created_by=USER_ID,
-    )
-    session.add(revision)
-    session.flush()
-    binding = ModelBinding(
-        purpose="question_layout",
-        provider_id=provider.id,
-        provider_revision_id=revision.id,
-        model_name="test/layout-model",
-        parameters=parameters,
-        config_version=uuid.uuid4().int % 900_000 + 1000,
-        status=ModelBindingStatus.active,
-        is_enabled=True,
-        created_by=USER_ID,
-        updated_by=USER_ID,
-    )
-    session.add(binding)
-    session.flush()
-    return binding
+        assert reason is not None and "图片能力" in reason
 
 
 def test_image_capability_gate_reads_the_discovery_record(sessions):
@@ -399,7 +366,7 @@ def test_image_capability_gate_reads_the_discovery_record(sessions):
             supports_images=True,
         )
         binding = ModelBinding(
-            purpose="question_split",
+            purpose="question_extract_vision",
             provider_revision_id=revision.id,
             provider_id=provider.id,
             model_name="gate/vision-model",
@@ -412,7 +379,15 @@ def test_image_capability_gate_reads_the_discovery_record(sessions):
         )
         session.add_all([record, binding])
         session.flush()
-        snapshot = {"binding_id": str(binding.id), "config_version": binding.config_version}
+        snapshot = {
+            "binding_id": str(binding.id),
+            "config_version": binding.config_version,
+            "purpose": "question_extract_vision",
+            "requested_purpose": "question_layout",
+            "provider_version": provider.version,
+            "process_policy_version": 1,
+            "request_parameters": {},
+        }
 
         assert frozen_binding_images_ok(session, snapshot) == (True, None)
 

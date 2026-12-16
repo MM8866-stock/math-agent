@@ -8,6 +8,7 @@ No broker, real database, worker_main, control socket or old run is involved.
 from __future__ import annotations
 
 import ast
+import copy
 import json
 import os
 from pathlib import Path
@@ -98,6 +99,27 @@ PRE_DISPATCH_GATE_SCENARIOS = {'gate_token', 'gate_recorder_missing',
                                'gate_recorder_exception', 'gate_recorder_baseexception'}
 GATE_SCENARIOS = PRE_DISPATCH_GATE_SCENARIOS | {'gate_commit'}
 
+CURRENT_BATCH_SCENARIOS = (
+    'happy', 'formal_same', 'args_tuple',
+    'sender', 'state_failure', 'identity_job', 'identity_task', 'identity_thread',
+    'identity_thread_hop', 'observing', 'returned', 'committed', 'replacement',
+    'args_type', 'args_value', 'kwargs_type', 'kwargs_value',
+    'shortcircuit_sender', 'shortcircuit_args',
+    'request_task', 'request_called_directly', 'request_eager', 'request_args', 'request_kwargs',
+    'candidate_id', 'candidate_order', 'candidate_fingerprint', 'candidate_content_hash',
+    'candidate_version', 'shortcircuit_candidate', 'formal_rollback',
+    'vector_id', 'vector_candidate_id', 'vector_question_id', 'vector_model',
+    'vector_dimension', 'vector_dtype', 'vector_version', 'vector_content_hash', 'vector_digest',
+    'report_secret', 'recorder_missing', 'recorder_exception', 'recorder_baseexception',
+    'report_baseexception',
+    'gate_token', 'gate_commit',
+    'gate_recorder_missing', 'gate_recorder_exception', 'gate_recorder_baseexception',
+)
+ORIGINAL_BATCH_SCENARIOS = (
+    'state_failure', 'candidate_version', 'report_secret', 'gate_token', 'gate_commit',
+)
+_BATCH_CACHE: dict[bool, dict[str, dict]] = {}
+
 
 def method(name, source=TAKEOVER):
     tree = ast.parse(source.read_text(encoding='utf-8'))
@@ -126,56 +148,104 @@ def original_source():
     return content
 
 
-def probe(scenario, *, original=False):
+def _probe_env(fixture: Path) -> dict[str, str]:
+    return {
+        'PATH': '/usr/bin:/bin', 'HOME': str(fixture), 'TMPDIR': str(fixture),
+        'LANG': 'en_US.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1',
+        'ENV': 'testing', 'AUTH_BYPASS_FOR_TEST': '0',
+        'E2E_FAKE_CASES': 'import_worker_takeover',
+    }
+
+
+def _materialize_source(fixture: Path, *, original: bool) -> Path:
+    if not original:
+        return TAKEOVER
+    baseline = fixture / 'original'
+    baseline.mkdir(mode=0o700)
+    source = baseline / 'e2e_import_takeover.py'
+    fd = os.open(source, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+        stream.write(original_source())
+    return source
+
+
+def _validate_probe_value(scenario: str, value: dict) -> dict:
+    assert value['scenario'] == scenario
+    if scenario in PRE_DISPATCH_GATE_SCENARIOS:
+        # A transport failure before dispatch: no reconciler, no B task, no
+        # second signal and no vector may be fabricated for the fixture.
+        assert value['reconcile_calls'] == []
+        assert [row['is_a'] for row in value['signals']] == [True]
+        assert 'a_tail' not in value and 'b_tail' not in value
+        assert len(value['run_trace_flags']) == 1
+    elif scenario == 'gate_commit':
+        # The gate dispatched and observed B, then refused to commit A.
+        assert value['reconcile_calls'] == [[0, 1]]
+        assert len(value['signals']) == 2 and {row['is_a'] for row in value['signals']} == {True, False}
+        assert 'a_tail' not in value and value['b_tail'] == 0.5
+        assert len(value['run_trace_flags']) == 2
+    else:
+        assert value['reconcile_calls'] == [[0, 1]]
+        # The B completion must be ignored; only A may enter the observer.
+        assert len(value['signals']) == 2 and {row['is_a'] for row in value['signals']} == {True, False}
+        assert value['a_tail'] == -0.5 and value['b_tail'] == 0.5
+        assert len(value['run_trace_flags']) == 2
+    assert all(row['active'] and row['protected'] for row in value['run_trace_flags'])
+    return value
+
+
+def _run_probe_subprocess(argv: list[str], fixture: Path, *, timeout: int = 45) -> dict:
+    result = subprocess.run(
+        [sys.executable, '-I', '-B', str(PROBE), *argv],
+        cwd=fixture, env=_probe_env(fixture), capture_output=True, text=True, timeout=timeout,
+    )
+    if result.returncode:
+        safe_error = result.stderr.replace('STUB_PRIVATE_VALUE_password_do_not_serialize', '[fixture-value]')
+        raise AssertionError(f'isolated postrun probe exit {result.returncode}:\n{safe_error[-5000:]}')
+    assert result.stderr == '', 'unexpected formatted child output'
+    return json.loads(result.stdout)
+
+
+def _run_probe_single(scenario: str, *, original: bool = False) -> tuple[Path, dict]:
     assert ROOT.is_absolute() and ROOT.resolve(strict=True) == ROOT
     with tempfile.TemporaryDirectory(prefix='mathagent-postrun-' + scenario + '-') as directory:
         fixture = Path(directory).resolve(strict=True)
         assert stat.S_IMODE(fixture.stat().st_mode) == 0o700
-        source = TAKEOVER
-        if original:
-            baseline = fixture / 'original'
-            baseline.mkdir(mode=0o700)
-            source = baseline / 'e2e_import_takeover.py'
-            fd = os.open(source, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-                stream.write(original_source())
-        environment = {
-            'PATH': '/usr/bin:/bin', 'HOME': str(fixture), 'TMPDIR': str(fixture),
-            'LANG': 'en_US.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1',
-            'ENV': 'testing', 'AUTH_BYPASS_FOR_TEST': '0',
-            'E2E_FAKE_CASES': 'import_worker_takeover',
-        }
-        result = subprocess.run(
-            [sys.executable, '-I', '-B', str(PROBE), str(REPO), str(source), scenario, str(fixture)],
-            cwd=fixture, env=environment, capture_output=True, text=True, timeout=45,
+        source = _materialize_source(fixture, original=original)
+        value = _run_probe_subprocess([str(REPO), str(source), scenario, str(fixture)], fixture, timeout=45)
+        return fixture, _validate_probe_value(scenario, value)
+
+
+def _run_probe_batch(scenarios: tuple[str, ...], *, original: bool = False) -> dict[str, dict]:
+    assert ROOT.is_absolute() and ROOT.resolve(strict=True) == ROOT
+    prefix = 'mathagent-postrun-orig-batch-' if original else 'mathagent-postrun-batch-'
+    with tempfile.TemporaryDirectory(prefix=prefix) as directory:
+        fixture = Path(directory).resolve(strict=True)
+        assert stat.S_IMODE(fixture.stat().st_mode) == 0o700
+        source = _materialize_source(fixture, original=original)
+        payload = _run_probe_subprocess(
+            ['--batch', str(REPO), str(source), str(fixture), *scenarios],
+            fixture,
+            timeout=120,
         )
-        if result.returncode:
-            safe_error = result.stderr.replace('STUB_PRIVATE_VALUE_password_do_not_serialize', '[fixture-value]')
-            raise AssertionError(f'isolated postrun probe exit {result.returncode}:\n{safe_error[-5000:]}')
-        assert result.stderr == '', 'unexpected formatted child output'
-        value = json.loads(result.stdout)
-        assert value['scenario'] == scenario
-        if scenario in PRE_DISPATCH_GATE_SCENARIOS:
-            # A transport failure before dispatch: no reconciler, no B task, no
-            # second signal and no vector may be fabricated for the fixture.
-            assert value['reconcile_calls'] == []
-            assert [row['is_a'] for row in value['signals']] == [True]
-            assert 'a_tail' not in value and 'b_tail' not in value
-            assert len(value['run_trace_flags']) == 1
-        elif scenario == 'gate_commit':
-            # The gate dispatched and observed B, then refused to commit A.
-            assert value['reconcile_calls'] == [[0, 1]]
-            assert len(value['signals']) == 2 and {row['is_a'] for row in value['signals']} == {True, False}
-            assert 'a_tail' not in value and value['b_tail'] == 0.5
-            assert len(value['run_trace_flags']) == 2
-        else:
-            assert value['reconcile_calls'] == [[0, 1]]
-            # The B completion must be ignored; only A may enter the observer.
-            assert len(value['signals']) == 2 and {row['is_a'] for row in value['signals']} == {True, False}
-            assert value['a_tail'] == -0.5 and value['b_tail'] == 0.5
-            assert len(value['run_trace_flags']) == 2
-        assert all(row['active'] and row['protected'] for row in value['run_trace_flags'])
+        assert payload.get('batch') is True
+        results = payload['results']
+        roots = payload['roots']
+        assert set(results) == set(scenarios)
+        assert len(set(roots.values())) == len(scenarios)
+        return {name: _validate_probe_value(name, results[name]) for name in scenarios}
+
+
+def probe(scenario, *, original=False):
+    known = ORIGINAL_BATCH_SCENARIOS if original else CURRENT_BATCH_SCENARIOS
+    if scenario not in known:
+        _fixture, value = _run_probe_single(scenario, original=original)
         return value
+    cached = _BATCH_CACHE.get(original)
+    if cached is None:
+        cached = _run_probe_batch(known, original=original)
+        _BATCH_CACHE[original] = cached
+    return copy.deepcopy(cached[scenario])
 
 
 def assert_rejected(value, function, line, *, reads=5, phases=()):
@@ -457,3 +527,47 @@ def test_gate_failure_red_on_original_source_green_on_repository(scenario, funct
     assert any(frame['function'] == function for frame in improved['evidence']['frames'])
     assert not any(frame['function'] == '_abort' for frame in improved['evidence']['frames'])
     assert improved['original_preserved'] and improved['first_bytes_unchanged']
+
+
+def test_probe_isolation_between_scenarios():
+    scenario = 'formal_same'
+    with tempfile.TemporaryDirectory(prefix='mathagent-postrun-iso-') as directory:
+        fixture = Path(directory).resolve(strict=True)
+        assert stat.S_IMODE(fixture.stat().st_mode) == 0o700
+        payload = _run_probe_subprocess(
+            ['--verify-isolation', str(REPO), str(TAKEOVER), str(fixture), 'happy', scenario],
+            fixture,
+            timeout=45,
+        )
+    first_root = payload['first_root']
+    second_root = payload['second_root']
+    second_saw_sentinel = payload['second_saw_sentinel']
+    value = _validate_probe_value(scenario, payload['second'])
+    _validate_probe_value('happy', payload['first'])
+    assert payload['second_cwd_matches'] is True
+    assert first_root != second_root
+    assert not second_saw_sentinel
+    assert value['scenario'] == scenario
+
+    # Also verify two completely independent single-scenario -I -B subprocesses.
+    sentinel_name = '.postrun-single-sentinel'
+    with tempfile.TemporaryDirectory(prefix='mathagent-postrun-happy-') as dir_one:
+        root_one = Path(dir_one).resolve(strict=True)
+        assert stat.S_IMODE(root_one.stat().st_mode) == 0o700
+        (root_one / sentinel_name).write_text('first-only', encoding='utf-8')
+        first_single = _validate_probe_value(
+            'happy',
+            _run_probe_subprocess([str(REPO), str(TAKEOVER), 'happy', str(root_one)], root_one),
+        )
+    with tempfile.TemporaryDirectory(prefix='mathagent-postrun-' + scenario + '-') as dir_two:
+        root_two = Path(dir_two).resolve(strict=True)
+        assert stat.S_IMODE(root_two.stat().st_mode) == 0o700
+        second_single_saw_sentinel = (root_two / sentinel_name).exists() or root_one.exists()
+        second_single = _validate_probe_value(
+            scenario,
+            _run_probe_subprocess([str(REPO), str(TAKEOVER), scenario, str(root_two)], root_two),
+        )
+    assert root_one != root_two
+    assert not second_single_saw_sentinel
+    assert first_single['scenario'] == 'happy'
+    assert second_single['scenario'] == scenario

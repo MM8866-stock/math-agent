@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import threading
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -11,7 +12,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from app.services.zjw import collector, question_fetch, question_llm
+from app.services.zjw import collector, javascript_challenge, question_fetch, question_llm
 from app.services.zjw.javascript_challenge import ChallengeCookie, JavaScriptChallengeResult
 from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError, fetch_image
 from app.services.zjw.restrictions import restriction_reason_from_html
@@ -19,6 +20,14 @@ from app.services.zjw.restrictions import restriction_reason_from_html
 _PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_zjw_source_gate(monkeypatch, tmp_path):
+    """确保 --noconftest 运行时同样隔离 zjw source_gate，不污染工作树存储目录。"""
+    from app.services.zjw import source_gate
+
+    monkeypatch.setattr(source_gate, "_root", lambda: tmp_path / "zjw_source_gate")
 
 
 class _FakeResolver:
@@ -37,7 +46,15 @@ class _FakeResolver:
 @pytest.mark.asyncio
 async def test_fetch_image_retries_transient_transport_and_503_errors(monkeypatch):
     """图片抓取遇到瞬时连接断开或 503 时自动重试并在第三次内恢复。"""
-    monkeypatch.setattr(question_fetch, "_RETRY_DELAYS", (0.0, 0.0))
+    sleeps: list[float] = []
+
+    async def record_sleep(delay: float, *, deadline=None, cancel_requested=None) -> None:
+        del deadline
+        if cancel_requested is not None and cancel_requested():
+            raise ZjwQuestionFetchError("cancelled")
+        sleeps.append(delay)
+
+    monkeypatch.setattr(question_fetch, "_interruptible_sleep", record_sleep)
     attempts = 0
     png_bytes = b"\x89PNG\r\n\x1a\nok"
 
@@ -57,6 +74,10 @@ async def test_fetch_image_retries_transient_transport_and_503_errors(monkeypatc
     )
     assert body == png_bytes
     assert attempts == 3
+    assert len(sleeps) == 2
+    assert 0.5 <= sleeps[0] <= 0.625
+    assert 1.5 <= sleeps[1] <= 1.75
+    assert sleeps[1] > sleeps[0]
 
 
 @pytest.mark.asyncio
@@ -66,7 +87,13 @@ async def test_fetch_image_retries_transient_transport_and_503_errors(monkeypatc
 )
 async def test_fetch_image_does_not_retry_non_transient_status(monkeypatch, status, expected_code):
     """403/429/404/302 等非瞬时响应不进行重试，直接按既定错误码失败。"""
-    monkeypatch.setattr(question_fetch, "_RETRY_DELAYS", (0.0, 0.0))
+    sleeps: list[float] = []
+
+    async def record_sleep(delay: float, *, deadline=None, cancel_requested=None) -> None:
+        del deadline, cancel_requested
+        sleeps.append(delay)
+
+    monkeypatch.setattr(question_fetch, "_interruptible_sleep", record_sleep)
     attempts = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -83,12 +110,18 @@ async def test_fetch_image_does_not_retry_non_transient_status(monkeypatch, stat
         )
     assert caught.value.code == expected_code
     assert attempts == 1
+    assert sleeps == []
 
 
 @pytest.mark.asyncio
 async def test_question_fetcher_html_retries_dns_oserror_and_wraps_exhausted_oserror(monkeypatch):
     """页面抓取遇到瞬时 DNS OSError 自动重试；耗尽后统一转为 ZjwQuestionFetchError(fetch_failed)。"""
-    monkeypatch.setattr(question_fetch, "_RETRY_DELAYS", (0.0, 0.0))
+    sleeps: list[float] = []
+
+    async def record_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", record_sleep)
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text="<html><body>ok</body></html>", headers={"content-type": "text/html"}, request=request)
@@ -98,13 +131,16 @@ async def test_question_fetcher_html_retries_dns_oserror_and_wraps_exhausted_ose
     html = await fetcher._html("https://zujuan.xkw.com/11p12345.html", None)
     assert "ok" in html
     assert flaky_resolver.calls == 4  # 2 次 DNS 失败重试 + 第 3 次建连与请求各校验一次目标
+    assert sleeps == list(question_fetch._RETRY_DELAYS)
 
+    sleeps.clear()
     dead_resolver = _FakeResolver(failures=10)
     failing_fetcher = QuestionFetcher(transport=httpx.MockTransport(handler), resolver=dead_resolver)
     with pytest.raises(ZjwQuestionFetchError) as caught:
         await failing_fetcher._html("https://zujuan.xkw.com/11p12345.html", None)
     assert caught.value.code == "fetch_failed"
     assert dead_resolver.calls == 3
+    assert sleeps == list(question_fetch._RETRY_DELAYS)
 
 
 @pytest.mark.asyncio
@@ -115,9 +151,12 @@ async def test_zjw_vision_model_429_is_retried_once(monkeypatch):
     gateway = SimpleNamespace(chat=AsyncMock(
         side_effect=[httpx.HTTPStatusError("private", request=request, response=response), {"ok": True}]
     ))
-    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    sleep_mock = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep_mock)
     assert await question_llm._chat_with_retry(gateway, cancelled=lambda: False) == {"ok": True}
     assert gateway.chat.await_count == 2
+    assert sleep_mock.await_count == 1
+    assert sleep_mock.await_args is not None and sleep_mock.await_args.args[0] > 0
 
 
 def test_aliyun_waf_challenge_page_is_classified_as_access_restricted():
@@ -423,9 +462,10 @@ def test_answer_prefetch_is_concurrent_reuses_base_and_keeps_answer_cookie_free(
     peak = 0
     base_calls = 0
     answer_cookies: list[str | None] = []
+    reached_peak: asyncio.Event | None = None
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal active, peak, base_calls
+        nonlocal active, peak, base_calls, reached_peak
         if request.url.path == "/zujuan-api/base":
             base_calls += 1
             return httpx.Response(
@@ -436,10 +476,16 @@ def test_answer_prefetch_is_concurrent_reuses_base_and_keeps_answer_cookie_free(
             )
         if request.url.path == "/zujuan-api/check_ques_parse":
             assert "user_token=secret" in request.headers.get("cookie", "")
+            if reached_peak is None:
+                reached_peak = asyncio.Event()
             active += 1
             peak = max(peak, active)
-            await asyncio.sleep(0.02)
-            active -= 1
+            if active >= 3:
+                reached_peak.set()
+            try:
+                await asyncio.wait_for(reached_peak.wait(), timeout=2.0)
+            finally:
+                active -= 1
             question = request.content.decode().split("quesId=")[1].split("&", 1)[0]
             return httpx.Response(200, json={"key": f"key-{question}"}, request=request)
         answer_cookies.append(request.headers.get("cookie"))
@@ -479,7 +525,7 @@ def test_answer_prefetch_restricted_response_cancels_siblings(status):
             checks += 1
             if checks == 1:
                 return httpx.Response(status, request=request)
-            await asyncio.sleep(1)
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=2.0)
         return httpx.Response(200, content=_PNG_1X1, headers={"content-type": "image/png"}, request=request)
 
     fetcher = QuestionFetcher(
@@ -503,7 +549,15 @@ def _waf_challenge_html() -> str:
 
 def test_fetch_answer_renews_waf_challenge_updates_acw_cookies_protects_auth_and_reuses_session(monkeypatch, caplog):
     """单题 check_ques_parse 命中 WAF 挑战时离线续签、覆盖旧 acw Cookie、保护鉴权凭据，且后续题目直接复用。"""
-    monkeypatch.setattr(question_fetch, "_CHALLENGE_RETRY_INTERVAL_SECONDS", 0.0)
+    challenge_sleeps: list[float] = []
+
+    async def record_sleep(delay: float, *, deadline=None, cancel_requested=None) -> None:
+        del deadline
+        if cancel_requested is not None and cancel_requested():
+            raise ZjwQuestionFetchError("cancelled")
+        challenge_sleeps.append(delay)
+
+    monkeypatch.setattr(question_fetch, "_interruptible_sleep", record_sleep)
     stale_header = "user_token=secret-auth; zujuan-core=core-auth; bankId=11; acw_sc__v2=stale-v2; acw_tc=stale-tc"
     runner_calls: list[dict[str, str]] = []
     check_requests: list[dict[str, str]] = []
@@ -574,6 +628,8 @@ def test_fetch_answer_renews_waf_challenge_updates_acw_cookies_protects_auth_and
         assert fetcher.fetch_answer("https://zujuan.xkw.com/11q2.html", "", stale_header) == _PNG_1X1
 
     assert len(runner_calls) == 1
+    assert len(challenge_sleeps) == 1
+    assert 0 < challenge_sleeps[0] <= question_fetch._CHALLENGE_RETRY_INTERVAL_SECONDS
     assert runner_calls[0]["url"] == "https://zujuan.xkw.com/zujuan-api/check_ques_parse"
     assert runner_calls[0]["user_agent"] == collector.DEFAULT_USER_AGENT
     assert runner_calls[0]["user_agent"] == check_requests[0]["ua"]
@@ -662,5 +718,52 @@ async def test_check_parse_challenge_failure_auth_only_and_cancel_interrupt(monk
         )
     assert caught_cancel.value.code == "cancelled"
     assert loop.time() - started < 1.0
+
+
+def _enable_logger_capture(monkeypatch: pytest.MonkeyPatch, logger_name: str) -> None:
+    """解除 Alembic fileConfig 等前置配置留下的 disabled/propagate 阻断，确保 caplog 稳定捕获。"""
+    current: logging.Logger | None = logging.getLogger(logger_name)
+    while current is not None:
+        monkeypatch.setattr(current, "disabled", False)
+        monkeypatch.setattr(current, "propagate", True)
+        current = current.parent
+
+
+@pytest.mark.asyncio
+async def test_cancellation_drains_failed_worker_without_logging_exception_text(caplog, monkeypatch):
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release_worker = threading.Event()
+    saw_cancellation = threading.Event()
+    secret = "synthetic-cookie-secret"
+
+    def resolve(*, url, html, user_agent, cancel_requested):
+        loop.call_soon_threadsafe(started.set)
+        if not release_worker.wait(timeout=3):
+            raise TimeoutError("test did not release worker")
+        if cancel_requested():
+            saw_cancellation.set()
+        raise ValueError(secret)
+
+    _enable_logger_capture(monkeypatch, javascript_challenge.__name__)
+    with caplog.at_level("DEBUG", logger=javascript_challenge.__name__):
+        task = asyncio.create_task(javascript_challenge.resolve_javascript_challenge(
+            SimpleNamespace(resolve=resolve),
+            url="https://example.invalid",
+            html="<html></html>",
+            user_agent="test-worker",
+        ))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=3)
+            task.cancel("caller cancelled")
+            loop.call_soon(release_worker.set)
+            with pytest.raises(asyncio.CancelledError, match="caller cancelled"):
+                await asyncio.wait_for(task, timeout=3)
+        finally:
+            release_worker.set()
+
+    assert saw_cancellation.is_set()
+    assert "ValueError" in caplog.text
+    assert secret not in caplog.text
 
 

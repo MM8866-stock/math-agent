@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 import pytest
 from alembic import command
 from alembic.migration import MigrationContext
-from sqlalchemy import inspect, text
+from sqlalchemy import func, inspect, select, table, text
 from sqlalchemy.exc import IntegrityError
 
 from tests.migration_support import (
@@ -18,6 +18,7 @@ from tests.migration_support import (
     current_migration_head,
     temporary_migration_database,
 )
+from tests.rollback_support import rollback_db as _rollback_db, title_db_baseline  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -191,309 +192,276 @@ def test_paper_composer_upgrade_matches_single_head(baseline):
         assert COMPOSER_TABLES <= tables
 
 
-def test_historical_source_ids_have_no_foreign_keys():
-    with temporary_migration_database(
-        "composer_contract", target_revision=None
-    ) as (config, engine):
-        command.upgrade(config, "head")
-        inspector = inspect(engine)
+def test_historical_source_ids_have_no_foreign_keys(rollback_db):
+    inspector = inspect(rollback_db.connection())
 
-        for table, column in (
-            ("composer_snapshots", "source_question_id"),
-            ("composed_paper_items", "source_question_id"),
-        ):
-            foreign_keys = inspector.get_foreign_keys(table)
-            assert not any(column in fk["constrained_columns"] for fk in foreign_keys)
+    for table_name, column in (
+        ("composer_snapshots", "source_question_id"),
+        ("composed_paper_items", "source_question_id"),
+    ):
+        foreign_keys = inspector.get_foreign_keys(table_name)
+        assert not any(column in fk["constrained_columns"] for fk in foreign_keys)
 
-        assert inspector.get_foreign_keys("composer_resources") == []
-        assert inspector.get_foreign_keys("composer_generation_requests") == []
+    assert inspector.get_foreign_keys("composer_resources") == []
+    assert inspector.get_foreign_keys("composer_generation_requests") == []
 
-        # 不存在的历史源题 ID 可以写入，证明没有指向 questions 的外键。
-        with engine.begin() as connection:
-            _insert_snapshot(connection, source_question_id=_uuid())
+    # 不存在的历史源题 ID 可以写入，证明没有指向 questions 的外键。
+    _insert_snapshot(rollback_db, source_question_id=_uuid())
 
 
-def test_snapshot_resource_and_paper_item_restrict_deletes():
-    with temporary_migration_database(
-        "composer_contract", target_revision=None
-    ) as (config, engine):
-        command.upgrade(config, "head")
+def test_snapshot_resource_and_paper_item_restrict_deletes(rollback_db):
+    snapshot_id = _insert_snapshot(rollback_db)
+    resource_id = _insert_resource(rollback_db)
+    _insert_figure(rollback_db, snapshot_id, resource_id)
+    paper_id = _insert_paper(rollback_db)
+    _insert_item(rollback_db, paper_id, snapshot_id)
 
-        with engine.begin() as connection:
-            snapshot_id = _insert_snapshot(connection)
-            resource_id = _insert_resource(connection)
-            _insert_figure(connection, snapshot_id, resource_id)
-            paper_id = _insert_paper(connection)
-            _insert_item(connection, paper_id, snapshot_id)
-
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                connection.execute(
-                    text("DELETE FROM composer_resources WHERE id = :id"), {"id": resource_id}
-                )
-
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                connection.execute(
-                    text("DELETE FROM composer_snapshots WHERE id = :id"), {"id": snapshot_id}
-                )
-
-        # 未被卷引用的快照删除时，图片关联按 CASCADE 清理。
-        with engine.begin() as connection:
-            loose_snapshot = _insert_snapshot(connection)
-            loose_resource = _insert_resource(connection)
-            _insert_figure(connection, loose_snapshot, loose_resource)
-            connection.execute(
-                text("DELETE FROM composer_snapshots WHERE id = :id"), {"id": loose_snapshot}
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            rollback_db.execute(
+                text("DELETE FROM composer_resources WHERE id = :id"), {"id": resource_id}
             )
-            remaining = connection.execute(
-                text("SELECT count(*) FROM composer_snapshot_figures WHERE snapshot_id = :id"),
-                {"id": loose_snapshot},
-            ).scalar_one()
-        assert remaining == 0
+
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            rollback_db.execute(
+                text("DELETE FROM composer_snapshots WHERE id = :id"), {"id": snapshot_id}
+            )
+
+    # 未被卷引用的快照删除时，图片关联按 CASCADE 清理。
+    loose_snapshot = _insert_snapshot(rollback_db)
+    loose_resource = _insert_resource(rollback_db)
+    _insert_figure(rollback_db, loose_snapshot, loose_resource)
+    rollback_db.execute(
+        text("DELETE FROM composer_snapshots WHERE id = :id"), {"id": loose_snapshot}
+    )
+    remaining = rollback_db.execute(
+        text("SELECT count(*) FROM composer_snapshot_figures WHERE snapshot_id = :id"),
+        {"id": loose_snapshot},
+    ).scalar_one()
+    assert remaining == 0
 
 
-def test_generation_receipt_owner_key_uniqueness_and_status_shape():
-    with temporary_migration_database(
-        "composer_contract", target_revision=None
-    ) as (config, engine):
-        command.upgrade(config, "head")
+def test_generation_receipt_owner_key_uniqueness_and_status_shape(rollback_db):
+    owner_id = _uuid()
+    request_key = _uuid()
+    paper_id = _uuid()
+    _insert_receipt(
+        rollback_db,
+        owner_id=owner_id,
+        request_key=request_key,
+        paper_id=paper_id,
+        expires_at=_now(),
+    )
 
-        owner_id = _uuid()
-        request_key = _uuid()
-        paper_id = _uuid()
-        with engine.begin() as connection:
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
             _insert_receipt(
-                connection,
+                rollback_db,
                 owner_id=owner_id,
                 request_key=request_key,
                 paper_id=paper_id,
                 expires_at=_now(),
             )
 
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                _insert_receipt(
-                    connection,
-                    owner_id=owner_id,
-                    request_key=request_key,
-                    paper_id=paper_id,
-                    expires_at=_now(),
-                )
+    # 同一 request_key 换 owner 合法，owner 之间互不影响。
+    _insert_receipt(
+        rollback_db,
+        owner_id=_uuid(),
+        request_key=request_key,
+        paper_id=_uuid(),
+        expires_at=_now(),
+    )
 
-        # 同一 request_key 换 owner 合法，owner 之间互不影响。
-        with engine.begin() as connection:
+    _insert_receipt(
+        rollback_db,
+        owner_id=_uuid(),
+        request_key=_uuid(),
+        result_status="empty",
+    )
+
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
             _insert_receipt(
-                connection,
+                rollback_db,
                 owner_id=_uuid(),
-                request_key=request_key,
+                request_key=_uuid(),
+                paper_id=_uuid(),
+            )
+
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            _insert_receipt(
+                rollback_db,
+                owner_id=_uuid(),
+                request_key=_uuid(),
+                result_status="empty",
                 paper_id=_uuid(),
                 expires_at=_now(),
             )
 
-        with engine.begin() as connection:
-            _insert_receipt(
-                connection,
-                owner_id=_uuid(),
-                request_key=_uuid(),
-                result_status="empty",
+
+def test_paper_item_order_source_and_fingerprint_uniqueness(rollback_db):
+    paper_id = _insert_paper(rollback_db)
+    first_snapshot = _insert_snapshot(rollback_db)
+    second_snapshot = _insert_snapshot(rollback_db)
+    _insert_item(rollback_db, paper_id, first_snapshot, position=1)
+    _insert_item(rollback_db, paper_id, second_snapshot, position=2)
+
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            _insert_item(rollback_db, paper_id, _insert_snapshot(rollback_db), position=1)
+
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            duplicate_source = uuid.uuid4()
+            _insert_item(rollback_db, paper_id, _insert_snapshot(rollback_db), position=3, source_question_id=duplicate_source)
+            _insert_item(rollback_db, paper_id, _insert_snapshot(rollback_db), position=4, source_question_id=duplicate_source)
+
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            _insert_item(rollback_db, paper_id, _insert_snapshot(rollback_db), position=5, fingerprint="same-fingerprint")
+            _insert_item(rollback_db, paper_id, _insert_snapshot(rollback_db), position=6, fingerprint="same-fingerprint")
+
+    # 空指纹不是 NULL：数据库拒绝空串，应用层必须归一为 NULL。
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            _insert_item(rollback_db, paper_id, _insert_snapshot(rollback_db), position=7, fingerprint="")
+
+    # 多条 NULL 指纹互不冲突（部分唯一索引只约束非 NULL）。
+    _insert_item(rollback_db, paper_id, _insert_snapshot(rollback_db), position=8, fingerprint=None)
+    _insert_item(rollback_db, paper_id, _insert_snapshot(rollback_db), position=9, fingerprint=None)
+
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            _insert_item(rollback_db, paper_id, _insert_snapshot(rollback_db), position=0)
+
+
+def test_composer_check_constraints_reject_invalid_rows(rollback_db):
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            _insert_snapshot(rollback_db, source_version=0)
+
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            _insert_snapshot(rollback_db, schema_version=0)
+
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            rollback_db.execute(
+                text(
+                    "INSERT INTO composer_resources (id, storage_key, sha256, mime_type, size_bytes) "
+                    "VALUES (:id, :key, :sha, 'image/png', -1)"
+                ),
+                {"id": _uuid(), "key": f"composer/{uuid.uuid4().hex}", "sha": "e" * 64},
             )
 
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                _insert_receipt(
-                    connection,
-                    owner_id=_uuid(),
-                    request_key=_uuid(),
-                    paper_id=_uuid(),
-                )
+    snapshot_id = _insert_snapshot(rollback_db)
+    resource_id = _insert_resource(rollback_db)
 
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                _insert_receipt(
-                    connection,
-                    owner_id=_uuid(),
-                    request_key=_uuid(),
-                    result_status="empty",
-                    paper_id=_uuid(),
-                    expires_at=_now(),
-                )
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            _insert_figure(rollback_db, snapshot_id, resource_id, role="option")
 
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            rollback_db.execute(
+                text(
+                    "INSERT INTO composer_snapshot_figures "
+                    "(id, snapshot_id, position, resource_id, role, option_label) "
+                    "VALUES (:id, :snapshot_id, 1, :resource_id, NULL, 'A')"
+                ),
+                {"id": _uuid(), "snapshot_id": snapshot_id, "resource_id": resource_id},
+            )
 
-def test_paper_item_order_source_and_fingerprint_uniqueness():
-    with temporary_migration_database(
-        "composer_contract", target_revision=None
-    ) as (config, engine):
-        command.upgrade(config, "head")
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            _insert_figure(rollback_db, snapshot_id, resource_id, position=-1)
 
-        with engine.begin() as connection:
-            paper_id = _insert_paper(connection)
-            first_snapshot = _insert_snapshot(connection)
-            second_snapshot = _insert_snapshot(connection)
-            _insert_item(connection, paper_id, first_snapshot, position=1)
-            _insert_item(connection, paper_id, second_snapshot, position=2)
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            rollback_db.execute(
+                text(
+                    "INSERT INTO composer_snapshot_figures "
+                    "(id, snapshot_id, position, resource_id, role, option_label) "
+                    "VALUES (:id, :snapshot_id, 1, :resource_id, 'stem', 'Z')"
+                ),
+                {"id": _uuid(), "snapshot_id": snapshot_id, "resource_id": resource_id},
+            )
 
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                _insert_item(connection, paper_id, _insert_snapshot(connection), position=1)
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            rollback_db.execute(
+                text(
+                    "INSERT INTO composed_papers "
+                    "(id, owner_id, state, result_status, conditions, expanded_scope, seed, "
+                    "algorithm_version, counts, preview_hash, expires_at) "
+                    "VALUES (:id, :owner_id, 'archived', 'complete', '{}'::jsonb, '{}'::jsonb, "
+                    "'seed', 'composer-v1', '{}'::jsonb, :hash, now())"
+                ),
+                {"id": _uuid(), "owner_id": _uuid(), "hash": "a" * 64},
+            )
 
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                duplicate_source = uuid.uuid4()
-                _insert_item(connection, paper_id, _insert_snapshot(connection), position=3, source_question_id=duplicate_source)
-                _insert_item(connection, paper_id, _insert_snapshot(connection), position=4, source_question_id=duplicate_source)
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            rollback_db.execute(
+                text(
+                    "INSERT INTO composed_papers "
+                    "(id, owner_id, state, result_status, conditions, expanded_scope, seed, "
+                    "algorithm_version, counts, preview_hash, title, expires_at) "
+                    "VALUES (:id, :owner_id, 'preview', 'complete', '{}'::jsonb, '{}'::jsonb, "
+                    "'seed', 'composer-v1', '{}'::jsonb, :hash, '标题', now())"
+                ),
+                {"id": _uuid(), "owner_id": _uuid(), "hash": "a" * 64},
+            )
 
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                _insert_item(connection, paper_id, _insert_snapshot(connection), position=5, fingerprint="same-fingerprint")
-                _insert_item(connection, paper_id, _insert_snapshot(connection), position=6, fingerprint="same-fingerprint")
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            rollback_db.execute(
+                text(
+                    "INSERT INTO composed_papers "
+                    "(id, owner_id, state, result_status, conditions, expanded_scope, seed, "
+                    "algorithm_version, counts, preview_hash, title, saved_at) "
+                    "VALUES (:id, :owner_id, 'saved', 'complete', '{}'::jsonb, '{}'::jsonb, "
+                    "'seed', 'composer-v1', '{}'::jsonb, :hash, ' 标题 ', now())"
+                ),
+                {"id": _uuid(), "owner_id": _uuid(), "hash": "a" * 64},
+            )
 
-        # 空指纹不是 NULL：数据库拒绝空串，应用层必须归一为 NULL。
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                _insert_item(connection, paper_id, _insert_snapshot(connection), position=7, fingerprint="")
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            rollback_db.execute(
+                text(
+                    "INSERT INTO composed_papers "
+                    "(id, owner_id, state, result_status, conditions, expanded_scope, seed, "
+                    "algorithm_version, counts, preview_hash, expires_at) "
+                    "VALUES (:id, :owner_id, 'preview', 'complete', '{}'::jsonb, '{}'::jsonb, "
+                    "'seed', 'composer-v1', '{}'::jsonb, :hash, now())"
+                ),
+                {"id": _uuid(), "owner_id": _uuid(), "hash": "Z" * 64},
+            )
 
-        # 多条 NULL 指纹互不冲突（部分唯一索引只约束非 NULL）。
-        with engine.begin() as connection:
-            _insert_item(connection, paper_id, _insert_snapshot(connection), position=8, fingerprint=None)
-            _insert_item(connection, paper_id, _insert_snapshot(connection), position=9, fingerprint=None)
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            rollback_db.execute(
+                text(
+                    "INSERT INTO composer_generation_requests "
+                    "(id, owner_id, request_key, payload_hash, result_status, counts) "
+                    "VALUES (:id, :owner_id, :request_key, :hash, 'empty', '{}'::jsonb)"
+                ),
+                {"id": _uuid(), "owner_id": _uuid(), "request_key": _uuid(), "hash": "A" * 64},
+            )
 
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                _insert_item(connection, paper_id, _insert_snapshot(connection), position=0)
-
-
-def test_composer_check_constraints_reject_invalid_rows():
-    with temporary_migration_database(
-        "composer_contract", target_revision=None
-    ) as (config, engine):
-        command.upgrade(config, "head")
-
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                _insert_snapshot(connection, source_version=0)
-
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                _insert_snapshot(connection, schema_version=0)
-
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                connection.execute(
-                    text(
-                        "INSERT INTO composer_resources (id, storage_key, sha256, mime_type, size_bytes) "
-                        "VALUES (:id, :key, :sha, 'image/png', -1)"
-                    ),
-                    {"id": _uuid(), "key": f"composer/{uuid.uuid4().hex}", "sha": "e" * 64},
-                )
-
-        with engine.begin() as connection:
-            snapshot_id = _insert_snapshot(connection)
-            resource_id = _insert_resource(connection)
-
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                _insert_figure(connection, snapshot_id, resource_id, role="option")
-
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                connection.execute(
-                    text(
-                        "INSERT INTO composer_snapshot_figures "
-                        "(id, snapshot_id, position, resource_id, role, option_label) "
-                        "VALUES (:id, :snapshot_id, 1, :resource_id, NULL, 'A')"
-                    ),
-                    {"id": _uuid(), "snapshot_id": snapshot_id, "resource_id": resource_id},
-                )
-
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                _insert_figure(connection, snapshot_id, resource_id, position=-1)
-
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                connection.execute(
-                    text(
-                        "INSERT INTO composer_snapshot_figures "
-                        "(id, snapshot_id, position, resource_id, role, option_label) "
-                        "VALUES (:id, :snapshot_id, 1, :resource_id, 'stem', 'Z')"
-                    ),
-                    {"id": _uuid(), "snapshot_id": snapshot_id, "resource_id": resource_id},
-                )
-
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                connection.execute(
-                    text(
-                        "INSERT INTO composed_papers "
-                        "(id, owner_id, state, result_status, conditions, expanded_scope, seed, "
-                        "algorithm_version, counts, preview_hash, expires_at) "
-                        "VALUES (:id, :owner_id, 'archived', 'complete', '{}'::jsonb, '{}'::jsonb, "
-                        "'seed', 'composer-v1', '{}'::jsonb, :hash, now())"
-                    ),
-                    {"id": _uuid(), "owner_id": _uuid(), "hash": "a" * 64},
-                )
-
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                connection.execute(
-                    text(
-                        "INSERT INTO composed_papers "
-                        "(id, owner_id, state, result_status, conditions, expanded_scope, seed, "
-                        "algorithm_version, counts, preview_hash, title, expires_at) "
-                        "VALUES (:id, :owner_id, 'preview', 'complete', '{}'::jsonb, '{}'::jsonb, "
-                        "'seed', 'composer-v1', '{}'::jsonb, :hash, '标题', now())"
-                    ),
-                    {"id": _uuid(), "owner_id": _uuid(), "hash": "a" * 64},
-                )
-
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                connection.execute(
-                    text(
-                        "INSERT INTO composed_papers "
-                        "(id, owner_id, state, result_status, conditions, expanded_scope, seed, "
-                        "algorithm_version, counts, preview_hash, title, saved_at) "
-                        "VALUES (:id, :owner_id, 'saved', 'complete', '{}'::jsonb, '{}'::jsonb, "
-                        "'seed', 'composer-v1', '{}'::jsonb, :hash, ' 标题 ', now())"
-                    ),
-                    {"id": _uuid(), "owner_id": _uuid(), "hash": "a" * 64},
-                )
-
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                connection.execute(
-                    text(
-                        "INSERT INTO composed_papers "
-                        "(id, owner_id, state, result_status, conditions, expanded_scope, seed, "
-                        "algorithm_version, counts, preview_hash, expires_at) "
-                        "VALUES (:id, :owner_id, 'preview', 'complete', '{}'::jsonb, '{}'::jsonb, "
-                        "'seed', 'composer-v1', '{}'::jsonb, :hash, now())"
-                    ),
-                    {"id": _uuid(), "owner_id": _uuid(), "hash": "Z" * 64},
-                )
-
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                connection.execute(
-                    text(
-                        "INSERT INTO composer_generation_requests "
-                        "(id, owner_id, request_key, payload_hash, result_status, counts) "
-                        "VALUES (:id, :owner_id, :request_key, :hash, 'empty', '{}'::jsonb)"
-                    ),
-                    {"id": _uuid(), "owner_id": _uuid(), "request_key": _uuid(), "hash": "A" * 64},
-                )
-
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                connection.execute(
-                    text(
-                        "INSERT INTO composer_generation_requests "
-                        "(id, owner_id, request_key, payload_hash, result_status, counts) "
-                        "VALUES (:id, :owner_id, :request_key, :hash, 'invalid', '{}'::jsonb)"
-                    ),
-                    {"id": _uuid(), "owner_id": _uuid(), "request_key": _uuid(), "hash": "a" * 64},
-                )
+    with pytest.raises(IntegrityError):
+        with rollback_db.begin_nested():
+            rollback_db.execute(
+                text(
+                    "INSERT INTO composer_generation_requests "
+                    "(id, owner_id, request_key, payload_hash, result_status, counts) "
+                    "VALUES (:id, :owner_id, :request_key, :hash, 'invalid', '{}'::jsonb)"
+                ),
+                {"id": _uuid(), "owner_id": _uuid(), "request_key": _uuid(), "hash": "a" * 64},
+            )
 
 
 def test_existing_0047_records_survive_upgrade_unchanged():
@@ -548,9 +516,23 @@ def test_existing_0047_records_survive_upgrade_unchanged():
         with engine.connect() as connection:
             after = read_existing(connection)
             composer_counts = {
-                table: connection.execute(text(f"SELECT count(*) FROM {table}")).scalar_one()
-                for table in COMPOSER_TABLES
+                table_name: connection.execute(
+                    select(func.count()).select_from(table(table_name))
+                ).scalar_one()
+                for table_name in COMPOSER_TABLES
             }
 
-        assert after == before
+        def assert_row_preserved(before_row, after_row):
+            assert set(before_row) <= set(after_row)
+            assert {key: after_row[key] for key in before_row} == before_row
+            for added_key in set(after_row) - set(before_row):
+                assert after_row[added_key] is None, f"新增列 {added_key} 不应回填历史行"
+
+        before_question, before_paper, before_links = before
+        after_question, after_paper, after_links = after
+        assert_row_preserved(before_question, after_question)
+        assert_row_preserved(before_paper, after_paper)
+        assert len(after_links) == len(before_links)
+        for before_link, after_link in zip(before_links, after_links, strict=True):
+            assert_row_preserved(before_link, after_link)
         assert composer_counts == {table: 0 for table in COMPOSER_TABLES}

@@ -17,13 +17,19 @@ from app.services.imports.ai_review_contract import Decision
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 from app.services.questions.source_review import approval_blockers
 from app.services.zjw import question_llm as pipeline
-from app.services.zjw import restrictions
+from app.services.zjw import restrictions, source_gate
 from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError
 from app.services.zjw.question_ready import ReadySourceWindow
 
 URL = "https://zujuan.xkw.com/11p123.html"
 DETAIL = "https://zujuan.xkw.com/11q456.html"
 DETAIL_2 = "https://zujuan.xkw.com/11q789.html"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_zjw_source_gate(monkeypatch, tmp_path):
+    """确保 --noconftest 运行时同样隔离 zjw source_gate，不污染工作树存储目录。"""
+    monkeypatch.setattr(source_gate, "_root", lambda: tmp_path / "zjw_source_gate")
 
 
 def _png(width: int = 40, height: int = 40, *, rect_fill: tuple[float, float, float] | None = None) -> bytes:
@@ -101,11 +107,23 @@ def test_question_fetcher_aborts_on_rate_limit_image_and_skips_cache(monkeypatch
     assert exc_info.value.request_kind == "image"
     assert exc_info.value.http_status == 200
     assert DETAIL not in fetcher._answer_cache
+    assert source_gate.paused() is True
 
+    # source_gate 熔断后，后续预取必须直接以 source_restricted 拦截且不再发起网络请求。
+    answer_requests.clear()
+    with pytest.raises(ZjwQuestionFetchError) as gated_exc:
+        fetcher.prefetch_answers([DETAIL, DETAIL_2], cookie)
+    assert gated_exc.value.code == "source_restricted"
+    assert answer_requests == []
+
+    # 人工恢复来源闸门后，预取遇到风控图同样立即以 rate_limited 失败且不写缓存。
+    assert source_gate.resume() is True
+    assert source_gate.paused() is False
     answer_requests.clear()
     with pytest.raises(ZjwQuestionFetchError) as prefetch_exc:
         fetcher.prefetch_answers([DETAIL, DETAIL_2], cookie)
     assert prefetch_exc.value.code == "rate_limited"
+    assert source_gate.paused() is True
     assert DETAIL not in fetcher._answer_cache
     assert DETAIL_2 not in fetcher._answer_cache
 

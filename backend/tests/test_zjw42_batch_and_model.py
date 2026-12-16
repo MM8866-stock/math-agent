@@ -35,6 +35,15 @@ def test_transient_failure_keeps_ordinary_retry():
     _require_failure_confirmation(item, None)
 
 
+def _enable_logger_capture(monkeypatch: pytest.MonkeyPatch, logger_name: str) -> None:
+    """解除 Alembic fileConfig 等前置配置留下的 disabled/propagate 阻断，确保 caplog 稳定捕获。"""
+    current: logging.Logger | None = logging.getLogger(logger_name)
+    while current is not None:
+        monkeypatch.setattr(current, "disabled", False)
+        monkeypatch.setattr(current, "propagate", True)
+        current = current.parent
+
+
 @pytest.mark.parametrize("exc,progress,phase", [
     (httpx.ConnectTimeout("secret-sample"), "request", "connect_timeout"),
     (httpx.PoolTimeout("secret-sample"), "request", "pool_timeout"),
@@ -44,12 +53,13 @@ def test_transient_failure_keeps_ordinary_retry():
     (TimeoutError("secret-sample"), "stream", "stream_timeout"),
     (asyncio.CancelledError(), "stream", "cancelled"),
 ])
-def test_safe_model_stages_do_not_change_billing_categories(exc, progress, phase, caplog):
+def test_safe_model_stages_do_not_change_billing_categories(exc, progress, phase, caplog, monkeypatch):
     context = usage.ModelCallContext(purpose="question_extract_vision", task_id=uuid.uuid4())
     rows = []
     marker = usage._pending.set(rows)
+    _enable_logger_capture(monkeypatch, usage.logger.name)
     try:
-        with caplog.at_level(logging.WARNING), pytest.raises(type(exc)):
+        with caplog.at_level(logging.WARNING, logger=usage.logger.name), pytest.raises(type(exc)):
             with usage.observe_model_call(context, model="m", api_style="chat_completions", operation="production_chat") as recv:
                 recv.progress = progress
                 raise exc
@@ -100,9 +110,10 @@ async def test_approved_fallback_cannot_bypass_unknown_receipt_guard(monkeypatch
     )
 
 
-async def test_model_slot_timeout_is_before_transfer(caplog):
+async def test_model_slot_timeout_is_before_transfer(caplog, monkeypatch):
     from contextlib import asynccontextmanager
 
+    from app.services.settings import provider_gateway
     from app.services.settings.provider_gateway import ModelProviderHttpGateway
 
     class Busy:
@@ -115,7 +126,8 @@ async def test_model_slot_timeout_is_before_transfer(caplog):
         transport=httpx.MockTransport(lambda _: pytest.fail("must not reach transport")),
         concurrency_limiter=Busy(),
     )
-    with caplog.at_level(logging.WARNING), pytest.raises(usage.BeforeModelSendTimeout):
+    _enable_logger_capture(monkeypatch, provider_gateway.logger.name)
+    with caplog.at_level(logging.WARNING, logger=provider_gateway.logger.name), pytest.raises(usage.BeforeModelSendTimeout):
         await gateway.chat(
             api_url="http://127.0.0.1:1/v1", api_key="test-only", model="m", messages=[],
             context=usage.ModelCallContext(purpose="question_extract_vision", require_confirmed_failure=True),

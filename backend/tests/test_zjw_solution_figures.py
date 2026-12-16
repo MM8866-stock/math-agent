@@ -25,12 +25,25 @@ from app.models import (
     QuestionCandidate,
     QuestionType,
 )
-from app.services.questions.source_review import content_hash_of
+from app.services.questions.automatic_review import automatic_candidate_problem
+from app.services.questions.duplicate_matcher import DuplicateDecision
+from app.services.questions.quality_router import QualityDecision
+from app.services.questions.source_review import approval_blockers, content_hash_of
+from app.services.zjw import question_llm as pipeline
 from app.services.zjw.question_llm import _bundle, _part, _persist_png
+from app.services.zjw.solution_figure_detection import SOLUTION_FIGURE_FIELD
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import USER_ID
+from tests.test_zjw_question_mvp import make_job
 
+
+pytestmark = pytest.mark.usefixtures("committed_case")
 
 RECTS = [[100, y, 500, y + 100] for y in range(0, 1000, 200)]
+MISSING = "option_figure_missing"
 
 
 def _png() -> bytes:
@@ -115,7 +128,7 @@ def _selection(row: dict, rects=RECTS) -> dict:
 
 @pytest.mark.asyncio
 async def test_solution_crops_change_approval_revision_and_publish_in_order(
-    client, db_session, monkeypatch, tmp_path, clean_business_tables, no_outbound_model_calls,
+    client, db_session, monkeypatch, tmp_path, no_outbound_model_calls,
 ):
     paper, (candidate, sibling) = await _seed(db_session, monkeypatch, tmp_path)
     paper_id, candidate_id, sibling_id = paper.id, candidate.id, sibling.id
@@ -189,7 +202,7 @@ async def test_solution_crops_change_approval_revision_and_publish_in_order(
 
 @pytest.mark.asyncio
 async def test_solution_selection_requires_current_bounded_owned_source(
-    client, db_session, monkeypatch, tmp_path, clean_business_tables, no_outbound_model_calls,
+    client, db_session, monkeypatch, tmp_path, no_outbound_model_calls,
 ):
     _, (candidate, _) = await _seed(db_session, monkeypatch, tmp_path)
     candidate_id = candidate.id
@@ -225,3 +238,95 @@ async def test_solution_selection_requires_current_bounded_owned_source(
     damaged = await client.put(path, json=valid)
     assert damaged.status_code == 409, damaged.text
     assert await _snapshot(client, candidate_id) == row
+
+
+def _prepared_response(question_no: int, image_labels: str, solution_crops: int) -> tuple[dict, dict]:
+    question_key = f"q{question_no:04d}"
+    question = {"question_key": question_key, "question_no": str(question_no)}
+    png = _png()
+    assets = [
+        {
+            "figure_id": f"{question_key}-f{index:04d}",
+            "source_part_id": "stem",
+            "sha256": hashlib.sha256(png).hexdigest(),
+            "kind": "content_asset",
+            "image": png,
+        }
+        for index, _ in enumerate(image_labels, start=1)
+    ]
+    bundle = pipeline._bundle(
+        question,
+        [pipeline._part("stem", "question", png), pipeline._part("answer", "answer_solution", png)],
+        assets,
+        "selected",
+        "selected",
+    )
+    raw = {
+        **question,
+        "stem_markdown": "选择满足条件的图形。",
+        "options": [{"label": label, "text": ""} for label in "ABCD"],
+        "answer": "A",
+        "solution": "根据坐标关系判断。",
+        "formulas": [],
+        "problems": [],
+        "source_refs": {"stem_markdown": ["stem"], "options": ["stem"], "answer": ["answer"], "solution": ["answer"]},
+        "figure_refs": [
+            {"figure_id": asset["figure_id"], "source_part_id": "stem", "role": "stem", "option_label": label}
+            for label, asset in zip(image_labels, assets, strict=True)
+        ],
+        "asset_decisions": [{"figure_id": asset["figure_id"], "kind": "figure"} for asset in assets],
+        SOLUTION_FIGURE_FIELD: {
+            "status": "found" if solution_crops else "none",
+            "regions": [{"source_part_id": "answer", "rect": rect} for rect in RECTS[:solution_crops]],
+        },
+    }
+    return {"bundle": bundle, "assets": assets, "images": [png, png], "content_hash": "fixture"}, raw
+
+
+@pytest.mark.parametrize(
+    ("question_no", "image_labels", "solution_crops", "stale_missing", "review_reason"),
+    [
+        pytest.param(13, "ABCD", 4, True, "regeneration_requires_human_review", id="2735276-q13"),
+        pytest.param(18, "ABCD", 0, True, None, id="1441935-q18"),
+        pytest.param(18, "ABC", 0, False, "recognition_requires_review", id="missing-option-d"),
+    ],
+)
+def test_zjw_checks_missing_options_at_candidate_publication(
+    sync_session_factory, monkeypatch, tmp_path, no_outbound_model_calls,
+    question_no, image_labels, solution_crops, stale_missing, review_reason,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    prepared, raw = _prepared_response(question_no, image_labels, solution_crops)
+    key = raw["question_key"]
+    with sync_session_factory() as db:
+        job, _ = make_job(db)
+        job.stage_inputs = {**job.stage_inputs, "source_edition": "annotated"}
+        db.commit()
+        token = pipeline._claim(db, job.id)["token"]
+        inputs = dict(job.stage_inputs)
+        result = pipeline._validate_parsed_response(
+            prepared["bundle"], raw, source_order=question_no, edition="annotated", locate_solution_figures=True,
+        )
+        if stale_missing and MISSING not in result["problems"]:
+            result["problems"].append(MISSING)  # 复现图片保存前形成的旧标记。
+        result = pipeline._with_fingerprint(result, prepared, inputs)
+        pipeline._save_question(db, job.id, token, key, prepared, result, inputs)
+        db.refresh(job)
+        cached = job.stage_outputs["zjw_questions"]["questions"][key]["result"]
+        artifacts = [db.get(ProcessingArtifact, uuid.UUID(ref["artifact_id"])) for ref in cached["figure_refs"]]
+        assert all(asset is not None and asset.import_job_id == job.id for asset in artifacts)
+        pipeline._publish(db, job.id, token, [cached], 1, inputs)
+        db.refresh(job)
+        candidate = db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)).one()
+        assert job.current_stage is ImportJobStage.embedding
+        assert candidate.status is CandidateStatus.review_required
+        assert [figure["option_label"] for figure in candidate.figures if figure["role"] == "stem"] == list(image_labels)
+        assert sum(figure["role"] == "solution" for figure in candidate.figures) == solution_crops
+        missing = image_labels != "ABCD"
+        assert (MISSING in candidate.split_evidence["problems"]) is missing
+        assert candidate.splitting_metrics["problems"] == candidate.split_evidence["problems"]
+        assert candidate.hard_gate_failed is missing
+        assert (MISSING in approval_blockers(candidate)) is missing
+        assert automatic_candidate_problem(
+            candidate, DuplicateDecision(kind="new"), QualityDecision("active", "auto_approved", 1), job=job,
+        ) == review_reason

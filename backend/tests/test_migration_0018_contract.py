@@ -337,7 +337,10 @@ def test_0019_backfills_revision_for_existing_provider():
 
 def test_0019_downgrade_rejects_import_job_snapshot_references():
     """确认 0019 降级时遇到导入任务快照引用 provider 修订会被拒绝。"""
-    with _temporary_migration_database("provider_revision_downgrade_blocked") as (
+    with _temporary_migration_database(
+        "provider_revision_downgrade_blocked",
+        target_revision="0019_provider_revisions",
+    ) as (
         alembic_config,
         database_engine,
     ):
@@ -394,7 +397,10 @@ def test_0019_downgrade_rejects_import_job_snapshot_references():
 
 def test_0019_downgrade_succeeds_without_snapshot_references():
     """确认没有快照引用时 0019 可正常降级并移除修订表。"""
-    with _temporary_migration_database("provider_revision_downgrade_allowed") as (
+    with _temporary_migration_database(
+        "provider_revision_downgrade_allowed",
+        target_revision="0019_provider_revisions",
+    ) as (
         alembic_config,
         database_engine,
     ):
@@ -1220,7 +1226,7 @@ def test_0018_foreign_keys_follow_the_deletion_matrix(migrated_database):
         ("embedding_refresh_failures", "candidate_id"): "CASCADE",
         ("embedding_refresh_failures", "provider_revision_id"): "RESTRICT",
         ("embedding_refresh_failures", "question_id"): "CASCADE",
-        ("import_jobs", "batch_id"): "CASCADE",
+        ("import_jobs", "batch_id"): "SET NULL",
         ("import_jobs", "paper_id"): "RESTRICT",
         ("model_bindings", "provider_id"): "RESTRICT",
         ("model_bindings", "provider_revision_id"): "RESTRICT",

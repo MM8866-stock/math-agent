@@ -26,14 +26,15 @@ RecordingSession 快照模拟「另一个 worker 已提交」的替代尝试 B�
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
 import json
 import os
 import sys
 import tempfile
 import traceback
 import uuid
-import contextlib
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -134,6 +135,18 @@ from app.models.paper import Paper  # noqa: E402
 from app.models.model_binding import ModelBinding  # noqa: E402
 from app.models.model_purpose_control import ModelPurposeControl  # noqa: E402
 from app.services.imports.ai_review_contract import canonical_hash  # noqa: E402
+
+_BASE_ENV = dict(os.environ)
+_BASE_CWD = os.getcwd()
+_ORIGINAL_SEAMS = {
+    "active_embedding_snapshot": embed_module.active_embedding_snapshot,
+    "resolve_embedding_binding": embed_module.resolve_embedding_binding,
+    "upsert_candidate_embeddings": embed_module.upsert_candidate_embeddings,
+    "run_embedding": embed_module.run_embedding,
+    "embed_time": embed_module.time,
+    "runner_embedding": dispatcher._RUNNERS["embedding"],
+    "fail_unexpected": dispatcher._fail_unexpected,
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -549,7 +562,7 @@ LIVE_OWNER = "worker-a"
 
 def _embedding_state(token, owner, *, expires_in=300, status="running", base=None):
     # 租约时刻必须相对真实时钟，否则 _lease_expired 会按过期处理。
-    anchor = base or CLOCK
+    anchor = base or datetime.now(timezone.utc)
     return {
         "status": status,
         "progress": 0.0,
@@ -1948,11 +1961,29 @@ def _provenance():
     }
 
 
-def main(argv):
-    name = argv[1]
+def _reset_state() -> None:
+    embed_module.active_embedding_snapshot = _ORIGINAL_SEAMS["active_embedding_snapshot"]
+    embed_module.resolve_embedding_binding = _ORIGINAL_SEAMS["resolve_embedding_binding"]
+    embed_module.upsert_candidate_embeddings = _ORIGINAL_SEAMS["upsert_candidate_embeddings"]
+    embed_module.run_embedding = _ORIGINAL_SEAMS["run_embedding"]
+    embed_module.time = _ORIGINAL_SEAMS["embed_time"]
+    dispatcher._RUNNERS["embedding"] = _ORIGINAL_SEAMS["runner_embedding"]
+    dispatcher._fail_unexpected = _ORIGINAL_SEAMS["fail_unexpected"]
+    UPSSERTS.clear()
+    os.environ.clear()
+    os.environ.update(_BASE_ENV)
+    os.chdir(_BASE_CWD)
+
+
+def _execute_scenario(name: str) -> dict:
     scenario = SCENARIOS[name]
+    stderr_buffer = io.StringIO()
+    _reset_state()
     try:
-        payload = {
+        provenance = _provenance()
+        with contextlib.redirect_stderr(stderr_buffer):
+            observed = scenario()
+        return {
             "ok": True,
             "scenario": name,
             "guards": {
@@ -1960,15 +1991,29 @@ def main(argv):
                 "session": "RecordingSession (explicit commit snapshot, no database)",
                 "module_loading": "normal package import from repository backend",
             },
-            "provenance": _provenance(),
-            "observed": scenario(),
+            "provenance": provenance,
+            "observed": observed,
+            "stderr": stderr_buffer.getvalue(),
         }
     except Exception:
-        payload = {
+        return {
             "ok": False,
             "scenario": name,
             "error": traceback.format_exc(),
+            "stderr": stderr_buffer.getvalue(),
         }
+    finally:
+        _reset_state()
+
+
+def main(argv):
+    if len(argv) >= 3 and argv[1] == "--batch":
+        payload = {
+            "batch": True,
+            "results": {name: _execute_scenario(name) for name in argv[2:]},
+        }
+    else:
+        payload = _execute_scenario(argv[1])
     sys.stdout.write(json.dumps(payload, ensure_ascii=False, default=str))
     return 0
 

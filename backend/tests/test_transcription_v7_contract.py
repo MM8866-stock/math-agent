@@ -12,6 +12,7 @@ from app.services.imports import ai_review
 from app.services.imports.ai_review import current_ai_review_passed
 from app.services.imports.ai_review_contract import ReviewFailure, evaluate_response, review_echo_token
 from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA, serialize_transcription_v7_result
+from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 from tests.test_review_audit_and_baseline import _attach_valid_ai_record, _make_candidate, _make_job
 from tests.test_transcription_v4_contract import _evidence, _request
 from tests.test_transcription_v5_contract import figure_request
@@ -331,3 +332,31 @@ def test_replay_verifies_wire_and_server_projection():
         changed = deepcopy(candidate)
         changed.split_evidence["ai_review"][key][field] = value
         assert not current_ai_review_passed(changed, job)
+
+
+def _annotated_request():
+    # 模拟解析 OCR 产出了正文，但漏掉原图独立一行的短答案。
+    req = _request(solution_text="原图已有的解析正文。")
+    req["source_context"]["pipeline_version"] = PIPELINE_ZJW_QUESTION
+    req["bundle"].update(answer_state="selected", solution_state="selected")
+    req["images"].append(
+        {"image_id": "part:answer", "role": "answer_solution", "mime_type": "image/png"}
+    )
+    return req
+
+
+@pytest.mark.parametrize("has_visible_answer", [True, False])
+def test_mineru_missing_short_answer_requires_original_image_evidence(has_visible_answer):
+    req = _annotated_request()
+    data = wire(req)
+    evidence = {"image_ids": ["part:answer"], "observation": "解析原图独立一行清楚写有答案 A"}
+    if has_visible_answer:
+        data["fields"]["answer_text"] = {"value": "A", "evidence": evidence}
+    else:
+        data["fields"]["answer_text"] = {
+            "problem": "source_unreadable",
+            "evidence": {**evidence, "observation": "解析原图的独立答案行不可辨认"},
+        }
+    decision = evaluate_response(data, req, blockers=["answer_expected_missing"])
+    assert decision.status == ("passed" if has_visible_answer else "needs_review")
+    assert decision.corrections == ({"answer_text": "A"} if has_visible_answer else {})

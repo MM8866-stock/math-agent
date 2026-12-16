@@ -217,7 +217,9 @@ async def test_expired_preview_is_removed_and_fresh_orphans_wait_for_grace(
     assert await _rows(ComposerResource) == []
 
 
-async def test_orphan_age_boundary_is_strictly_greater_than_24h(composer_storage_root) -> None:
+async def test_orphan_age_boundary_is_strictly_greater_than_24h(
+    clean_business_tables, composer_storage_root
+) -> None:
     """恰好 24h 的孤儿 snapshot/resource/文件不删，超过 1 秒才删。"""
 
     now = _utc_now()
@@ -413,7 +415,7 @@ async def test_shared_snapshot_and_resource_are_protected_by_saved_item(
 # 平面扫描与安全删除
 # --------------------------------------------------------------------------- #
 async def test_orphan_scan_is_flat_and_ignores_dirs_symlinks_and_unknown_names(
-    composer_storage_root
+    clean_business_tables, composer_storage_root
 ) -> None:
     """只删 composer 平面下本服务命名的普通文件；目录/未知名称/符号链接原样保留。"""
 
@@ -452,7 +454,9 @@ async def test_orphan_scan_is_flat_and_ignores_dirs_symlinks_and_unknown_names(
     assert outside.read_bytes() == b"outside-bytes"
 
 
-async def test_unsafe_resource_keys_are_never_deleted(composer_storage_root) -> None:
+async def test_unsafe_resource_keys_are_never_deleted(
+    clean_business_tables, composer_storage_root
+) -> None:
     """非法来源键（穿越/绝对路径）只记失败，不触碰 composer 之外的文件。"""
 
     now = _utc_now()
@@ -610,7 +614,9 @@ async def test_second_phase_delete_failure_leaves_retryable_rows(
 # --------------------------------------------------------------------------- #
 # 计数契约与并发
 # --------------------------------------------------------------------------- #
-async def test_counts_are_fixed_and_rerun_has_no_business_effect(composer_storage_root) -> None:
+async def test_counts_are_fixed_and_rerun_has_no_business_effect(
+    clean_business_tables, composer_storage_root
+) -> None:
     """返回值只含固定计数键；空库重复执行全部为 0。"""
 
     now = _utc_now()
@@ -623,6 +629,7 @@ async def test_counts_are_fixed_and_rerun_has_no_business_effect(composer_storag
 
 
 async def test_gc_waits_for_resource_lock_and_sees_new_committed_rows(
+    clean_business_tables,
     composer_storage_root,
 ) -> None:
     """GC 在资源锁上等待；锁内提交的 saved 卷及其资源不得被当成孤儿。"""

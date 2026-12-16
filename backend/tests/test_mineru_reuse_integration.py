@@ -5,9 +5,7 @@ from datetime import datetime, timedelta, timezone
 import uuid
 
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import select
 
 from app.config import settings
 from app.models import CandidateStatus, ImportJob, ImportJobStatus, ModelBinding, PaperQuestion, QuestionCandidate
@@ -24,17 +22,14 @@ from app.services.imports.stages.route import run_route
 from app.services.questions.source_review import approval_blockers
 from app.services.questions.regeneration import run_regeneration
 from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
-from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal
+from tests.conftest import TestSessionLocal
 from tests.mineru_region_fixtures import ADMIN, FakeMinerUClient, RecordingGateway, _snapshot, confirm_kwargs, install_gateway, mineru_result, seed_region_job
 
 
 @pytest.fixture
-def sessions(clean_business_tables):
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    try:
-        yield sessionmaker(engine, expire_on_commit=False)
-    finally:
-        engine.dispose()
+def sessions(clean_business_tables, sync_session_factory):
+    """复用共享 NullPool 同步会话工厂并保持与外部导入方的 clean_business_tables 兼容。"""
+    return sync_session_factory
 
 
 class Gateway(RecordingGateway):

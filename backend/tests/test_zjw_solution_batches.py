@@ -24,14 +24,36 @@ from tests.test_zjw_solution_figures import _png
 from tests.test_zjw_solution_mineru import _block, _result, _rgb_png
 
 
+_DB_BASELINE_MODULE: object = None
+
+
 @pytest.fixture
-def db(sync_session_factory, clean_business_tables, monkeypatch, tmp_path, no_outbound_model_calls):
+def db(setup_database, sync_session_factory, request, monkeypatch, tmp_path, no_outbound_model_calls):
+    """复用共享同步会话工厂并按模块建立一次基线、每例结束后独占清理（2N→N+1）。
+
+    多个组卷网测试模块直接 ``from tests.test_zjw_solution_batches import db``；
+    在夹具内部复用 ``committed_support._clean`` 可使全部复用方自动获得 ``2N→N+1``
+    清理语义，无需每个外部模块重复注册 ``committed_case``。
+    """
+    global _DB_BASELINE_MODULE
+    from tests.committed_support import _clean
+
+    if _DB_BASELINE_MODULE is not request.module:
+        _clean(setup_database, request)
+        _DB_BASELINE_MODULE = request.module
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     monkeypatch.setattr(settings, "MINERU_MODEL_VERSION", "vlm")
     monkeypatch.setattr(settings, "MINERU_TOKEN", "offline-test-token")
     monkeypatch.setattr(settings, "MINERU_MAX_POLLS", 3)
-    with sync_session_factory() as session:
-        yield session
+    try:
+        with sync_session_factory() as session:
+            yield session
+    finally:
+        try:
+            _clean(setup_database, request)
+        except Exception:
+            _DB_BASELINE_MODULE = None
+            raise
 
 
 def _setup(db, monkeypatch, count=1, version=6, *, flat_blocks=None):
@@ -224,6 +246,8 @@ def test_resume_after_upload(db, monkeypatch, sync_session_factory):
     assert _record(job)["poll_count"] == 1 and _record(job)["submit_attempt_count"] == 1
     assert db.scalar(select(QuestionCandidate.id)) is None
     monkeypatch.setattr(pipeline, "_cookie_for", lambda *_: pytest.fail("已封存的转写不再需要来源 Cookie"))
+    job.status = ImportJobStatus.queued
+    db.commit()
     run()
     assert job.current_stage == ImportJobStage.embedding, job.error_detail
     assert calls["submit"] == [1] and calls["extract"] == ["q0001"]
@@ -311,8 +335,20 @@ def test_cached_budget_and_changed_boxes(db, monkeypatch, protected):
     assert result["input_fingerprint"] == cached["input_fingerprint"]
     current = db.scalars(select(QuestionCandidate).where(QuestionCandidate.status != CandidateStatus.superseded)).one()
     if protected:
-        assert job.error_code == "ZJW_SOURCE_CHANGED" and current.id == first_id
+        # eb5b832d：人工编辑候选以同源材料（bundle_hash）受保护，仅定位框变化时保留人工候选。
+        assert job.current_stage == ImportJobStage.embedding and job.error_code is None
+        assert current.id == first_id
         assert current.split_evidence["input_fingerprint"] == fingerprint
+        assert current.split_evidence[SOLUTION_FIGURE_FIELD]["regions"][0]["rect"] == [0, 20, 700, 900]
+        # 若封存材料 bundle_hash 实际变更，仍必须拒绝覆盖并报 ZJW_SOURCE_CHANGED。
+        current.split_evidence = {**current.split_evidence, "bundle_hash": "0" * 64}
+        job.current_stage = ImportJobStage.extracting_questions
+        job.status = ImportJobStatus.queued
+        db.commit()
+        run()
+        assert job.status == ImportJobStatus.failed and job.error_code == "ZJW_SOURCE_CHANGED"
+        kept = db.scalars(select(QuestionCandidate).where(QuestionCandidate.status != CandidateStatus.superseded)).one()
+        assert kept.id == first_id and kept.split_evidence["input_fingerprint"] == fingerprint
     else:
         assert job.current_stage == ImportJobStage.embedding and current.id != first_id
         assert current.split_evidence["input_fingerprint"] != fingerprint
@@ -379,12 +415,16 @@ def test_confirmed_missing_receipt_uses_remaining_budget_only(db, monkeypatch, s
     with pytest.raises(SystemExit) as repeated:
         cli.main()
     assert repeated.value.code != 0
+    job.status = ImportJobStatus.queued
+    db.commit()
     run()
     assert _record(job)["submit_attempt_count"] == 2 and _record(job)["status"] == "reserved"
     monkeypatch.setattr(cli.sys, "argv", [*argv[:-1], "2", "--confirm-not-submitted"])
     with pytest.raises(SystemExit) as exhausted:
         cli.main()
     assert exhausted.value.code != 0
+    job.status = ImportJobStatus.queued
+    db.commit()
     run()
     assert calls["submit"] == ["timeout", "timeout"]
     assert db.scalars(select(AuditEvent.evidence).where(
@@ -409,7 +449,7 @@ async def test_manifest_retry_refuses_unfinished_ai_review_recovery(manifest, sy
         await db.commit()
         with pytest.raises(BusinessError) as denied:
             await retry_batch_item(db, item_id=item.id, identity=identity)
-        assert denied.value.code == ErrorCode.TASK_NOT_RETRYABLE and "原任务" in denied.value.message
+        assert denied.value.code == ErrorCode.TASK_NOT_RETRYABLE and "original job" in denied.value.message
         assert item.job_id == job_id and item.status == ImportBatchItemStatus.failed
         assert not db.dirty
     assert advance(sync_session_factory, manifest) is None

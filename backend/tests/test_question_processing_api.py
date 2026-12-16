@@ -20,6 +20,10 @@ from app.models.question_metadata import QuestionMetadataRun
 from app.schemas.process_policy import parameter_defaults
 from app.services.metadata.catalog import REQUIRED_DIMENSION_MAX_SCORES
 from app.services.question_processing import jobs
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.test_question_processing_pipeline import (
     FakeGateway,
     make_question,
@@ -29,7 +33,11 @@ from tests.test_question_processing_pipeline import (
     vector,
 )
 
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
+
+@pytest.fixture(autouse=True)
+def _isolated_database(request):
+    if "db_session" in request.fixturenames or "client" in request.fixturenames:
+        request.getfixturevalue("committed_case")
 
 BASE = "/api/v1/questions"
 
@@ -902,7 +910,7 @@ async def test_distinct_keys_join_active_run_and_both_replay(client, db_session,
     ) == 1, "两个已接受键都不得在终态后新建任务"
 
 
-async def test_same_key_concurrently_creates_single_run(clean_business_tables, dispatched):
+async def test_same_key_concurrently_creates_single_run(committed_case, dispatched):
     """并发同键（各自独立会话）只能产生一个任务，另一个复用同一任务。"""
 
     import asyncio

@@ -15,7 +15,7 @@ from cryptography.fernet import Fernet
 
 from app.api.dependencies import Identity, UserRole
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
-from app.clients.split_constants import SECONDARY_REVIEW_PURPOSE
+from app.clients.split_constants import SOLUTION_GENERATION_PURPOSE
 from app.config import settings
 from app.models import (
     ImportBatch,
@@ -144,7 +144,7 @@ async def _seed_bindings(db):
     await db.flush()
     await db.run_sync(lambda sync: publish_rubric_seed(sync, version_key=RUBRIC_KEY))
     for purpose, model_name in (
-        (SECONDARY_REVIEW_PURPOSE, "chat-model"),
+        (SOLUTION_GENERATION_PURPOSE, "chat-model"),
         (QUESTION_EMBEDDING_PURPOSE, "embedding-model"),
     ):
         provider = ModelProvider(
@@ -206,7 +206,7 @@ async def _seed_bindings(db):
                 max_output_tokens=2048,
                 context_window=32768,
                 supports_images=False,
-                supports_chat=purpose == SECONDARY_REVIEW_PURPOSE,
+                supports_chat=purpose == SOLUTION_GENERATION_PURPOSE,
                 supports_embeddings=purpose == QUESTION_EMBEDDING_PURPOSE,
                 is_configured=True,
             )

@@ -1,7 +1,7 @@
 """transcription-v4 纯合同回归：确定修正应用、伪造成本、证据与历史兼容。
 
 不连库、不出站；只构造真实请求形状的纯值对象，校验服务端公开结果。
-真实保存/重放/并发保护由 ``test_transcription_v4_persistence.py`` 覆盖。
+真实保存/重放/并发保护由 ``test_transcription_v6_persistence.py`` 覆盖。
 """
 
 from __future__ import annotations
@@ -12,10 +12,16 @@ import json
 import pytest
 
 from app.services.imports.ai_review_contract import ReviewFailure, evaluate_response
+from app.services.imports.ai_review_transcription import (
+    SYSTEM_PROMPT as TRANSCRIPTION_V3_SYSTEM_PROMPT,
+    TRANSCRIPTION_SCHEMA,
+    serialize_transcription_result,
+)
 from app.services.imports.ai_review_transcription_v4 import (
     TRANSCRIPTION_V4_CHECK_NAMES,
     TRANSCRIPTION_V4_SCHEMA,
 )
+from app.services.questions.content_provenance import serialize_ai_review
 
 IMAGE = {"image_id": "part:p1", "role": "question", "mime_type": "image/png"}
 MODEL = {
@@ -534,3 +540,209 @@ def test_identity_mismatch_is_rejected():
     with pytest.raises(ReviewFailure) as error:
         _evaluate(payload, request)
     assert error.value.code == "ai_review_identity_mismatch"
+
+
+# ------------------------------------------------------- 图文 v3 纯值契约重放
+
+
+def _v3_request(
+    *,
+    answer_text: str | None = None,
+    solution_text: str | None = None,
+    answer_state: str = "source_absent",
+    solution_state: str = "source_absent",
+    question_type: str = "subjective",
+    options_json: object = None,
+    figure_assets: list | None = None,
+    parts: tuple[tuple[str, str], ...] = (("stem", "question"),),
+) -> dict:
+    return {
+        "schema": "question-ai-review-v1",
+        "response_schema": TRANSCRIPTION_SCHEMA,
+        "job_id": "job-1",
+        "candidate_id": "cand-1",
+        "question_key": "q0001",
+        "bundle_hash": "b" * 64,
+        "input_content_hash": "a" * 64,
+        "candidate": {
+            "question_type": question_type,
+            "stem_text": "题干",
+            "options_json": options_json,
+            "answer_text": answer_text,
+            "solution_text": solution_text,
+            "formulas": None,
+            "figures": None,
+        },
+        "source_context": {"pipeline_version": "mineru-region-v1", "source_edition": None},
+        "content_provenance": {},
+        "bundle": {
+            "question_key": "q0001", "question_no": "1", "bundle_hash": "b" * 64,
+            "answer_state": answer_state, "solution_state": solution_state,
+            "answer_in_source": None, "solution_in_source": None, "problems": [],
+            "parts": [
+                {"part_id": part_id, "role": role, "page_no": 1, "rect": [0, 0, 10, 10],
+                 "image_sha256": "c" * 64, "kind": "question_render"}
+                for part_id, role in parts
+            ],
+            "figure_assets": list(figure_assets or []),
+        },
+        "images": [
+            {"image_id": f"part:{part_id}", "role": role, "sha256": "c" * 64,
+             "mime_type": "image/png", "data": b"\x89PNG\r\n\x1a\n"}
+            for part_id, role in parts
+        ],
+        "model": dict(MODEL),
+    }
+
+
+def _v3_response(request: dict) -> dict:
+    return {
+        "schema_version": TRANSCRIPTION_SCHEMA,
+        "candidate_id": request["candidate_id"],
+        "bundle_hash": request["bundle_hash"],
+        "input_content_hash": request["input_content_hash"],
+        "inspected_image_ids": [image["image_id"] for image in request["images"]],
+        "content_checks": {"source_completeness": "complete", "transcription": "consistent",
+                           "figure_correspondence": "not_applicable"},
+        "source_content": {"answer": "absent", "solution": "absent"},
+        "field_checks": {"stem_text": "ok", "options_json": "not_applicable",
+                         "answer_text": "not_applicable", "solution_text": "not_applicable",
+                         "figures": "not_applicable"},
+        "corrections": [], "source_conflicts": [], "issues": [],
+    }
+
+
+def _v3_evidence(request: dict) -> dict:
+    return {"image_ids": [request["images"][0]["image_id"]], "observation": "送审图片中的原文"}
+
+
+def _v3_issue(request: dict, field: str, certainty: str = "confirmed") -> dict:
+    return {"code": "transcription_difference", "field": field, "certainty": certainty,
+            "message": "图文需要核对", "evidence": _v3_evidence(request)}
+
+
+def test_source_without_answers_and_solutions_passes_without_additions():
+    request = _v3_request()
+    decision = evaluate_response(_v3_response(request), request, blockers=[])
+    assert decision.status == "passed"
+    assert decision.additions == {}
+    assert set(decision.checks) == {
+        "source_completeness", "question_completeness", "figure_correspondence", "transcription",
+        "options_and_formulas", "answer_presence", "solution_presence",
+    }
+    assert "answer_correctness" not in decision.checks
+    assert decision.result["schema_version"] == TRANSCRIPTION_SCHEMA
+
+
+def test_original_math_errors_do_not_add_math_gate():
+    request = _v3_request(answer_text="原图答案 A", solution_text="原图的错误推导",
+                          answer_state="selected", solution_state="selected")
+    response = _v3_response(request)
+    response["source_content"] = {"answer": "present", "solution": "present"}
+    response["field_checks"].update(answer_text="ok", solution_text="ok")
+    decision = evaluate_response(response, request, blockers=[])
+    assert decision.status == "passed"
+    assert decision.additions == {}
+    assert "禁止解题、验算" in TRANSCRIPTION_V3_SYSTEM_PROMPT
+    assert "不得纠正来源的数学错误" in TRANSCRIPTION_V3_SYSTEM_PROMPT
+
+
+def test_source_role_metadata_conflict_alone_does_not_block():
+    request = _v3_request(answer_text="C")
+    response = _v3_response(request)
+    response["source_content"]["answer"] = "present"
+    response["field_checks"]["answer_text"] = "ok"
+    response["source_conflicts"] = [{"field": "bundle.answer_state", "declared": "source_absent",
+                                     "observed": "present", "evidence": _v3_evidence(request)}]
+    decision = evaluate_response(response, request, blockers=[])
+    assert decision.status == "passed"
+    assert decision.result["source_conflicts"]
+
+
+def test_source_present_candidate_empty_requires_review_not_generation():
+    request = _v3_request()
+    response = _v3_response(request)
+    response["source_content"]["answer"] = "present"
+    response["field_checks"]["answer_text"] = "missing"
+    response["corrections"] = [{"field": "answer_text", "value": "C", "source": "original",
+                                "reason": "图片有答案但字段为空", "evidence": _v3_evidence(request)}]
+    decision = evaluate_response(response, request, blockers=[])
+    assert decision.status == "needs_review"
+    assert decision.additions == {}
+    assert request["candidate"]["answer_text"] is None
+
+
+@pytest.mark.parametrize("kind", ["unsupported_text", "uncertain", "incomplete", "wrong_figure"])
+def test_actual_transcription_uncertainty_and_bad_materials_require_review(kind):
+    request = _v3_request(answer_text="多出的答案" if kind == "unsupported_text" else None)
+    response = _v3_response(request)
+    if kind == "unsupported_text":
+        response["field_checks"]["answer_text"] = "incorrect"
+        response["issues"] = [_v3_issue(request, "answer_text")]
+    elif kind == "uncertain":
+        response["source_content"]["answer"] = "uncertain"
+        response["field_checks"]["answer_text"] = "uncertain"
+        response["issues"] = [_v3_issue(request, "answer_text", "uncertain")]
+    elif kind == "incomplete":
+        response["content_checks"]["source_completeness"] = "incomplete"
+        response["issues"] = [_v3_issue(request, "source_completeness")]
+    else:
+        response["content_checks"]["figure_correspondence"] = "mismatched"
+        response["field_checks"]["figures"] = "incorrect"
+        response["issues"] = [_v3_issue(request, "figures")]
+    decision = evaluate_response(response, request, blockers=[])
+    assert decision.status == "needs_review"
+    assert decision.additions == {}
+
+
+@pytest.mark.parametrize("mutation", [
+    "generation", "mathematics", "v2", "identity", "fake_image", "missing_image", "duplicate_json",
+    "empty_answer_ok", "stem_not_applicable", "choice_not_applicable", "figure_not_applicable",
+])
+def test_v3_rejects_invalid_wire_and_inapplicable_bypasses(mutation):
+    request = _v3_request()
+    response = _v3_response(request)
+    if mutation == "generation":
+        response["generated_content"] = {"answer_text": None, "solution_text": None}
+    elif mutation == "mathematics":
+        response["content_checks"]["answer_correctness"] = "correct"
+    elif mutation == "v2":
+        response["schema_version"] = "question-ai-review-compact-v2"
+    elif mutation == "identity":
+        response["candidate_id"] = "some-other-candidate"
+    elif mutation == "fake_image":
+        response["inspected_image_ids"] = ["part:other"]
+    elif mutation == "missing_image":
+        response["inspected_image_ids"] = []
+    elif mutation == "duplicate_json":
+        raw = json.dumps(response)
+        response = '{"candidate_id":"fake",' + raw[1:]
+    elif mutation == "empty_answer_ok":
+        response["source_content"]["answer"] = "present"
+        response["field_checks"]["answer_text"] = "ok"
+    elif mutation == "stem_not_applicable":
+        response["field_checks"]["stem_text"] = "not_applicable"
+    elif mutation == "choice_not_applicable":
+        request["candidate"]["question_type"] = "choice"
+    else:
+        request["bundle"]["figure_assets"] = [{"figure_id": "f-real"}]
+    with pytest.raises(ReviewFailure):
+        evaluate_response(response, request, blockers=[])
+
+
+def test_real_structural_blocker_cannot_be_projected_away():
+    request = _v3_request()
+    decision = evaluate_response(_v3_response(request), request, blockers=["missing_figure"])
+    assert decision.status == "needs_review"
+    assert any(item["code"] == "ai_review_structural_gate" for item in decision.issues)
+
+
+def test_public_result_is_strict_and_does_not_leak_private_response():
+    request = _v3_request()
+    result = evaluate_response(_v3_response(request), request, blockers=[]).result
+    record = {"schema": "question-ai-review-v1", "status": "passed", "result": result,
+              "_validated_response": {"private": "secret"}, "_input_snapshot": {"token": "secret"}}
+    public = serialize_ai_review(record)
+    assert public["result"] == result
+    assert "secret" not in json.dumps(public)
+    assert serialize_transcription_result({**result, "private": "secret"}) is None

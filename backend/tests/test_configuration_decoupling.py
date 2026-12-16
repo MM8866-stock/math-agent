@@ -3,14 +3,18 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 import uuid
 import pytest
 
-
-from app.schemas.settings import ModelBindingResponse, QuestionSplitParameters
+from app.schemas.settings import ModelBindingResponse, QuestionSplitParameters, ReviewPolicyUpdate
+from app.services.imports import execution_config, recognition
+from app.services.settings import review_policy
 from app.services.settings.model_capabilities import model_request_parameters
 from app.services.questions.duplicate_matcher import decide_duplicate
+from app.services.questions.publication import frozen_duplicate_detection_enabled
 from app.services.questions.quality_router import ReviewPolicySnapshot
+from app.utils.errors import BusinessError
 
 
 def test_sparse_response_is_selected_by_purpose_not_timeout():
@@ -158,3 +162,223 @@ def test_page_configuration_can_only_tighten_the_hard_limit():
     with pytest.raises(ValidationError, match="MAX_PAGES"):
         Settings(MAX_PAGES=41)
     assert Settings(MAX_PAGES=20).MAX_PAGES == 20
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pipeline", ["mineru-region-v1", "zjw-question-llm-v1"])
+async def test_current_without_explicit_new_pdf_selection_preserves_parent_route(
+    pipeline, monkeypatch
+):
+    freeze = AsyncMock(return_value={"pipeline_version": pipeline})
+    monkeypatch.setattr(recognition, "freeze_region_selection", freeze)
+    monkeypatch.setattr(execution_config, "inherit_config", AsyncMock())
+    with pytest.raises(BusinessError, match="显式选择"):
+        await execution_config.current_config(
+            None, {"recognition_mode": recognition.MODE_VISION, "source_edition": "annotated"}, pipeline
+        )
+    freeze.assert_not_called()
+
+
+# ------------------------------------------------------- 审核策略与模型热切换纯回归
+
+
+def _policy_payload(**overrides):
+    payload = {
+        "version": 3,
+        "auto_approve_enabled": True,
+        "auto_approve_min_confidence": 0.95,
+        "provisional_min_confidence": 0.80,
+        "random_sample_rate": 0.10,
+        "similar_candidate_threshold": 0.92,
+        "auto_duplicate_threshold": 0.98,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_review_policy_update_omitted_duplicate_detection_parses_as_none():
+    body = ReviewPolicyUpdate.model_validate(_policy_payload())
+
+    assert body.duplicate_detection_enabled is None
+
+
+def test_review_policy_update_explicit_flag_is_preserved():
+    body = ReviewPolicyUpdate.model_validate(
+        _policy_payload(duplicate_detection_enabled=False)
+    )
+
+    assert body.duplicate_detection_enabled is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("current_exists", "overrides", "expected_flag"),
+    [(True, {}, False), (True, {"duplicate_detection_enabled": True}, True), (False, {}, True)],
+)
+async def test_update_review_policy_resolves_duplicate_detection(
+    monkeypatch, current_exists, overrides, expected_flag,
+):
+    version = 3 if current_exists else 1
+    current = None
+    if current_exists:
+        values = review_policy.DEFAULT_REVIEW_POLICY.model_dump()
+        values["duplicate_detection_enabled"] = False
+        current = SimpleNamespace(version=version, is_current=True, retired_at=None, **values)
+
+    async def _noop(*_args, **_kwargs):
+        return None
+
+    async def _select_current(_db, *, for_update=False):
+        return current
+
+    monkeypatch.setattr(review_policy, "lock_question_embedding_purpose", lambda _db: None)
+    monkeypatch.setattr(review_policy, "_lock_policy_scope", _noop)
+    monkeypatch.setattr(review_policy, "_select_current", _select_current)
+    monkeypatch.setattr(review_policy, "append_audit_event", _noop)
+
+    session = SimpleNamespace(
+        run_sync=_noop,
+        flush=_noop,
+        add=lambda _policy: None,
+    )
+    body = ReviewPolicyUpdate.model_validate(_policy_payload(version=version, **overrides))
+    policy = await review_policy.update_review_policy(
+        session, body=body, actor=SimpleNamespace(user_id=uuid.uuid4())
+    )
+
+    assert policy.version == version + 1
+    assert policy.duplicate_detection_enabled is expected_flag
+
+
+def test_frozen_duplicate_detection_enabled_prefers_job_snapshot():
+    job = SimpleNamespace(
+        stage_inputs={"review_policy_snapshot": {"duplicate_detection_enabled": False}}
+    )
+    policy = SimpleNamespace(duplicate_detection_enabled=True)
+
+    assert frozen_duplicate_detection_enabled(job, policy) is False
+
+
+def test_frozen_duplicate_detection_enabled_falls_back_to_current_policy():
+    job = SimpleNamespace(stage_inputs={})
+    policy = SimpleNamespace(duplicate_detection_enabled=False)
+
+    assert frozen_duplicate_detection_enabled(job, policy) is False
+    assert frozen_duplicate_detection_enabled(SimpleNamespace(stage_inputs=None), None) is True
+
+
+def test_p2_relocate_does_not_require_mineru_token_in_recognition_guard(monkeypatch):
+    """P2-8: 重新定位复用已有 MinerU 产物，移除 MINERU_TOKEN 时不阻塞校验；新建/重解析仍强校验。"""
+    from app.config import settings
+    from app.services.imports.recognition import _require_mineru_region
+
+    monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
+    monkeypatch.setattr(settings, "MINERU_TOKEN", "")
+    assert _require_mineru_region(require_token=False) is None
+    with pytest.raises(BusinessError):
+        _require_mineru_region(require_token=True)
+
+
+def test_load_frozen_model_follows_active_binding_for_hot_swap(monkeypatch):
+    """验证 load_frozen_model 按用途实时读取当前启用的模型与最新版本，并兼容降级 thinking_level。"""
+    from app.models import ModelBindingStatus, ModelProvider
+    from app.utils.errors import ErrorCode
+
+    old_binding_id = uuid.uuid4()
+    active_binding_id = uuid.uuid4()
+    provider_id = uuid.uuid4()
+    revision_id = uuid.uuid4()
+    active_binding = SimpleNamespace(
+        id=active_binding_id,
+        purpose="question_extract_vision",
+        status=ModelBindingStatus.active,
+        is_enabled=True,
+        config_version=9,
+        provider_id=provider_id,
+        model_name="hot-swapped-vision-v2",
+        parameters={"api_path": "/chat/completions"},
+    )
+    provider = SimpleNamespace(id=provider_id, version=3, is_enabled=True)
+    revision = SimpleNamespace(
+        id=revision_id,
+        provider_id=provider_id,
+        provider_version=3,
+        revoked_at=None,
+        api_key_ciphertext=b"cipher",
+        api_base_url="https://hot.example/v1",
+        api_style="chat_completions",
+        headers_ciphertext=None,
+        model_configs=[{
+            "id": "hot-swapped-vision-v2",
+            "supports_images": True,
+            "supports_reasoning": True,
+            "thinking_levels": ["minimal", "medium"],
+            "max_output_tokens": 8192,
+            "context_window": 128000,
+        }],
+    )
+    policy = SimpleNamespace(
+        parameters={"thinking_level": "xhigh", "temperature": 0.0, "max_attempts": 1}
+    )
+
+    class FakeDb:
+        def scalar(self, stmt):
+            sql = str(stmt)
+            if "model_bindings" in sql:
+                return active_binding
+            if "model_provider_revisions" in sql:
+                return revision
+            return None
+
+        def get(self, model, ident):
+            if model is ModelProvider and ident == provider_id:
+                return provider
+            return None
+
+    monkeypatch.setattr(recognition, "_decrypt_text", lambda _c: "plain-key")
+    monkeypatch.setattr(recognition, "_decrypt_headers", lambda _h: {})
+    monkeypatch.setattr(recognition, "current_policy_sync", lambda *_a, **_kw: policy)
+    monkeypatch.setattr(
+        recognition,
+        "runtime_capabilities_sync",
+        lambda *_a, **_kw: {
+            "supports_images": True,
+            "supports_reasoning": True,
+            "thinking_levels": ["minimal", "medium"],
+            "max_output_tokens": 8192,
+            "context_window": 128000,
+            "supports_temperature": True,
+            "default_thinking_level": None,
+        },
+    )
+
+    old_snapshot = {
+        "binding_id": str(old_binding_id),
+        "config_version": 1,
+        "purpose": "question_extract_vision",
+        "requested_purpose": "question_extract_vision",
+        "provider_version": 1,
+        "process_policy_version": 1,
+        "request_parameters": {},
+    }
+    loaded = recognition.load_frozen_model(FakeDb(), old_snapshot, purpose="question_extract_vision", images=True)
+    assert loaded.binding_id == active_binding_id
+    assert loaded.config_version == 9
+    assert loaded.model_name == "hot-swapped-vision-v2"
+    assert loaded.api_url == "https://hot.example/v1"
+    assert loaded.api_key == "plain-key"
+    assert loaded.revision_id == revision_id
+    assert loaded.thinking_level is None
+
+    # 停用用途时仍按 MODEL_NOT_CONFIGURED 拦截
+    active_binding.is_enabled = False
+    with pytest.raises(BusinessError) as disabled_exc:
+        recognition.load_frozen_model(FakeDb(), old_snapshot, purpose="question_extract_vision", images=True)
+    assert disabled_exc.value.code == ErrorCode.MODEL_NOT_CONFIGURED
+
+    # 凭证吊销时仍按 MODEL_NOT_CONFIGURED 拦截
+    active_binding.is_enabled = True
+    revision.revoked_at = "2026-12-15T16:00:00+00:00"
+    with pytest.raises(BusinessError) as revoked_exc:
+        recognition.load_frozen_model(FakeDb(), old_snapshot, purpose="question_extract_vision", images=True)
+    assert revoked_exc.value.code == ErrorCode.MODEL_NOT_CONFIGURED
