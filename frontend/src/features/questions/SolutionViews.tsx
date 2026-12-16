@@ -1,7 +1,7 @@
-// 模块职责：按正式题和试卷题次查看留存原图或结构化答案与解析。
+// 模块职责：按正式题和试卷题次查看 AI 解答、留存原图或结构化原卷答案与解析。
 'use client'
 
-import { ChevronDown } from 'lucide-react'
+import { BookOpen, Sparkles } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { ContentProvenance } from '@/components/ContentProvenance'
 import { QuestionFigures, questionFigures } from '@/components/QuestionContent'
@@ -34,13 +34,16 @@ function initialSource(entry: SolutionEntry, items: Sources) {
     item.paper_id === entry.fromPaperId && String(item.source_order) === entry.sourceOrder)
 }
 
-export function SolutionViews({ question, entry, onQuestionChanged, metadataActive, onActiveChange, metadataActionsRef }: {
-  metadataActive: boolean; onActiveChange: (active: boolean) => void; metadataActionsRef: (element: HTMLDivElement | null) => void
-  question: QuestionDto; entry: SolutionEntry; onQuestionChanged: () => Promise<void>
+export function SolutionViews({ question, entry, onQuestionChanged, metadataActive, onActiveChange }: {
+  metadataActive: boolean
+  onActiveChange: (active: boolean) => void
+  question: QuestionDto
+  entry: SolutionEntry
+  onQuestionChanged: () => Promise<void>
 }) {
-  const [selection, setSelection] = useState<SolutionEntry['solutionView'] | 'closed'>()
-  const defaultView = entry.solutionView ?? (question.pilot_solution ? 'ai' : undefined)
-  const view = selection === undefined ? defaultView : selection === 'closed' ? undefined : selection
+  const [selection, setSelection] = useState<SolutionEntry['solutionView']>()
+  const view: NonNullable<SolutionEntry['solutionView']> = selection ?? entry.solutionView ?? 'ai'
+  const [headerAction, setHeaderAction] = useState<HTMLDivElement | null>(null)
   const [sources, setSources] = useState<QuestionSolutionSourcesDto | null>(null)
   const [failed, setFailed] = useState(false)
   const [selectedId, setSelectedId] = useState<string>()
@@ -57,50 +60,73 @@ export function SolutionViews({ question, entry, onQuestionChanged, metadataActi
     return () => controller.abort()
   }, [view, sources, failed, question.id])
 
+  const originalFields = solutionFields(question).filter(({ group }) => group !== 'ai')
+  const originalTabLabel = originalFields.some(({ group }) => group === 'other') ? '题库解析' : '原卷解析'
+
   return (
-    <>
-      <div className="grid grid-cols-[auto_auto] gap-2 sm:inline-grid">
-        {solutionViews.map(({ value }) => (
-          <button
-            key={value}
-            type="button"
-            aria-expanded={view === value}
-            aria-pressed={view === value}
-            onClick={() => {
-              setSelection(view === value ? 'closed' : value)
-            }}
-            className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 px-2 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 aria-pressed:border-blue-700 aria-pressed:bg-blue-50 aria-pressed:text-blue-800 sm:px-4"
-          >
-            {value === 'original' ? '原始答案与解析' : 'AI 自动生成'}
-            <ChevronDown aria-hidden size={16} className={view === value ? 'rotate-180' : ''} />
-          </button>
-        ))}
+    <section aria-label="解答与解析" className="min-w-0 rounded-[15px] border border-[#dee6e9] bg-white shadow-[0_2px_4px_rgba(23,58,71,0.02)]">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-[#dee6e9] px-5 text-[#627585] sm:gap-x-6 sm:px-6">
+        <button
+          type="button"
+          aria-pressed={view === 'ai'}
+          onClick={() => setSelection('ai')}
+          className={`-mb-px inline-flex min-h-[54px] cursor-pointer items-center gap-1.5 border-b-[3px] text-[15px] font-semibold transition-colors sm:min-h-[58px] sm:text-base ${
+            view === 'ai' ? 'border-[#00786c] text-[#00786c]' : 'border-transparent hover:text-[#00786c]'
+          }`}
+        >
+          <Sparkles size={16} />AI 解答
+        </button>
+        <button
+          type="button"
+          aria-pressed={view === 'original'}
+          onClick={() => setSelection('original')}
+          className={`-mb-px inline-flex min-h-[54px] cursor-pointer items-center gap-1.5 border-b-[3px] text-[15px] font-semibold transition-colors sm:min-h-[58px] sm:text-base ${
+            view === 'original' ? 'border-[#00786c] text-[#00786c]' : 'border-transparent hover:text-[#00786c]'
+          }`}
+        >
+          <BookOpen size={16} />{originalTabLabel}
+        </button>
+        <div ref={setHeaderAction} className="ml-auto flex items-center py-2" />
       </div>
-      {view === 'original' && (
-        <div className="mt-4 space-y-3">
-          {failed ? (
-            <Retry message="解析来源加载失败" onRetry={() => setFailed(false)} />
-          ) : !sources ? (
-            <p role="status" className="text-sm text-slate-500">正在加载解析来源…</p>
-          ) : sources.has_zjw_annotated_source ? (
-            <OriginalSolution
-              questionId={question.id}
-              entry={entry}
-              items={sources.items}
-              sourceId={selectedId}
-              onSelect={setSelectedId}
-            />
-          ) : null}
-          <StructuredSolution question={question} view={view} sources={sources} />
-        </div>
-      )}
-      {view === 'ai' && question.pilot_solution ? <ImportedPilotSolution pilot={question.pilot_solution} /> : null}
-      <QuestionProcessingPanel question={question} onQuestionChanged={onQuestionChanged}
-        expanded={view === 'ai'} onExpand={() => setSelection('ai')} metadataActive={metadataActive}
-        onActiveChange={onActiveChange} metadataActionsRef={metadataActionsRef}>
-        {(appliedFields) => view === 'ai' && <StructuredSolution question={question} view={view} sources={sources} exclude={appliedFields} />}
-      </QuestionProcessingPanel>
-    </>
+
+      <div className="min-w-0 p-5 sm:p-6">
+        {view === 'original' && (
+          <div className="question-math-layout min-w-0 space-y-5 text-[15px] leading-[1.9] text-[#192d3d] [overflow-wrap:anywhere] sm:text-base">
+            {failed ? (
+              <Retry message="解析来源加载失败" onRetry={() => setFailed(false)} />
+            ) : !sources ? (
+              <p role="status" className="text-sm text-[#627585]">正在加载解析来源…</p>
+            ) : sources.has_zjw_annotated_source ? (
+              <OriginalSolution
+                questionId={question.id}
+                entry={entry}
+                items={sources.items}
+                sourceId={selectedId}
+                onSelect={setSelectedId}
+              />
+            ) : null}
+            <StructuredSolution question={question} view={view} sources={sources} />
+          </div>
+        )}
+
+        <QuestionProcessingPanel
+          question={question}
+          onQuestionChanged={onQuestionChanged}
+          expanded={view === 'ai'}
+          onExpand={() => setSelection('ai')}
+          metadataActive={metadataActive}
+          onActiveChange={onActiveChange}
+          headerActionTarget={headerAction}
+        >
+          {(appliedFields, hasFormalCard) => view === 'ai' && (
+            <>
+              {!hasFormalCard && question.pilot_solution ? <ImportedPilotSolution pilot={question.pilot_solution} /> : null}
+              <StructuredSolution question={question} view={view} sources={sources} exclude={appliedFields} />
+            </>
+          )}
+        </QuestionProcessingPanel>
+      </div>
+    </section>
   )
 }
 
@@ -111,7 +137,7 @@ function OriginalSolution({ questionId, entry, items, sourceId, onSelect }: {
   sourceId?: string
   onSelect: (id: string) => void
 }) {
-  if (!items.length) return <p className="text-sm text-slate-500">未留存原图</p>
+  if (!items.length) return <p className="text-sm text-[#627585]">未留存原图</p>
   const initial = initialSource(entry, items)
   const selected = sourceId ? items.find((item) => item.id === sourceId) : initial
   return (
@@ -121,7 +147,7 @@ function OriginalSolution({ questionId, entry, items, sourceId, onSelect }: {
           aria-label="原解析来源"
           value={selected?.id ?? ''}
           onChange={(event) => onSelect(event.target.value)}
-          className="max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+          className="max-w-full rounded-lg border border-[#d9e3e7] bg-white px-3 py-2 text-sm text-[#192d3d]"
         >
           {!selected && <option value="" disabled>选择原解析来源</option>}
           {items.map((item) => (
@@ -134,7 +160,7 @@ function OriginalSolution({ questionId, entry, items, sourceId, onSelect }: {
       {selected ? (
         <OriginalImage key={selected.id} questionId={questionId} sourceId={selected.id} />
       ) : (
-        <p className="text-sm text-slate-500">{entry.solutionSourceId ? '原解析来源不可用' : '未留存原图'}</p>
+        <p className="text-sm text-[#627585]">{entry.solutionSourceId ? '原解析来源不可用' : '未留存原图'}</p>
       )}
     </div>
   )
@@ -151,11 +177,11 @@ function OriginalImage({ questionId, sourceId }: { questionId: string; sourceId:
         type="button"
         aria-pressed={zoomed}
         onClick={() => setZoomed(!zoomed)}
-        className="rounded-md border border-slate-200 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
+        className="rounded-lg border border-[#d9e3e7] bg-white px-3 py-1.5 text-xs font-medium text-[#192d3d] hover:border-[#00786c] hover:text-[#00786c]"
       >
         {zoomed ? '适应宽度' : '放大原图'}
       </button>
-      <div tabIndex={0} role="region" aria-label="原解析图片" className="max-w-full overflow-x-auto rounded-lg border border-slate-200">
+      <div tabIndex={0} role="region" aria-label="原解析图片" className="max-w-full overflow-x-auto rounded-lg border border-[#dee6e9]">
         {/* eslint-disable-next-line @next/next/no-img-element -- 私有 PNG 由同源接口鉴权，保留原图尺寸与格式。 */}
         <img
           src={`${API_BASE_URL}/questions/${encodeURIComponent(questionId)}/solution-sources/${encodeURIComponent(sourceId)}/image`}
@@ -173,7 +199,7 @@ function OriginalImage({ questionId, sourceId }: { questionId: string; sourceId:
 
 function Retry({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <p role="alert" className="text-sm text-amber-800">
+    <p role="alert" className="rounded-lg bg-[#fff3e3] px-3.5 py-2.5 text-sm text-[#965317]">
       {message}。<button type="button" onClick={onRetry} className="underline">重试</button>
     </p>
   )
@@ -210,11 +236,11 @@ function StructuredSolution({ question, view, sources, exclude }: {
   const layout = questionPresentation(question, { resolveUrl })
   const groups = [
     ['ai', '历史 AI 解答'],
-    ['original', '原解析（原文识别）'],
-    ['other', '其他解答'],
+    ['original', '原卷答案与解析'],
+    ['other', '题库答案与解析'],
   ] as const
   if (!content.length && sources && !sources.has_zjw_annotated_source && !questionFigures(layout.remaining).some((figure) => figure.role === 'solution')) {
-    return <p className="text-sm text-slate-500">暂未收录原始答案与解析</p>
+    return <p className="text-sm text-[#627585]">暂未收录原始答案与解析</p>
   }
   return (
     <>
@@ -222,22 +248,33 @@ function StructuredSolution({ question, view, sources, exclude }: {
         const items = content.filter((item) => item.group === group)
         if (!items.length) return null
         return (
-          <section key={group} aria-label={title} className="min-w-0 space-y-2">
-            <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
-            {group === 'ai' && <p className="text-xs text-slate-500">以下为题库中保留的上次解答，请结合当前题面核对。</p>}
-            <div className="divide-y divide-slate-200 rounded-lg bg-slate-50 px-4">
-              {items.map(({ field, label, provenance }) => (
-                <div key={field} className="min-w-0 py-3">
-                  <h4 className="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
+          <section key={group} aria-label={title} className="min-w-0 space-y-4">
+            {group === 'ai' && (
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-[#192d3d]">{title}</h3>
+                <p className="text-xs text-[#627585]">以下为题库中保留的历史解答，请结合当前题面核对。</p>
+              </div>
+            )}
+            {items.map(({ field, label, provenance }) => {
+              const isAnswer = field === 'answer_text'
+              return (
+                <div
+                  key={field}
+                  className={isAnswer
+                    ? 'min-w-0 rounded-[11px] bg-gradient-to-br from-[#e9f7f3] to-[#f3faf8] px-4 py-3.5 text-[#173f39]'
+                    : 'min-w-0 space-y-1.5'}
+                >
+                  <h4 className={`flex flex-wrap items-center gap-2 font-semibold ${isAnswer ? 'text-sm text-[#00786c]' : 'text-[15px] text-[#192d3d]'}`}>
+                    {!isAnswer && <span aria-hidden="true" className="inline-block h-3.5 w-1 rounded-xs bg-[#00786c]" />}
                     {label}
                     {group === 'other' && provenance?.source !== 'human'
-                      ? <span className="text-xs font-normal text-slate-500">来源未知</span>
+                      ? <span className="text-xs font-normal text-[#627585]">来源未标注</span>
                       : <ContentProvenance provenance={provenance} />}
                   </h4>
-                  {layout.render(field, '', 'mt-2 text-sm')}
+                  {layout.render(field, '', isAnswer ? 'mt-1.5 font-medium leading-[1.85]' : 'leading-[1.9]')}
                 </div>
-              ))}
-            </div>
+              )
+            })}
           </section>
         )
       })}

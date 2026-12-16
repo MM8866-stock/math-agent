@@ -917,6 +917,7 @@ export interface ProcessingFeatureCardDto extends ProcessingSolutionCardDto {
   course_scope: { applicable: string[]; uncertain: boolean; explanation: string }
 }
 export interface QuestionProcessingDto {
+  requires_preview?: boolean
   question_id: string; version: number; input_hash: string; status: ProcessingStatus
   index_status: 'ready' | 'unavailable'; index_error: string | null; settings_url: string
   dispatch_pending?: boolean
@@ -939,7 +940,7 @@ export interface QuestionDeletionResultDto {
 }
 
 export type QuestionTextStatus = 'present' | 'missing'
-export type QuestionMetadataState = 'confirmed_current' | 'pending_review' | 'stale' | 'unrecorded'
+export type QuestionMetadataState = 'ai_current' | 'confirmed_current' | 'pending_review' | 'stale' | 'unrecorded'
 
 /** 题目列表的查询条件、排序与分页。 */
 export interface QuestionListParams extends LibrarySortParams {

@@ -9,7 +9,7 @@ import {
 import { isMatrixV2Scheme, metadataScopeLabels, metadataTagNames } from '@/lib/view-models/question-metadata'
 import type { ReaderData, ReaderRow } from './PaperReaderTypes'
 
-const empty: ReaderData = {
+export const empty: ReaderData = {
   options_json: null, figures: [], answer_text: null, solution_text: null,
   answer: '', entry: '', steps: [], verification: '', pitfall: '',
   knowledge: [], methods: [], difficulty: [], correction: null, review_owner: null, review_reasons: [],
@@ -31,7 +31,7 @@ function projectQuestion(question: QuestionDto, processing?: QuestionProcessingD
   if (card) {
     const { completeness, uncertainties, final_answer: answer } = card
     const review = processing?.status === 'needs_review' || run?.status === 'needs_review' || completeness.status !== 'analyzable'
-    if (review) data.review_reasons.push('AI 解答待复核', ...completeness.missing, ...completeness.conflicts, ...uncertainties)
+    if (review) data.review_reasons.push(...completeness.missing, ...completeness.conflicts, ...uncertainties)
     if (answer?.text.trim() && (!review || (completeness.status === 'analyzable' && !uncertainties.length))) {
       if (answer.step_ids.length && answer.step_ids.every(id => card.steps.some(step => step.id === id))) data.answer = answer.text
       else data.review_reasons.push('答案缺少可核对的解题步骤')
@@ -41,6 +41,7 @@ function projectQuestion(question: QuestionDto, processing?: QuestionProcessingD
     data.verification = card.verification ?? ''
     data.pitfall = card.pitfall ?? ''
     if (isFeatureCard(card)) {
+      data.aiKnowledge = true
       data.knowledge = card.knowledge.map(({ name, role, evidence_refs }) => ({ name, role, note: evidence_refs.join('、') }))
       data.methods = card.methods.map(({ name, evidence_refs }) => ({ name, note: evidence_refs.join('、') }))
       const scope = card.course_scope
@@ -64,22 +65,30 @@ function projectQuestion(question: QuestionDto, processing?: QuestionProcessingD
   return data
 }
 
-function projectMetadata(data: ReaderData, metadata: QuestionMetadataDto, run?: MetadataRunDto) {
+export function projectMetadata(data: ReaderData, metadata: QuestionMetadataDto, run?: MetadataRunDto) {
   const { knowledge, difficulty } = metadata.dimensions
   if ('generated_course_scope' in metadata) {
     data.courseScope = metadata.generated_course_scope ? metadataScopeLabels[metadata.generated_course_scope] : '待确定'
   }
   const assessment = run?.status === 'succeeded' ? run.assessment : null
-  function projection(state: MetadataDimensionView, label: string, allowCurrent = true, allowSuggestion = true) {
+  function projection(state: MetadataDimensionView, allowCurrent = true, allowSuggestion = true) {
     const stale = state.stale || state.applicability === 'stale'
-    if (allowCurrent && !stale && !state.legacy && state.current_assessment && state.review_status === 'confirmed') return 'current'
+    if (state.review_status === 'skipped') return
+    if (allowCurrent && !stale && !state.legacy && state.current_assessment && (
+      state.review_status === 'confirmed' || (state.applicability === 'current' && state.current_source === 'model')
+    )) return 'current'
     const suggestion = state.latest_suggestion
-    if (!allowSuggestion || !suggestion || suggestion.legacy || (stale && !state.fresh_suggestion) || state.review_status === 'skipped') return
-    data.review_reasons.push(`${label}待复核`)
+    if (!allowSuggestion || !suggestion || suggestion.legacy || (stale && !state.fresh_suggestion)) return
     if (suggestion.id === assessment?.assessment_id) return 'suggestion'
     if (allowCurrent && !stale && suggestion.id === state.current_assessment?.id) return 'current'
   }
-  const topics = projection(knowledge, '知识点')
+  const topics = projection(knowledge)
+  if (!topics && (knowledge.review_status === 'skipped' || knowledge.stale || knowledge.applicability === 'stale')) {
+    data.knowledge = []
+    data.methods = []
+    data.aiKnowledge = false
+  }
+  if (topics) data.aiKnowledge = topics === 'suggestion' || (topics === 'current' && knowledge.current_source === 'model' && knowledge.review_status !== 'confirmed')
   const entries = topics === 'suggestion' ? assessment?.knowledge_entries : topics === 'current' ? knowledge.entries : null
   const source = topics === 'suggestion' ? assessment?.evidence : topics === 'current' ? knowledge : null
   if (Array.isArray(entries) || (source && typeof source === 'object' && 'methods' in source && Array.isArray(source.methods))) {
@@ -101,9 +110,10 @@ function projectMetadata(data: ReaderData, metadata: QuestionMetadataDto, run?: 
   const suggested = latest && latest.id === assessment?.assessment_id ? assessment : null
   const projected = latest && latest.id === difficulty.current_assessment?.id ? detail : null
   const suggestionScheme = latest?.difficulty_scheme ?? suggested?.difficulty_scheme ?? projected?.scheme
-  const scores = projection(difficulty, '难度', isMatrixV2Scheme(currentScheme, detail?.dimensions),
+  const scores = projection(difficulty, isMatrixV2Scheme(currentScheme, detail?.dimensions),
     isMatrixV2Scheme(suggestionScheme, suggested?.difficulty_dimensions ?? projected?.dimensions))
   if (!scores) return
+  data.aiDifficulty = scores === 'suggestion' || (scores === 'current' && difficulty.current_source === 'model' && difficulty.review_status !== 'confirmed')
   const dimensions = scores === 'suggestion' ? assessment?.difficulty_dimensions : detail?.dimensions
   data.difficultyScheme = scores === 'suggestion' ? suggestionScheme : currentScheme
   data.difficultyLabel = scores === 'suggestion' ? assessment?.difficulty_label : detail ? detail.label : difficulty.current_assessment?.difficulty_label

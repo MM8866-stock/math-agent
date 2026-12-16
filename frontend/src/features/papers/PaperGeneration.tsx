@@ -20,7 +20,6 @@ export function PaperGeneration({ row, kind, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [question, setQuestion] = useState<QuestionDto | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [actions, setActions] = useState<HTMLDivElement | null>(null)
   const [active, setActive] = useState(false)
   const [deciding, setDeciding] = useState(false)
   const [confirmClose, setConfirmClose] = useState(false)
@@ -76,8 +75,7 @@ export function PaperGeneration({ row, kind, onClose }: Props) {
       <QuestionProcessingPanel question={question} onQuestionChanged={refresh} onActiveChange={activity} onDecidingChange={setDeciding} />
     ) : (
       <div className="mt-4 space-y-3">
-        <div ref={setActions} className="space-y-2 text-sm" />
-        <QuestionMetadataPanel initialScope={row.pilot_solution?.version === question.version ? row.pilot_solution.assessment_scope : undefined} question={question} onQuestionChanged={refresh} actions={actions} onActiveChange={activity} />
+        <QuestionMetadataPanel initialScope={row.pilot_solution?.version === question.version ? row.pilot_solution.assessment_scope : undefined} question={question} onQuestionChanged={refresh} initialOpen onActiveChange={activity} />
       </div>
     )}
     <ConfirmDialog open={confirmClose && active && !deciding} title="生成任务仍在进行" description="关闭后任务会继续在后台进行，稍后可重新打开查看状态。"

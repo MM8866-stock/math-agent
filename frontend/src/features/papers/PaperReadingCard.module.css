@@ -80,7 +80,7 @@
 .scope { padding-top: 10px; margin-top: 15px; color: var(--muted); border-top: 1px solid var(--edge); }
 .scope summary { display: flex; align-items: center; justify-content: space-between; }
 .metrics { margin: 12px 0 20px; }
-.metric summary { display: grid; grid-template-columns: 72px minmax(0, 1fr) 34px 15px; gap: 10px; min-height: 38px; align-items: center; }
+.metric summary, .metricRow { display: grid; grid-template-columns: 6em minmax(0, 1fr) 34px 15px; gap: 10px; min-height: 38px; align-items: center; }
 .segments { display: flex; gap: 4px; }
 .segments i { flex: 1; height: 7px; border-radius: 2px; background: #e9eef1; }
 .segments i[data-filled=true] { background: #269b8c; }

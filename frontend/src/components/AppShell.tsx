@@ -14,7 +14,6 @@ import {
   LogOut,
   Settings,
   ShieldCheck,
-  SlidersHorizontal,
   UploadCloud,
   User,
 } from 'lucide-react'
@@ -65,7 +64,6 @@ const navigationGroups: ReadonlyArray<NavigationGroup> = [
     title: '系统管理',
     items: [
       { href: '/settings/models', label: '系统设置', icon: Settings, adminOnly: true },
-      { href: '/difficulty-calibration', label: '难度校准', icon: SlidersHorizontal, badge: '实验', adminOnly: true },
     ],
   },
 ]

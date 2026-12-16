@@ -16,6 +16,8 @@ export type ReaderData = Omit<PaperPilotSolution, 'batch' | 'n' | 'version' | 'd
   difficultyScheme?: string | null
   difficultyLabel?: string | null
   difficulty: Omit<PaperPilotSolution['difficulty'][number], 'score' | 'max_score'>[]
+  aiKnowledge?: boolean
+  aiDifficulty?: boolean
   aiSolution?: string
   hasSolutionPreview?: boolean
   originalImage?: string

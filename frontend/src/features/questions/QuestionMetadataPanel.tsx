@@ -1,39 +1,39 @@
 'use client'
 
-// 分析仅产生建议；此面板不调用人工决策接口，也不在前端计算总分或难度档位。
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+// 与试卷阅读页共用当前生效的知识点与三维难度，生成和取消由此面板管理。
+import { RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { ReadingMetadata } from '@/features/papers/PaperReadingCard'
+import { empty, projectMetadata } from '@/features/papers/usePaperReadingData'
+import type { ReaderData } from '@/features/papers/PaperReaderTypes'
+import styles from '@/features/papers/PaperReadingCard.module.css'
 import { GenerationElapsed } from './GenerationElapsed'
 import type { QuestionDto } from '@/lib/api'
 import {
   cancelQuestionMetadataRun, createQuestionMetadataRun, getQuestionMetadata, getQuestionMetadataRun,
-  type MetadataCourseScope, type MetadataRunDto,
-  type MetadataRunStatus, type QuestionMetadataDto,
+  type MetadataCourseScope, type MetadataRunDto, type MetadataRunStatus, type QuestionMetadataDto,
 } from '@/lib/api/question-metadata'
 import { usePolling } from '@/lib/hooks/usePolling'
 import {
-  isMatrixV2Scheme, metadataDecisionLabel, metadataDifficultySummary, metadataErrorMessage, metadataFailureLabel,
-  metadataRunActive, metadataScopeLabels, metadataSourceLabel, metadataStatusLabel,
+  metadataErrorMessage,
+  metadataFailureLabel, metadataRunActive, metadataScopeLabels, metadataStatusLabel,
 } from '@/lib/view-models/question-metadata'
-import { MetadataSummary, metadataDescription } from './MetadataSummary'
-import { AnalysisPanel } from './AnalysisPanel'
-import { MetadataReviewForm, reviewDimensions } from './MetadataReviewForm'
 
 interface Props {
   initialScope?: MetadataCourseScope
   question: QuestionDto; onQuestionChanged: () => Promise<void>
-  actions?: HTMLDivElement | null; processingActive?: boolean; onActiveChange?: (active: boolean) => void
+  processingActive?: boolean; onActiveChange?: (active: boolean) => void
+  initialOpen?: boolean
 }
-const buttonClass = 'rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50'
 
 /** 即使调用方忘记 key，切题或内容版本改变也会终止旧请求并重新读取适用性。 */
 export function QuestionMetadataPanel(props: Props) {
-  const [openId, setOpenId] = useState<string | null>(null)
+  const [openId, setOpenId] = useState<string | null>(props.initialOpen ? props.question.id : null)
   return <MetadataSession key={`${props.question.id}:${props.question.version}`} {...props}
     open={openId === props.question.id} setOpen={(open) => setOpenId(open ? props.question.id : null)} />
 }
 
-function MetadataSession({ initialScope, question, onQuestionChanged, actions, processingActive, onActiveChange, open, setOpen }: Props & {
+function MetadataSession({ initialScope, question, onQuestionChanged, processingActive, onActiveChange, open, setOpen }: Props & {
   open: boolean; setOpen: (open: boolean) => void
 }) {
   const scopeSelect = useRef<HTMLSelectElement>(null)
@@ -48,7 +48,6 @@ function MetadataSession({ initialScope, question, onQuestionChanged, actions, p
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
   const controller = useRef<AbortController | null>(null)
   const sequence = useRef(0)
   const requestKey = useRef<string | null>(null)
@@ -131,7 +130,7 @@ function MetadataSession({ initialScope, question, onQuestionChanged, actions, p
       }, signal)
       if (signal?.aborted) return
       requestKey.current = null
-      setNotice(data.reused ? '已复用相同输入的分析任务。' : data.dispatched ? '分析任务已提交。' : '任务已保存，等待后台补派。')
+      setOpen(false)
       setRun(null)
       setTarget({ id: data.run_id, status: data.status })
       await refreshRun(data.run_id)
@@ -150,7 +149,6 @@ function MetadataSession({ initialScope, question, onQuestionChanged, actions, p
       const data = await cancelQuestionMetadataRun(question.id, targetId, signal)
       if (signal?.aborted) return
       setTarget({ id: data.run_id, status: data.status })
-      setNotice('取消请求已完成；已发生的模型调用仍计入用量。')
       await refreshRun(targetId)
     } catch (cause) {
       if (!signal?.aborted) setError(metadataErrorMessage(cause))
@@ -179,101 +177,117 @@ function MetadataSession({ initialScope, question, onQuestionChanged, actions, p
     }
   }
 
-  const assessment = run?.status === 'succeeded' && run.run_id === targetId ? run.assessment : null
-  const pendingDimensions = view ? reviewDimensions(view, assessment) : []
-  const difficulty = view?.dimensions.difficulty
-  const showDifficulty = pendingDimensions.includes('difficulty') || isMatrixV2Scheme(
-    difficulty?.difficulty?.scheme ?? difficulty?.current_assessment?.difficulty_scheme, difficulty?.difficulty?.dimensions,
-  )
-  const states = view && (showDifficulty ? Object.values(view.dimensions) : [view.dimensions.knowledge])
-  const decisions = view?.decision_history?.filter(item => item.dimension === 'knowledge' || view.assessment_history?.some(
-    row => row.id === item.assessment_id && isMatrixV2Scheme(row.difficulty_scheme),
-  ))
-  const expired = states?.some((state) => state.stale || state.applicability === 'stale')
-  const pending = pendingDimensions.length > 0
-  const failed = target?.status === 'failed' || target?.status === 'cancelled'
-  function status() {
-    if (error) return '读取或操作失败'
-    if (loading) return '正在读取'
-    if (target && (active || failed)) return metadataStatusLabel(target.status)
-    if (expired && !states?.some((state) => state.fresh_suggestion)) return '结果已过期'
-    if (pending) return '待复核'
-    if (states?.every((state) => state.review_status === 'confirmed')) return '已人工确认'
-    if (view?.legacy) return '历史数据'
-    return target || view?.has_metadata ? '已有记录' : '未分析'
+  const id = useId()
+  const pilot = question.pilot_solution?.version === question.version ? question.pilot_solution : null
+  const data: ReaderData = {
+    ...empty, loading, error: error ?? undefined,
+    knowledge: pilot?.knowledge ?? [], methods: pilot?.methods ?? [], aiKnowledge: Boolean(pilot),
+    courseScope: generatedScope ? metadataScopeLabels[generatedScope] : undefined,
   }
+  if (view && view.version === question.version) {
+    projectMetadata(data, view, run?.run_id === targetId ? run : undefined)
+  }
+  const hasMetadataContent = Boolean(data.knowledge.length || data.methods.length || data.difficulty.length)
+  const failed = target?.status === 'failed' || target?.status === 'cancelled'
+  const expired = view && Object.values(view.dimensions).some(state => state.stale || state.applicability === 'stale')
   return (
-    <>
-    {actions && createPortal(<>
-      <button type="button" disabled={blocked} aria-expanded={open} onClick={() => {
-        setOpen(true)
-        requestAnimationFrame(() => scopeSelect.current?.focus())
-      }} className="w-full rounded-lg border border-indigo-600 bg-indigo-50 px-3 py-2 font-medium text-indigo-800 hover:bg-indigo-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700 enabled:active:bg-indigo-200 disabled:cursor-not-allowed disabled:opacity-50">生成难度与知识点</button>
-      {disabled && <p className="text-amber-800">独立评分尚未开启，请启用 METADATA_ANALYSIS_ENABLED。</p>}
-      {active && target ? <p role="status" className="text-indigo-700">{metadataStatusLabel(target.status)}<GenerationElapsed key={target.id} created={run?.created_at ?? (target.id === view?.latest_run?.id ? view.latest_run.created_at : undefined)} active /></p>
-        : processingActive ? <p>答案与解析生成中，请等待任务结束后再分析。</p>
-        : !disabled && <p>{loading ? '正在读取分析状态…' : failed && target ? metadataStatusLabel(target.status) : 'AI 将同时分析知识点、解题方法和三维难度。'}</p>}
-      {error && !open && <p role="alert" className="text-rose-700">{error} 请展开知识点与难度面板刷新。</p>
-      }
-    </>, actions)}
-    <AnalysisPanel expanded={open} onExpandedChange={setOpen} label="题目元数据分析" title="知识点与难度" description={metadataDescription(view)}
-      status={status()} attention={Boolean(error || expired || pending || failed)}>
-      {view && <MetadataSummary view={view} assessment={assessment} />}
-      <p className="text-sm text-slate-600">请核对课程范围。AI 将同时分析知识点、解题方法和三维难度，可能产生费用。新建议保留供复核，已有人工确认结果不变。</p>
-      {disabled && !actions && <p className="text-amber-800">独立评分尚未开启，请启用 METADATA_ANALYSIS_ENABLED。</p>}
-      {processingActive && <p className="text-amber-800">请等待答案与解析生成结束后再分析。</p>}
-      <div className="flex flex-wrap items-end gap-3">
-        <label className="grid min-w-0 max-w-full gap-1 text-sm">课程范围
-          <select ref={scopeSelect} className={`${buttonClass} min-w-0 max-w-full scroll-mt-24`} value={scope} disabled={blocked} onChange={(event) => {
-            const value = event.target.value
-            if (value === '' || value === 'hs_required' || value === 'hs_required_plus_selective') {
-              setScope(value); requestKey.current = null
-            }
-          }}>
-            <option value="">请选择并确认高中数学范围</option>
-            <option value="hs_required">高中数学必修</option>
-            <option value="hs_required_plus_selective">高中数学必修与选择性必修</option>
-          </select>
-        </label>
-        <button type="button" className={buttonClass} disabled={!scope || blocked} onClick={() => void start()}>{target?.status === 'failed' || target?.status === 'cancelled' ? '重新分析' : '发起分析'}</button>
-        {active ? <button type="button" className={buttonClass} disabled={busy} onClick={() => void cancel()}>取消分析</button> : null}
-        <button type="button" className={buttonClass} disabled={busy || loading} onClick={() => void reload()}>刷新分析状态</button>
-      </div>
-      {loading ? <p role="status">正在读取元数据…</p> : null}
-      {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
-      {notice ? <p role="status" className="text-sm text-slate-600">{notice}</p> : null}
-      {target ? <div className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
-        <p role="status">任务状态：{view?.generated_with_solution && target.status === 'succeeded' ? '已随解答生成' : metadataStatusLabel(target.status)}{run?.run_id === target.id && <GenerationElapsed key={target.id} created={run.created_at} finished={run.finished_at} active={active} />}</p>
-          {run && (run.error_code || run.error_message || run.stop_reason) ? <p className="text-amber-800">停止原因：{metadataFailureLabel(run.error_code) ?? run.error_message ?? run.stop_reason ?? run.error_code}</p> : null}
-          <details className="space-y-2 text-slate-600">
-            <summary className="w-fit cursor-pointer font-medium">运行详情</summary>
-            <p className="break-all">分析运行 ID：{target.id}</p>
-            {run ? <>
-              <p>本次范围：{metadataScopeLabels[run.course_scope]} · 输入题目版本：{run.question_version}</p>
-              {!view?.generated_with_solution && <p>调用预算：已用 {run.budget.used_calls} / {run.budget.max_calls} 次，剩余 {run.budget.remaining_calls} 次</p>}
-            </> : null}
-          </details>
-      </div> : !loading && view ? <p className="text-sm text-slate-500">尚未发起分析。</p> : null}
-      {view && pending ? <MetadataReviewForm
-        key={`${question.id}:${run?.assessment?.assessment_id ?? 'none'}:${view.dimensions.knowledge.latest_suggestion?.id ?? ''}:${view.dimensions.difficulty.latest_suggestion?.id ?? ''}`}
-        questionId={question.id}
-        view={view}
-        assessment={assessment}
-        runStatus={target?.status ?? view.latest_run?.status ?? null}
-        onApplied={reload}
-      /> : null}
-      {view && (Boolean(view.assessment_history?.length) || Boolean(decisions?.length)) ? <section aria-label="元数据历史" className="space-y-2 border-t border-slate-200 pt-4">
-        <h3 className="font-medium">历史记录摘要</h3>
-        {view.assessment_history?.length ? <ul className="space-y-2 text-sm">{view.assessment_history.map((item) => <li key={item.id} className="break-all">
-          {metadataSourceLabel(item.source)} · 题目版本 {item.question_version} · {new Date(item.created_at).toLocaleString('zh-CN')} · 评估 {item.id}
-          {isMatrixV2Scheme(item.difficulty_scheme) && <span> · {metadataDifficultySummary(item)}</span>}
-          {item.legacy ? <span> · 未按新规则验证</span> : null}
-        </li>)}</ul> : null}
-        {decisions?.length ? <ul className="space-y-2 text-sm">{decisions.map((item) => <li key={item.id}>
-          {item.dimension === 'knowledge' ? '知识点' : '难度'}{metadataDecisionLabel(item.action)} · {new Date(item.created_at).toLocaleString('zh-CN')} · {item.reason || '未填写理由'}
-        </li>)}</ul> : null}
-      </section> : null}
-    </AnalysisPanel>
-    </>
+    <div className={styles.layout} style={{ display: 'block' }}>
+      <ReadingMetadata data={data} id={id}>
+        {expired && <p className="text-xs text-amber-800">部分结果已过期，请重新生成。</p>}
+        {active && target && (
+          <div role="status" className="mt-3 space-y-2 rounded-lg bg-[#ecf7f4] p-3 text-xs text-[#066e63]">
+            <p className="font-medium">
+              任务状态：{metadataStatusLabel(target.status)}
+              <GenerationElapsed key={target.id} created={run?.created_at ?? (target.id === view?.latest_run?.id ? view.latest_run.created_at : undefined)} active />
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" disabled={busy} onClick={() => void cancel()}
+                className="rounded-md border border-[#bfe5df] bg-white px-2.5 py-1 font-medium text-[#00786c] hover:bg-[#eff7f7] disabled:opacity-50">取消分析</button>
+              <button type="button" disabled={busy || loading} onClick={() => void reload()}
+                className="rounded-md border border-[#bfe5df] bg-white px-2.5 py-1 font-medium text-[#00786c] hover:bg-[#eff7f7] disabled:opacity-50">刷新状态</button>
+            </div>
+          </div>
+        )}
+        {failed && target && !active && (
+          <div role="alert" className="mt-3 space-y-1.5 rounded-lg bg-[#fff3e3] p-3 text-xs text-[#965317]">
+            <p className="font-medium">任务状态：{metadataStatusLabel(target.status)}</p>
+            {run && (run.error_code || run.error_message || run.stop_reason) && (
+              <p>停止原因：{metadataFailureLabel(run.error_code) ?? run.error_message ?? run.stop_reason ?? run.error_code}</p>
+            )}
+          </div>
+        )}
+        {error && (
+          <div role="alert" className="mt-3 space-y-2 rounded-lg bg-rose-50 p-3 text-xs text-rose-700">
+            <p>{error}</p>
+            <button type="button" disabled={busy || loading} onClick={() => void reload()}
+              className="rounded-md border border-rose-200 bg-white px-2.5 py-1 font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50">刷新分析状态</button>
+          </div>
+        )}
+
+        <div className="mt-4 space-y-2.5">
+          <button
+            type="button"
+            disabled={blocked}
+            aria-expanded={open}
+            onClick={() => {
+              const next = !open
+              setOpen(next)
+              if (next) requestAnimationFrame(() => scopeSelect.current?.focus())
+            }}
+            className="inline-flex min-h-[38px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#bfe5df] bg-white px-3 py-2 text-[13px] font-medium text-[#00786c] hover:bg-[#eff7f7] active:bg-[#deeeec] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <RefreshCw size={14} className={active ? 'animate-spin' : ''} />
+            {active ? '正在分析难度与知识点…' : hasMetadataContent ? '重新生成难度与知识点' : '生成难度与知识点'}
+          </button>
+          {disabled && <p className="text-xs text-[#965317]">暂未开启 AI 分析。</p>}
+          {processingActive && !disabled && <p className="text-xs text-[#627585]">答案与解析生成中，请等待任务结束后再分析。</p>}
+
+          {open && (
+            <div className="space-y-3 rounded-xl border border-[#dee6e9] bg-[#f8fbfb] p-3.5 text-xs text-[#192d3d]">
+              <label className="grid gap-1.5 font-medium text-[#192d3d]">
+                <span>课程范围</span>
+                <select
+                  ref={scopeSelect}
+                  className="min-w-0 max-w-full rounded-lg border border-[#d9e3e7] bg-white px-2.5 py-2 text-[13px] font-normal text-[#192d3d] disabled:opacity-50"
+                  value={scope}
+                  disabled={blocked}
+                  onChange={(event) => {
+                    const value = event.target.value
+                    if (value === '' || value === 'hs_required' || value === 'hs_required_plus_selective') {
+                      setScope(value)
+                      requestKey.current = null
+                    }
+                  }}
+                >
+                  <option value="">请选择课程范围</option>
+                  <option value="hs_required">高中数学必修</option>
+                  <option value="hs_required_plus_selective">高中数学必修与选择性必修</option>
+                </select>
+              </label>
+              <p className="leading-5 text-[#627585]">
+                分析结果将自动保存，可能产生模型费用。
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!scope || blocked}
+                  onClick={() => void start()}
+                  className="rounded-lg bg-[#00786c] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#006359] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {failed ? '重新分析' : '发起分析'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="rounded-lg border border-[#d9e3e7] bg-white px-3 py-1.5 text-xs font-medium text-[#627585] hover:text-[#192d3d]"
+                >
+                  收起
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </ReadingMetadata>
+    </div>
   )
 }

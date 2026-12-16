@@ -1,6 +1,6 @@
 // 模块职责：前端业务功能模块（frontend/src/features/questions/QuestionDetail.tsx）。
 /**
- * 模块职责：题目详情页，展示题干/选项/题图、来源试卷与重复候选，并支持编辑删除。
+ * 模块职责：题目详情页，展示题面、AI 解答与原卷解析、知识点与三维难度、教材章节及来源试卷，并支持编辑删除与 AI 辅助生成。
  */
 
 'use client'
@@ -16,12 +16,11 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionFigures, QuestionOptions, questionFigures } from '@/components/QuestionContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
 import { DetailSkeleton } from '@/components/Skeleton'
-import type { DuplicateCandidateDto, QuestionDetailParams, QuestionDto, QuestionPaperDto, QuestionPatchDto } from '@/lib/api'
+import type { QuestionDetailParams, QuestionDto, QuestionPaperDto, QuestionPatchDto } from '@/lib/api'
 import {
   API_BASE_URL,
   deleteQuestion,
   getQuestion,
-  getQuestionDuplicateCandidates,
   getQuestionPapers,
   updateQuestion,
 } from '@/lib/api'
@@ -33,6 +32,7 @@ import { QuestionEditor } from './QuestionEditor'
 import { SimilarQuestions, useSimilarQuestions } from './SimilarQuestions'
 import { QuestionMetadataPanel } from './QuestionMetadataPanel'
 import { SolutionViews, type SolutionEntry } from './SolutionViews'
+import { TextbookSummary } from './TextbookSummary'
 
 
 /** 题目详情入参：题目 ID 与可选的来源试卷 ID（用于返回跳转）。 */
@@ -94,12 +94,10 @@ function QuestionDetailContent({
   const user = useCurrentUser()
   const questionRef = useRef<HTMLElement>(null)
   const mountedRef = useRef(true)
-  const [metadataActions, setMetadataActions] = useState<HTMLDivElement | null>(null)
   const [metadataActive, setMetadataActive] = useState(false)
   const [processingActive, setProcessingActive] = useState(false)
   const [question, setQuestion] = useState<QuestionDto | null>(null)
   const [papers, setPapers] = useState<QuestionPaperDto[]>([])
-  const [duplicates, setDuplicates] = useState<DuplicateCandidateDto[]>([])
   const [loading, setLoading] = useState(true)
   // 编辑时固定表单对应的版本，避免异步刷新给旧草稿换上新版本号。
   const [editing, setEditing] = useState<QuestionDto | null>(null)
@@ -123,15 +121,13 @@ function QuestionDetailContent({
     const params = pilotSource.kind === 'scoped' ? pilotSource.params : undefined
     const initialize = async () => {
       try {
-        const [questionResult, paperResult, duplicateResult] = await Promise.all([
+        const [questionResult, paperResult] = await Promise.all([
           getQuestion(questionId, params),
           getQuestionPapers(questionId),
-          getQuestionDuplicateCandidates(questionId),
         ])
         if (cancelled) return
         setQuestion(applyPilotSource(questionResult, pilotSource))
         setPapers(paperResult.items)
-        setDuplicates(duplicateResult.items)
       } catch (loadError) {
         if (!cancelled) setError(toErrorView(loadError).message)
       } finally {
@@ -186,7 +182,8 @@ function QuestionDetailContent({
 
   const sourcePaper = papers.find((paper) => paper.paper_id === fromPaperId && String(paper.source_order) === entry.sourceOrder)
     ?? papers.find((paper) => paper.paper_id === fromPaperId)
-  const backHref = fromPaperId ? `/papers/${encodeURIComponent(fromPaperId)}` : '/questions'
+  const backHref = fromPaperId ? `/papers/${encodeURIComponent(fromPaperId)}${sourcePaper ? `?order=${sourcePaper.source_order}` : ''}`
+    : '/questions'
   const backLabel = fromPaperId
     ? sourcePaper ? `返回试卷：${sourcePaper.paper_title}` : '返回试卷'
     : '返回题目库'
@@ -245,74 +242,88 @@ function QuestionDetailContent({
 
       {error ? <p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
 
-      {editing ? (
+      {editing && (
         <QuestionEditor question={editing} saving={saving} onCancel={() => setEditing(null)} onSave={(payload) => void save(payload)} />
-      ) : (
-        <section ref={questionRef} aria-label="题目内容" className="grid min-w-0 grid-cols-1 gap-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-4 sm:gap-y-5 sm:px-6 sm:py-5">
-          <div className="flex flex-wrap items-center gap-3 text-sm font-medium text-slate-600">
-            <span className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs ${view.status.tone === 'success' ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}>
-              {view.status.tone === 'success' && <Check size={14} />}{view.status.label}
-            </span>
-            <span>{subjectLabel(question.subject)}</span>
-            <span className="border-l border-slate-200 pl-3 leading-4">{view.typeLabel}</span>
-          </div>
-          <div className="order-3 flex flex-wrap items-stretch gap-2 sm:order-none sm:justify-end">
-            <CopyQuestion question={question} />
-            <button type="button" disabled={similar.loading} onClick={() => void similar.search()}
-              className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[#375aca] px-3 py-2 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-60 sm:flex-none sm:px-4">
-              <Search size={16} />{similar.loading ? '查找中' : '查找相似题'}
-            </button>
-          </div>
-          <div className="col-span-full min-w-0 space-y-4">
-            <QuestionSources papers={papers} current={sourcePaper} />
-            <div data-student-question-content className={`${printStyles.studentPaper} ${printStyles.paperQuestions} space-y-4`}>
-              {layout.render('stem_text', '', 'text-base leading-[2.05] text-slate-950 [overflow-wrap:anywhere] sm:text-lg [&_.math-phrase]:inline-block [&_.math-phrase]:max-w-full [&_.math-phrase]:overflow-x-auto [&_.math-phrase]:align-middle [&_.math-phrase]:whitespace-nowrap [&_.katex]:inline-block [&_.katex]:max-w-full [&_.katex]:overflow-x-auto [&_.katex]:align-middle [&_.katex]:text-[1.1em] [&_.katex]:whitespace-nowrap')}
-              {/* 结构化选项（含纯图选项）带配图引用：选项图挂在对应选项下，不在题干网格重复展示。 */}
-              <QuestionOptions
-                value={question.options_json}
-                figures={question.figures?.filter((figure) => figure.role === 'stem')}
-                resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`}
-              />
-              <QuestionFigures
-                value={layout.remaining}
-                role="stem"
-                label="题干配图"
-                resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`}
-              />
-            </div>
-            {questionFigures(question.figures).some((figure) => !figure.role) ? <p className="mt-4 text-sm text-amber-800">以下配图归属未分类，请对照来源确认。</p> : null}
-            <QuestionFigures value={question.figures} role="unclassified" label="未分类配图" resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`} />
-            {question.notes_text?.trim() ? (
-              <div className="rounded-lg bg-slate-50 p-4">
-                <h2 className="text-sm font-semibold">备注</h2>
-                {layout.render('notes_text', '', 'mt-2 text-sm')}
+      )}
+
+      <div hidden={Boolean(editing)} className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_330px]">
+        <div className="min-w-0 space-y-4">
+          <section ref={questionRef} aria-label="题目内容" className="min-w-0 rounded-[15px] border border-[#dee6e9] bg-white px-5 py-5 text-[#192d3d] shadow-[0_2px_4px_rgba(23,58,71,0.02)] sm:px-6 sm:py-6">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5 text-sm font-medium text-[#627585]">
+                <span className="rounded-md bg-[#ecf2fd] px-2.5 py-1 text-xs font-medium text-[#305b9e]">{view.typeLabel}</span>
+                <span>{subjectLabel(question.subject)}</span>
+                <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs ${view.status.tone === 'success' ? 'bg-[#ecf7f4] text-[#00786c]' : 'bg-[#fff3e3] text-[#965317]'}`}>
+                  {view.status.tone === 'success' && <Check size={13} />}{view.status.label}
+                </span>
               </div>
-            ) : null}
-          </div>
-          <div className="order-4 col-span-full min-w-0 border-t border-slate-200 pt-4">
-            <SolutionViews key={JSON.stringify(entry)} question={question} entry={entry} onQuestionChanged={refreshQuestion}
-              metadataActive={metadataActive} onActiveChange={setProcessingActive} metadataActionsRef={setMetadataActions} />
-          </div>
-        </section>
-      )}
+              <div className="flex flex-wrap items-center gap-2">
+                <CopyQuestion question={question} />
+                <button type="button" disabled={similar.loading} onClick={() => void similar.search()}
+                  className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[#d9e3e7] bg-white px-3 py-2 text-sm font-medium text-[#192d3d] transition hover:border-[#00786c] hover:text-[#00786c] disabled:opacity-60">
+                  <Search size={15} />{similar.loading ? '查找中' : '查找相似题'}
+                </button>
+              </div>
+            </div>
 
-      {!editing && <SimilarQuestions {...similar} />}
-      {question.id === questionId && (
-        <section aria-labelledby="analysis-heading" className="space-y-2.5">
-          <h2 id="analysis-heading" className="font-semibold text-slate-900">分析与复核</h2>
-          <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white shadow-xs">
-            <QuestionMetadataPanel question={question} onQuestionChanged={refreshQuestion}
-              actions={metadataActions} processingActive={processingActive} onActiveChange={setMetadataActive} />
-          </div>
-        </section>
-      )}
+            <div className="mt-3 border-b border-[#dee6e9] pb-3.5">
+              <QuestionSources papers={papers} current={sourcePaper} />
+            </div>
 
-      {duplicates.length ? (
-        <section className="rounded-xl border border-slate-200 bg-white p-5">
-          <h2 className="font-semibold text-slate-950">重复候选历史</h2>
-          <p className="mt-2 text-sm text-slate-500">共 {duplicates.length} 条候选记录。</p>
-        </section>
-      ) : null}
+            <div className="mt-4 min-w-0 space-y-4">
+              <div data-student-question-content className={`${printStyles.studentPaper} ${printStyles.paperQuestions} question-math-layout space-y-4 [&_ol[aria-label='题目选项']]:grid [&_ol[aria-label='题目选项']]:grid-cols-1 [&_ol[aria-label='题目选项']]:gap-2.5 [&_ol[aria-label='题目选项']]:space-y-0 [&_ol[aria-label='题目选项']]:bg-transparent [&_ol[aria-label='题目选项']]:p-0 [&_ol[aria-label='题目选项']]:text-[15px] [&_ol[aria-label='题目选项']]:leading-[1.8] [&_ol[aria-label='题目选项']]:sm:grid-cols-2 [&_ol[aria-label='题目选项']>li]:grid-cols-[1.25rem_minmax(0,1fr)] [&_ol[aria-label='题目选项']>li]:rounded-[9px] [&_ol[aria-label='题目选项']>li]:border [&_ol[aria-label='题目选项']>li]:border-[#dee6e9] [&_ol[aria-label='题目选项']>li]:px-3.5 [&_ol[aria-label='题目选项']>li]:py-2.5`}>
+                {layout.render('stem_text', '', 'text-base leading-[1.95] text-[#192d3d] [overflow-wrap:anywhere] sm:text-[17px] [&_.katex]:text-[1.1em]')}
+                {/* 结构化选项（含纯图选项）带配图引用：选项图挂在对应选项下，不在题干网格重复展示。 */}
+                <QuestionOptions
+                  value={question.options_json}
+                  figures={question.figures?.filter((figure) => figure.role === 'stem')}
+                  resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`}
+                />
+                <QuestionFigures
+                  value={layout.remaining}
+                  role="stem"
+                  label="题干配图"
+                  resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`}
+                />
+              </div>
+              {questionFigures(question.figures).some((figure) => !figure.role) ? <p className="mt-4 text-sm text-[#965317]">以下配图归属未分类，请对照来源确认。</p> : null}
+              <QuestionFigures value={question.figures} role="unclassified" label="未分类配图" resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`} />
+              {question.notes_text?.trim() ? (
+                <div className="rounded-lg bg-[#f5f8f9] p-4">
+                  <h2 className="text-sm font-semibold text-[#192d3d]">备注</h2>
+                  {layout.render('notes_text', '', 'mt-2 text-sm text-[#192d3d]')}
+                </div>
+              ) : null}
+            </div>
+          </section>
+
+          {!editing && <SimilarQuestions {...similar} />}
+
+          <SolutionViews
+            key={JSON.stringify(entry)}
+            question={question}
+            entry={entry}
+            onQuestionChanged={refreshQuestion}
+            metadataActive={metadataActive}
+            onActiveChange={setProcessingActive}
+          />
+
+          {question.subject === 'math' && question.quality_status === 'active' && question.textbook && (
+            <TextbookSummary view={question.textbook} />
+          )}
+        </div>
+
+        {question.id === questionId && (
+          <div className="min-w-0">
+            <QuestionMetadataPanel
+              question={question}
+              onQuestionChanged={refreshQuestion}
+              processingActive={processingActive}
+              onActiveChange={setMetadataActive}
+            />
+          </div>
+        )}
+      </div>
 
       <ConfirmDialog
         open={deleteOpen}
@@ -339,7 +350,7 @@ function QuestionSources({ papers, current }: { papers: QuestionPaperDto[]; curr
   const primary = current ?? papers[0]
   const other = papers.filter((paper) => paper !== primary)
   const link = (paper: QuestionPaperDto) => (
-    <Link key={`${paper.paper_id}:${paper.source_order}`} href={`/papers/${paper.paper_id}`}
+    <Link key={`${paper.paper_id}:${paper.source_order}`} href={`/papers/${paper.paper_id}?order=${paper.source_order}`}
       className="group flex min-w-0 items-start gap-1.5 text-sm leading-6 text-[#416096] hover:text-blue-800">
       <BookOpen size={16} className="mt-1 shrink-0" />
       <span className="min-w-0 [overflow-wrap:anywhere] group-hover:underline">

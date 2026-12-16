@@ -242,8 +242,7 @@ export function PaperDetail({ paperId, initialTab = 'questions' }: { paperId: st
               setQuestions(result.items)
             }}
               detailHref={(item) => {
-                const includeSourceOrder = questions.some((other) => other.question_id === item.question_id && Boolean(other.pilot_solution))
-                const { pathname, query } = questionLink(paper.id, item, undefined, includeSourceOrder)
+                const { pathname, query } = questionLink(paper.id, item)
                 return `${pathname}?${new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]))}`
               }} />
           ) : null}
@@ -291,12 +290,12 @@ export function PaperDetail({ paperId, initialTab = 'questions' }: { paperId: st
   )
 }
 
-function questionLink(paperId: string, item: PaperQuestionDto, solutionView?: string, includeSourceOrder = false) {
+function questionLink(paperId: string, item: PaperQuestionDto, solutionView?: string) {
   return {
     pathname: `/questions/${item.question_id}`,
     query: {
       fromPaper: paperId,
-      ...(item.has_zjw_annotated_source || item.pilot_solution || includeSourceOrder ? { sourceOrder: item.source_order } : {}),
+      sourceOrder: item.source_order,
       ...(item.solution_source_id ? { solutionSourceId: item.solution_source_id } : {}),
       ...(solutionView ? { solutionView } : {}),
     },
@@ -305,18 +304,16 @@ function questionLink(paperId: string, item: PaperQuestionDto, solutionView?: st
 
 function QuestionRelations({ items, paperId }: { items: PaperQuestionDto[]; paperId: string }) {
   if (items.length === 0) return <p className="py-8 text-center text-sm text-slate-500">暂无题目</p>
-  const pilotQuestionIds = new Set(items.filter((item) => item.pilot_solution).map((item) => item.question_id))
   return (
     <PaperPilotList items={items}>
       {(item) => {
-        const includeSourceOrder = pilotQuestionIds.has(item.question_id)
         return (
           <>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <span className="rounded bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">{questionTypeLabel(item.question_type)}</span>
               {item.question_no ? <span>原卷题号 {item.question_no}</span> : null}
             </div>
-            <Link href={questionLink(paperId, item, undefined, includeSourceOrder)} className="mt-2 block text-sm leading-7 text-slate-900 hover:underline">
+            <Link href={questionLink(paperId, item)} className="mt-2 block text-sm leading-7 text-slate-900 hover:underline">
               {item.pilot_solution ? (
                 <QuestionContent text={item.stem_text} legacySourceArcs legacySourceSqrtFraction className="text-base leading-8 print:max-h-28 print:overflow-hidden" />
               ) : (
@@ -328,7 +325,7 @@ function QuestionRelations({ items, paperId }: { items: PaperQuestionDto[]; pape
                 {solutionViews.map(({ value, label }) => (
                   <Link
                     key={value}
-                    href={questionLink(paperId, item, value, includeSourceOrder)}
+                    href={questionLink(paperId, item, value)}
                     className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
                   >
                     {label}

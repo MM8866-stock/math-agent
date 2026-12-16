@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { useId, useRef, useState } from 'react'
+import { type ReactNode, useId, useRef, useState } from 'react'
 import { BookOpen, ChartNoAxesColumnIncreasing, ChevronDown, Copy, FileText, RefreshCw, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -169,7 +169,7 @@ export function PaperReadingCard({ row, data, paperTitle, detailHref, onGenerate
         </section>
 
       </div>
-      <Evidence data={data} id={id} onGenerate={onGenerate} />
+      <ReadingMetadata data={data} id={id} onGenerate={onGenerate} />
       <dialog ref={dialog} aria-label="查看大图" className={styles.dialog} onClose={() => setZoom(undefined)}>
         <button type="button" onClick={() => dialog.current?.close()}><X size={18} />关闭</button>
         {zoom && <FigureImage {...zoom} className="w-full" />}
@@ -178,7 +178,7 @@ export function PaperReadingCard({ row, data, paperTitle, detailHref, onGenerate
   )
 }
 
-function Evidence({ data, id, onGenerate }: { data: ReaderData; id: string; onGenerate: Props['onGenerate'] }) {
+export function ReadingMetadata({ data, id, onGenerate, children }: { data: ReaderData; id: string; onGenerate?: Props['onGenerate']; children?: ReactNode }) {
   const groups = [
     { label: '核心知识', items: data.knowledge.filter((item) => item.role === 'core'), tone: styles.core },
     { label: '辅助知识', items: data.knowledge.filter((item) => item.role === 'auxiliary'), tone: styles.secondary },
@@ -191,15 +191,12 @@ function Evidence({ data, id, onGenerate }: { data: ReaderData; id: string; onGe
   return (
     <aside className={styles.stack} aria-label="知识与难度">
       <section id={`${id}-topics`} className={styles.asideCard}>
-        <h2><BookOpen size={18} />知识点与方法</h2>
+        <div className={styles.heading}><h2><BookOpen size={18} />知识点与方法</h2>{data.aiKnowledge && <span className={styles.core}>AI 生成</span>}</div>
         {groups.map(({ label, items, tone }) => items.length > 0 && (
           <div key={label} className={styles.group}>
             <h3>{label}</h3>
             <ul className={styles.chips}>
-              {items.map(({ name, note }, i) => <li key={i}>
-                {note.trim() ? <details><summary className={tone}><QuestionContent text={name} /></summary><QuestionContent text={note} className={styles.hint} /></details>
-                  : <div className={tone}><QuestionContent text={name} /></div>}
-              </li>)}
+              {items.map(({ name }, i) => <li key={i}><div className={tone}><QuestionContent text={name} /></div></li>)}
             </ul>
           </div>
         ))}
@@ -212,33 +209,29 @@ function Evidence({ data, id, onGenerate }: { data: ReaderData; id: string; onGe
       <section id={`${id}-difficulty`} className={styles.asideCard}>
         <div className={styles.heading}>
           <h2><ChartNoAxesColumnIncreasing size={18} />三维难度</h2>
+          {matrix && data.aiDifficulty && <span className={styles.core}>AI 生成</span>}
           {matrix && (grade == null ? <span className={styles.pending}>待定</span> : <strong className={styles.score}>{grade}</strong>)}
         </div>
-        <p className={styles.hint}>{matrix
-          ? grade == null ? '维度尚未确定，暂不定级' : '按思维与运算查表，再按知识广度调整等级。尚未用作答数据校准。'
-          : data.loading ? '正在加载难度…' : data.error ? '无法加载难度' : '暂无三维评估'}</p>
+        {!matrix && <p className={styles.hint}>{data.loading ? '正在加载难度…' : data.error ? '无法加载难度' : '暂无三维评估'}</p>}
         <div className={styles.metrics}>
           {matrix && data.difficulty.map((dim) => {
             const level = dim.level
             const count = Number(/^L([0-4])$/i.exec(level ?? '')?.[1] ?? 0)
-            return (
+            const row = <>
+              <span>{dim.name}</span>
+              <span className={styles.segments} aria-hidden="true">{[1, 2, 3, 4].map((i) => <i key={i} data-filled={i <= count} />)}</span>
+              <strong className={level ? styles.level : styles.unknown}>{level ?? '待定'}</strong>
+            </>
+            return dim.note.trim() ? (
               <details className={styles.metric} key={dim.key}>
-                <summary>
-                  <span>{dim.name}</span>
-                  <span className={styles.segments} aria-hidden="true">{[1, 2, 3, 4].map((i) => <i key={i} data-filled={i <= count} />)}</span>
-                  <strong className={level ? styles.level : styles.unknown}>{level ?? '待定'}</strong>
-                  <ChevronDown size={15} />
-                </summary>
-                <div className={styles.metricDetail}>
-                  {dim.evidence_ref && <div>依据：{dim.evidence_ref}</div>}
-                  {dim.note.trim() && <QuestionContent text={dim.note} />}
-                  {!dim.note.trim() && !dim.evidence_ref && <p>暂无可用依据。</p>}
-                </div>
+                <summary>{row}<ChevronDown size={15} /></summary>
+                <div className={styles.metricDetail}><QuestionContent text={dim.note} /></div>
               </details>
-            )
+            ) : <div className={styles.metricRow} key={dim.key}>{row}</div>
           })}
         </div>
-        <button type="button" className={styles.generate} disabled={data.loading} onClick={() => onGenerate('metadata')}><RefreshCw size={14} />{hasMetadata ? '重新生成' : '生成'}难度与知识点</button>
+        {children}
+        {onGenerate && <button type="button" className={styles.generate} disabled={data.loading} onClick={() => onGenerate('metadata')}><RefreshCw size={14} />{hasMetadata ? '重新生成' : '生成'}难度与知识点</button>}
       </section>
     </aside>
   )

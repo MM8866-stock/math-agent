@@ -18,8 +18,8 @@ function progress(state: QuestionProcessingDto): Progress {
   switch (state.status) {
     case 'queued': return { phase: 'tracking', runId, message: state.dispatch_pending ? '已排队，等待后台补投' : '已排队' }
     case 'running': return { phase: 'tracking', runId, message: '生成中' }
-    case 'ready': return { phase: 'finished', message: state.run?.result?.final_answer?.text?.trim() ? '生成成功' : '任务已结束，未返回答案，请复核' }
-    case 'needs_review': return { phase: 'finished', message: '待复核' }
+    case 'ready': return { phase: 'finished', message: state.run?.result?.final_answer?.text?.trim() ? '生成成功' : '任务已结束，未返回答案' }
+    case 'needs_review': return { phase: 'finished', message: 'AI 已记录疑点' }
     case 'failed': return { phase: 'error', message: `生成失败：${state.run?.error_message || '请查看详情'}` }
     default: return { phase: 'error', message: '任务已变化，请查看详情' }
   }
@@ -33,10 +33,10 @@ interface Props {
   children: ReactNode
 }
 
-function hasAiAnswerAndSolution(question: QuestionDto) {
+function hasAiAnswerOrSolution(question: QuestionDto) {
   const provenance = question.content_provenance
-  return provenance?.answer?.source === 'ai_generated'
-    && provenance?.solution?.source === 'ai_generated'
+  return Boolean(question.pilot_solution) || provenance?.answer?.source === 'ai_generated'
+    || provenance?.solution?.source === 'ai_generated'
 }
 
 export function GenerationBatchActions({ questions, disabled, onClearSelection, onComplete, children }: Props) {
@@ -48,8 +48,8 @@ export function GenerationBatchActions({ questions, disabled, onClearSelection, 
   const submitting = rows.filter((row) => row.phase === 'submitting').length
   const tracking = rows.filter((row) => row.phase === 'tracking')
   const active = submitting > 0 || tracking.length > 0
-  // 原始答案与解析不计入 AI 内容；只提交缺少任一 AI 答案或解析的题目。
-  const eligible = questions.filter((question) => !hasAiAnswerAndSolution(question))
+  // 原始答案与解析不计入 AI 内容；已有 AI 答案或解析时留给单题预览处理。
+  const eligible = questions.filter((question) => !hasAiAnswerOrSolution(question))
   const skipped = questions.length - eligible.length
   const blocked = active || disabled || !eligible.length
   const selectionChanged = confirmation.length !== eligible.length
@@ -86,8 +86,10 @@ export function GenerationBatchActions({ questions, disabled, onClearSelection, 
           update(id, { phase: 'error', message: '题目不匹配，未提交' })
         } else if (state.status === 'queued' || state.status === 'running') {
           update(id, progress(state))
-        } else if ((state.status === 'ready' || state.status === 'needs_review') && state.run?.result?.final_answer?.text?.trim()) {
-          update(id, { phase: 'finished', message: state.status === 'ready' ? '已生成，跳过' : '待复核，跳过' })
+        } else if (state.preview_run && ['queued', 'running', 'ready', 'needs_review'].includes(state.preview_run.status)) {
+          update(id, { phase: 'finished', message: '已有解答预览，跳过' })
+        } else if (state.requires_preview || state.run?.result?.final_answer?.text?.trim() || state.run?.result?.steps?.length) {
+          update(id, { phase: 'finished', message: '已生成，跳过' })
         } else if (!Number.isInteger(version) || state.version !== version || !state.input_hash?.trim() || !['pending', 'stale', 'failed', 'ready', 'needs_review'].includes(state.status)) {
           update(id, { phase: 'error', message: '题目版本或输入已变化，请刷新后重试' })
         } else {
@@ -141,17 +143,17 @@ export function GenerationBatchActions({ questions, disabled, onClearSelection, 
     <>
       <FloatingBatchBar selectedCount={questions.length} itemLabel="道题目" onClearSelection={onClearSelection} disabled={disabled || !!confirmation.length}>
         <button type="button" disabled={blocked} className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-          title={!eligible.length ? '所选题目均已有 AI 答案与解析' : undefined}
+          title={!eligible.length ? '所选题目均已有 AI 答案或解析' : undefined}
           onClick={() => setConfirmation(eligible.map(({ id, version, question_number }) => ({ id, version, question_number })))}>
           批量 AI 生成答案与解析
         </button>
         {!!questions.length && !eligible.length && !active && (
-          <span className="text-xs text-slate-300">所选题目已有 AI 答案与解析，无需重复生成</span>
+          <span className="text-xs text-slate-300">所选题目已有 AI 答案或解析，无需重复生成</span>
         )}
         {children}
       </FloatingBatchBar>
       <ConfirmDialog open={confirmation.length > 0} title="确认批量 AI 生成答案与解析"
-        description={`本次选择 ${questions.length} 道题目，其中 ${confirmation.length} 道缺少 AI 答案或解析，将只提交这些题目${skipped ? `（已跳过 ${skipped} 道已有 AI 答案与解析的题目）` : ''}。将调用答案与解析生成模型，先梳理题意与解法，再生成答案、解析、知识点与难度，可能产生模型和索引费用。不会覆盖原文或人工编辑。已有当前 AI 答案的题目自动跳过，旧版结果缺少答案时会重新生成。进行中的任务只跟进进度。提交期间请勿离开题库。`}
+        description={`本次选择 ${questions.length} 道题目，其中 ${confirmation.length} 道尚无 AI 解答，将只提交这些题目${skipped ? `（已跳过 ${skipped} 道已有 AI 答案或解析的题目）` : ''}。生成结果自动保存，保留原卷和人工编辑。已有 AI 解答或预览的题目自动跳过。可能产生模型和索引费用，提交期间请勿离开题库。`}
         confirmLabel="确认批量生成" confirmDisabled={blocked || selectionChanged} onCancel={() => setConfirmation([])} onConfirm={submit}>
         {selectionChanged && <p role="alert" className="mt-2 text-sm text-amber-800">所选题目已变化，请返回后重新确认。</p>}
       </ConfirmDialog>

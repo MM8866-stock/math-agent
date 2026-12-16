@@ -56,7 +56,7 @@ const TEXT_STATUS_OPTIONS: readonly FineFilterOption<QuestionTextStatus>[] = [
 
 const METADATA_STATE_OPTIONS: readonly FineFilterOption<QuestionMetadataState>[] = [
   { value: 'confirmed_current', label: '已确认（当前有效）' },
-  { value: 'pending_review', label: '待人工复核' },
+  { value: 'ai_current', label: 'AI 生成' },
   { value: 'stale', label: '已过期' },
   { value: 'unrecorded', label: '未记录' },
 ]

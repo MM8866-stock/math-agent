@@ -10,10 +10,10 @@ export function metadataRunActive(status?: string): boolean {
   return status === 'queued' || status === 'running'
 }
 export function metadataStatusLabel(status: string): string {
-  return ({ queued: '排队中', running: '分析中', succeeded: '分析完成（仅建议）', failed: '分析失败', cancelled: '已取消', confirmed: '已人工确认', pending: '待人工确认', needs_review: '需要人工复核', skipped: '已跳过', none: '暂无结果', legacy: '历史元数据', suggested: '待人工确认' } as Record<string, string>)[status] ?? '状态未知'
+  return ({ queued: '排队中', running: '分析中', succeeded: '分析完成', failed: '分析失败', cancelled: '已取消', confirmed: '已人工确认', pending: 'AI 生成', needs_review: 'AI 生成 · 有疑点', skipped: '已跳过', none: '暂无结果', legacy: '历史元数据', suggested: 'AI 生成' } as Record<string, string>)[status] ?? '状态未知'
 }
 export function metadataSourceLabel(source: string): string {
-  return ({ model: '模型建议', manual: '人工修订', legacy: '历史元数据' } as Record<string, string>)[source] ?? '其他来源'
+  return ({ model: 'AI 生成', manual: '人工修订', legacy: '历史元数据' } as Record<string, string>)[source] ?? '其他来源'
 }
 export function metadataEvidenceLabel(type?: string | null): string {
   return type === 'source' ? '来源证据' : type === 'derived' ? '模型推导（非原文事实）' : '证据类型未提供'
@@ -100,7 +100,7 @@ export function metadataDifficultySummary(
   rows?: ReadonlyArray<{ key: string }> | null,
 ): string {
   if (isMatrixV2Scheme(result.difficulty_scheme, rows)) {
-    return `难度档位（未校准）：${metadataDifficultyTierLabel(result.difficulty_label)}`
+    return `难度 ${metadataDifficultyTierLabel(result.difficulty_label)}`
   }
   return '暂无三维评估'
 }
