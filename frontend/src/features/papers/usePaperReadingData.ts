@@ -131,11 +131,13 @@ async function loadQuestion(id: string, signal: AbortSignal, pilot?: ReaderData 
     else if (result.value.question_id !== id || result.value.version !== question.version) errors.push(`${name}版本已变化，请刷新`)
     else return result.value
   }
-  let data = projectQuestion(question, current(processing, 'AI 解答'))
+  const generation = current(processing, 'AI 解答')
+  let data = projectQuestion(question, generation)
   // 同版本的试评可保留解答。正式难度独立取自题库，证据不能跳到试评步骤。
   if (pilot && pilot.version === question.version && !data.steps.length) {
     data = { ...pilot, courseScope: data.courseScope ?? pilot.courseScope, review_reasons: [...pilot.review_reasons], methods: [...pilot.methods] }
   }
+  data.hasSolutionPreview = Boolean(generation?.preview_run)
   const view = current(metadata, '知识点与难度')
   if (view) {
     let run: MetadataRunDto | undefined

@@ -149,8 +149,8 @@ export function PaperReadingCard({ row, data, paperTitle, detailHref, onGenerate
               <BookOpen size={17} />{sourceTab}{!data.originalLoading && !hasOriginal && !data.loading && !data.originalError && !data.error && <small>未收录</small>}
             </button>
             {hasAI && hasOriginal && <button type="button" aria-pressed={mode === 'compare'} onClick={() => setSelection('compare')}>对照</button>}
-            <button type="button" disabled={data.loading} className={styles.generate} aria-label={`${generate}解答`} onClick={() => onGenerate('solution')}>
-              <RefreshCw size={14} /><span>{generate}<span className={styles.long}>解答</span></span>
+            <button type="button" disabled={data.loading} className={styles.generate} aria-label={data.hasSolutionPreview ? '查看解答预览' : `${generate}解答`} onClick={() => onGenerate('solution')}>
+              <RefreshCw size={14} />{data.hasSolutionPreview ? <span>查看解答预览</span> : <span>{generate}<span className={styles.long}>解答</span></span>}
             </button>
           </div>
           <div className={mode === 'compare' ? styles.compare : styles.body}>

@@ -37,11 +37,12 @@ interface ProcessingProps {
   onExpand?: () => void
   metadataActive?: boolean
   onActiveChange?: (active: boolean) => void
+  onDecidingChange?: (deciding: boolean) => void
   metadataActionsRef?: (element: HTMLDivElement | null) => void
   children?: (appliedFields?: string[]) => ReactNode
 }
 
-function ProcessingSession({ question, onQuestionChanged, children, expanded = true, onExpand, metadataActive, onActiveChange, metadataActionsRef }: ProcessingProps) {
+function ProcessingSession({ question, onQuestionChanged, children, expanded = true, onExpand, metadataActive, onActiveChange, onDecidingChange, metadataActionsRef }: ProcessingProps) {
   const [state, setState] = useState<QuestionProcessingDto | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -109,7 +110,9 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
     setBusy(true); setError(null)
     try {
       const result = await getQuestionProcessing(question.id, signal)
-      if (current()) setState(result)
+      if (!current()) return
+      if (result.preview_run && result.preview_run.id !== preview?.id) retryKey.current = null
+      setState(result)
     } catch (cause) { if (current()) setError(toErrorView(cause).message) }
     finally { if (current()) setBusy(false) }
   }
@@ -145,6 +148,7 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
         action, version: visible.version, input_hash: visible.input_hash,
       }, signal)
       if (!current()) return
+      retryKey.current = null
       setState(result)
       setNotice(action === 'save' ? '解答已保存。' : '已放弃本次预览，原解答未更改。')
       if (action === 'save' && result.version === question.version) await onQuestionChanged?.()
@@ -176,6 +180,10 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
   const reviewing = visible?.status === 'needs_review' || run?.status === 'needs_review' || (card && card.completeness.status !== 'analyzable')
   const ready = visible?.status === 'ready' && run?.status === 'ready' && !historical && !reviewing
   const occupied = active || (busy && confirm) || decision !== null
+  useEffect(() => {
+    onDecidingChange?.(decision !== null)
+    return () => onDecidingChange?.(false)
+  }, [decision, onDecidingChange])
   useEffect(() => {
     onActiveChange?.(occupied)
     return () => onActiveChange?.(false)
@@ -210,8 +218,9 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
             : '此题尚未生成 AI 答案。打开页面不会触发模型调用。'}
       </p>
     )}
-    {failed && visible && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">生成失败。{run?.error_message}{run?.model?.timeout_seconds != null && `（模型超时设置 ${run.model.timeout_seconds} 秒）`} <Link href={visible.settings_url} className="underline">前往模型服务中心</Link></p>}
+    {failed && visible && !preview && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">生成失败。{run?.error_message}{run?.model?.timeout_seconds != null && `（模型超时设置 ${run.model.timeout_seconds} 秒）`} <Link href={visible.settings_url} className="underline">前往模型服务中心</Link></p>}
     <section hidden={!expanded} aria-label="AI 生成流程" className="space-y-4">
+    {preview && card && <h3 className="text-sm font-semibold text-slate-700">题库原有解答</h3>}
     {historical && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800"><strong>结果已过期</strong>。以下为旧输入的历史结果，请根据当前题目重新生成。</p>}
     {reviewing && !historical && !failed && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">待复核。以下内容存在缺失或不确定之处，仅供参考，不等于人工确认结论。</p>}
     {ready && !card && <p className="text-sm text-amber-800">未返回生成结果，请刷新生成状态。</p>}
@@ -220,7 +229,7 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
       : <FeatureCard card={card} showAnswer={ready || (Boolean(reviewing) && (card.final_answer === null || (card.completeness.status === 'analyzable' && !card.uncertainties.length)))} />)}
     {(visible || error) && children?.(!historical && !failed && !ACTIVE.has(visibleStatus ?? '') ? card?.applied_fields : undefined)}
     {visible && <details className="space-y-2 text-xs text-slate-500">
-      <summary className="w-fit cursor-pointer text-sm font-medium hover:text-slate-900">运行详情</summary>
+      <summary className="w-fit cursor-pointer text-sm font-medium hover:text-slate-900">{preview ? '题库原有任务详情' : '运行详情'}</summary>
       {visible?.run ? <div className="space-y-1 break-all text-xs text-slate-500"><p>模型：{visible.run.model?.model_name || '创建任务时未配置'}{run?.model?.timeout_seconds != null && ` · 超时 ${run.model.timeout_seconds} 秒`}{run?.model?.thinking_level && ` · 思考等级 ${run.model.thinking_level}`} · 流程版本 {visible.run.model?.process_policy_version ?? '无'} · 协议 {visible.run.protocol_version}{visible.run.mode !== 'solution' && ` · 目录 ${visible.run.catalog_version || '创建任务时不可用'}`}</p><p>任务 {visible.run.id} · 创建 {new Date(visible.run.created_at).toLocaleString('zh-CN')}{visible.run.finished_at ? ` · 结束 ${new Date(visible.run.finished_at).toLocaleString('zh-CN')}` : ''}</p></div> : null}
       {!ACTIVE.has(visible.status) ? <p className="text-xs text-slate-500">派生语义索引：{visible.index_status === 'ready' ? '可用' : '不可用'}{visible.index_error ? ` · ${visible.index_error}` : ''} {visible.index_status !== 'ready' ? <Link href={visible.settings_url} className="text-indigo-700 underline">检查向量模型</Link> : null}</p> : null}
     </details>}
