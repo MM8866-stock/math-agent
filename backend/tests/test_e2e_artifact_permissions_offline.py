@@ -2289,12 +2289,12 @@ def _execute_child_process(
     }
     if env:
         environment.update(env)
-    return subprocess.run(
-        [sys.executable, "-I", "-B", "-c", PRELUDE + body],
+    from tests.offline_fork_runner import run_isolated_python
+
+    return run_isolated_python(
+        PRELUDE + body,
         cwd=str(root),
         env=environment,
-        capture_output=True,
-        text=True,
         timeout=300,
     )
 

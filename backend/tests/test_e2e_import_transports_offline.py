@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import textwrap
 import unittest
+
+from tests.offline_fork_runner import run_isolated_python
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -44,9 +44,9 @@ sys.addaudithook(deny_mutation_and_network)
             "ENV": "testing", "AUTH_BYPASS_FOR_TEST": "1",
             "E2E_FAKE_CASES": "import_pipeline",
         }
-        result = subprocess.run(
-            [sys.executable, "-I", "-B", "-c", textwrap.dedent(prelude) + "\n" + textwrap.dedent(body)],
-            cwd=directory, env=environment, text=True, capture_output=True, timeout=30,
+        result = run_isolated_python(
+            textwrap.dedent(prelude) + "\n" + textwrap.dedent(body),
+            cwd=directory, env=environment, timeout=30,
         )
         if result.returncode:
             raise AssertionError("Private unit child failed:\n" + result.stdout + result.stderr)

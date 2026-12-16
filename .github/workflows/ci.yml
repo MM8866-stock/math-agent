@@ -5,6 +5,19 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main]
+  schedule:
+    # 每日凌晨 03:00（北京时间 / UTC 19:00）触发 L3 后端全量兜底回归，防止低频层腐烂。
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+    inputs:
+      backend_tier:
+        description: '后端回归层级（auto 按变更路径路由，l3 强制全量兜底）'
+        required: false
+        default: 'l3'
+        type: choice
+        options:
+          - auto
+          - l3
 
 # 同一分支的新提交取消进行中的旧运行；main 保留完整历史不取消。
 concurrency:
@@ -42,129 +55,121 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Install backend dependencies for isolated Python probes
-        run: |
-          python -m venv backend/.venv
-          backend/.venv/bin/python -m pip install -r backend/requirements-dev.txt
-          echo "$GITHUB_WORKSPACE/backend/.venv/bin" >> "$GITHUB_PATH"
-      - name: Test HTTP contract harness and isolated Python probes
+      - name: Resolve backend regression tier (L1/L2/L3)
+        id: tier
+        working-directory: backend
         env:
-          PI_SCRATCH_DIR: ${{ runner.temp }}/parity
-          TMPDIR: ${{ runner.temp }}/parity
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          DISPATCH_TIER: ${{ inputs.backend_tier }}
         run: |
-          mkdir -m 700 "$PI_SCRATCH_DIR"
-          python -S -m unittest discover -s tools/migration_parity/tests -t . -v
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            python -m tests.tier_router --tier l3 --github-output "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            python -m tests.tier_router --tier "${DISPATCH_TIER:-l3}" --github-output "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+            python -m tests.tier_router --tier auto --git-base "$PR_BASE_SHA" --github-output "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            python -m tests.tier_router --tier auto --git-base "$PUSH_BEFORE_SHA" --github-output "$GITHUB_OUTPUT"
+          else
+            python -m tests.tier_router --tier l3 --github-output "$GITHUB_OUTPUT"
+          fi
       - name: Run repository preflight
         run: python scripts/repository_preflight.py
       - name: Test documentation validator and scaffold (stdlib only)
         run: python -S -m unittest scripts/tests/test_check_docs.py scripts/tests/test_new_doc.py -v
       - name: Check documentation guidelines
         run: python -S scripts/check_docs.py
+      - uses: actions/setup-node@v4
+        if: steps.tier.outputs.run_backend == 'true'
+        with:
+          node-version: '24'
+      - name: Install backend dependencies for isolated Python probes
+        if: steps.tier.outputs.run_backend == 'true'
+        run: |
+          python -m venv backend/.venv
+          backend/.venv/bin/python -m pip install -r backend/requirements-dev.txt
+          echo "$GITHUB_WORKSPACE/backend/.venv/bin" >> "$GITHUB_PATH"
+      - name: Test HTTP contract harness and isolated Python probes
+        if: steps.tier.outputs.run_offline_e2e == 'true'
+        env:
+          PI_SCRATCH_DIR: ${{ runner.temp }}/parity
+          TMPDIR: ${{ runner.temp }}/parity
+        run: |
+          mkdir -m 700 "$PI_SCRATCH_DIR"
+          python -S -m unittest discover -s tools/migration_parity/tests -t . -v
       - name: Run lint
+        if: steps.tier.outputs.run_backend == 'true'
         working-directory: backend
         run: ruff check app/
       - name: Run typecheck
+        if: steps.tier.outputs.run_backend == 'true'
         working-directory: backend
         run: python -m basedpyright -p pyrightconfig.json
-      # 此层禁止加载会重置数据库的全局 conftest；只测离线契约，不创建容器、
-      # 不执行 owned runner，不代表真实浏览器／数据库 E2E 门禁已完成。
-      - name: Test browser auth and owned-resource offline contracts
+      - name: Collect full test inventory for L3 completeness verification
+        if: steps.tier.outputs.require_completeness_verify == 'true'
+        working-directory: backend
+        env:
+          MA_COLLECTION_OUT: ${{ runner.temp }}/tier-reports/collection.json
+        run: |
+          mkdir -p "${{ runner.temp }}/tier-reports"
+          python -B -m pytest --collect-only -q -p no:cacheprovider -p tests.shard_plan tests >/dev/null
+      # 第一层/基础纯单测层：不连接数据库、不启动容器，验证全部纯逻辑与安全/协议契约。
+      - name: Test backend unit tier
+        if: steps.tier.outputs.run_unit == 'true'
         working-directory: backend
         env:
           ENV: testing
           AUTH_BYPASS_FOR_TEST: '0'
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
-          python -m pytest --noconftest -p no:cacheprovider -q \
-            tests/test_engineering_contracts.py \
-            tests/test_status_contracts.py \
-            tests/test_jsonb_contracts.py \
-            tests/test_state_machine_matrix.py \
-            tests/test_review_audit_and_baseline.py \
-            tests/test_transcription_v7_contract.py \
-            tests/test_ai_review_native_transport.py \
-            tests/test_provider_probe_errors.py \
-            tests/test_ai_review_contract.py::test_p2_sse_parser_rejects_error_events_and_incomplete_streams \
-            tests/test_ai_review_contract.py::test_review_gateway_distinguishes_provider_failure_and_model_truncation \
-            tests/test_label_contract_source_complete.py \
-            tests/test_label_contract_correction_flow.py \
-            tests/test_layout_text_bindings.py \
-            tests/test_layout_windowing.py \
-            tests/test_execution_config.py::test_historical_layout_record_completeness_ignores_the_new_contract_field \
-            tests/test_question_source_bundle.py::test_assembly_fingerprint_versions_new_notes_contract_without_invalidating_history \
-            tests/test_question_source_bundle.py::test_visual_fingerprint_separates_v2_and_rejects_unknown_contract \
-            tests/test_ai_review_safeguards.py \
-            tests/test_ai_review_source_state_conflict.py \
-            tests/test_zjw_approval_figure_gate.py \
-            tests/test_api_auth.py \
-            tests/test_browser_auth_http_unit.py \
-            tests/test_browser_security_unit.py \
-            tests/test_browser_passwords_unit.py \
-            tests/test_cli_auth_security_unit.py \
-            tests/test_login_limits_unit.py \
-            tests/test_e2e_infra_contract_offline.py \
-            tests/test_e2e_infra_docker_offline.py \
-            tests/test_e2e_docker_transport_offline.py \
-            tests/test_e2e_owned_connections_offline.py \
-            tests/test_e2e_capability_offline.py \
-            tests/test_e2e_control_offline.py \
-            tests/test_e2e_frontend_copy_offline.py \
-            tests/test_e2e_supervisor_offline.py \
-            tests/test_e2e_supervisor_protocol_offline.py \
-            tests/test_e2e_fd_transfer_offline.py \
-            tests/test_e2e_backend_context_offline.py \
-            tests/test_e2e_backend_failure_evidence_offline.py \
-            tests/test_e2e_login_response_barrier_offline.py \
-            tests/test_e2e_fake_model_app_offline.py \
-            tests/test_e2e_fake_mineru_offline.py \
-            tests/test_e2e_import_fixture_offline.py \
-            tests/test_e2e_import_transports_offline.py \
-            tests/test_e2e_import_bootstrap_offline.py \
-            tests/test_e2e_import_seed_offline.py \
-            tests/test_e2e_import_source_offline.py \
-            tests/test_e2e_storage_guard_offline.py \
-            tests/test_e2e_mineru_client_storage_offline.py \
-            tests/test_e2e_artifact_permissions_offline.py \
-            tests/test_e2e_round_offline.py \
-            tests/test_e2e_setup.py \
-            tests/test_e2e_sealed_auth_settings_offline.py \
-            tests/test_e2e_database_guard_offline.py \
-            tests/test_e2e_redis_maintenance_offline.py \
-            tests/test_import_embedding_ownership_offline.py \
-            tests/test_mineru_region_embed_fence.py \
-            tests/test_e2e_worker_lifetime_offline.py \
-            tests/test_owned_auth_runner_offline.py \
-            tests/test_owned_migration_history_offline.py \
-            tests/test_e2e_takeover_protocol_offline.py \
-            tests/test_e2e_import_takeover_offline.py \
-            tests/test_e2e_import_takeover_postrun_offline.py \
-            tests/test_e2e_session_expiry_offline.py
-      - name: Test interview evaluation offline tools
-        working-directory: backend
-        env:
-          PYTHONDONTWRITEBYTECODE: '1'
-        run: python -m unittest discover -s tests -p 'test_interview_*.py' -v
-      - name: Check Alembic migration and metadata
-        working-directory: backend
-        run: |
-          alembic upgrade head
-          alembic check
+          mkdir -p "${{ runner.temp }}/tier-reports"
+          python -B -m pytest -q -p no:cacheprovider -m unit tests \
+            --junitxml="${{ runner.temp }}/tier-reports/unit.xml"
       - name: Install Chromium for question renderer contracts
+        if: steps.tier.outputs.run_offline_e2e == 'true' || steps.tier.outputs.run_db == 'true'
         working-directory: scripts/zjw
         run: |
           npm ci
           npm exec -- playwright install --with-deps chromium
-      # 过渡期门禁：先把「曾经静默失败、CI 完全无感」的高价值文件纳入，保持流水线快速；
-      # 存量失败已清零，后续可整体切换为全量 pytest（本机串行约 10 分钟）。
-      - name: Test backend contracts
+      # 专项离线端到端工装层：仅在触碰离线运行壳/存储/鉴权/脚本或升级至 L3 时执行。
+      - name: Test offline E2E harness tier
+        if: steps.tier.outputs.run_offline_e2e == 'true'
+        working-directory: backend
+        env:
+          ENV: testing
+          AUTH_BYPASS_FOR_TEST: '0'
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          mkdir -p "${{ runner.temp }}/tier-reports"
+          python -B -m pytest -q -p no:cacheprovider -m offline_e2e tests \
+            --junitxml="${{ runner.temp }}/tier-reports/offline_e2e.xml"
+      # 迁移基线检查（快路径 ~3s，确保默认库结构与 ORM 一致）；历史迁移契约仅在 run_migration=true 时执行。
+      - name: Check Alembic head and metadata consistency
+        if: steps.tier.outputs.run_db == 'true' || steps.tier.outputs.run_migration == 'true'
+        working-directory: backend
+        run: |
+          alembic upgrade head
+          alembic check
+      # 专项迁移契约层：仅在触碰迁移/模型或升级至 L3 时执行。
+      - name: Test migration contract tier
+        if: steps.tier.outputs.run_migration == 'true'
+        working-directory: backend
+        run: |
+          mkdir -p "${{ runner.temp }}/tier-reports"
+          python -B -m pytest -q -p no:cacheprovider -m migration tests \
+            --junitxml="${{ runner.temp }}/tier-reports/migration.xml"
+      # 核心数据库集成层：L2 运行精选高价值契约集，L3（底座改动/定时巡检）运行全量 db 分层。
+      - name: Test backend contracts (L2 core)
+        if: steps.tier.outputs.run_db == 'true' && steps.tier.outputs.effective_tier != 'l3'
         working-directory: backend
         run: |
           python -m pytest -q \
@@ -198,6 +203,25 @@ jobs:
             tests/test_model_usage_api.py \
             tests/test_deletion_api.py
           python scripts/initialize_question_metadata.py --check-only
+      - name: Test backend DB tier (L3 full)
+        if: steps.tier.outputs.effective_tier == 'l3'
+        working-directory: backend
+        run: |
+          mkdir -p "${{ runner.temp }}/tier-reports"
+          python -B -m pytest -q -p no:cacheprovider -m db tests \
+            --junitxml="${{ runner.temp }}/tier-reports/db.xml"
+          python scripts/initialize_question_metadata.py --check-only
+      - name: Verify L3 full-suite completeness
+        if: steps.tier.outputs.require_completeness_verify == 'true'
+        working-directory: backend
+        run: |
+          python -B -m tests.shard_plan --verify \
+            --collection "${{ runner.temp }}/tier-reports/collection.json" \
+            --junit \
+              "${{ runner.temp }}/tier-reports/unit.xml" \
+              "${{ runner.temp }}/tier-reports/offline_e2e.xml" \
+              "${{ runner.temp }}/tier-reports/migration.xml" \
+              "${{ runner.temp }}/tier-reports/db.xml"
 
   frontend:
     runs-on: ubuntu-24.04

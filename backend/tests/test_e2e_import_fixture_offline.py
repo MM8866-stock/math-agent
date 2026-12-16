@@ -2,8 +2,6 @@
 from pathlib import Path
 import json
 import os
-import subprocess
-import sys
 import tempfile
 import textwrap
 import unittest
@@ -83,8 +81,9 @@ class ImportMaterialTests(unittest.TestCase):
                            'PYTHONDONTWRITEBYTECODE': '1', 'STORAGE_ROOT': 'STUB_PRIVATE_VALUE',
                            'DATABASE_URL_SYNC': 'STUB_PRIVATE_VALUE'}
             source = 'from pathlib import Path\nROOT = Path(' + repr(str(ROOT)) + ')\n' + PRELUDE + textwrap.dedent(body)
-            result = subprocess.run([sys.executable, '-I', '-B', '-c', source], cwd=directory, env=environment,
-                                    capture_output=True, text=True, timeout=30)
+            from tests.offline_fork_runner import run_isolated_python
+
+            result = run_isolated_python(source, cwd=directory, env=environment, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(sorted(path.name for path in root.iterdir()), before)
             self.assertNotIn('STUB_PRIVATE_VALUE', result.stdout)

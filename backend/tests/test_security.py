@@ -3,6 +3,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
+import socket
 import time
 import uuid
 
@@ -256,42 +257,54 @@ async def test_provider_target_returns_all_validated_public_addresses():
     )
 
 
+def _patch_system_dns(monkeypatch, addresses: list[str]) -> list[tuple[str, int]]:
+    """把当前事件循环的 getaddrinfo 替换为固定地址，并记录解析调用。"""
+    loop = asyncio.get_running_loop()
+    calls: list[tuple[str, int]] = []
+
+    async def fake_getaddrinfo(hostname: str, port: int, *args, **kwargs):
+        calls.append((hostname, port))
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))
+            for address in addresses
+        ]
+
+    monkeypatch.setattr(loop, "getaddrinfo", fake_getaddrinfo)
+    return calls
+
+
 @pytest.mark.asyncio
-async def test_system_resolver_uses_doh_only_for_clash_fake_ip(monkeypatch):
-    """验证系统解析出 Clash 假地址时才回退到 DoH。"""
+async def test_provider_resolver_keeps_clash_fake_ip_from_system_dns(monkeypatch):
+    """模型服务沿用系统 DNS：Clash 假 IP 原样返回，不回退公网 DoH 破坏代理映射。"""
+    from app.services import safe_http
     from app.services.settings.model_providers import SystemProviderResolver
 
-    fallback = FakeProviderResolver(["47.239.184.63", "47.239.215.199"])
-    resolver = SystemProviderResolver(fallback=fallback)
+    calls = _patch_system_dns(monkeypatch, ["198.18.0.99"])
 
-    async def fake_system_lookup(hostname: str, port: int) -> tuple[str, ...]:
-        return ("198.18.0.99",)
+    async def unexpected_doh(*args, **kwargs):
+        raise AssertionError("model provider resolver must not fall back to public DoH")
 
-    monkeypatch.setattr(resolver, "_resolve_system", fake_system_lookup)
+    monkeypatch.setattr(safe_http.CloudflareDohPublicResolver, "resolve", unexpected_doh)
+    resolver = SystemProviderResolver()
 
     addresses = await resolver.resolve("api.siliconflow.cn", 443)
 
-    assert addresses == ("47.239.184.63", "47.239.215.199")
-    assert fallback.calls == [("api.siliconflow.cn", 443)]
+    assert addresses == ("198.18.0.99",)
+    assert calls == [("api.siliconflow.cn", 443)]
 
 
 @pytest.mark.asyncio
-async def test_system_resolver_does_not_bypass_ordinary_private_dns(monkeypatch):
-    """验证普通私网解析结果被保留，不触发 DoH 回退。"""
+async def test_provider_resolver_keeps_private_system_dns_addresses(monkeypatch):
+    """系统 DNS 返回的内网地址同样保留，管理员可指向内网模型服务。"""
     from app.services.settings.model_providers import SystemProviderResolver
 
-    fallback = FakeProviderResolver(["93.184.216.34"])
-    resolver = SystemProviderResolver(fallback=fallback)
-
-    async def private_system_lookup(hostname: str, port: int) -> tuple[str, ...]:
-        return ("10.0.0.8",)
-
-    monkeypatch.setattr(resolver, "_resolve_system", private_system_lookup)
+    calls = _patch_system_dns(monkeypatch, ["10.0.0.8"])
+    resolver = SystemProviderResolver()
 
     addresses = await resolver.resolve("internal.example.com", 443)
 
     assert addresses == ("10.0.0.8",)
-    assert fallback.calls == []
+    assert calls == [("internal.example.com", 443)]
 
 
 @pytest.mark.asyncio

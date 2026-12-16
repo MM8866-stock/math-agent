@@ -1,9 +1,9 @@
 """Real local flock checks in disposable subprocesses; no worker or database startup."""
 import os
 from pathlib import Path
-import subprocess
-import sys
 import unittest
+
+from tests.offline_fork_runner import run_isolated_python
 
 ROOT = Path(__file__).resolve().parents[2]
 PRELUDE = r'''
@@ -43,10 +43,12 @@ with tempfile.TemporaryDirectory(prefix='mathagent-worker-unit-') as temporary:
 class WorkerLifetimeOfflineTests(unittest.TestCase):
     def run_case(self, body):
         program = PRELUDE + '\n'.join('    ' + line if line else '' for line in body.splitlines())
-        result = subprocess.run(
-            [sys.executable, '-c', program, str(ROOT / 'backend')],
+        result = run_isolated_python(
+            program,
+            cwd=str(ROOT / 'backend'),
+            argv=[str(ROOT / 'backend')],
             env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1', ENV='testing'),
-            text=True, capture_output=True, timeout=30,
+            timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

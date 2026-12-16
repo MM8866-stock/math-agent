@@ -951,6 +951,7 @@ def test_credentials_status_and_renewal_runner_security(tmp_path, monkeypatch):
     )
 
 
+@pytest.mark.offline_e2e
 async def test_interactive_login_lifecycle_auth_and_single_flight(
     cookie_file, network, monkeypatch,
 ):
@@ -1137,6 +1138,7 @@ async def test_interactive_login_lifecycle_auth_and_single_flight(
     assert proc.poll() is not None
 
 
+@pytest.mark.offline_e2e
 async def test_credentials_endpoints_enforce_security_atomicity_and_node_interop(
     cookie_file, network, monkeypatch, tmp_path, caplog,
 ):
@@ -1323,6 +1325,7 @@ async def test_credentials_endpoints_enforce_security_atomicity_and_node_interop
         assert victim.read_text(encoding="utf-8") == "do-not-touch"
 
 
+@pytest.mark.offline_e2e
 async def test_interactive_login_conflicts_with_renew_lock_and_recovers_stale_running(
     cookie_file, monkeypatch,
 ):
@@ -1372,6 +1375,7 @@ async def test_interactive_login_conflicts_with_renew_lock_and_recovers_stale_ru
         assert "中断" in (stale_view.json()["interactive_login_reason"] or "")
 
 
+@pytest.mark.offline_e2e
 async def test_codex_backend_fixes_locks_cleanup_validation_and_paths(
     cookie_file, network, monkeypatch, tmp_path,
 ):
@@ -1647,6 +1651,7 @@ async def test_codex_backend_fixes_locks_cleanup_validation_and_paths(
     assert "user_token=" in (jar.header_for("zujuan.xkw.com") or "")
 
 
+@pytest.mark.offline_e2e
 async def test_interactive_login_frame_streaming_input_and_cancel(
     cookie_file, monkeypatch, tmp_path, caplog,
 ):

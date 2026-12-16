@@ -39,7 +39,6 @@ import hashlib
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -1420,12 +1419,12 @@ class FrontendCopyOfflineTests(unittest.TestCase):
         if env:
             environment.update(env)
         (root / "tmp").mkdir(mode=0o700, exist_ok=True)
-        completed = subprocess.run(
-            [sys.executable, "-I", "-B", "-c", PRELUDE + body],
+        from tests.offline_fork_runner import run_isolated_python
+
+        completed = run_isolated_python(
+            PRELUDE + body,
             cwd=str(root),
             env=environment,
-            capture_output=True,
-            text=True,
             timeout=300,
         )
         self.assertEqual(
@@ -1456,8 +1455,10 @@ class FrontendCopyOfflineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="mathagent-frontend-copy-") as directory:
             root = Path(os.path.realpath(directory))
             (root / "tmp").mkdir(mode=0o700, exist_ok=True)
-            completed = subprocess.run(
-                [sys.executable, "-I", "-B", "-c", PRELUDE + body],
+            from tests.offline_fork_runner import run_isolated_python
+
+            completed = run_isolated_python(
+                PRELUDE + body,
                 cwd=str(root),
                 env={
                     "PATH": os.environ["PATH"],
@@ -1468,8 +1469,6 @@ class FrontendCopyOfflineTests(unittest.TestCase):
                     "FRONTEND_COPY_TEST_ROOT": str(root),
                     "FRONTEND_COPY_TEST_REPO": str(ROOT),
                 },
-                capture_output=True,
-                text=True,
                 timeout=300,
             )
         self.assertNotEqual(completed.returncode, 0)

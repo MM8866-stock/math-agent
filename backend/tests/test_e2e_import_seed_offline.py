@@ -21,11 +21,11 @@ hook that forbids sockets, subprocesses and file writes.
 import ast
 import os
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import textwrap
 import unittest
+
+from tests.offline_fork_runner import run_isolated_python
 
 ROOT = Path(__file__).resolve().parents[2]
 SEED = ROOT / 'scripts' / 'e2e_import_seed.py'
@@ -156,14 +156,15 @@ class ImportSeedOfflineTests(unittest.TestCase):
             (cwd / '.env').write_text(
                 'MINERU_TOKEN=HOST_POISON\nENV=production\nAUTH_BYPASS_FOR_TEST=1\n',
                 encoding='utf-8')
-            result = subprocess.run(
-                [sys.executable, '-I', '-B', '-c', _CHILD + '\n' + textwrap.dedent(code),
-                 str(ROOT / 'scripts'), str(ROOT / 'backend')],
-                cwd=cwd, env={'PATH': os.defpath, 'HOME': directory, 'TMPDIR': directory,
+            result = run_isolated_python(
+                _CHILD + '\n' + textwrap.dedent(code),
+                cwd=cwd,
+                argv=[str(ROOT / 'scripts'), str(ROOT / 'backend')],
+                env={'PATH': os.defpath, 'HOME': directory, 'TMPDIR': directory,
                     'PYTHONDONTWRITEBYTECODE': '1', 'ENV': 'production',
                     'AUTH_BYPASS_FOR_TEST': '1', 'MINERU_TOKEN': 'HOST_POISON',
                     'MODEL_SECRET_ENCRYPTION_KEY': 'HOST_POISON'},
-                capture_output=True, text=True, timeout=60,
+                timeout=60,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual({item.name for item in cwd.iterdir()}, {'.env'})

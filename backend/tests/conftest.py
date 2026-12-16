@@ -1096,3 +1096,21 @@ def no_outbound_model_calls(monkeypatch):
     monkeypatch.setattr(ModelProviderHttpGateway, "embed", outbound)
     yield
     outbound.assert_not_called()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config, items):
+    """按单一事实源自动为所有收集用例赋予互斥主分层标记（unit / db / offline_e2e / migration）。"""
+    from tests.tier_router import classify_test_item
+
+    for item in items:
+        existing = {mark.name for mark in item.iter_markers()}
+        primary_tier, is_slow = classify_test_item(
+            item.path,
+            getattr(item, "fixturenames", ()),
+            existing,
+        )
+        if primary_tier not in existing:
+            item.add_marker(getattr(pytest.mark, primary_tier))
+        if is_slow and "slow" not in existing:
+            item.add_marker(pytest.mark.slow)

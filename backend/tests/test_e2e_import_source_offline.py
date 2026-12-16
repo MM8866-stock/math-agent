@@ -22,6 +22,8 @@ import tempfile
 import textwrap
 import unittest
 
+from tests.offline_fork_runner import run_isolated_python
+
 
 REPO = Path(__file__).resolve().parents[2]
 SOURCE_NAME = 'import-source.pdf'
@@ -227,12 +229,10 @@ class ImportSourceOfflineTests(unittest.TestCase):
                 'PYTHONDONTWRITEBYTECODE': '1',
                 'SOURCE_TEST_ROOT': str(root),
             }
-            completed = subprocess.run(
-                [sys.executable, '-I', '-B', '-c', source],
+            completed = run_isolated_python(
+                source,
                 cwd=str(root),
                 env=env,
-                capture_output=True,
-                text=True,
                 timeout=timeout,
             )
             self.assertEqual(

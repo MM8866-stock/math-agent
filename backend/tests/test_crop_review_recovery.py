@@ -53,6 +53,11 @@ from tests.mineru_region_fixtures import (
     mineru_result,
     seed_region_job,
 )
+from tests.snapshot_support import (
+    DbStorageSnapshot,
+    capture_db_and_storage_snapshot,
+    restore_db_and_storage_snapshot,
+)
 
 POLICY = "pdf-draft-v1"
 PDF_ONLY_KEYS = {"schema_version", "policy", "source_mode", "reason_code", "operation_id", "source_sha256"}
@@ -73,10 +78,23 @@ def _source_sha(session, job_id: uuid.UUID) -> str:
     return file.sha256
 
 
+_CROP_FAILED_SNAPSHOT_CACHE: dict[tuple[str | None, bool, str], DbStorageSnapshot] = {}
+
+
 def _seed_failed(sessions, tmp_path, monkeypatch, *, policy: str | None = POLICY, mineru: bool = False):
     """种一个真实失败的 PDF/MinerU 任务：失败时还没有任何区域草稿。"""
-    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    storage_root = tmp_path / "storage"
+    monkeypatch.setattr(settings, "STORAGE_ROOT", storage_root)
+    cache_key = (policy, bool(mineru), str(settings.MODEL_SECRET_ENCRYPTION_KEY or ""))
+    cached = _CROP_FAILED_SNAPSHOT_CACHE.get(cache_key)
     with sessions() as session:
+        if cached is not None and session.scalar(select(ImportJob.id).limit(1)) is None:
+            meta = restore_db_and_storage_snapshot(session, storage_root, cached)
+            return meta["seeded"], meta["sha"]
+        can_capture = (
+            cache_key not in _CROP_FAILED_SNAPSHOT_CACHE
+            and session.scalar(select(ImportJob.id).limit(1)) is None
+        )
         seeded = seed_region_job(session, settings.STORAGE_ROOT)
         job = session.get(ImportJob, seeded["job_id"])
         if mineru:
@@ -93,6 +111,13 @@ def _seed_failed(sessions, tmp_path, monkeypatch, *, policy: str | None = POLICY
         job.error_detail = "标签结果无法用于切题"
         session.commit()
         sha = _source_sha(session, seeded["job_id"])
+        if can_capture:
+            _CROP_FAILED_SNAPSHOT_CACHE[cache_key] = capture_db_and_storage_snapshot(
+                session,
+                storage_root,
+                encryption_key=cache_key[2],
+                metadata={"seeded": seeded, "sha": sha},
+            )
     return seeded, sha
 
 

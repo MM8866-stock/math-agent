@@ -22,11 +22,12 @@ import errno
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+
+from tests.offline_fork_runner import run_isolated_python
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -330,12 +331,10 @@ def _execute_child_process(body, *, prelude=PRELUDE, timeout=240, root=None):
             'PYTHONDONTWRITEBYTECODE': '1',
             'GUARD_TEST_ROOT': str(root),
         }
-        return subprocess.run(
-            [sys.executable, '-I', '-B', '-c', source],
+        return run_isolated_python(
+            source,
             cwd=str(root),
             env=env,
-            capture_output=True,
-            text=True,
             timeout=timeout,
         )
     finally:
