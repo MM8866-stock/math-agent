@@ -17,15 +17,23 @@ const QID = 'q-1'
 const suggestion = {
   id: 'assessment-1', source: 'model', created_at: '2026-10-05T00:00:00Z', question_version: 1,
   input_hash: 'hash-1', calibration_status: 'uncalibrated', legacy: false, run_id: 'run-1',
-  parent_assessment_id: null, difficulty_total_score: '12', difficulty_final_score: 12,
-  difficulty_label: null, issues: null,
+  parent_assessment_id: null, difficulty_scheme: 'matrix_v2', difficulty_total_score: null, difficulty_final_score: null,
+  difficulty_label: '中等', issues: null,
 }
 
 function dimensionScore(overrides: Record<string, unknown> = {}) {
   return {
-    key: 'logic', name: '逻辑推理', level: 'L2', uncertain: false, score: '2', max_score: '5',
+    key: 'knowledge', name: '知识广度', level: 'L2', uncertain: false, score: null, max_score: null,
     evidence_type: 'source', evidence_ref: 'step-1', note: null, ...overrides,
   }
+}
+
+function matrix3dDimensions() {
+  return [
+    dimensionScore({ key: 'knowledge', name: '知识广度', level: 'L2', uncertain: false, evidence_ref: 'step-1' }),
+    dimensionScore({ key: 'computation', name: '运算复杂度', level: null, uncertain: true, evidence_ref: 'step-1' }),
+    dimensionScore({ key: 'thinking', name: '思维深度', level: 'L3', uncertain: false, evidence_ref: 'step-2' }),
+  ]
 }
 
 function metadataView(overrides: { version?: number; knowledge?: Record<string, unknown>; difficulty?: Record<string, unknown> } = {}): QuestionMetadataDto {
@@ -47,8 +55,9 @@ function metadataView(overrides: { version?: number; knowledge?: Record<string, 
         current_source: null, legacy: false, calibration_status: 'uncalibrated', stale: false,
         latest_suggestion: suggestion, latest_decision: null,
         difficulty: {
-          dimensions: [dimensionScore(), dimensionScore({ key: 'calc', name: '运算求解', level: null, uncertain: true, score: null })],
-          total_score: '12', final_score: 12, label: null, uncertain_dimensions: ['calc'],
+          scheme: 'matrix_v2',
+          dimensions: matrix3dDimensions(),
+          total_score: null, final_score: null, label: '中等', uncertain_dimensions: ['computation'],
         },
         ...overrides.difficulty,
       },
@@ -59,9 +68,9 @@ function metadataView(overrides: { version?: number; knowledge?: Record<string, 
 
 const assessment: MetadataAssessmentDto = {
   assessment_id: 'assessment-1', source: 'model', calibration_status: 'uncalibrated',
-  difficulty_total_score: '12', difficulty_final_score: 12, difficulty_label: null,
+  difficulty_scheme: 'matrix_v2', difficulty_total_score: null, difficulty_final_score: null, difficulty_label: '中等',
   knowledge_entries: [{ stable_id: 'HS-ALG-001', category: 'algebra', role: 'core', sub_question: null, evidence: [{ type: 'source', ref: 'step-1' }] }],
-  difficulty_dimensions: [dimensionScore()], issues: null, evidence: null,
+  difficulty_dimensions: matrix3dDimensions(), issues: null, evidence: null,
 }
 
 function renderForm(view: QuestionMetadataDto, options: { runStatus?: string | null } = {}) {
@@ -160,15 +169,15 @@ describe('MetadataReviewForm', () => {
     expect(knowledge).not.toHaveProperty('evidence_refs')
   })
 
-  it('修正难度提交八维等级/不确定与证据，且不提交总分', async () => {
+  it('修正难度提交三维等级/不确定与证据，且不提交总分或旧八维', async () => {
     mockMetadata(metadataView())
     const bodies = captureDecisions()
     renderForm(metadataView())
 
     await userEvent.click(screen.getAllByRole('radio', { name: '修正后应用' })[1])
-    await userEvent.selectOptions(screen.getByLabelText('逻辑推理 等级'), 'L3')
-    await userEvent.clear(screen.getByLabelText('逻辑推理 证据引用'))
-    await userEvent.type(screen.getByLabelText('逻辑推理 证据引用'), 'step-9')
+    await userEvent.selectOptions(screen.getByLabelText('知识广度 等级'), 'L3')
+    await userEvent.clear(screen.getByLabelText('知识广度 证据引用'))
+    await userEvent.type(screen.getByLabelText('知识广度 证据引用'), 'step-9')
     await userEvent.type(screen.getByLabelText('复核理由'), '按解析重新定级')
     await userEvent.click(screen.getByRole('button', { name: '应用人工复核' }))
 
@@ -176,11 +185,72 @@ describe('MetadataReviewForm', () => {
     const difficulty = bodies[0].decisions[1]
     expect(difficulty.action).toBe('replace')
     expect(difficulty.difficulty_levels).toEqual({
-      logic: { level: 'L3', uncertain: false, evidence_type: 'source', evidence_ref: 'step-9', note: '' },
-      calc: { level: '', uncertain: true, evidence_type: 'source', evidence_ref: 'step-1', note: '' },
+      knowledge: { level: 'L3', uncertain: false, evidence_type: 'source', evidence_ref: 'step-9', note: null },
+      computation: { uncertain: true, evidence_type: 'source', evidence_ref: 'step-1', note: null },
+      thinking: { level: 'L3', uncertain: false, evidence_type: 'source', evidence_ref: 'step-2', note: null },
     })
     expect(JSON.stringify(difficulty)).not.toContain('total_score')
-    expect(screen.getByText(/总分由后端规则重算，不可编辑/)).toBeInTheDocument()
+    expect(screen.getByText(/当前档位为中等/)).toBeInTheDocument()
+  })
+
+  it('纯旧八维难度不可编辑也不提交', async () => {
+    const old8dSuggestion = {
+      ...suggestion,
+      id: 'assessment-8d',
+      difficulty_scheme: null,
+      difficulty_total_score: '12',
+      difficulty_final_score: 12,
+      difficulty_label: '偏难',
+    }
+    const old8dDims = [
+      dimensionScore({ key: 'logic', name: '逻辑推理', level: 'L2', uncertain: false, score: '2', max_score: '5', evidence_ref: 'step-1' }),
+      dimensionScore({ key: 'calc', name: '运算求解', level: 'L3', uncertain: false, score: '3', max_score: '5', evidence_ref: 'step-2' }),
+    ]
+    const view = metadataView({
+      difficulty: {
+        review_status: 'suggested',
+        latest_suggestion: old8dSuggestion,
+        difficulty: {
+          scheme: null,
+          dimensions: old8dDims,
+          total_score: '12',
+          final_score: 12,
+          label: '偏难',
+          uncertain_dimensions: [],
+        },
+      },
+    })
+    const old8dAssessment: MetadataAssessmentDto = {
+      assessment_id: 'assessment-8d',
+      source: 'model',
+      calibration_status: 'uncalibrated',
+      difficulty_scheme: null,
+      difficulty_total_score: '12',
+      difficulty_final_score: 12,
+      difficulty_label: '偏难',
+      knowledge_entries: [{ stable_id: 'HS-ALG-001', category: 'algebra', role: 'core', sub_question: null, evidence: [{ type: 'source', ref: 'step-1' }] }],
+      difficulty_dimensions: old8dDims,
+      issues: null,
+      evidence: null,
+    }
+    mockMetadata(view)
+    const bodies = captureDecisions()
+    const onApplied = vi.fn().mockResolvedValue(undefined)
+    render(
+      <MetadataReviewForm
+        questionId={QID}
+        view={view}
+        assessment={old8dAssessment}
+        runStatus="succeeded"
+        onApplied={onApplied}
+      />,
+    )
+
+    expect(screen.queryByRole('group', { name: '难度' })).toBeNull()
+    expect(screen.queryByLabelText('逻辑推理 等级')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '应用人工复核' }))
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0].decisions.map((d) => d.dimension)).toEqual(['knowledge'])
   })
 
   it('跳过不需要理由', async () => {
@@ -224,7 +294,99 @@ describe('MetadataReviewForm', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('知识点结果已失效，不能应用。')
     expect(bodies).toHaveLength(0)
 
-    expect(screen.getByText(/该提示不可消除/)).toBeInTheDocument()
+    expect(screen.getByText(/尚未用学生作答数据校准/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /关闭|知道了|忽略/ })).not.toBeInTheDocument()
+  })
+
+  it('修正三维难度仅提交本次建议的键，勾选不确定省略 level、空引用发 null，不混入旧八维或总分', async () => {
+    const matrixSuggestion = {
+      ...suggestion,
+      id: 'assessment-3d',
+      difficulty_scheme: 'matrix_v2',
+      difficulty_total_score: null,
+      difficulty_final_score: null,
+      difficulty_label: '中等',
+    }
+    const matrixDimensions = [
+      dimensionScore({ key: 'knowledge', name: '知识广度', level: 'L2', uncertain: false, score: null, max_score: null, evidence_ref: 'step-1' }),
+      dimensionScore({ key: 'computation', name: '运算复杂度', level: 'L3', uncertain: false, score: null, max_score: null, evidence_ref: 'step-2' }),
+      dimensionScore({ key: 'thinking', name: '思维深度', level: 'L2', uncertain: false, score: null, max_score: null, evidence_ref: 'step-3' }),
+    ]
+    const view = metadataView({
+      knowledge: { review_status: 'confirmed', current_assessment: suggestion },
+      difficulty: {
+        review_status: 'suggested',
+        latest_suggestion: matrixSuggestion,
+        difficulty: {
+          scheme: 'matrix_v2',
+          dimensions: matrixDimensions,
+          total_score: null,
+          final_score: null,
+          label: '中等',
+          uncertain_dimensions: [],
+        },
+      },
+    })
+    const matrixAssessment: MetadataAssessmentDto = {
+      assessment_id: 'assessment-3d',
+      source: 'model',
+      calibration_status: 'uncalibrated',
+      difficulty_scheme: 'matrix_v2',
+      difficulty_total_score: null,
+      difficulty_final_score: null,
+      difficulty_label: '中等',
+      knowledge_entries: [],
+      difficulty_dimensions: matrixDimensions,
+      issues: null,
+      evidence: null,
+    }
+    mockMetadata(view)
+    const bodies = captureDecisions()
+
+    const onApplied = vi.fn().mockResolvedValue(undefined)
+    render(
+      <MetadataReviewForm
+        questionId={QID}
+        view={view}
+        assessment={matrixAssessment}
+        runStatus="succeeded"
+        onApplied={onApplied}
+      />,
+    )
+
+    await userEvent.click(screen.getByRole('radio', { name: '修正后应用' }))
+    expect(screen.getByText(/当前档位为中等/)).toBeInTheDocument()
+
+    await userEvent.selectOptions(screen.getByLabelText('知识广度 等级'), 'L3')
+    await userEvent.clear(screen.getByLabelText('知识广度 证据引用'))
+    await userEvent.click(screen.getByLabelText('思维深度 不确定'))
+    await userEvent.type(screen.getByLabelText('复核理由'), '按三维规则人工调整')
+    await userEvent.click(screen.getByRole('button', { name: '应用人工复核' }))
+
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0].decisions).toHaveLength(1)
+    const difficulty = bodies[0].decisions[0] as {
+      action: string
+      difficulty_levels: Record<string, Record<string, unknown>>
+    }
+    expect(difficulty.action).toBe('replace')
+    expect(Object.keys(difficulty.difficulty_levels).sort()).toEqual(['computation', 'knowledge', 'thinking'])
+    expect(difficulty.difficulty_levels.knowledge).toEqual({
+      level: 'L3',
+      uncertain: false,
+      evidence_type: 'source',
+      evidence_ref: null,
+      note: null,
+    })
+    expect(difficulty.difficulty_levels.thinking).toEqual({
+      uncertain: true,
+      evidence_type: 'source',
+      evidence_ref: 'step-3',
+      note: null,
+    })
+    expect(difficulty.difficulty_levels.thinking).not.toHaveProperty('level')
+    expect(difficulty.difficulty_levels).not.toHaveProperty('logic')
+    expect(difficulty.difficulty_levels).not.toHaveProperty('calc')
+    expect(JSON.stringify(difficulty)).not.toContain('total_score')
   })
 })

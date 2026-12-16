@@ -111,18 +111,19 @@ describe('试卷详情中的逐题试评', () => {
     expect(within(revised).getByText('重新代入')).toBeVisible()
     expect(revised.querySelector('.katex-mathml')).toHaveTextContent('≠')
     expect(screen.getByText('修订前的原文')).not.toBeVisible()
-    expect(screen.getByText('未校准估计分')).toBeVisible()
-    expect(screen.getByText('逐项比较无误')).not.toBeVisible()
-    await user.click(screen.getByText('二次复核记录 · 解析问题已修正'))
+    expect(screen.queryByText(/未校准估计分/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/八维难度/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/二次复核/)).not.toBeInTheDocument()
+    expect(screen.queryByText('逐项比较无误')).not.toBeInTheDocument()
     await user.click(screen.getByText('题库原答案与解析（仅供对照）'))
     expect(screen.getByText('修订前的原文')).toBeVisible()
     expect(screen.getByRole('img', { name: '解析配图 1' })).toHaveAttribute('src', '/api/v1/questions/shared/figures/sol')
-    for (const text of ['测试知识点', '虚构方法', '逐项比较无误', '检查边界', '警惕误约分']) {
+    for (const text of ['测试知识点', '虚构方法', '检查边界', '警惕误约分']) {
       expect(screen.getByText(text)).toBeVisible()
     }
-    expect(screen.getAllByRole('meter')).toHaveLength(8)
-    const target = screen.getByRole('link', { name: '步骤 2 ↗' }).getAttribute('href')?.slice(1)
-    expect(document.getElementById(target ?? '')).toHaveTextContent('再代入样本')
+    expect(screen.queryByRole('meter')).not.toBeInTheDocument()
+    expect(screen.queryByText('维度0')).not.toBeInTheDocument()
+    expect(screen.getByText('再代入样本')).toBeVisible()
   })
 
   it.each([
@@ -148,12 +149,25 @@ describe('试卷详情中的逐题试评', () => {
       difficulty: [{ key: 'u', name: '待核维度', level: null, score: null, max_score: 12, note: '缺条件', evidence_ref: '' }],
     })])
     expect(screen.getByText('材料不足，暂不能确定答案。')).toBeVisible()
-    expect(screen.getByText('待核分')).toBeVisible()
+    expect(screen.queryByText('待核分')).not.toBeInTheDocument()
     expect(screen.queryByText('试评答案 · 原题待核')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /查看分步解析/ }))
     expect(screen.getByText(/未附可核对的题库原答案/)).toBeVisible()
-    expect(screen.getByText('— / 12')).toBeVisible()
-    expect(screen.getByText('待定')).toBeVisible()
+    expect(screen.queryByText('待核维度')).not.toBeInTheDocument()
+    expect(screen.queryByText('— / 12')).not.toBeInTheDocument()
     expect(screen.queryByRole('meter')).not.toBeInTheDocument()
+  })
+
+  it('思路点睛与步骤重复时隐藏，不重复时展示', async () => {
+    const user = await launch([
+      row(6, { entry: '先比较系数', steps: ['先比较系数', '再代入样本'] }),
+      row(7, { entry: '先观察常数项符号', steps: ['第一步展开', '第二步合并'] }),
+    ])
+    await user.click(screen.getByRole('button', { name: /只看试评/ }))
+    expect(screen.queryByText('思路点睛')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '下一道试评题' }))
+    expect(screen.getByText('思路点睛')).toBeVisible()
+    expect(screen.getByText('先观察常数项符号')).toBeVisible()
   })
 })

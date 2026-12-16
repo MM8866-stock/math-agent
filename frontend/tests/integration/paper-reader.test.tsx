@@ -12,6 +12,8 @@ import type { ReaderRow } from '@/features/papers/PaperReaderTypes'
 import { PaperReader } from '@/features/papers/PaperReader'
 import type {
   MetadataDimensionView,
+  MetadataRunDto,
+  PaperPilotSolution,
   PaperQuestionDto,
   ProcessingFeatureCardDto,
   ProcessingSolutionCardDto,
@@ -528,7 +530,7 @@ describe('paper reader', () => {
     expect(screen.queryByText('核心概念甲')).not.toBeInTheDocument()
     expect(screen.queryByText('证据甲')).not.toBeInTheDocument()
     expect(screen.getByText('暂无知识点与方法')).toBeVisible()
-    expect(screen.getByText('暂无难度标注')).toBeVisible()
+    expect(screen.getByText('暂无三维评估')).toBeVisible()
     expect(writeLog).toEqual([])
   })
 
@@ -582,7 +584,7 @@ describe('paper reader', () => {
     const reads = questionReads({ questions: { 'q-1': { stem_text: '服务端真实题干' } } })
 
     render(await PaperPage({ params: Promise.resolve({ paperId: PAPER_ID }) }))
-    expect(await screen.findByText('暂无难度标注')).toBeVisible()
+    expect(await screen.findByText('暂无三维评估')).toBeVisible()
     const loadsBeforeDialog = reads.metadata.filter((id) => id === 'q-1').length
 
     const user = userEvent.setup()
@@ -714,6 +716,649 @@ describe('paper reader', () => {
     const dialog = await screen.findByRole('dialog', { name: '生成答案与解析' })
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(/失败|请稍后重试/)
     expect(within(dialog).queryByRole('button', { name: '生成答案与解析' })).not.toBeInTheDocument()
+    expect(writeLog).toEqual([])
+  })
+
+  it('displays formal 3D current and suggestion difficulty without percentage scores, and shows 待定 when unknown', async () => {
+    const matrixDims = (thinkingLevel: string | null, uncertain = false) => [
+      {
+        key: 'knowledge',
+        name: '知识广度',
+        level: 'L2',
+        uncertain: false,
+        score: null,
+        max_score: null,
+        evidence_type: 'source',
+        evidence_ref: 'step:1',
+        note: '',
+      },
+      {
+        key: 'computation',
+        name: '运算复杂度',
+        level: 'L3',
+        uncertain: false,
+        score: null,
+        max_score: null,
+        evidence_type: 'derived',
+        evidence_ref: 'step:1',
+        note: '',
+      },
+      {
+        key: 'thinking',
+        name: '思维深度',
+        level: thinkingLevel,
+        uncertain,
+        score: null,
+        max_score: null,
+        evidence_type: 'derived',
+        evidence_ref: 'step:2',
+        note: '',
+      },
+    ]
+
+    const currentAssessment = {
+      id: 'assess-current',
+      source: 'model',
+      created_at: '2026-07-12T00:00:00Z',
+      question_version: 1,
+      input_hash: 'hash-1',
+      calibration_status: 'uncalibrated',
+      legacy: false,
+      run_id: 'run-current',
+      parent_assessment_id: null,
+      difficulty_scheme: 'matrix_v2',
+      difficulty_total_score: null,
+      difficulty_final_score: null,
+      difficulty_label: '较难',
+      issues: null,
+    }
+    const suggestionAssessment = {
+      ...currentAssessment,
+      id: 'assess-sug',
+      run_id: 'run-sug',
+      difficulty_label: '中等',
+    }
+    const unknownAssessment = {
+      ...currentAssessment,
+      id: 'assess-unknown',
+      run_id: 'run-unknown',
+      difficulty_label: null,
+    }
+
+    questionReads({
+      metadata: {
+        'q-1': metadata('q-1', {
+          has_metadata: true,
+          dimensions: {
+            knowledge: dimension(),
+            difficulty: dimension({
+              review_status: 'confirmed',
+              current_assessment: currentAssessment,
+              difficulty: {
+                scheme: 'matrix_v2',
+                dimensions: matrixDims('L4'),
+                total_score: null,
+                final_score: null,
+                label: '较难',
+                uncertain_dimensions: [],
+              },
+            }),
+          },
+        }),
+        'q-2': metadata('q-2', {
+          has_metadata: true,
+          dimensions: {
+            knowledge: dimension(),
+            difficulty: dimension({
+              review_status: 'suggested',
+              latest_suggestion: suggestionAssessment,
+            }),
+          },
+          latest_run: {
+            id: 'run-sug',
+            status: 'succeeded',
+            course_scope: 'hs_required',
+            created_at: '2026-07-12T00:00:00Z',
+            error_code: null,
+            stop_reason: null,
+          },
+        }),
+        'q-3': metadata('q-3', {
+          has_metadata: true,
+          dimensions: {
+            knowledge: dimension(),
+            difficulty: dimension({
+              review_status: 'suggested',
+              latest_suggestion: unknownAssessment,
+            }),
+          },
+          latest_run: {
+            id: 'run-unknown',
+            status: 'succeeded',
+            course_scope: 'hs_required',
+            created_at: '2026-07-12T00:00:00Z',
+            error_code: null,
+            stop_reason: null,
+          },
+        }),
+      },
+    })
+
+    server.use(
+      http.get(`${BASE}/questions/:questionId/metadata-runs/:runId`, ({ params }) => {
+        const questionId = String(params.questionId)
+        const runId = String(params.runId)
+        const payload: MetadataRunDto = {
+          run_id: runId,
+          question_id: questionId,
+          status: 'succeeded',
+          course_scope: 'hs_required',
+          question_version: 1,
+          error_code: null,
+          error_message: null,
+          stop_reason: null,
+          budget: { max_calls: 1, used_calls: 1, remaining_calls: 0 },
+          assessment: runId === 'run-sug'
+            ? {
+                assessment_id: 'assess-sug',
+                source: 'model',
+                calibration_status: 'uncalibrated',
+                difficulty_scheme: 'matrix_v2',
+                difficulty_total_score: null,
+                difficulty_final_score: null,
+                difficulty_label: '中等',
+                knowledge_entries: [],
+                difficulty_dimensions: matrixDims('L2'),
+                issues: null,
+                evidence: null,
+              }
+            : {
+                assessment_id: 'assess-unknown',
+                source: 'model',
+                calibration_status: 'uncalibrated',
+                difficulty_scheme: 'matrix_v2',
+                difficulty_total_score: null,
+                difficulty_final_score: null,
+                difficulty_label: null,
+                knowledge_entries: [],
+                difficulty_dimensions: matrixDims(null, true),
+                issues: null,
+                evidence: null,
+              },
+        }
+        return HttpResponse.json(payload)
+      }),
+    )
+    window.history.replaceState(null, '', `/papers/${PAPER_ID}`)
+
+    renderReader([row(1), row(2), row(3)])
+
+    // q-1: confirmed current 3D
+    const aside1 = await screen.findByRole('complementary', { name: '知识与难度' })
+    expect(await within(aside1).findByRole('heading', { name: '三维难度' })).toBeVisible()
+    expect(within(aside1).getByText('较难')).toBeVisible()
+    expect(within(aside1).getByText('知识广度')).toBeVisible()
+    expect(within(aside1).getByText('L2')).toBeVisible()
+    expect(within(aside1).getByText('运算复杂度')).toBeVisible()
+    expect(within(aside1).getByText('L3')).toBeVisible()
+    expect(within(aside1).getByText('思维深度')).toBeVisible()
+    expect(within(aside1).getByText('L4')).toBeVisible()
+    expect(aside1.textContent).not.toContain('/ 100')
+    expect(screen.getByRole('link', { name: /难度 较难/ })).toBeVisible()
+
+    // q-2: suggested 3D via metadata-runs
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '下一题' }))
+    expect(await screen.findByRole('heading', { name: '第 2 题' })).toBeVisible()
+    const aside2 = screen.getByRole('complementary', { name: '知识与难度' })
+    expect(await within(aside2).findByRole('heading', { name: '三维难度' })).toBeVisible()
+    expect(await within(aside2).findByText('中等')).toBeVisible()
+    expect(within(aside2).getByText('知识广度')).toBeVisible()
+    expect(within(aside2).getByText('运算复杂度')).toBeVisible()
+    expect(within(aside2).getByText('思维深度')).toBeVisible()
+    expect(aside2.textContent).not.toContain('/ 100')
+    expect(screen.getByRole('link', { name: /难度 中等/ })).toBeVisible()
+
+    // q-3: unknown dimension -> 待定, never percentage score
+    await user.click(screen.getByRole('button', { name: '下一题' }))
+    expect(await screen.findByRole('heading', { name: '第 3 题' })).toBeVisible()
+    const aside3 = screen.getByRole('complementary', { name: '知识与难度' })
+    expect(await within(aside3).findByRole('heading', { name: '三维难度' })).toBeVisible()
+    expect(await within(aside3).findByText('维度尚未确定，暂不定级')).toBeVisible()
+    expect(within(aside3).getAllByText('待定').length).toBeGreaterThanOrEqual(2)
+    expect(aside3.textContent).not.toContain('/ 100')
+    expect(screen.getByRole('link', { name: /难度 待定/ })).toBeVisible()
+    expect(writeLog).toEqual([])
+  })
+
+  it('does not let old pilot_solution shadow same-version formal 3D difficulty and never links formal evidence to pilot steps', async () => {
+    const pilot: PaperPilotSolution = {
+      n: 1,
+      batch: 'batch-1',
+      version: 1,
+      answer: '试评答案 x=2',
+      entry: '先分离变量再求导',
+      steps: ['试评步骤一：移项整理'],
+      verification: '代入 x=2 成立',
+      pitfall: '注意定义域 x>0',
+      recheck: '',
+      knowledge: [{ name: '旧试评知识点', note: '试评依据', role: 'core' }],
+      methods: [{ name: '旧试评方法', note: '' }],
+      difficulty: [
+        { key: 'logic', name: '逻辑推理', level: 'L3', score: 3, max_score: 5, evidence_ref: 'step:1', note: '旧八维' },
+      ],
+      score: 72,
+      correction: null,
+      review_owner: null,
+      review_reasons: [],
+      options_json: null,
+      answer_text: null,
+      solution_text: null,
+      figures: [],
+    }
+    const formalAssessment = {
+      id: 'assess-formal',
+      source: 'model',
+      created_at: '2026-07-12T00:00:00Z',
+      question_version: 1,
+      input_hash: 'hash-1',
+      calibration_status: 'uncalibrated',
+      legacy: false,
+      run_id: 'run-formal',
+      parent_assessment_id: null,
+      difficulty_scheme: 'matrix_v2',
+      difficulty_total_score: null,
+      difficulty_final_score: null,
+      difficulty_label: '较难',
+      issues: null,
+    }
+    questionReads({
+      questions: { 'q-1': { version: 1 } },
+      metadata: {
+        'q-1': metadata('q-1', {
+          version: 1,
+          has_metadata: true,
+          dimensions: {
+            knowledge: dimension(),
+            difficulty: dimension({
+              review_status: 'confirmed',
+              current_assessment: formalAssessment,
+              difficulty: {
+                scheme: 'matrix_v2',
+                dimensions: [
+                  { key: 'knowledge', name: '知识广度', level: 'L2', uncertain: false, score: null, max_score: null, evidence_type: 'source', evidence_ref: 'step:1', note: '' },
+                  { key: 'computation', name: '运算复杂度', level: 'L3', uncertain: false, score: null, max_score: null, evidence_type: 'derived', evidence_ref: 'step:1', note: '' },
+                  { key: 'thinking', name: '思维深度', level: 'L4', uncertain: false, score: null, max_score: null, evidence_type: 'derived', evidence_ref: 'step:1', note: '' },
+                ],
+                total_score: null,
+                final_score: null,
+                label: '较难',
+                uncertain_dimensions: [],
+              },
+            }),
+          },
+        }),
+      },
+    })
+    window.history.replaceState(null, '', `/papers/${PAPER_ID}`)
+
+    renderReader([row(1, { question_id: 'q-1', pilot_solution: pilot })])
+
+    // 保留同版本试评解答内容
+    expect(await screen.findByText('试评答案 x=2')).toBeVisible()
+    expect(screen.getByText('试评步骤一：移项整理')).toBeVisible()
+
+    // 正式三维结果不被旧试评（72分/八维）遮蔽
+    const aside = screen.getByRole('complementary', { name: '知识与难度' })
+    expect(await within(aside).findByRole('heading', { name: '三维难度' })).toBeVisible()
+    expect(within(aside).getByText('较难')).toBeVisible()
+    expect(within(aside).queryByText('旧版八维难度')).not.toBeInTheDocument()
+    expect(aside.textContent).not.toContain('72')
+    expect(aside.textContent).not.toContain('/ 100')
+
+    // 正式证据不链接到试评步骤（不渲染 "查看步骤 1 ↗" 跳转链接，只展示静态依据）
+    expect(within(aside).queryByRole('link', { name: /查看步骤 1/ })).not.toBeInTheDocument()
+    expect(within(aside).getAllByText('依据：step:1')).toHaveLength(3)
+    expect(writeLog).toEqual([])
+  })
+
+  it('hides old 8D metadata and shows 暂无三维评估 while keeping pilot knowledge and solution', async () => {
+    const pilot: PaperPilotSolution = {
+      n: 1,
+      batch: 'batch-1',
+      version: 1,
+      answer: '试评答案 x=3',
+      entry: '',
+      steps: ['试评步骤一：直接求解'],
+      verification: '',
+      pitfall: '',
+      recheck: '',
+      knowledge: [{ name: '试评知识点甲', note: '试评依据', role: 'core' }],
+      methods: [{ name: '试评方法甲', note: '' }],
+      difficulty: [
+        { key: 'logic', name: '逻辑推理', level: 'L3', score: 3, max_score: 5, evidence_ref: 'step:1', note: '旧八维' },
+      ],
+      score: 72,
+      correction: null,
+      review_owner: null,
+      review_reasons: [],
+      options_json: null,
+      answer_text: null,
+      solution_text: null,
+      figures: [],
+    }
+    const old8dAssessment = {
+      id: 'assess-8d',
+      source: 'model',
+      created_at: '2026-07-12T00:00:00Z',
+      question_version: 1,
+      input_hash: 'hash-1',
+      calibration_status: 'uncalibrated',
+      legacy: false,
+      run_id: 'run-8d',
+      parent_assessment_id: null,
+      difficulty_scheme: null,
+      difficulty_total_score: '72',
+      difficulty_final_score: 72,
+      difficulty_label: '较难',
+      issues: null,
+    }
+    questionReads({
+      questions: { 'q-1': { version: 1 }, 'q-2': { version: 1 } },
+      metadata: {
+        'q-2': metadata('q-2', {
+          version: 1,
+          has_metadata: true,
+          dimensions: {
+            knowledge: dimension(),
+            difficulty: dimension({
+              review_status: 'confirmed',
+              current_assessment: old8dAssessment,
+              difficulty: {
+                dimensions: [
+                  { key: 'logic', name: '逻辑推理', level: 'L3', uncertain: false, score: '3', max_score: '5', evidence_type: 'source', evidence_ref: 'step:1', note: '' },
+                ],
+                total_score: '72',
+                final_score: 72,
+                label: '较难',
+                uncertain_dimensions: [],
+              },
+            }),
+          },
+        }),
+      },
+    })
+    window.history.replaceState(null, '', `/papers/${PAPER_ID}`)
+
+    renderReader([row(1, { question_id: 'q-1', pilot_solution: pilot }), row(2, { question_id: 'q-2' })])
+
+    // q-1: 旧试评只显示知识解析与解答，难度区只显示“暂无三维评估”
+    expect(await screen.findByText('试评答案 x=3')).toBeVisible()
+    const aside1 = screen.getByRole('complementary', { name: '知识与难度' })
+    expect(within(aside1).getByText('试评知识点甲')).toBeVisible()
+    expect(within(aside1).getByText('试评方法甲')).toBeVisible()
+    expect(within(aside1).getByText('暂无三维评估')).toBeVisible()
+    expect(aside1.textContent).not.toContain('逻辑推理')
+    expect(aside1.textContent).not.toContain('72')
+    expect(aside1.textContent).not.toContain('/ 100')
+
+    // q-2: 纯旧八维正式元数据彻底不展示
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '下一题' }))
+    expect(await screen.findByRole('heading', { name: '第 2 题' })).toBeVisible()
+    const aside2 = screen.getByRole('complementary', { name: '知识与难度' })
+    expect(await within(aside2).findByText('暂无三维评估')).toBeVisible()
+    expect(aside2.textContent).not.toContain('逻辑推理')
+    expect(aside2.textContent).not.toContain('72')
+    expect(aside2.textContent).not.toContain('/ 100')
+    expect(writeLog).toEqual([])
+  })
+
+  it('prioritizes new 3D suggestion over confirmed old 8D difficulty', async () => {
+    const old8dAssessment = {
+      id: 'assess-8d-confirmed',
+      source: 'model',
+      created_at: '2026-07-12T00:00:00Z',
+      question_version: 1,
+      input_hash: 'hash-1',
+      calibration_status: 'uncalibrated',
+      legacy: false,
+      run_id: 'run-8d',
+      parent_assessment_id: null,
+      difficulty_scheme: null,
+      difficulty_total_score: '72',
+      difficulty_final_score: 72,
+      difficulty_label: '偏难',
+      issues: null,
+    }
+    const new3dSuggestion = {
+      ...old8dAssessment,
+      id: 'assess-3d-new',
+      run_id: 'run-3d-new',
+      difficulty_scheme: 'matrix_v2',
+      difficulty_total_score: null,
+      difficulty_final_score: null,
+      difficulty_label: '中等',
+    }
+    questionReads({
+      metadata: {
+        'q-1': metadata('q-1', {
+          has_metadata: true,
+          dimensions: {
+            knowledge: dimension(),
+            difficulty: dimension({
+              review_status: 'confirmed',
+              current_assessment: old8dAssessment,
+              latest_suggestion: new3dSuggestion,
+              difficulty: {
+                dimensions: [
+                  { key: 'logic', name: '逻辑推理', level: 'L3', uncertain: false, score: '3', max_score: '5', evidence_type: 'source', evidence_ref: 'step:1', note: '' },
+                ],
+                total_score: '72',
+                final_score: 72,
+                label: '偏难',
+                uncertain_dimensions: [],
+              },
+            }),
+          },
+          latest_run: {
+            id: 'run-3d-new',
+            status: 'succeeded',
+            course_scope: 'hs_required',
+            created_at: '2026-07-12T00:00:00Z',
+            error_code: null,
+            stop_reason: null,
+          },
+        }),
+      },
+    })
+    server.use(
+      http.get(`${BASE}/questions/:questionId/metadata-runs/:runId`, ({ params }) => {
+        const payload: MetadataRunDto = {
+          run_id: String(params.runId),
+          question_id: String(params.questionId),
+          status: 'succeeded',
+          course_scope: 'hs_required',
+          question_version: 1,
+          error_code: null,
+          error_message: null,
+          stop_reason: null,
+          budget: { max_calls: 1, used_calls: 1, remaining_calls: 0 },
+          assessment: {
+            assessment_id: 'assess-3d-new',
+            source: 'model',
+            calibration_status: 'uncalibrated',
+            difficulty_scheme: 'matrix_v2',
+            difficulty_total_score: null,
+            difficulty_final_score: null,
+            difficulty_label: '中等',
+            knowledge_entries: [],
+            difficulty_dimensions: [
+              { key: 'knowledge', name: '知识广度', level: 'L2', uncertain: false, score: null, max_score: null, evidence_type: 'source', evidence_ref: 'step:1', note: '' },
+              { key: 'computation', name: '运算复杂度', level: 'L2', uncertain: false, score: null, max_score: null, evidence_type: 'derived', evidence_ref: 'step:1', note: '' },
+              { key: 'thinking', name: '思维深度', level: 'L3', uncertain: false, score: null, max_score: null, evidence_type: 'derived', evidence_ref: 'step:1', note: '' },
+            ],
+            issues: null,
+            evidence: null,
+          },
+        }
+        return HttpResponse.json(payload)
+      }),
+    )
+    window.history.replaceState(null, '', `/papers/${PAPER_ID}`)
+
+    renderReader([row(1)])
+
+    const aside = await screen.findByRole('complementary', { name: '知识与难度' })
+    expect(await within(aside).findByText('中等')).toBeVisible()
+    expect(within(aside).getByText('知识广度')).toBeVisible()
+    expect(within(aside).getByText('运算复杂度')).toBeVisible()
+    expect(within(aside).getByText('思维深度')).toBeVisible()
+    expect(aside.textContent).not.toContain('逻辑推理')
+    expect(aside.textContent).not.toContain('72')
+    expect(aside.textContent).not.toContain('偏难')
+    expect(writeLog).toEqual([])
+  })
+
+  it('displays course scope from AI card assessment_scope without being overwritten by historical metadata run.course_scope', async () => {
+    const knowledgeAssessment = {
+      id: 'assess-k',
+      source: 'model',
+      created_at: '2026-07-12T00:00:00Z',
+      question_version: 1,
+      input_hash: 'hash-1',
+      calibration_status: null,
+      legacy: false,
+      run_id: 'run-meta-scope',
+      parent_assessment_id: null,
+      difficulty_total_score: null,
+      difficulty_final_score: null,
+      difficulty_label: null,
+      issues: null,
+    }
+    questionReads({
+      processing: {
+        'q-1': readyProcessing(
+          'q-1',
+          featureCard({
+            assessment_scope: 'hs_required',
+            course_scope: { applicable: ['hs_required'], uncertain: false, explanation: '' },
+          }),
+        ),
+        'q-2': readyProcessing(
+          'q-2',
+          featureCard({
+            assessment_scope: 'hs_required_plus_selective',
+            course_scope: { applicable: ['hs_required_plus_selective'], uncertain: false, explanation: '' },
+          }),
+        ),
+        'q-3': readyProcessing(
+          'q-3',
+          featureCard({
+            assessment_scope: 'hs_required',
+            course_scope: { applicable: ['hs_required'], uncertain: true, explanation: '' },
+          }),
+        ),
+      },
+      metadata: {
+        'q-1': metadata('q-1', {
+          has_metadata: true,
+          dimensions: {
+            knowledge: dimension({
+              review_status: 'confirmed',
+              current_assessment: knowledgeAssessment,
+              entries: [],
+            }),
+            difficulty: dimension(),
+          },
+          latest_run: {
+            id: 'run-meta-scope',
+            status: 'succeeded',
+            course_scope: 'hs_required_plus_selective',
+            created_at: '2026-07-12T00:00:00Z',
+            error_code: null,
+            stop_reason: null,
+          },
+        }),
+        'q-2': metadata('q-2', {
+          has_metadata: true,
+          dimensions: {
+            knowledge: dimension({
+              review_status: 'confirmed',
+              current_assessment: knowledgeAssessment,
+              entries: [],
+            }),
+            difficulty: dimension(),
+          },
+          latest_run: {
+            id: 'run-meta-scope',
+            status: 'succeeded',
+            course_scope: 'hs_required',
+            created_at: '2026-07-12T00:00:00Z',
+            error_code: null,
+            stop_reason: null,
+          },
+        }),
+        'q-3': metadata('q-3', {
+          has_metadata: true,
+          dimensions: {
+            knowledge: dimension({
+              review_status: 'confirmed',
+              current_assessment: knowledgeAssessment,
+              entries: [],
+            }),
+            difficulty: dimension(),
+          },
+          latest_run: {
+            id: 'run-meta-scope',
+            status: 'succeeded',
+            course_scope: 'hs_required',
+            created_at: '2026-07-12T00:00:00Z',
+            error_code: null,
+            stop_reason: null,
+          },
+        }),
+      },
+    })
+    server.use(
+      http.get(`${BASE}/questions/:questionId/metadata-runs/:runId`, ({ params }) => {
+        const questionId = String(params.questionId)
+        const payload: MetadataRunDto = {
+          run_id: String(params.runId),
+          question_id: questionId,
+          status: 'succeeded',
+          course_scope: questionId === 'q-1' ? 'hs_required_plus_selective' : 'hs_required',
+          question_version: 1,
+          error_code: null,
+          error_message: null,
+          stop_reason: null,
+          budget: { max_calls: 1, used_calls: 1, remaining_calls: 0 },
+          assessment: null,
+        }
+        return HttpResponse.json(payload)
+      }),
+    )
+    window.history.replaceState(null, '', `/papers/${PAPER_ID}`)
+
+    renderReader([row(1), row(2), row(3)])
+
+    // q-1: hs_required -> 高中数学必修 (not overwritten by metadata run.course_scope = hs_required_plus_selective)
+    const aside1 = await screen.findByRole('complementary', { name: '知识与难度' })
+    await waitFor(() => expect(within(aside1).getByText('高中数学必修')).toBeInTheDocument())
+    expect(aside1.textContent).not.toContain('高中数学必修与选择性必修')
+
+    // q-2: hs_required_plus_selective -> 高中数学必修与选择性必修 (not overwritten by hs_required)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '下一题' }))
+    expect(await screen.findByRole('heading', { name: '第 2 题' })).toBeVisible()
+    const aside2 = screen.getByRole('complementary', { name: '知识与难度' })
+    await waitFor(() => expect(within(aside2).getByText('高中数学必修与选择性必修')).toBeInTheDocument())
+
+    // q-3: uncertain -> 待确定
+    await user.click(screen.getByRole('button', { name: '下一题' }))
+    expect(await screen.findByRole('heading', { name: '第 3 题' })).toBeVisible()
+    const aside3 = screen.getByRole('complementary', { name: '知识与难度' })
+    await waitFor(() => expect(within(aside3).getByText('待确定')).toBeInTheDocument())
     expect(writeLog).toEqual([])
   })
 })

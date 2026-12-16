@@ -332,12 +332,13 @@ describe('单题详情导入 AI 解析', () => {
     expect(screen.queryByRole('region', { name: '导入 AI 解析' })).toBeNull()
   })
 
-  it('展示修订解析、待核对提示与难度摘要，复核信息只作为说明呈现', async () => {
+  it('展示修订解析、待核对提示与知识点，不展示旧难度与二次复核，重复点睛时隐藏', async () => {
     server.use(
       http.get(`${BASE}/questions/:questionId`, () =>
         HttpResponse.json(
           question({
             pilot_solution: pilot({
+              entry: '步骤一：配方',
               correction: {
                 title: '订正参考答案',
                 problem: '原解析漏解',
@@ -360,6 +361,13 @@ describe('单题详情导入 AI 解析', () => {
     expect(within(region).getByRole('region', { name: '修订解析' })).toHaveTextContent(
       '补全另一支',
     )
-    expect(within(region).getByText('估计难度 50 / 100')).toBeVisible()
+    expect(within(region).getByText('代入检验')).toBeVisible()
+    expect(within(region).queryByText('思路点睛')).not.toBeInTheDocument()
+    expect(within(region).queryByText('估计难度 50 / 100')).not.toBeInTheDocument()
+    expect(within(region).queryByText(/八维难度/)).not.toBeInTheDocument()
+    expect(within(region).queryByText('概念理解')).not.toBeInTheDocument()
+    expect(within(region).queryByText(/二次复核/)).not.toBeInTheDocument()
+    expect(within(region).queryByText('复算通过')).not.toBeInTheDocument()
+    expect(within(region).getByText('二次函数')).toBeInTheDocument()
   })
 })

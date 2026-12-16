@@ -437,6 +437,56 @@ describe('QuestionProcessingPanel', () => {
     await userEvent.click(screen.getByRole('button', { name: '刷新生成状态' }))
     await waitFor(() => expect(active).toHaveBeenLastCalledWith(false))
   })
+
+  it('新解答卡展示思路点睛、解题步骤、验算、易错点且无二次复核', async () => {
+    const solution: ProcessingSolutionCardDto = {
+      completeness: { status: 'analyzable', reasons: [], missing: [], conflicts: [] },
+      meaning: card.meaning,
+      entry: '抓住两集合公共元素这一核心条件',
+      steps: card.steps,
+      turning_points: [],
+      verification: '回代集合 A、B 验证元素 2 同时属于两集合',
+      pitfall: '容易漏掉空集或重复计数',
+      uncertainties: [],
+      retrieval_summary: '已知两集合并求交集。',
+      input_missing_fields: [],
+      final_answer: { text: 'A∩B={2}', step_ids: ['step:1'] },
+    }
+    serveProcessing(processing({ status: 'ready', run: run({ mode: 'solution', result: solution }) }))
+
+    render(<QuestionProcessingPanel question={question()} />)
+
+    expect(await screen.findByRole('region', { name: '思路点睛' })).toHaveTextContent('抓住两集合公共元素这一核心条件')
+    expect(screen.getByRole('region', { name: '解题步骤' })).toHaveTextContent('列举公共元素')
+    expect(screen.getByRole('region', { name: '验算' })).toHaveTextContent('回代集合 A、B 验证元素 2 同时属于两集合')
+    expect(screen.getByRole('region', { name: '易错点' })).toHaveTextContent('容易漏掉空集或重复计数')
+    expect(screen.queryByText(/二次复核/)).not.toBeInTheDocument()
+  })
+
+  it('新解答卡 entry/verification/pitfall 可选，entry 与步骤重复时隐藏思路点睛', async () => {
+    const solution: ProcessingSolutionCardDto = {
+      completeness: { status: 'analyzable', reasons: [], missing: [], conflicts: [] },
+      meaning: card.meaning,
+      entry: '列举公共元素',
+      steps: card.steps,
+      turning_points: [],
+      verification: null,
+      pitfall: '',
+      uncertainties: [],
+      retrieval_summary: '已知两集合并求交集。',
+      input_missing_fields: [],
+      final_answer: { text: 'A∩B={2}', step_ids: ['step:1'] },
+    }
+    serveProcessing(processing({ status: 'ready', run: run({ mode: 'solution', result: solution }) }))
+
+    render(<QuestionProcessingPanel question={question()} />)
+
+    expect(await screen.findByRole('region', { name: '解题步骤' })).toHaveTextContent('列举公共元素')
+    expect(screen.queryByRole('region', { name: '思路点睛' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '验算' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '易错点' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/二次复核/)).not.toBeInTheDocument()
+  })
 })
 
 describe('QuestionLibrary 初加工筛选与语义检索', () => {

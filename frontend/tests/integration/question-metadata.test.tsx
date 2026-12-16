@@ -107,7 +107,7 @@ describe('题目元数据分析面板', () => {
     expect(creates[0].idempotency_key).not.toBe(creates[1].idempotency_key)
   })
 
-  it('分开展示已确认考点与新建议，未校准难度不展示正式标签', async () => {
+  it('分开展示已确认考点与新建议，旧八维不展示分数且提示暂无三维评估', async () => {
     const confirmed = {
       id: 'current', source: 'model', calibration_status: 'uncalibrated', difficulty_final_score: 39,
       difficulty_label: '正式难度不应出现', difficulty_total_score: '38.75',
@@ -121,17 +121,19 @@ describe('题目元数据分析面板', () => {
       },
     })))
     render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
-    await userEvent.click(await screen.findByRole('button', { name: /已确认 1 项核心知识.*已确认难度 39/ }))
+    await userEvent.click(await screen.findByRole('button', { name: /已确认 1 项核心知识/ }))
     const current = screen.getByRole('region', { name: '当前确认结果' })
     expect(current).toHaveTextContent('hs.sequence')
     expect(current).toHaveTextContent('小问 2')
-    expect(current).toHaveTextContent('未校准估计分：39')
+    expect(current).not.toHaveTextContent('未校准估计分')
+    expect(current).not.toHaveTextContent('39')
     expect(current).not.toHaveTextContent('正式难度不应出现')
+    expect(screen.getByText(/暂无三维评估/)).toBeVisible()
     expect(screen.getByRole('region', { name: '分析建议' })).not.toHaveTextContent('hs.sequence')
     expect(creates).toHaveLength(0)
   })
 
-  it('polls to terminal state, renders eight scores and distinct evidence, then stops polling', async () => {
+  it('polls to terminal state, hides legacy eight-dim scores and evidence while keeping knowledge, then stops polling', async () => {
     render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
     await start()
     await screen.findByText('任务状态：分析中')
@@ -143,21 +145,32 @@ describe('题目元数据分析面板', () => {
       difficulty_dimensions: names.map((name, index) => ({ key: String(index), name, level: 'L1', uncertain: false, score: '1.25', max_score: '5', evidence_type: 'derived', evidence_ref: 'step-1', note: null })),
     } }
     await waitFor(() => expect(screen.getByText('任务状态：分析完成（仅建议）')).toBeVisible(), { timeout: 4000 })
-    expect(screen.getByText(/未校准估计分：13/)).toBeVisible()
+    expect(screen.queryByText(/未校准估计分/)).toBeNull()
     expect(screen.queryByText(/不应出现的正式标签/)).toBeNull()
     expect(screen.getByText('来源证据：stem')).toBeVisible()
-    expect(screen.getAllByText('模型推导（非原文事实）：step-1')).toHaveLength(8)
-    expect(within(screen.getByRole('table')).getAllByRole('row')).toHaveLength(9)
+    expect(screen.queryByText('模型推导（非原文事实）：step-1')).toBeNull()
+    expect(screen.queryByText('知识跨度')).toBeNull()
+    expect(screen.getByText(/暂无三维评估/)).toBeVisible()
     const count = reads
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2150)) })
     expect(reads).toBe(count)
   })
 
   it('旧确认已过期时仍可复核本次自动生成的新知识点和难度', async () => {
-    const suggestion = { id: 'new', source: 'model', legacy: false, run_id: 'r-1', difficulty_final_score: 39, calibration_status: 'uncalibrated' }
+    const suggestion = {
+      id: 'new', source: 'model', legacy: false, run_id: 'r-1',
+      difficulty_scheme: 'matrix_v2', difficulty_total_score: null, difficulty_final_score: null, difficulty_label: '中等',
+      calibration_status: 'uncalibrated',
+    }
+    const matrixDimensions = [
+      { key: 'knowledge', name: '知识综合度', level: 'L2', uncertain: false, score: null, max_score: null, evidence_type: 'source', evidence_ref: 'stem', note: null },
+      { key: 'computation', name: '运算复杂度', level: 'L1', uncertain: false, score: null, max_score: null, evidence_type: 'derived', evidence_ref: 'step:1', note: null },
+      { key: 'thinking', name: '思维转化度', level: 'L2', uncertain: false, score: null, max_score: null, evidence_type: 'derived', evidence_ref: 'step:2', note: null },
+    ]
     currentRun = { ...baseRun, status: 'succeeded', assessment: {
-      assessment_id: 'new', source: 'model', calibration_status: 'uncalibrated', difficulty_total_score: '38.75', difficulty_final_score: 39,
-      difficulty_label: null, evidence: null, issues: [], difficulty_dimensions: [],
+      assessment_id: 'new', source: 'model', calibration_status: 'uncalibrated',
+      difficulty_scheme: 'matrix_v2', difficulty_total_score: null, difficulty_final_score: null,
+      difficulty_label: '中等', evidence: null, issues: [], difficulty_dimensions: matrixDimensions,
       knowledge_entries: [{ stable_id: 'hs.new', role: 'core', category: 'knowledge' }],
     } }
     server.use(http.get(`${BASE}/questions/:id/metadata`, () => HttpResponse.json({
@@ -165,7 +178,10 @@ describe('题目元数据分析面板', () => {
       dimensions: {
         knowledge: { ...dimension, review_status: 'confirmed', stale: true, applicability: 'stale', fresh_suggestion: true,
           current_assessment: { ...suggestion, id: 'old' }, entries: [{ stable_id: 'hs.old', role: 'core', category: 'knowledge' }], latest_suggestion: suggestion },
-        difficulty: { ...dimension, review_status: 'suggested', auto_filled: true, current_assessment: suggestion, latest_suggestion: suggestion },
+        difficulty: {
+          ...dimension, review_status: 'suggested', auto_filled: true, current_assessment: suggestion, latest_suggestion: suggestion,
+          difficulty: { scheme: 'matrix_v2', dimensions: matrixDimensions, total_score: null, final_score: null, label: '中等', uncertain_dimensions: [] },
+        },
       },
     })))
     render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
@@ -244,5 +260,139 @@ describe('题目元数据分析面板', () => {
 
     await waitFor(() => expect(creates).toHaveLength(1))
     expect(creates[0]).toMatchObject({ question_version: 3, course_scope: 'hs_required' })
+  })
+
+  it('新三维矩阵难度展示难度标签与三维明细，不展示分值或八维字样', async () => {
+    const matrixAssessment = {
+      id: 'm-1',
+      source: 'model',
+      created_at: '2026-12-16T00:00:00Z',
+      question_version: 3,
+      input_hash: 'hash-m-1',
+      calibration_status: 'uncalibrated',
+      legacy: false,
+      run_id: 'r-m-1',
+      parent_assessment_id: null,
+      difficulty_scheme: 'matrix_v2',
+      difficulty_total_score: null,
+      difficulty_final_score: null,
+      difficulty_label: '较难',
+      issues: null,
+    }
+    const matrixDimensions = [
+      { key: 'knowledge', name: '知识综合度', level: 'L2', uncertain: false, score: null, max_score: null, evidence_type: 'source', evidence_ref: 'stem', note: '综合两章' },
+      { key: 'computation', name: '运算复杂度', level: 'L1', uncertain: false, score: null, max_score: null, evidence_type: 'derived', evidence_ref: 'step:1', note: '常规运算' },
+      { key: 'thinking', name: '思维转化度', level: 'L3', uncertain: false, score: null, max_score: null, evidence_type: 'derived', evidence_ref: 'step:2', note: '构造辅助函数' },
+    ]
+    server.use(http.get(`${BASE}/questions/:id/metadata`, () => HttpResponse.json({
+      ...metadata,
+      has_metadata: true,
+      dimensions: {
+        knowledge: { ...dimension },
+        difficulty: {
+          ...dimension,
+          review_status: 'confirmed',
+          applicability: 'current',
+          calibration_status: 'uncalibrated',
+          current_assessment: matrixAssessment,
+          difficulty: {
+            scheme: 'matrix_v2',
+            dimensions: matrixDimensions,
+            total_score: null,
+            final_score: null,
+            label: '较难',
+            uncertain_dimensions: [],
+          },
+        },
+      },
+    })))
+    render(<QuestionMetadataPanel question={{ ...question, difficulty_label: '较难', difficulty_score: null }} onQuestionChanged={changed} />)
+    await userEvent.click(await screen.findByRole('button', { name: /知识点与难度/ }))
+
+    expect(await screen.findByText('知识综合度')).toBeVisible()
+    expect(screen.getByText('运算复杂度')).toBeVisible()
+    expect(screen.getByText('思维转化度')).toBeVisible()
+    expect(within(screen.getByRole('region', { name: '当前确认结果' })).getByText(/较难/)).toBeVisible()
+    expect(screen.queryByText(/八维/)).not.toBeInTheDocument()
+  })
+
+  it('课程范围优先回填 generated_course_scope，显式 null 不退回历史，未提供时回退试评且切题隔离', async () => {
+    const pilotQuestion: QuestionDto = {
+      ...question,
+      id: 'q-1',
+      pilot_solution: {
+        n: 1,
+        batch: 'b1',
+        version: 3,
+        answer: 'A',
+        entry: '',
+        steps: [],
+        verification: '',
+        pitfall: '',
+        recheck: '',
+        knowledge: [],
+        methods: [],
+        difficulty: [],
+        score: null,
+        correction: null,
+        review_owner: null,
+        review_reasons: [],
+        options_json: null,
+        answer_text: null,
+        solution_text: null,
+        figures: [],
+        assessment_scope: 'hs_required',
+      },
+    }
+    server.use(
+      http.get(`${BASE}/questions/:id/metadata`, ({ params }) => {
+        const id = String(params.id)
+        if (id === 'q-1') {
+          return HttpResponse.json({
+            ...metadata,
+            question_id: 'q-1',
+            generated_course_scope: 'hs_required_plus_selective',
+            latest_run: { id: 'r-hist', status: 'succeeded', course_scope: 'hs_required', created_at: '2026-10-05T00:00:00Z', error_code: null, stop_reason: null },
+          })
+        }
+        if (id === 'q-2') {
+          return HttpResponse.json({
+            ...metadata,
+            question_id: 'q-2',
+            generated_course_scope: null,
+            latest_run: { id: 'r-hist-2', status: 'succeeded', course_scope: 'hs_required', created_at: '2026-10-05T00:00:00Z', error_code: null, stop_reason: null },
+          })
+        }
+        return HttpResponse.json({
+          ...metadata,
+          question_id: 'q-3',
+          latest_run: { id: 'r-hist-3', status: 'succeeded', course_scope: 'hs_required_plus_selective', created_at: '2026-10-05T00:00:00Z', error_code: null, stop_reason: null },
+        })
+      }),
+      http.get(`${BASE}/questions/:id/metadata-runs/:run`, ({ params }) => HttpResponse.json({
+        ...baseRun,
+        run_id: String(params.run),
+        question_id: String(params.id),
+        status: 'succeeded',
+        course_scope: String(params.id) === 'q-3' ? 'hs_required_plus_selective' : 'hs_required',
+      })),
+    )
+
+    // 1. view.generated_course_scope 有值时优先回填，不被 latest_run.course_scope 或 pilot_solution.assessment_scope 覆盖
+    const mounted = render(<QuestionMetadataPanel question={pilotQuestion} onQuestionChanged={changed} />)
+    await userEvent.click(await screen.findByRole('button', { name: /知识点与难度/ }))
+    await waitFor(() => expect(screen.getByLabelText('课程范围')).toHaveValue('hs_required_plus_selective'))
+
+    // 手动选择覆盖回填
+    await userEvent.selectOptions(screen.getByLabelText('课程范围'), 'hs_required')
+    expect(screen.getByLabelText('课程范围')).toHaveValue('hs_required')
+
+    // 2. 切题至 q-2：隔离手动选择，且显式 generated_course_scope: null 不退回历史或试评
+    mounted.rerender(<QuestionMetadataPanel question={{ ...pilotQuestion, id: 'q-2' }} onQuestionChanged={changed} />)
+    await waitFor(() => expect(screen.getByLabelText('课程范围')).toHaveValue(''))
+
+    // 3. 切题至 q-3：未提供 generated_course_scope 时使用同版本 question.pilot_solution.assessment_scope
+    mounted.rerender(<QuestionMetadataPanel question={{ ...pilotQuestion, id: 'q-3' }} onQuestionChanged={changed} />)
+    await waitFor(() => expect(screen.getByLabelText('课程范围')).toHaveValue('hs_required'))
   })
 })

@@ -39,18 +39,65 @@ it('requires a scope and displays per-question acceptance and rejection', async 
   expect(body).toMatchObject({ items: [{ question_id: 'q-1', version: 3, course_scope: 'hs_required' }, { question_id: 'q-2', version: 3, course_scope: 'hs_required' }] })
   expect(confirmations).toHaveLength(0)
 })
-it('only confirms explicitly checked results using the preview version', async () => {
+it('only confirms explicitly checked results using the preview version and hides legacy 8D options and scores', async () => {
+  server.use(
+    http.get(`${base}/questions/:id/metadata-runs/:run`, ({ params }) => HttpResponse.json({
+      status: 'succeeded',
+      assessment: {
+        assessment_id: `a-${params.id}`,
+        calibration_status: 'uncalibrated',
+        difficulty_final_score: 25,
+        knowledge_entries: [{ stable_id: 'hs.set' }],
+        difficulty_dimensions: [{ key: 'logic', name: '逻辑推理', level: 'L2', uncertain: false, score: '2', max_score: '5' }],
+      },
+    })),
+  )
   const user = userEvent.setup()
   render(<MetadataBatchActions questions={questions} disabled={false} />)
   await user.click(screen.getByRole('button', { name: '预览可确认结果' }))
   const checkbox = await screen.findByLabelText('确认题目 1')
   expect(checkbox).not.toBeChecked()
+  expect(screen.queryByText(/25/)).toBeNull()
+  expect(screen.queryByText(/逻辑推理/)).toBeNull()
+  expect(screen.queryByRole('option', { name: '难度' })).toBeNull()
   expect(screen.getByRole('button', { name: '确认已勾选的知识点' })).toBeDisabled()
   await user.click(checkbox)
   await user.click(screen.getByRole('button', { name: '确认已勾选的知识点' }))
   await screen.findByText('题目 1：知识点已人工确认')
   expect(confirmations).toHaveLength(1)
   expect(confirmations[0]).toMatchObject({ id: 'q-1', body: { question_version: 7, decisions: [{ dimension: 'knowledge', assessment_id: 'a-q-1', action: 'confirm' }] } })
+})
+it('renders matrix_v2 label and three dimensions without score and allows confirming difficulty', async () => {
+  server.use(
+    http.get(`${base}/questions/:id/metadata-runs/:run`, ({ params }) => HttpResponse.json({
+      status: 'succeeded',
+      assessment: {
+        assessment_id: `a-${params.id}`,
+        calibration_status: 'uncalibrated',
+        difficulty_scheme: 'matrix_v2',
+        difficulty_total_score: null,
+        difficulty_final_score: null,
+        difficulty_label: '较难',
+        knowledge_entries: [{ stable_id: 'hs.set' }],
+        difficulty_dimensions: [
+          { key: 'knowledge', name: '知识综合度', level: 'L2', uncertain: false, score: null, max_score: null },
+          { key: 'computation', name: '运算复杂度', level: 'L1', uncertain: false, score: null, max_score: null },
+          { key: 'thinking', name: '思维转化度', level: 'L3', uncertain: false, score: null, max_score: null },
+        ],
+      },
+    })),
+  )
+  const user = userEvent.setup()
+  render(<MetadataBatchActions questions={[questions[0]]} disabled={false} />)
+  await user.click(screen.getByRole('button', { name: '预览可确认结果' }))
+  expect(await screen.findByText(/较难/)).toBeVisible()
+  expect(screen.getByText(/知识综合度 L2 \/ 运算复杂度 L1 \/ 思维转化度 L3/)).toBeVisible()
+  await user.selectOptions(screen.getByLabelText('确认维度'), 'difficulty')
+  await user.click(screen.getByLabelText('确认题目 1'))
+  await user.click(screen.getByRole('button', { name: '确认已勾选的难度' }))
+  await screen.findByText('题目 1：难度已人工确认')
+  expect(confirmations).toHaveLength(1)
+  expect(confirmations[0]).toMatchObject({ id: 'q-1', body: { question_version: 7, decisions: [{ dimension: 'difficulty', assessment_id: 'a-q-1', action: 'confirm' }] } })
 })
 it('excludes stale results and reports a conflict without retrying', async () => {
   server.use(
