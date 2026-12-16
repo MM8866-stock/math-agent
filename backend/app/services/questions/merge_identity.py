@@ -43,9 +43,10 @@ def display_key(text: str) -> tuple:
 
 def identity(row, images: tuple) -> tuple | None:
     stem = row['stem_text']
-    if not stem.strip() or (not images and re.search(r'如图|下图|图示|上图|见图', stem)):
+    has_main_image = any(label is None for label, _ in images)
+    if not stem.strip() or (not has_main_image and re.search(r'如图|下图|图示|上图|见图', stem)):
         return None
-    if not images and '|' not in stem and re.search(r'如表|下表|表格如下', stem):
+    if not has_main_image and '|' not in stem and re.search(r'如表|下表|表格如下', stem):
         return None
     options = row['options_json']
     if isinstance(options, dict) and set(options) == {'options'} and isinstance(options['options'], list):

@@ -54,6 +54,7 @@ from app.services.questions.source_review import (
     load_current_bundle,
     locked_review_job,
     private_review_candidate,
+    refresh_routing_counts,
     remember_human_decision,
     reviewable_job_clause,
     revoke_content_approval,
@@ -475,12 +476,13 @@ async def approve_candidate(
     question = await db.get(Question, publication.question_id)
     if question is None:
         raise BusinessError(ErrorCode.INTERNAL_ERROR, "Published question not found")
-    ensure_entity_trace(question, attribute="embedding_trace_id")
     now = datetime.now(timezone.utc)
-    question.created_by = identity.user_id
-    question.reviewed_by = identity.user_id
-    question.reviewed_at = now
-    question.updated_by = identity.user_id
+    if publication.created_question:
+        ensure_entity_trace(question, attribute="embedding_trace_id")
+        question.created_by = identity.user_id
+        question.reviewed_by = identity.user_id
+        question.reviewed_at = now
+        question.updated_by = identity.user_id
     candidate.reviewed_by = identity.user_id
     candidate.reviewed_at = now
     await append_review_audit(
@@ -492,11 +494,16 @@ async def approve_candidate(
         paper_id=job.paper_id,
         evidence={
             "route": "required",
-            "embedding_pending": embedding_version is None,
+            "embedding_pending": publication.created_question and embedding_version is None,
         },
     )
     await db.flush()
-    return question, embedding_version is None
+    if "routing" in (job.stage_outputs or {}) or "routing" in (job.stage_states or {}):
+        candidates = (await db.scalars(select(QuestionCandidate).where(
+            QuestionCandidate.import_job_id == job.id,
+        ))).all()
+        await db.run_sync(lambda sync: refresh_routing_counts(sync, job, candidates))
+    return question, publication.created_question and embedding_version is None
 
 
 async def link_duplicate(

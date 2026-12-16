@@ -1180,7 +1180,6 @@ async def test_regeneration_finishes_before_original_automatic_routing_and_stays
     job.stage_states = {**job.stage_states, "embedding": {"status": "succeeded"}}
     await db_session.commit()
     monkeypatch.setattr(route, "assert_embedding_namespace_readable", lambda *args: None)
-    monkeypatch.setattr(route, "_matches", lambda *args, **kwargs: [])
     monkeypatch.setattr(question_source_bundle, "read_bundle_materials", lambda *args: (PDF, [PNG]))
     await db_session.run_sync(lambda sync: route.run_route(sync, job_id))
     for child in children:

@@ -961,9 +961,7 @@ def _embed_and_route(db, job_id) -> None:
     import app.services.imports.stages.route as route
 
     original_assert = route.assert_embedding_namespace_readable
-    original_matches = route._matches
     route.assert_embedding_namespace_readable = lambda *_a, **_k: None
-    route._matches = lambda *_a, **_k: []
     try:
         assert run_import_job(db, job_id) is True  # deduplicating → routing
         db.expire_all()
@@ -971,4 +969,249 @@ def _embed_and_route(db, job_id) -> None:
         run_route(db, job_id)
     finally:
         route.assert_embedding_namespace_readable = original_assert
-        route._matches = original_matches
+
+
+def _retire_active_bindings(db, *purposes: str) -> None:
+    """退出现有激活绑定，避免同测连续入库二次种绑定触发唯一约束。"""
+    from app.models import ModelBinding, ModelBindingStatus
+
+    for binding in db.scalars(
+        select(ModelBinding).where(
+            ModelBinding.purpose.in_(purposes),
+            ModelBinding.status == ModelBindingStatus.active,
+        )
+    ):
+        binding.status = ModelBindingStatus.retired
+    db.commit()
+
+
+def test_zjw_finalized_cross_paper_reuses_exact_question_and_preserves_original_source(db, monkeypatch):
+    """组卷网另一卷定稿时，同题复用原正式题并保留本卷原题归档，不同题独立建题不合并。"""
+    from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
+    from app.models import AuditEvent
+
+    job1, paper1, _candidates1 = _extract_zjw(db, monkeypatch, edition="student", question_count=1)
+    _seed_review_binding(db, job1, response_schema=TRANSCRIPTION_V7_SCHEMA)
+    run_ai_review(db, job1.id, reviewer=_zjw_v7_response)
+    _embed_and_route(db, job1.id)
+    db.expire_all()
+
+    paper1 = db.get(Paper, paper1.id)
+    assert paper1.current_result_job_id == job1.id
+    q1 = db.scalar(select(Question).where(Question.created_by_job_id == job1.id))
+    assert q1 is not None and q1.merged_into_id is None
+    pq1 = db.scalar(select(PaperQuestion).where(PaperQuestion.paper_id == paper1.id, PaperQuestion.source_order == 1))
+    assert pq1 is not None and pq1.question_id == q1.id
+
+    _retire_active_bindings(db, "question_review", QUESTION_EMBEDDING_PURPOSE)
+
+    job2, paper2, _candidates2 = _extract_zjw(db, monkeypatch, edition="student", question_count=2)
+    _seed_review_binding(db, job2, response_schema=TRANSCRIPTION_V7_SCHEMA)
+    run_ai_review(db, job2.id, reviewer=_zjw_v7_response)
+    _embed_and_route(db, job2.id)
+    db.expire_all()
+
+    paper2 = db.get(Paper, paper2.id)
+    assert paper2.current_result_job_id == job2.id
+    job2 = db.get(ImportJob, job2.id)
+    assert job2.stage_outputs["routing"]["created_count"] == 1
+    assert job2.stage_outputs["routing"]["duplicate_count"] == 1
+    assert job2.stage_states["routing"]["created_count"] == 1
+    assert job2.stage_states["routing"]["duplicate_count"] == 1
+
+    # 第 1 题题干相同：复用 q1，同时保留本卷归档原题与建题审计。
+    pq2_1 = db.scalar(select(PaperQuestion).where(PaperQuestion.paper_id == paper2.id, PaperQuestion.source_order == 1))
+    assert pq2_1 is not None
+    assert pq2_1.question_id == q1.id
+
+    archived = db.scalar(
+        select(Question)
+        .where(Question.created_by_job_id == job2.id, Question.merged_into_id == q1.id)
+        .execution_options(include_merged_questions=True)
+    )
+    assert archived is not None and archived.id != q1.id
+    assert archived.stem_text == "第 1 题题干"
+    publish_audit = db.scalar(
+        select(AuditEvent).where(
+            AuditEvent.entity_type == "question_candidate",
+            AuditEvent.action == "question.published",
+            AuditEvent.candidate_id == pq2_1.candidate_id,
+            AuditEvent.paper_id == paper2.id,
+            AuditEvent.import_job_id == job2.id,
+        )
+    )
+    assert publish_audit is not None and publish_audit.question_id == archived.id
+    assert publish_audit.evidence["merged_into_id"] == str(q1.id)
+    assert publish_audit.evidence["match"] in {"fingerprint", "normalized"}
+
+    # 第 2 题题干不同：不合并，独立建正式题。
+    q2_new = db.scalar(
+        select(Question).where(Question.created_by_job_id == job2.id, Question.merged_into_id.is_(None))
+    )
+    assert q2_new is not None and q2_new.id != q1.id
+    assert q2_new.stem_text == "第 2 题题干"
+    pq2_2 = db.scalar(select(PaperQuestion).where(PaperQuestion.paper_id == paper2.id, PaperQuestion.source_order == 2))
+    assert pq2_2 is not None and pq2_2.question_id == q2_new.id
+    publish_audit2 = db.scalar(
+        select(AuditEvent).where(
+            AuditEvent.entity_type == "question_candidate",
+            AuditEvent.action == "question.published",
+            AuditEvent.candidate_id == pq2_2.candidate_id,
+            AuditEvent.paper_id == paper2.id,
+            AuditEvent.import_job_id == job2.id,
+        )
+    )
+    assert publish_audit2 is not None and publish_audit2.question_id == q2_new.id
+    assert "merged_into_id" not in (publish_audit2.evidence or {})
+
+
+def test_zjw_finalized_reentry_reuses_exact_question_and_preserves_original_source(db, monkeypatch):
+    """同一组卷网试卷重入定稿时复用原正式题，且保留新卷次原卷来源。"""
+    from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
+    from app.models import AuditEvent, QuestionSolutionSource
+    from app.services.questions.source_review import finalize_reviewed_import
+    from app.services.zjw.question_cookie import ZjwCookieJar
+
+    job1, paper1, _candidates1 = _extract_zjw(db, monkeypatch, edition="student", question_count=1)
+    _seed_review_binding(db, job1, response_schema=TRANSCRIPTION_V7_SCHEMA)
+    run_ai_review(db, job1.id, reviewer=_zjw_v7_response)
+    _embed_and_route(db, job1.id)
+    db.expire_all()
+
+    q1 = db.scalar(select(Question).where(Question.created_by_job_id == job1.id))
+    assert q1 is not None and q1.merged_into_id is None
+
+    _retire_active_bindings(db, "question_review", QUESTION_EMBEDDING_PURPOSE)
+    _seed_embedding_binding(db)
+    batch2 = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
+    db.add(batch2)
+    db.flush()
+    job2 = ImportJob(
+        batch_id=batch2.id,
+        paper_id=paper1.id,
+        job_type=ImportJobType.reparse,
+        current_stage=ImportJobStage.extracting_questions,
+        status=ImportJobStatus.queued,
+        stage_inputs={
+            "pipeline_version": PIPELINE_ZJW_QUESTION,
+            "recognition_mode": "vision_llm",
+            "review_mode": "manual",
+            "extract_binding": {
+                "purpose": "question_extract_vision",
+                "requested_purpose": "question_extract_vision",
+                "provider_version": 1,
+                "process_policy_version": 1,
+                "request_parameters": {},
+            },
+            "source_edition": "annotated",
+            "source_url": URL,
+        },
+        stage_states={},
+        stage_outputs={},
+    )
+    db.add(job2)
+    db.commit()
+
+    monkeypatch.setattr(
+        pipeline,
+        "_questions",
+        lambda *_: [{
+            "question_key": "q0001",
+            "question_no": "1",
+            "source_order": 1,
+            "content_html": '<p>1. test stem</p><img src="https://staticzujuan.xkw.com/f.png">',
+            "content_hash": "1",
+            "detail_url": DETAIL,
+        }],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "_cookie_for",
+        lambda _db, _job: ZjwCookieJar({"zujuan.xkw.com": "user_token=fake"}),
+    )
+
+    class Fetcher:
+        def fetch_html(self, url, header):
+            return "<html>mock</html>"
+
+        def fetch_image(self, url, header):
+            return png(40)
+
+        def fetch_answer(self, *_args):
+            return png()
+
+    def extractor(bundle, images):
+        assert all(image.startswith(b"\x89PNG") for image in images)
+        return {
+            "question_key": bundle["question_key"],
+            "stem_markdown": "第 1 题题干",
+            "answer": "42",
+            "solution": "详解",
+            "figure_refs": [{
+                "figure_id": bundle["figure_assets"][0]["figure_id"],
+                "source_part_id": "stem",
+                "role": "stem",
+            }],
+            "asset_decisions": [{"figure_id": bundle["figure_assets"][0]["figure_id"], "kind": "figure"}],
+            "source_refs": {"stem_markdown": ["stem"], "answer": ["answer"], "solution": ["answer"]},
+        }
+
+    pipeline.run_zjw_question_extract(
+        db, job2.id, extractor=extractor, fetcher=Fetcher(),
+        renderer=lambda *_a, **_k: png(), sleeper=lambda _: None,
+    )
+    _seed_review_binding(db, job2, response_schema=TRANSCRIPTION_V7_SCHEMA)
+    run_ai_review(db, job2.id, reviewer=_zjw_v7_response)
+    _embed_and_route(db, job2.id)
+    db.expire_all()
+
+    paper1 = db.get(Paper, paper1.id)
+    assert paper1.current_result_job_id == job2.id
+    job2 = db.get(ImportJob, job2.id)
+    assert job2.stage_outputs["routing"]["created_count"] == 0
+    assert job2.stage_outputs["routing"]["duplicate_count"] == 1
+    assert job2.stage_states["routing"]["created_count"] == 0
+    assert job2.stage_states["routing"]["duplicate_count"] == 1
+    pq = db.scalar(select(PaperQuestion).where(PaperQuestion.paper_id == paper1.id, PaperQuestion.source_order == 1))
+    assert pq is not None
+    assert pq.linked_by_job_id == job2.id
+    assert pq.question_id == q1.id
+
+    archived = db.scalar(
+        select(Question)
+        .where(Question.created_by_job_id == job2.id, Question.merged_into_id == q1.id)
+        .execution_options(include_merged_questions=True)
+    )
+    assert archived is not None and archived.id != q1.id
+    assert archived.answer_text == "42" and archived.solution_text == "详解"
+    publish_audit = db.scalar(
+        select(AuditEvent).where(
+            AuditEvent.entity_type == "question_candidate",
+            AuditEvent.action == "question.published",
+            AuditEvent.candidate_id == pq.candidate_id,
+            AuditEvent.paper_id == paper1.id,
+            AuditEvent.import_job_id == job2.id,
+        )
+    )
+    assert publish_audit is not None and publish_audit.question_id == archived.id
+    assert publish_audit.evidence["merged_into_id"] == str(q1.id)
+
+    # 同一重导 job 再次调用 finalize_reviewed_import：计数不变、归档无新增、解源指向主记录。
+    assert finalize_reviewed_import(db, job2.id)["status"] == "finalized"
+    db.commit()
+    db.expire_all()
+    job2 = db.get(ImportJob, job2.id)
+    assert job2.stage_outputs["routing"]["created_count"] == 0
+    assert job2.stage_outputs["routing"]["duplicate_count"] == 1
+    assert job2.stage_states["routing"]["created_count"] == 0
+    assert job2.stage_states["routing"]["duplicate_count"] == 1
+    archived_rows = db.scalars(
+        select(Question)
+        .where(Question.created_by_job_id == job2.id)
+        .execution_options(include_merged_questions=True)
+    ).all()
+    assert [row.id for row in archived_rows] == [archived.id]
+    solution_source = db.scalar(
+        select(QuestionSolutionSource).where(QuestionSolutionSource.candidate_id == pq.candidate_id)
+    )
+    assert solution_source is not None and solution_source.question_id == q1.id

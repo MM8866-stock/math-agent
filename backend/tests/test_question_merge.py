@@ -28,11 +28,14 @@ def test_fingerprint_cannot_override_options_or_images():
     opts = [{'label':'A', 'text':'1'}, {'label':'B', 'text':'2'}]
     row = dict(stem_text='如图，选出正确选项', subject='数学', question_type='choice',
                options_json={'options':opts}, content_fingerprint='same')
-    first = identity(row, (('A','hash1'),))
+    imgs = ((None, 'stem1'), ('A', 'hash1'))
+    first = identity(row, imgs)
     assert first and identity(row, ()) is None
-    assert first != identity(row, (('B','hash1'),))
-    assert first != identity(row, (('A','hash2'),))
-    assert first != identity(dict(row, options_json={'options':opts[::-1]}), (('A','hash1'),))
+    assert identity(row, (('A', 'hash1'),)) is None
+    assert first != identity(row, ((None, 'stem1'), ('B', 'hash1')))
+    assert first != identity(row, ((None, 'stem1'), ('A', 'hash2')))
+    assert first != identity(row, ((None, 'stem2'), ('A', 'hash1')))
+    assert first != identity(dict(row, options_json={'options':opts[::-1]}), imgs)
 
 
 def test_keep_consistent_complete_result():

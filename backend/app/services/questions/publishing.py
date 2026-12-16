@@ -10,7 +10,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import AuditEvent, CandidateStatus, File, ImportJob, PaperQuestion, ProcessingArtifact, Question, QuestionEmbedding, QuestionQuality
+from app.models import AuditEvent, CandidateStatus, File, ImportJob, Paper, PaperQuestion, ProcessingArtifact, Question, QuestionEmbedding, QuestionQuality
 from app.services.imports.ai_review_config import ai_review_enabled
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
 from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled, recognition_requires_human
@@ -26,6 +26,7 @@ from app.services.questions.figure_duplicates import (
     effective_figures, has_figure_dispositions, has_relations, has_removed_figures, source_figures, validate_candidate_relations,
 )
 from app.services.questions.figure_roles import figures_with_source_roles
+from app.services.questions.import_identity import find_exact_target
 from app.services.questions.option_figures import (
     require_option_figure_binding,
     structured_option_entries,
@@ -39,6 +40,7 @@ from app.services.questions.source_review import (
     is_mineru_region_candidate,
     is_mineru_region_job,
     option_figure_gate_applies,
+    published_source,
 )
 from app.utils.errors import BusinessError
 from app.utils.tracing import get_trace_id, new_trace_id, normalize_trace_id
@@ -54,6 +56,7 @@ class Publication:
     """发布结果：正式题 ID 与其在试卷中的关联记录。"""
     question_id: uuid.UUID | None
     paper_question: PaperQuestion | None
+    created_question: bool = False
 
 
 
@@ -180,14 +183,24 @@ def publish_candidate(
         raise PublishingError("unsupported publication kind")
 
     existing = db.scalar(select(PaperQuestion).where(PaperQuestion.candidate_id == candidate.id).with_for_update())
-    if existing is not None:
-        question = db.get(Question, existing.question_id, with_for_update=True, populate_existing=True)
+    # 重处理或仅发布题目时，审计可能先于试卷关系存在。重入不再另建一份归档。
+    original = published_source(db, candidate.id, job_id, paper_id)
+    if existing is not None or original is not None:
+        target_id = (original.merged_into_id or original.id) if original is not None else existing.question_id
+        if existing is not None and (
+            existing.question_id != target_id or existing.paper_id != paper_id
+            or existing.linked_by_job_id not in (None, job_id) or existing.source_order != candidate.source_order
+        ):
+            raise PublishingError("published question relation conflict")
+        question = db.get(Question, target_id, with_for_update=True, populate_existing=True)
         if question is None:
             raise PublishingError("published question is unavailable")
-        if comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate):
+        if comparable_content_hash(original or question, source=candidate) != comparable_content_hash(candidate):
             raise PublishingError("published question content hash conflict")
         candidate.status = CandidateStatus.approved
-        return Publication(existing.question_id, existing)
+        if link_relation and existing is None:
+            existing = _paper_question(db, candidate, paper_id, job_id, target_id, {"route": kind})
+        return Publication(target_id, existing)
     figures = validate_question_figures_sync(
         db,
         effective_figures(figures_with_source_roles(candidate.figures, candidate.split_evidence)),
@@ -197,6 +210,7 @@ def publish_candidate(
         require_option_figure_binding(candidate.options_json, figures)
     except BusinessError as exc:
         raise PublishingError(exc.message) from exc
+    source_paper = db.get(Paper, paper_id)
     question = Question(
         question_type=candidate.question_type,
         stem_text=candidate.stem_text,
@@ -210,6 +224,9 @@ def publish_candidate(
         formulas=candidate.formulas,
         figures=figures,
         content_fingerprint=candidate.content_fingerprint,
+        subject=source_paper.subject if source_paper is not None else "math",
+        stage=source_paper.stage if source_paper is not None else None,
+        grade=source_paper.grade if source_paper is not None else None,
         # 复制已有向量时保留其来源；需要新生成时沿当前发布执行的 trace。
         embedding_trace_id=(
             normalize_trace_id(getattr(candidate, "embedding_trace_id", None))
@@ -218,6 +235,13 @@ def publish_candidate(
         quality_status=QuestionQuality(kind),
         created_by_job_id=job_id,
     )
+    # 只有完整通过原有门禁的正式题才能归档。保留本卷原题及配图，供原解回读和重入核验。
+    match = find_exact_target(db, question) if kind == "active" else None
+    route = {"route": kind}
+    if match is not None:
+        shared, method = match
+        question.merged_into_id = shared.id
+        route.update(merged_into_id=str(shared.id), match=method)
     db.add(question)
     db.flush()
     replace_question_figure_references_sync(
@@ -225,15 +249,20 @@ def publish_candidate(
         question_id=question.id,
         figures=figures,
     )
-    # 发布与待办同事务提交，开关只影响发布后自动发起。
-    from app.services.question_processing.jobs import enqueue_on_publish_sync
+    if match is None:
+        from app.services.question_processing.jobs import enqueue_on_publish_sync
+        from app.services.metadata.import_queue import enqueue_import_metadata_sync
 
-    enqueue_on_publish_sync(db, question)
-    if copy_embedding:
-        if embedding_version is None:
-            raise PublishingError("candidate embedding is unavailable")
-        _copy_embedding(db, candidate.id, question.id, embedding_version)
+        enqueue_on_publish_sync(db, question)
+        if copy_embedding:
+            if embedding_version is None:
+                raise PublishingError("candidate embedding is unavailable")
+            _copy_embedding(db, candidate.id, question.id, embedding_version)
+        enqueue_import_metadata_sync(db, question=question, job=job)
+    target_id = question.merged_into_id or question.id
     candidate.status = CandidateStatus.approved
+    if (duplicate_evidence or {}).get("publication_snapshot"):
+        duplicate_evidence = {**duplicate_evidence, "published_question_id": str(target_id)}
     candidate.duplicate_evidence = duplicate_evidence
     relation = (
         _paper_question(
@@ -241,17 +270,16 @@ def publish_candidate(
             candidate,
             paper_id,
             job_id,
-            question.id,
-            {"route": kind},
+            target_id,
+            route,
         )
         if link_relation
         else None
     )
-    from app.services.metadata.import_queue import enqueue_import_metadata_sync
-
-    enqueue_import_metadata_sync(db, question=question, job=job)
-    _audit(db, candidate, paper_id, job_id, "question.published", review_policy_version, {"route": kind}, question.id)
-    return Publication(question.id, relation)
+    _audit(db, candidate, paper_id, job_id, "question.published", review_policy_version, route, question.id)
+    if match is not None:
+        db.flush()  # 后续原卷核验需要立刻读到这条建题审计。
+    return Publication(target_id, relation, created_question=match is None)
 
 
 def _copy_embedding(db: Session, candidate_id: uuid.UUID, question_id: uuid.UUID, version: str) -> None:

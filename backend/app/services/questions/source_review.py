@@ -10,6 +10,7 @@ import inspect as py_inspect
 import math
 import re
 import uuid
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -50,6 +51,7 @@ from app.services.questions.figure_duplicates import (
     effective_figures, has_figure_dispositions, validate_candidate_relations,
 )
 from app.services.questions.figure_roles import figures_with_source_roles, source_figure_role
+from app.services.questions.import_identity import lock_import_identity
 from app.services.questions.option_figures import unbound_option_labels
 from app.services.imports.job_ownership import job_creator_id, initial_job_creator_clause
 from app.utils.errors import BusinessError, ErrorCode
@@ -856,6 +858,9 @@ def publish_approved_candidate(db: Session, job, candidate, *, context=None) -> 
     question = db.get(Question, publication.question_id)
     if question is None:
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approved question is unavailable")
+    # 归档时返回的是共享题，切勿用本卷的审核人、时间或向量追踪覆盖它。
+    if not publication.created_question:
+        return question
     # 不把正式题 ID 写回候选证据：写入会让 version_id_col 再自增，
     # 使 AI/人工凭证的结果版本与当前版本失配；建题幂等改由试卷关系表承担。
     if candidate.reviewed_by is not None:
@@ -864,6 +869,56 @@ def publish_approved_candidate(db: Session, job, candidate, *, context=None) -> 
     ensure_entity_trace(question, attribute="embedding_trace_id")
     question.reviewed_at = question.reviewed_at or datetime.now(timezone.utc)
     return question
+
+
+def _routing_counts(
+    candidates: list[QuestionCandidate], *, db: Session | None = None, job: ImportJob | None = None,
+) -> dict[str, int]:
+    """候选批准后仍可能归档，按本次建题审计还原发布时的归属，重入不重复扣减。"""
+    archived = 0
+    if db is not None and job is not None:
+        approved = [c.id for c in candidates if c.status is CandidateStatus.approved]
+        if approved:
+            query = select(AuditEvent.entity_id).where(
+                AuditEvent.entity_type == "question_candidate", AuditEvent.entity_id.in_(approved),
+                AuditEvent.candidate_id == AuditEvent.entity_id, AuditEvent.action == "question.published",
+                AuditEvent.import_job_id == job.id, AuditEvent.paper_id == job.paper_id,
+                AuditEvent.evidence["merged_into_id"].astext.is_not(None),
+            ).distinct()
+            archived = len(db.scalars(query).all())
+    status_counts = Counter(candidate.status.value for candidate in candidates)
+    return {
+        "candidate_count": len(candidates),
+        "review_required_count": status_counts["review_required"],
+        "created_count": status_counts["approved"] - archived,
+        "duplicate_count": status_counts["duplicate"] + archived,
+    }
+
+
+def refresh_routing_counts(db: Session, job: ImportJob, candidates: list[QuestionCandidate]) -> None:
+    """只改任务统计，不能写回候选导致批准凭证版本失效。"""
+    outputs = dict(job.stage_outputs or {})
+    states = dict(job.stage_states or {})
+    if "routing" not in outputs and "routing" not in states:
+        return
+    counts = _routing_counts(candidates, db=db, job=job)
+    if "routing" in outputs:
+        job.stage_outputs = {**outputs, "routing": {**outputs["routing"], **counts}}
+    if "routing" in states:
+        job.stage_states = {**states, "routing": {**states["routing"], **counts}}
+
+
+def published_source(db: Session, candidate_id, job_id, paper_id, *, merged_into=None) -> Question | None:
+    """按完整建题凭证读取本卷原题，供首次发布核对和重试时复用。"""
+    from app.services.questions.solution_sources import _publication_ids
+
+    query = select(Question).where(
+        Question.created_by_job_id == job_id,
+        Question.id.in_(_publication_ids(candidate_id, job_id, paper_id)),
+    ).execution_options(include_merged_questions=True)
+    if merged_into is not None:
+        query = query.where(Question.merged_into_id == merged_into)
+    return db.scalar(query)
 
 
 def _accepted_question(db: Session, job, candidate, *, context=None) -> Question:
@@ -1019,6 +1074,7 @@ def finalize_reviewed_import(
         # 保存建议或重生成会推进拒绝题的版本；整卷未就绪时不校验其旧批准证据，
         # 也不能因此回滚另一题刚作出的有效审核结论。全拒绝保留下方兼容摘要。
         return {"status": "awaiting", "pending": rejected}
+    lock_import_identity(db, candidates)
     accepted = []
     system_count = sum(valid_system_decision(row, job) for row in candidates)
     from app.services.imports.question_source_bundle_io import SourceMaterialReadContext
@@ -1082,17 +1138,11 @@ def finalize_reviewed_import(
                     question = _accepted_question(db, job, candidate, context=read_context)
                 if question is None:
                     raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approved question is unavailable")
-                # 重入定稿时按该卷建题凭证验证原内容，只用共享题 ID 登记关系。
                 shared = question
-                if registered and candidate.status is CandidateStatus.approved:
-                    old = db.scalar(select(Question).join(AuditEvent, AuditEvent.question_id == Question.id).where(
-                        Question.merged_into_id == shared.id, Question.created_by_job_id == job.id,
-                        AuditEvent.entity_type == "question_candidate", AuditEvent.entity_id == candidate.id,
-                        AuditEvent.candidate_id == candidate.id, AuditEvent.import_job_id == job.id,
-                        AuditEvent.paper_id == paper.id, AuditEvent.action == "question.published",
-                    ).execution_options(include_merged_questions=True))
-                    if old is not None:
-                        question = old
+                if candidate.status is CandidateStatus.approved:
+                    question = published_source(
+                        db, candidate.id, job.id, paper.id, merged_into=shared.id,
+                    ) or shared
                 if ai_review and system_decision and (
                     (
                         (candidate.split_evidence or {}).get("published_question_id") not in (None, str(question.id))
@@ -1122,6 +1172,7 @@ def finalize_reviewed_import(
                 _clear_candidate_bytes(read_context)
     finally:
         read_context.clear()
+    refresh_routing_counts(db, job, candidates)
     if zjw:
         # 组卷网逐题导入和补题共用完整校验，全部通过后才登记正式关系。
         return _finalize_zjw_import(db, job, paper, review, accepted, rejected)
@@ -1268,6 +1319,7 @@ def finalize_repaired_import(db, job, paper, candidates, review):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "原卷发布结果已变更")
     from app.services.imports.question_source_bundle_io import SourceMaterialReadContext
 
+    lock_import_identity(db, candidates)
     accepted = [row for row in candidates if row.status in {CandidateStatus.approved, CandidateStatus.duplicate}]
     read_context = SourceMaterialReadContext()
     try:
@@ -1285,10 +1337,15 @@ def finalize_repaired_import(db, job, paper, candidates, review):
             if question is None and decision != "duplicate":
                 # 补题也只在此刻建正式题，之前单题通过没有提前入库。
                 try:
-                    question = publish_approved_candidate(db, job, candidate, context=read_context)
+                    question = _accepted_question(db, job, candidate, context=read_context)
                 finally:
                     _clear_candidate_bytes(read_context)
-            if question is None or (decision == "approve" and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate)):
+            if question is None:
+                raise BusinessError(ErrorCode.VERSION_CONFLICT, "修复题发布内容冲突")
+            if decision == "approve" and comparable_content_hash(
+                published_source(db, candidate.id, job.id, paper.id, merged_into=question.id) or question,
+                source=candidate,
+            ) != comparable_content_hash(candidate):
                 raise BusinessError(ErrorCode.VERSION_CONFLICT, "修复题发布内容冲突")
             relation = db.scalar(select(PaperQuestion).where(PaperQuestion.paper_id == paper.id,
                                                              PaperQuestion.source_order == candidate.source_order).with_for_update())
@@ -1310,6 +1367,7 @@ def finalize_repaired_import(db, job, paper, candidates, review):
                                         "content_hash": evidence.get("content_hash"), "generation_id": evidence["generation_id"]}
     finally:
         read_context.clear()
+    refresh_routing_counts(db, job, candidates)
     rejected = sum(row.status is CandidateStatus.rejected for row in candidates)
     pending = len(candidates) - len(accepted) - rejected
     summary = {**review, "published_count": len(accepted), "rejected_count": rejected,

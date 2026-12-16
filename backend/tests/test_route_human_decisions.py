@@ -22,7 +22,6 @@ from app.models import (
 )
 from app.services.imports.recognition import PIPELINE_MINERU_REGION
 from app.services.imports.stages import route
-from app.services.questions.duplicate_matcher import DuplicateMatch
 from app.services.questions.quality_router import ReviewPolicySnapshot
 from app.services.questions.source_review import content_hash_of, remember_human_decision
 
@@ -64,6 +63,8 @@ class RoutingSession:
                 self.pending_refresh()
                 self.pending_refresh = None
             return Rows(self.candidates)
+        if model is AuditEvent:
+            return Rows()
         assert model is QuestionEmbedding
         return Rows(SimpleNamespace(candidate_id=row.id, embedding=[1.0]) for row in self.candidates)
 
@@ -131,7 +132,6 @@ def routing(monkeypatch):
         candidate.split_evidence["content_hash"] = content_hash_of(candidate)
         candidates.append(candidate)
     monkeypatch.setattr(route, "assert_embedding_namespace_readable", lambda *_args: None)
-    monkeypatch.setattr(route, "_matches", lambda *_args, **_kwargs: [])
     return RoutingSession(job, candidates)
 
 
@@ -232,23 +232,11 @@ def test_route_requires_a_current_human_decision_not_just_terminal_status(routin
     assert routing.job.stage_outputs["routing"]["relations"] is None
 
 
-@pytest.mark.parametrize("suggestion", ["active", "provisional", "review_required", "duplicate", "must_review"])
-def test_route_suggestions_without_human_decisions_never_create_relations(routing, monkeypatch, suggestion):
-    """验证只有相似度建议、没有人工结论时一律待复核且不建立题目关联。"""
-    if suggestion in {"duplicate", "must_review"}:
-        candidate = routing.candidates[0]
-        target = SimpleNamespace(
-            question_type=candidate.question_type,
-            stem_text=candidate.stem_text,
-            options_json=candidate.options_json,
-            formulas=candidate.formulas,
-            answer_text="3" if suggestion == "must_review" else candidate.answer_text,
-        )
-        match = DuplicateMatch(uuid.uuid4(), 1.0, target)
-        monkeypatch.setattr(route, "_matches", lambda *_args, **_kwargs: [match])
-    else:
-        for candidate in routing.candidates:
-            candidate.confidence = {"active": Decimal("0.99"), "provisional": Decimal("0.7"), "review_required": Decimal("0.4")}[suggestion]
+@pytest.mark.parametrize("suggestion", ["active", "provisional", "review_required"])
+def test_route_suggestions_without_human_decisions_never_create_relations(routing, suggestion):
+    """验证只有质量分流建议、没有人工结论时一律待复核且不建立题目关联。"""
+    for candidate in routing.candidates:
+        candidate.confidence = {"active": Decimal("0.99"), "provisional": Decimal("0.7"), "review_required": Decimal("0.4")}[suggestion]
 
     route.run_route(routing, routing.job.id)
 
@@ -279,8 +267,8 @@ def test_route_refreshes_human_decision_committed_after_claim(routing):
     assert routing.job.stage_outputs["routing"]["relations"] is None
 
 
-def test_route_skips_duplicate_matching_when_duplicate_detection_disabled(routing, monkeypatch):
-    """验证关闭重复判定时分流跳过相似检索并按新题放行，不产出重复建议。"""
+def test_route_skips_duplicate_matching_when_duplicate_detection_disabled(routing):
+    """验证关闭重复判定时分流按新题放行，不产出重复建议。"""
     routing.job.stage_inputs = {
         **routing.job.stage_inputs,
         "review_policy_snapshot": {
@@ -288,16 +276,6 @@ def test_route_skips_duplicate_matching_when_duplicate_detection_disabled(routin
             "duplicate_detection_enabled": False,
         },
     }
-    monkeypatch.setattr(
-        route,
-        "assert_embedding_namespace_readable",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("should not check namespace")),
-    )
-    monkeypatch.setattr(
-        route,
-        "_matches",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("should not run ANN matches")),
-    )
 
     route.run_route(routing, routing.job.id)
 

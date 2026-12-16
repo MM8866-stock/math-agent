@@ -1,10 +1,9 @@
-"""对已向量化候选题执行去重确认和质量分流。"""
+"""对已向量化候选题执行质量分流，精确查重统一在正式发布时执行。"""
 
 from __future__ import annotations
 
 from app.services.imports.worker_leases import attempt_owner
 
-from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -13,7 +12,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Question, QuestionCandidate, QuestionEmbedding
+from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, QuestionCandidate, QuestionEmbedding
 from app.services.imports.ai_review_config import REVIEW_POLICY as AI_REVIEW_POLICY, ai_review_enabled
 from app.services.imports.ai_review_recovery import (
     assert_recovery_current_sync,
@@ -25,15 +24,15 @@ from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJ
 from app.services.imports.review_mode import automatic_review_enabled
 from app.services.imports.stages.mineru import _lease_expired
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
-from app.services.questions.duplicate_matcher import DuplicateDecision, DuplicateMatch, decide_duplicate
+from app.services.questions.duplicate_matcher import DuplicateDecision
 from app.services.questions.embeddings import (
     EmbeddingRepositoryError,
     assert_embedding_namespace_readable,
-    find_similar_questions,
 )
+from app.services.questions.import_identity import lock_import_identity
 from app.services.questions.publishing import PublishingError, publish_candidate
 from app.services.questions.automatic_review import approve_automatically, automatic_candidate_problem, valid_system_decision
-from app.services.questions.source_review import finalize_reviewed_import, manual_content_missing
+from app.services.questions.source_review import _routing_counts, finalize_reviewed_import, manual_content_missing
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.questions.quality_router import ReviewPolicySnapshot, route_quality
 
@@ -50,7 +49,7 @@ class _Attempt:
 
 
 def run_route(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
-    """领取后做去重和质量分流。新版不在这里挂试卷；未自动通过的题只留下审核建议。"""
+    """领取后做质量分流。新版不在这里挂试卷；未自动通过的题只留下审核建议。"""
     try:
         claimed = _claim(db, job_id)
     except ImportStageSuperseded:
@@ -150,12 +149,13 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
         ).all()
         if row.candidate_id is not None
     }
-    # 命名空间可读性只校验一次；关闭重复判定时不执行 ANN 相似检索。
-    if attempt.policy.duplicate_detection_enabled and any(not manual_content_missing(c) for c in route_candidates):
+    # 复制候选向量前保留原有命名空间校验，不再通过相似检索决定题目归属。
+    if any(not manual_content_missing(c) for c in route_candidates):
         assert_embedding_namespace_readable(db, attempt.embedding_version)
-    question_cache: dict[uuid.UUID, Question] = {}
     defer_relations = job.job_type is not ImportJobType.initial_import
     pending_relations = []
+    if not mineru_gate:
+        lock_import_identity(db, route_candidates)
     for candidate in route_candidates:
         # 识别完成后即可人工审核，迟到的分流不能撤销当前材料与内容的结论。
         if mineru_gate and (_has_current_human_decision(candidate) or valid_system_decision(candidate, job)):
@@ -166,19 +166,10 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
         embedding = embeddings_by_candidate.get(candidate.id)
         if embedding is None:
             raise ImportStageError("CANDIDATE_EMBEDDING_MISSING", "候选题向量缺失", retryable=False)
-        if attempt.policy.duplicate_detection_enabled:
-            matches = _matches(
-                db,
-                embedding.embedding,
-                attempt.embedding_version,
-                question_cache=question_cache,
-                skip_namespace_check=True,
-            )
-            duplicate = decide_duplicate(candidate, matches, policy=attempt.policy)
-        else:
-            duplicate = DuplicateDecision(kind="new")
         if mineru_gate:
-            quality = None if ai_review or duplicate.kind in {"must_review", "duplicate"} else route_quality(candidate, attempt.policy)
+            # 旧批准凭证仍使用 new 表示无相似建议。归档另记于正式发布审计。
+            duplicate = DuplicateDecision(kind="new")
+            quality = None if ai_review else route_quality(candidate, attempt.policy)
             _kind, evidence = mineru_route_decision(duplicate, quality)
             if automatic:
                 problem = automatic_candidate_problem(candidate, duplicate, quality, job=job)
@@ -208,13 +199,13 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
                 review_policy_version=attempt.policy.version,
                 link_relation=False,
             )
-        elif duplicate.kind == "must_review":
-            publication = publish_candidate(db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind="review_required", embedding_version=attempt.embedding_version, duplicate_evidence={"reason": duplicate.reason}, review_policy_version=attempt.policy.version, link_relation=not defer_relations)
-        elif duplicate.kind == "duplicate":
-            publication = publish_candidate(db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind="duplicate", embedding_version=attempt.embedding_version, duplicate_question_id=duplicate.question_id, duplicate_evidence=duplicate.evidence, review_policy_version=attempt.policy.version, link_relation=not defer_relations)
         else:
             decision = route_quality(candidate, attempt.policy)
-            publication = publish_candidate(db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind=decision.kind, embedding_version=attempt.embedding_version, review_policy_version=decision.review_policy_version, duplicate_evidence={"reason": decision.reason, **(duplicate.evidence or {})}, link_relation=not defer_relations)
+            publication = publish_candidate(
+                db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind=decision.kind,
+                embedding_version=attempt.embedding_version, review_policy_version=decision.review_policy_version,
+                duplicate_evidence={"reason": decision.reason}, link_relation=not defer_relations,
+            )
         if defer_relations and publication.question_id is not None:
             pending_relations.append(
                 {
@@ -223,7 +214,7 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
                 }
             )
     now = datetime.now(timezone.utc)
-    routing_counts = _routing_counts(candidates)
+    routing_counts = _routing_counts(candidates, db=db, job=job)
     states = dict(job.stage_states or {})
     state = dict(states["routing"])
     state.update(
@@ -276,6 +267,8 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
             states["question_review"] = {**outputs["question_review"], "finished_at": now.isoformat()}
             job.stage_outputs = outputs
             job.stage_states = states
+    # 自动定稿会把归档题从新增数转到复用数，审计取最终快照。
+    routing_counts = {key: job.stage_outputs["routing"][key] for key in routing_counts}
     finish_recovery_pipeline(job)
     job.progress = max(job.progress or Decimal("0"), ROUTE_PROGRESS)
     db.add(
@@ -323,43 +316,6 @@ def _candidate_review_error(error: Exception) -> bool:
             return False
         pending.extend(cause for cause in (current.__cause__, current.__context__) if cause is not None)
     return True
-
-
-def _routing_counts(candidates: list[QuestionCandidate]) -> dict[str, int]:
-    status_counts = Counter(candidate.status.value for candidate in candidates)
-    return {
-        "candidate_count": len(candidates),
-        "review_required_count": status_counts["review_required"],
-        "created_count": status_counts["approved"],
-        "duplicate_count": status_counts["duplicate"],
-    }
-
-
-def _matches(
-    db: Session,
-    vector,
-    version: str,
-    *,
-    question_cache: dict[uuid.UUID, Question] | None = None,
-    skip_namespace_check: bool = False,
-) -> list[DuplicateMatch]:
-    similar = find_similar_questions(
-        db,
-        vector,
-        embedding_version=version,
-        skip_namespace_check=skip_namespace_check,
-    )
-    ids = [item.question_id for item in similar]
-    cache = question_cache if question_cache is not None else {}
-    missing_ids = [question_id for question_id in ids if question_id not in cache]
-    if missing_ids:
-        for question in db.scalars(select(Question).where(Question.id.in_(missing_ids))).all():
-            cache[question.id] = question
-    return [
-        DuplicateMatch(item.question_id, 1 - item.distance, cache[item.question_id])
-        for item in similar
-        if item.question_id in cache
-    ]
 
 
 def _policy_snapshot(db: Session, job: ImportJob) -> ReviewPolicySnapshot:

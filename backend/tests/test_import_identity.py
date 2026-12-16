@@ -1,0 +1,518 @@
+"""正式入库同题归并（import_identity + publishing）真实数据库回归测试。"""
+
+from __future__ import annotations
+
+from hashlib import sha256
+from pathlib import Path
+import threading
+import uuid
+
+import pytest
+from sqlalchemy import select
+
+from app.config import settings
+from app.models import (
+    CandidateStatus,
+    File,
+    ImportBatch,
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    ImportJobType,
+    Paper,
+    PaperQuestion,
+    ProcessingArtifact,
+    Question,
+    QuestionCandidate,
+    QuestionType,
+)
+from app.services.questions.import_identity import find_exact_target, lock_import_identity
+from app.services.questions.publishing import publish_candidate
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
+from tests.conftest import USER_ID
+
+pytestmark = pytest.mark.usefixtures("committed_case")
+
+def _make_png(size: int) -> bytes:
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page(width=size, height=size)
+    data = page.get_pixmap().tobytes("png")
+    doc.close()
+    return data
+
+
+_PNG_1 = _make_png(16)
+_PNG_2 = _make_png(24)
+
+
+def _stub_enqueues(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[uuid.UUID]]:
+    calls: dict[str, list[uuid.UUID]] = {"processing": [], "textbook": [], "metadata": []}
+
+    from app.services.metadata import import_queue
+    from app.services.question_processing import jobs as qp_jobs
+    from app.services.textbooks import jobs as tb_jobs
+
+    monkeypatch.setattr(qp_jobs, "enqueue_on_publish_sync", lambda _db, q: calls["processing"].append(q.id))
+    monkeypatch.setattr(tb_jobs, "enqueue_on_publish_sync", lambda _db, q: calls["textbook"].append(q.id))
+    monkeypatch.setattr(
+        import_queue, "enqueue_import_metadata_sync", lambda _db, *, question, job: calls["metadata"].append(question.id)
+    )
+    return calls
+
+
+def _seed_paper_and_job(session, *, paper_title: str = "测试卷", subject: str = "math") -> tuple[Paper, ImportJob]:
+    batch = ImportBatch(created_by=USER_ID, source="local_upload", input_payload={})
+    paper = Paper(paper_title=paper_title, source_provider="local_upload", subject=subject, stage="高一")
+    session.add_all([batch, paper])
+    session.flush()
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.running,
+        current_stage=ImportJobStage.routing,
+        stage_inputs={},
+        stage_states={},
+        stage_outputs={},
+    )
+    session.add(job)
+    session.flush()
+    return paper, job
+
+
+def _add_candidate(
+    session,
+    job: ImportJob,
+    *,
+    stem_text: str,
+    question_type: QuestionType = QuestionType.subjective,
+    options_json: dict | list | None = None,
+    answer_text: str | None = "1",
+    solution_text: str | None = "解析",
+    formulas: dict | None = None,
+    figures: list[dict] | None = None,
+    fingerprint: str | None = None,
+    source_order: int = 1,
+) -> QuestionCandidate:
+    cand = QuestionCandidate(
+        import_job_id=job.id,
+        source_order=source_order,
+        question_no=str(source_order),
+        question_type=question_type,
+        stem_text=stem_text,
+        options_json=options_json,
+        answer_text=answer_text,
+        solution_text=solution_text,
+        formulas=formulas,
+        figures=figures,
+        content_fingerprint=fingerprint or uuid.uuid4().hex.ljust(64, "0"),
+        status=CandidateStatus.processing,
+    )
+    session.add(cand)
+    session.flush()
+    return cand
+
+
+def _seed_image_figure(
+    session,
+    root: Path,
+    *,
+    job_id: uuid.UUID,
+    data: bytes,
+    role: str = "stem",
+    option_label: str | None = None,
+    filename: str = "fig.png",
+    corrupt_disk: bool = False,
+) -> dict[str, str]:
+    digest = sha256(data).hexdigest()
+    storage_key = f"test-figures/{uuid.uuid4()}-{filename}"
+    target = root / storage_key
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"corrupted" if corrupt_disk else data)
+
+    file_row = File(
+        storage_key=storage_key,
+        original_filename=filename,
+        mime_type="image/png",
+        size_bytes=len(data),
+        sha256=digest,
+        file_type="mineru_image",
+    )
+    session.add(file_row)
+    session.flush()
+    artifact = ProcessingArtifact(
+        import_job_id=job_id,
+        file_id=file_row.id,
+        stage=ImportJobStage.routing,
+        artifact_type="mineru_image",
+        artifact_version=str(uuid.uuid4()),
+        checksum=digest,
+    )
+    session.add(artifact)
+    session.flush()
+    entry: dict[str, str] = {"artifact_id": str(artifact.id), "path": filename, "role": role}
+    if option_label is not None:
+        entry["option_label"] = option_label
+    return entry
+
+
+def _publish(session, *, paper: Paper, job: ImportJob, candidate: QuestionCandidate):
+    return publish_candidate(
+        session,
+        candidate=candidate,
+        paper_id=paper.id,
+        job_id=job.id,
+        kind="active",
+        embedding_version=None,
+        copy_embedding=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("label", "base_kwargs", "other_kwargs"),
+    [
+        (
+            "math_symbol",
+            dict(stem_text="若 $x<1$，求 $x$ 的范围。"),
+            dict(stem_text=r"若 $x\le 1$，求 $x$ 的范围。"),
+        ),
+        (
+            "condition",
+            dict(stem_text="已知 $x>0$，求 $x^2$。"),
+            dict(stem_text="已知 $x<0$，求 $x^2$。"),
+        ),
+        (
+            "option_order",
+            dict(
+                stem_text="选出正确项。",
+                question_type=QuestionType.choice,
+                options_json={"options": [{"label": "A", "text": "1"}, {"label": "B", "text": "2"}]},
+                answer_text="A",
+            ),
+            dict(
+                stem_text="选出正确项。",
+                question_type=QuestionType.choice,
+                options_json={"options": [{"label": "A", "text": "2"}, {"label": "B", "text": "1"}]},
+                answer_text="A",
+            ),
+        ),
+        (
+            "answer_conflict",
+            dict(stem_text="计算 $1+1=$ ？", answer_text="2"),
+            dict(stem_text="计算 $1+1=$ ？", answer_text="3"),
+        ),
+        (
+            "formulas_diff",
+            dict(stem_text="化简下式。", formulas={"items": ["x=1"]}),
+            dict(stem_text="化简下式。", formulas={"items": ["x=2"]}),
+        ),
+        (
+            "type_diff",
+            dict(
+                stem_text="求值：__。",
+                question_type=QuestionType.fill_blank,
+            ),
+            dict(
+                stem_text="求值：__。",
+                question_type=QuestionType.subjective,
+            ),
+        ),
+        (
+            "missing_image",
+            dict(stem_text="如图，求三角形面积。"),
+            dict(stem_text="如图，求三角形面积。"),
+        ),
+    ],
+)
+def test_rejects_merge_despite_same_fingerprint(sync_session_factory, monkeypatch, label, base_kwargs, other_kwargs):
+    """相同指纹下，数学符号/条件/选项顺序/答案冲突/独立公式/题型不同/缺图均不得归并。"""
+    _stub_enqueues(monkeypatch)
+    same_fp = uuid.uuid4().hex.ljust(64, "a")
+
+    with sync_session_factory() as db:
+        p1, j1 = _seed_paper_and_job(db, paper_title=f"卷1-{label}")
+        c1 = _add_candidate(db, j1, fingerprint=same_fp, **base_kwargs)
+        pub1 = _publish(db, paper=p1, job=j1, candidate=c1)
+        assert pub1.created_question is True
+
+        p2, j2 = _seed_paper_and_job(db, paper_title=f"卷2-{label}")
+        c2 = _add_candidate(db, j2, fingerprint=same_fp, **other_kwargs)
+        pub2 = _publish(db, paper=p2, job=j2, candidate=c2)
+        assert pub2.created_question is True, f"{label} should not merge"
+        assert pub2.question_id != pub1.question_id
+        db.commit()
+
+
+def test_rejects_merge_when_multiple_main_records_exist(sync_session_factory, monkeypatch):
+    """库中已存在多条相同主记录时，存在歧义，拒绝归并并新建主记录。"""
+    _stub_enqueues(monkeypatch)
+    fp = uuid.uuid4().hex.ljust(64, "b")
+
+    with sync_session_factory() as db:
+        _, j0 = _seed_paper_and_job(db, paper_title="历史卷")
+        for idx in range(2):
+            db.add(
+                Question(
+                    question_type=QuestionType.subjective,
+                    stem_text="已知 $a=1$，求 $a+2$。",
+                    answer_text="3",
+                    content_fingerprint=fp,
+                    subject="math",
+                    created_by_job_id=j0.id,
+                )
+            )
+        db.flush()
+
+        p1, j1 = _seed_paper_and_job(db, paper_title="新卷")
+        c1 = _add_candidate(db, j1, stem_text="已知 $a=1$，求 $a+2$。", answer_text="3", fingerprint=fp)
+        pub = _publish(db, paper=p1, job=j1, candidate=c1)
+        assert pub.created_question is True
+        mains = db.scalars(select(Question).where(Question.merged_into_id.is_(None))).all()
+        assert len(mains) == 3
+        assert find_exact_target(db, mains[-1]) is None
+        db.commit()
+
+
+@pytest.mark.parametrize(
+    ("left_stem", "right_stem"),
+    [
+        (r"已知 $x + 1$，求值______。", r"已知\(x+1\),求值___"),
+        (r"计算 $\dfrac{1}{2}$ 的值。", r"计算 $$\frac{1}{2}$$ 的值"),
+    ],
+)
+def test_merges_only_typography_differences(sync_session_factory, monkeypatch, left_stem, right_stem):
+    """不同指纹下，仅排版差异归一化一致时可自动归并。"""
+    _stub_enqueues(monkeypatch)
+    with sync_session_factory() as db:
+        p1, j1 = _seed_paper_and_job(db, paper_title="排版卷1")
+        c1 = _add_candidate(db, j1, stem_text=left_stem, fingerprint=uuid.uuid4().hex.ljust(64, "1"))
+        pub1 = _publish(db, paper=p1, job=j1, candidate=c1)
+        assert pub1.created_question is True
+
+        p2, j2 = _seed_paper_and_job(db, paper_title="排版卷2")
+        c2 = _add_candidate(db, j2, stem_text=right_stem, fingerprint=uuid.uuid4().hex.ljust(64, "2"))
+        pub2 = _publish(db, paper=p2, job=j2, candidate=c2)
+        assert pub2.created_question is False
+        assert pub2.question_id == pub1.question_id
+        assert pub2.paper_question is not None
+        assert pub2.paper_question.question_id == pub1.question_id
+        db.commit()
+
+
+def test_concurrent_reverse_order_papers_first_publish_and_replay(sync_session_factory, monkeypatch):
+    """反序两份不同卷并发首发同题：整卷加锁无死锁、主/归档数正确、只派发主记录 AI、保留原解、重放幂等。"""
+    calls = _stub_enqueues(monkeypatch)
+    stem_1 = "设 $f(x)=x^2+1$，求 $f(2)$。"
+    stem_2 = "设 $g(x)=2x-1$，求 $g(3)$。"
+
+    with sync_session_factory() as db:
+        pa, ja = _seed_paper_and_job(db, paper_title="正序卷A")
+        ca1 = _add_candidate(db, ja, stem_text=stem_1, answer_text="5", solution_text="解法A1", source_order=1)
+        ca2 = _add_candidate(db, ja, stem_text=stem_2, answer_text="5", solution_text="解法A2", source_order=2)
+
+        pb, jb = _seed_paper_and_job(db, paper_title="反序卷B")
+        cb1 = _add_candidate(db, jb, stem_text=stem_2, answer_text="5", solution_text="解法B2", source_order=1)
+        cb2 = _add_candidate(db, jb, stem_text=stem_1, answer_text="5", solution_text="解法B1", source_order=2)
+
+        pa_id, ja_id, ca_ids = pa.id, ja.id, [ca1.id, ca2.id]
+        pb_id, jb_id, cb_ids = pb.id, jb.id, [cb1.id, cb2.id]
+        db.commit()
+
+    barrier = threading.Barrier(2)
+    errors: list[BaseException] = []
+
+    def _worker(paper_id: uuid.UUID, job_id: uuid.UUID, cand_ids: list[uuid.UUID]) -> None:
+        try:
+            with sync_session_factory() as session:
+                paper = session.get(Paper, paper_id)
+                job = session.get(ImportJob, job_id)
+                cands = [session.get(QuestionCandidate, cid) for cid in cand_ids]
+                barrier.wait(timeout=10)
+                lock_import_identity(session, cands)
+                for cand in cands:
+                    _publish(session, paper=paper, job=job, candidate=cand)
+                session.commit()
+        except BaseException as exc:  # pragma: no cover - 失败时收集并在主线程断言
+            errors.append(exc)
+
+    t1 = threading.Thread(target=_worker, args=(pa_id, ja_id, ca_ids))
+    t2 = threading.Thread(target=_worker, args=(pb_id, jb_id, cb_ids))
+    t1.start()
+    t2.start()
+    t1.join(timeout=15)
+    t2.join(timeout=15)
+    assert not t1.is_alive()
+    assert not t2.is_alive()
+    assert not errors
+
+    with sync_session_factory() as db:
+        all_questions = db.scalars(
+            select(Question).execution_options(include_merged_questions=True)
+        ).all()
+        mains = [q for q in all_questions if q.merged_into_id is None]
+        archived = [q for q in all_questions if q.merged_into_id is not None]
+        assert len(mains) == 2
+        assert len(archived) == 2
+
+        main_ids = {q.id for q in mains}
+        archived_ids = {q.id for q in archived}
+        assert {q.merged_into_id for q in archived} == main_ids
+        assert {q.solution_text for q in all_questions} == {"解法A1", "解法A2", "解法B1", "解法B2"}
+
+        pqs_a = db.scalars(select(PaperQuestion).where(PaperQuestion.paper_id == pa_id)).all()
+        pqs_b = db.scalars(select(PaperQuestion).where(PaperQuestion.paper_id == pb_id)).all()
+        assert len(pqs_a) == 2 and {pq.question_id for pq in pqs_a} == main_ids
+        assert len(pqs_b) == 2 and {pq.question_id for pq in pqs_b} == main_ids
+
+        # 三类 AI 任务只派发给 2 条主记录，绝不派发给归档记录。
+        for key in ("processing", "textbook", "metadata"):
+            assert len(calls[key]) == 2
+            assert set(calls[key]) == main_ids
+            assert not (set(calls[key]) & archived_ids)
+
+        # 重放幂等：再次发布同一批候选，不新建主记录或归档记录，也不重复派发 AI。
+        for paper_id, job_id, cand_ids in [(pa_id, ja_id, ca_ids), (pb_id, jb_id, cb_ids)]:
+            paper = db.get(Paper, paper_id)
+            job = db.get(ImportJob, job_id)
+            for cid in cand_ids:
+                cand = db.get(QuestionCandidate, cid)
+                replay = _publish(db, paper=paper, job=job, candidate=cand)
+                assert replay.created_question is False
+                assert replay.question_id in main_ids
+        db.commit()
+
+        after_questions = db.scalars(
+            select(Question).execution_options(include_merged_questions=True)
+        ).all()
+        assert len(after_questions) == 4
+        for key in ("processing", "textbook", "metadata"):
+            assert len(calls[key]) == 2
+
+
+def test_image_bytes_verification_and_option_only_figure_rejection(sync_session_factory, tmp_path, monkeypatch):
+    """用 tmp_path 校验真实题图字节：同字节可合，异字节或磁盘损坏拒合；有'如图'但缺主图只有选项图拒合。"""
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    _stub_enqueues(monkeypatch)
+
+    with sync_session_factory() as db:
+        # 1. 真实题图字节相同 -> 可合；字节不同或磁盘损坏 -> 拒合。
+        p1, j1 = _seed_paper_and_job(db, paper_title="图卷1")
+        f1 = _seed_image_figure(db, tmp_path, job_id=j1.id, data=_PNG_1, filename="stem1.png")
+        c1 = _add_candidate(db, j1, stem_text="如图，求 $x$ 的值。", figures=[f1])
+        pub1 = _publish(db, paper=p1, job=j1, candidate=c1)
+        assert pub1.created_question is True
+
+        p2, j2 = _seed_paper_and_job(db, paper_title="图卷2-同图")
+        f2 = _seed_image_figure(db, tmp_path, job_id=j2.id, data=_PNG_1, filename="stem2.png")
+        c2 = _add_candidate(db, j2, stem_text="如图，求 $x$ 的值。", figures=[f2])
+        pub2 = _publish(db, paper=p2, job=j2, candidate=c2)
+        assert pub2.created_question is False
+        assert pub2.question_id == pub1.question_id
+
+        p3, j3 = _seed_paper_and_job(db, paper_title="图卷3-异图")
+        f3 = _seed_image_figure(db, tmp_path, job_id=j3.id, data=_PNG_2, filename="stem3.png")
+        c3 = _add_candidate(db, j3, stem_text="如图，求 $x$ 的值。", figures=[f3])
+        pub3 = _publish(db, paper=p3, job=j3, candidate=c3)
+        assert pub3.created_question is True
+        assert pub3.question_id != pub1.question_id
+
+        p4, j4 = _seed_paper_and_job(db, paper_title="图卷4-坏图")
+        f4 = _seed_image_figure(db, tmp_path, job_id=j4.id, data=_PNG_1, filename="stem4.png", corrupt_disk=True)
+        c4 = _add_candidate(db, j4, stem_text="如图，求 $x$ 的值。", figures=[f4])
+        pub4 = _publish(db, paper=p4, job=j4, candidate=c4)
+        assert pub4.created_question is True
+        assert pub4.question_id != pub1.question_id
+
+        # 2. 有"如图"但缺独立主图、只有选项图 -> 拒合。
+        opts = {"options": [{"label": "A", "text": ""}, {"label": "B", "text": "2"}]}
+        p5, j5 = _seed_paper_and_job(db, paper_title="选项图卷1")
+        fa5 = _seed_image_figure(db, tmp_path, job_id=j5.id, data=_PNG_1, option_label="A", filename="opt_a1.png")
+        c5 = _add_candidate(
+            db,
+            j5,
+            stem_text="如图，选出正确选项。",
+            question_type=QuestionType.choice,
+            options_json=opts,
+            answer_text="A",
+            figures=[fa5],
+        )
+        pub5 = _publish(db, paper=p5, job=j5, candidate=c5)
+        assert pub5.created_question is True
+
+        p6, j6 = _seed_paper_and_job(db, paper_title="选项图卷2")
+        fa6 = _seed_image_figure(db, tmp_path, job_id=j6.id, data=_PNG_1, option_label="A", filename="opt_a2.png")
+        c6 = _add_candidate(
+            db,
+            j6,
+            stem_text="如图，选出正确选项。",
+            question_type=QuestionType.choice,
+            options_json=opts,
+            answer_text="A",
+            figures=[fa6],
+        )
+        pub6 = _publish(db, paper=p6, job=j6, candidate=c6)
+        assert pub6.created_question is True
+        assert pub6.question_id != pub5.question_id
+        db.commit()
+
+
+def test_archive_rollback_and_retry_leaves_no_dirty_links(sync_session_factory, monkeypatch):
+    """归档发布后事务回滚，不留归档题与试卷脏关联；重试发布可干净归并到同一主记录。"""
+    calls = _stub_enqueues(monkeypatch)
+    stem = "已知 $x+2=5$，求 $x$。"
+
+    with sync_session_factory() as db:
+        p1, j1 = _seed_paper_and_job(db, paper_title="主卷")
+        c1 = _add_candidate(db, j1, stem_text=stem, answer_text="3", solution_text="主解")
+        pub1 = _publish(db, paper=p1, job=j1, candidate=c1)
+        assert pub1.created_question is True
+        main_id = pub1.question_id
+
+        p2, j2 = _seed_paper_and_job(db, paper_title="回滚卷")
+        c2 = _add_candidate(db, j2, stem_text=stem, answer_text="3", solution_text="回滚卷解")
+        p2_id, j2_id, c2_id = p2.id, j2.id, c2.id
+        db.commit()
+
+    # 第一次尝试归并发布，但在提交前事务回滚。
+    with sync_session_factory() as db:
+        p2 = db.get(Paper, p2_id)
+        j2 = db.get(ImportJob, j2_id)
+        c2 = db.get(QuestionCandidate, c2_id)
+        pub_aborted = _publish(db, paper=p2, job=j2, candidate=c2)
+        assert pub_aborted.created_question is False
+        assert pub_aborted.question_id == main_id
+        db.rollback()
+
+    # 校验回滚后无归档题、无 p2 试卷关联、候选仍为 processing。
+    with sync_session_factory() as db:
+        all_questions = db.scalars(select(Question).execution_options(include_merged_questions=True)).all()
+        assert [q.id for q in all_questions] == [main_id]
+        assert db.scalars(select(PaperQuestion).where(PaperQuestion.paper_id == p2_id)).all() == []
+        assert db.get(QuestionCandidate, c2_id).status == CandidateStatus.processing
+
+        # 重试归并发布并提交。
+        p2 = db.get(Paper, p2_id)
+        j2 = db.get(ImportJob, j2_id)
+        c2 = db.get(QuestionCandidate, c2_id)
+        pub_retry = _publish(db, paper=p2, job=j2, candidate=c2)
+        assert pub_retry.created_question is False
+        assert pub_retry.question_id == main_id
+        db.commit()
+
+    with sync_session_factory() as db:
+        all_questions = db.scalars(select(Question).execution_options(include_merged_questions=True)).all()
+        mains = [q for q in all_questions if q.merged_into_id is None]
+        archived = [q for q in all_questions if q.merged_into_id is not None]
+        assert len(mains) == 1 and mains[0].id == main_id
+        assert len(archived) == 1 and archived[0].merged_into_id == main_id
+        assert archived[0].solution_text == "回滚卷解"
+
+        pqs_p2 = db.scalars(select(PaperQuestion).where(PaperQuestion.paper_id == p2_id)).all()
+        assert len(pqs_p2) == 1 and pqs_p2[0].question_id == main_id
+        for key in ("processing", "textbook", "metadata"):
+            assert calls[key] == [main_id]

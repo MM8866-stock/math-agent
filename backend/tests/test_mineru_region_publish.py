@@ -57,6 +57,14 @@ def _isolate_processing_outbox(monkeypatch):
         "app.services.question_processing.jobs.enqueue_sync",
         lambda *_args, **_kwargs: None,
     )
+    monkeypatch.setattr(
+        "app.services.questions.publishing.find_exact_target",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        "app.services.questions.source_review.lock_import_identity",
+        lambda *_args, **_kwargs: None,
+    )
 
 
 class Database:
@@ -67,6 +75,10 @@ class Database:
     def scalar(self, *_args, **_kwargs):
         """始终返回 None，模拟查无结果。"""
         return None
+
+    def scalars(self, *_args, **_kwargs):
+        """始终返回空结果集，兼容审计计数等列表查询。"""
+        return SimpleNamespace(all=lambda: [])
 
     def add(self, obj):
         """为缺少 id 的对象补 uuid 并收集新增对象。"""
@@ -90,6 +102,8 @@ class Database:
         """按模型返回已确认任务或占位行。"""
         if getattr(model, "__name__", "") == "ImportJob":
             return _confirmed_job(ident)
+        if getattr(model, "__name__", "") == "Paper":
+            return SimpleNamespace(id=ident, subject="math", stage=None, grade=None)
         return SimpleNamespace(id=ident)
 
 
@@ -392,8 +406,11 @@ class PublishedDatabase(Database):
         return self.relation if statement.column_descriptions[0]["entity"] is PaperQuestion else None
 
     def scalars(self, statement):
-        """按语句主体返回候选或试卷关联行。"""
-        rows = [self.candidate] if statement.column_descriptions[0]["entity"] is QuestionCandidate else [self.relation]
+        """按语句主体返回候选、试卷关联行或空审计集合。"""
+        entity = statement.column_descriptions[0]["entity"]
+        if getattr(entity, "__name__", "") == "AuditEvent":
+            return SimpleNamespace(all=lambda: [])
+        rows = [self.candidate] if entity is QuestionCandidate else [self.relation]
         return SimpleNamespace(all=lambda: rows)
 
     def execute(self, *_args, **_kwargs):

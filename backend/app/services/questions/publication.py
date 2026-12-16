@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import time
@@ -14,7 +14,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.dependencies import Identity
-from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
+from app.clients.embedding import EMBEDDING_ENCODING_FORMAT
+from app.clients.embedding_constants import EMBEDDING_DIMENSION, QUESTION_EMBEDDING_PURPOSE
 from app.clients.embedding_validation import is_valid_embedding_vector
 from app.models import (
     ImportJob,
@@ -28,9 +29,7 @@ from app.models import (
     QuestionEmbedding,
     ReviewPolicy,
 )
-from app.services.questions.duplicate_matcher import DuplicateDecision, DuplicateMatch, decide_duplicate
 from app.services.questions.embedding_text import build_embedding_text, embedding_content_hash
-from app.services.questions.embeddings import find_similar_questions
 from app.services.questions.publishing import Publication, publish_candidate
 from app.services.questions.quality_router import ReviewPolicySnapshot, route_quality
 from app.services.settings.binding_references import (
@@ -320,9 +319,6 @@ def prepare_publication(
     )
     if candidate_snapshot.hard_gate_failed and not human_approved:
         evidence["reason"] = "hard_gate_failed"
-        # 硬门槛只复用已经核对过的当前向量做只读相似建议，不会为此发起付费生成。
-        if has_current_vector:
-            vector = existing_vector
     elif human_approved:
         if has_current_vector:
             vector = existing_vector
@@ -446,34 +442,37 @@ def _publish_formal_question(
     kind: str,
     snapshot: PublicationSnapshot,
     duplicate_evidence: dict[str, object],
-    duplicate_question_id: uuid.UUID | None = None,
-    copy_embedding: bool = False,
+    active: ModelBinding | None,
 ) -> Publication:
-    return publish_candidate(
+    publication = publish_candidate(
         db,
         candidate=candidate,
         paper_id=job.paper_id,
         job_id=job.id,
         kind=kind,
         embedding_version=snapshot.embedding_version,
-        duplicate_question_id=duplicate_question_id,
         duplicate_evidence=duplicate_evidence,
         review_policy_version=snapshot.policy_version,
         link_relation=snapshot.link_relation,
-        copy_embedding=copy_embedding,
-        vector=None if copy_embedding else snapshot.vector,
+        copy_embedding=snapshot.purpose_mode == "legacy" and snapshot.vector is not None,
     )
+    # 只给新题写入锁外准备、锁内已核对绑定的向量。共享目标的向量保持原样。
+    if (publication.created_question and snapshot.purpose_mode == "managed"
+            and active is not None and snapshot.vector is not None):
+        db.add(QuestionEmbedding(
+            question_id=publication.question_id, embedding_model=active.model_name,
+            embedding_dimension=EMBEDDING_DIMENSION, output_dtype=EMBEDDING_ENCODING_FORMAT,
+            embedding_version=active.embedding_version, content_hash=embedding_content_hash(_candidate_content(candidate)),
+            embedding=list(snapshot.vector),
+        ))
+    return publication
 
 
 def frozen_duplicate_detection_enabled(
     job: ImportJob,
     policy: ReviewPolicy | None,
 ) -> bool:
-    """优先采用导入任务冻结的审核策略快照，缺省时回退当前生效策略。
-
-    任务开始后审核策略可能已被更新；发布必须遵守任务快照，避免同一批候选在
-    判重开关上出现“执行时关闭、发布时又打开”的配置漂移。
-    """
+    """读取历史相似检测设置，仅用于旧策略兼容，不控制正式题精确归档。"""
     snapshot = (job.stage_inputs or {}).get("review_policy_snapshot")
     if isinstance(snapshot, Mapping):
         value = snapshot.get("duplicate_detection_enabled")
@@ -527,7 +526,6 @@ def commit_publication(
     )
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
-    duplicate_detection_enabled = frozen_duplicate_detection_enabled(job, policy)
 
     locked_bindings = _lock_bindings(
         db,
@@ -573,13 +571,6 @@ def commit_publication(
 
     evidence = _publication_evidence(snapshot)
     if candidate.hard_gate_failed and not snapshot.human_approved:
-        if (active is not None and snapshot.vector is not None
-            and duplicate_detection_enabled
-            and "llm_split_requires_review" in (candidate.split_evidence or {}).get("hard_gate_reasons", [])):
-            matches = _matches(db, snapshot.vector, active.embedding_version)
-            if matches:
-                best = max(matches, key=lambda match: match.score)
-                evidence["suggested_duplicate"] = {"question_id": str(best.question_id), "similarity": best.score}
         return publish_candidate(
             db,
             candidate=candidate,
@@ -601,10 +592,9 @@ def commit_publication(
             kind="active",
             snapshot=snapshot,
             duplicate_evidence=evidence,
-            # 保留托管之前的旧审核行为：那些向量可能早于当前校验约定。
-            copy_embedding=snapshot.purpose_mode == "legacy" and snapshot.vector is not None,
+            active=active,
         )
-        if publication.question_id is not None:
+        if publication.created_question:
             bump_question_corpus_revision(db)
         return publication
 
@@ -615,60 +605,21 @@ def commit_publication(
             details={"retryable": True},
         )
     assert policy is not None
-    policy_snapshot = replace(
-        ReviewPolicySnapshot.from_policy(policy),
-        duplicate_detection_enabled=duplicate_detection_enabled,
-    )
-    if policy_snapshot.duplicate_detection_enabled:
-        _require_complete_namespace(db, active.embedding_version)
-        matches = _matches(db, snapshot.vector, active.embedding_version)
-        duplicate = decide_duplicate(candidate, matches, policy=policy_snapshot)
-    else:
-        duplicate = DuplicateDecision(kind="new")
-    if duplicate.kind == "must_review":
-        return publish_candidate(
-            db,
-            candidate=candidate,
-            paper_id=job.paper_id,
-            job_id=job.id,
-            kind="review_required",
-            embedding_version=active.embedding_version,
-            duplicate_evidence=_publication_evidence(
-                snapshot,
-                {"reason": duplicate.reason, **(duplicate.evidence or {})},
-            ),
-            review_policy_version=snapshot.policy_version,
-            link_relation=snapshot.link_relation,
-            copy_embedding=False,
-        )
-    if duplicate.kind == "duplicate":
-        return publish_candidate(
-            db,
-            candidate=candidate,
-            paper_id=job.paper_id,
-            job_id=job.id,
-            kind="duplicate",
-            embedding_version=active.embedding_version,
-            duplicate_question_id=duplicate.question_id,
-            duplicate_evidence=_publication_evidence(snapshot, duplicate.evidence),
-            review_policy_version=snapshot.policy_version,
-            link_relation=snapshot.link_relation,
-            copy_embedding=False,
-        )
-
+    policy_snapshot = ReviewPolicySnapshot.from_policy(policy)
     decision = route_quality(candidate, policy_snapshot)
     publication = _publish_formal_question(
         db,
         candidate=candidate,
         job=job,
         kind=decision.kind,
+        active=active,
         snapshot=snapshot,
         duplicate_evidence=_publication_evidence(
             snapshot,
-            {"reason": decision.reason, **(duplicate.evidence or {})},
+            {"reason": decision.reason},
         ),
     )
-    if decision.kind in {"active", "provisional"} and publication.question_id is not None:
+    if publication.created_question:
         bump_question_corpus_revision(db)
     return publication
 
@@ -703,56 +654,6 @@ def _committed_publication(
         PaperQuestion.candidate_id == candidate.id,
     ))
     return Publication(question_id, relation)
-
-
-def _require_complete_namespace(db: Session, embedding_version: str) -> None:
-    """Missing or outdated corpus vectors are not evidence of no duplicate."""
-    rows = db.execute(
-        select(Question, QuestionEmbedding)
-        .outerjoin(QuestionEmbedding, (
-            (QuestionEmbedding.question_id == Question.id)
-            & (QuestionEmbedding.embedding_version == embedding_version)
-        ))
-    )
-    for question, stored in rows:
-        if (
-            stored is None
-            or stored.content_hash != embedding_content_hash(_candidate_content(question))
-            or not is_valid_embedding_vector(list(stored.embedding), dimension=1024)
-        ):
-            raise BusinessError(
-                ErrorCode.DRAFT_NOT_PUBLISHABLE,
-                "Current embedding namespace requires vector refresh",
-                details={"retryable": True},
-            )
-
-
-def _matches(
-    db: Session,
-    vector: tuple[float, ...],
-    embedding_version: str,
-) -> list[DuplicateMatch]:
-    similar = find_similar_questions(
-        db,
-        list(vector),
-        embedding_version=embedding_version,
-    )
-    ids = [item.question_id for item in similar]
-    questions = (
-        {
-            question.id: question
-            for question in db.scalars(
-                select(Question).where(Question.id.in_(ids))
-            ).all()
-        }
-        if ids
-        else {}
-    )
-    return [
-        DuplicateMatch(item.question_id, 1 - item.distance, questions[item.question_id])
-        for item in similar
-        if item.question_id in questions
-    ]
 
 
 def publish_candidate_with_retries(

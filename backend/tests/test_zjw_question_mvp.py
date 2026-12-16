@@ -241,7 +241,6 @@ def test_student_retry_cache_candidates_and_image_review(db, monkeypatch):
     job.current_stage = ImportJobStage.routing
     db.commit()
     monkeypatch.setattr(route, "assert_embedding_namespace_readable", lambda *_args: None)
-    monkeypatch.setattr(route, "_matches", lambda *_args, **_kwargs: [])
     assert run_import_job(db, job.id) is False
     db.refresh(job)
     db.refresh(paper)
@@ -307,7 +306,7 @@ async def test_submission_freezes_new_version_and_dispatch_skips_pdf(
 @pytest.mark.asyncio
 async def test_options_only_need_vision_embedding_not_layout_or_cookie(monkeypatch):
     """验证逐题模式只依赖视觉模型、独立审核模型与嵌入绑定，不要求版面或 cookie 可用。"""
-    from app.services.imports import recognition, embedding_snapshot
+    from app.services.imports import recognition, embedding_snapshot, metadata_analysis
     from app.services.zjw import question_cookie
     async def resolve(_db, purpose, **_kwargs):
         if purpose == recognition.VISION_PURPOSE:
@@ -317,8 +316,11 @@ async def test_options_only_need_vision_embedding_not_layout_or_cookie(monkeypat
         return None, "not configured"
     async def embedding(_db):
         return {"binding_id": "frozen"}
+    async def stub_metadata_analysis(_db):
+        return {}
     monkeypatch.setattr(recognition, "_resolve_binding", resolve)
     monkeypatch.setattr(embedding_snapshot, "freeze_embedding_binding_snapshot", embedding)
+    monkeypatch.setattr(metadata_analysis, "describe_metadata_analysis", stub_metadata_analysis)
     monkeypatch.setattr(question_cookie, "cookie_availability", lambda _: question_cookie.CookieAvailability(False, "absent"))
     options = (await recognition.describe_recognition_options(None, USER_ID))["zjw_question"]
     # 新策略冻结字段与两个模型名是本次新增的投影；版面与 cookie 仍不参与可用性判定。
