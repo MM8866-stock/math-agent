@@ -4,7 +4,7 @@ import { BookOpen, ChartNoAxesColumnIncreasing, ChevronDown, Copy, FileText, Ref
 import { toast } from 'sonner'
 
 import { isMatrixV2Dimensions, isMatrixV2Scheme } from '@/lib/view-models/question-metadata'
-import { solutionEntry } from '@/lib/view-models/solution-entry'
+import { Explanation, Note } from './Explanation'
 import { FigureImage, QuestionContent, QuestionFigures, QuestionOptions, optionEntries, questionFigures } from '@/components/QuestionContent'
 import { API_BASE_URL, type QuestionFigureDto } from '@/lib/api'
 import { isOptionLabel } from '@/lib/question-options'
@@ -174,45 +174,6 @@ export function PaperReadingCard({ row, data, paperTitle, detailHref, onGenerate
         <button type="button" onClick={() => dialog.current?.close()}><X size={18} />关闭</button>
         {zoom && <FigureImage {...zoom} className="w-full" />}
       </dialog>
-    </div>
-  )
-}
-
-function Note({ title, text }: { title: string; text?: string | null }) {
-  return text?.trim() ? <div className={styles.note}><h3>{title}</h3><QuestionContent text={text} /></div> : null
-}
-function Explanation({ pilot, id, pending }: { pilot: ReaderData; id: string; pending: boolean }) {
-  const { correction, entry, steps, verification, pitfall } = pilot
-  return (
-    <div>
-      {correction && (
-        <section className={styles.revised} aria-label="修订解析">
-          <h3>修订解析</h3>
-          <QuestionContent text={correction.title} className="mt-2 font-semibold" />
-          <Note title="原解析的问题" text={correction.problem} />
-          <Note title="修正方法" text={correction.fix} />
-          <QuestionContent text={correction.explanation} className="mt-4" />
-          <Note title="修订复算" text={correction.verification} />
-        </section>
-      )}
-      <section aria-label="AI 解答">
-        <Note title={pending ? "参考答案 · 待核对" : "参考答案"} text={pilot.answer} />
-        <Note title="思路点睛" text={solutionEntry(entry, steps)} />
-        {steps.length > 0 && <h3 className="mt-4 text-sm font-semibold">解题步骤</h3>}
-        {steps.length ? (
-          <ol className={styles.steps}>
-            {steps.map((text, i) => (
-              <li key={i} tabIndex={-1} id={`${id}-step-${i + 1}`}>
-                <span>{i + 1}</span>
-                <QuestionContent text={text} />
-              </li>
-            ))}
-          </ol>
-        ) : !pilot.aiSolution && <p className={styles.hint}>暂无完整推导，不能据此确认答案。</p>}
-        <Note title="验算" text={verification} />
-        <Note title="易错点" text={pitfall} />
-        <Note title="历史 AI 解答" text={pilot.aiSolution} />
-      </section>
     </div>
   )
 }

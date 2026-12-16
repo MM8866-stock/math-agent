@@ -1,5 +1,9 @@
-.layout {
+.layout, .solution {
   --ink: #192d3d; --muted: #627585; --teal: #00786c; --edge: #dee6e9; --soft: #ecf7f4; --amber: #965317;
+}
+.solution { min-width: 0; overflow-wrap: anywhere; }
+.solution h3 { font-weight: 650; line-height: 1.5; }
+.layout {
   display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 20px; align-items: start;
   color: var(--ink); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere;
 }
