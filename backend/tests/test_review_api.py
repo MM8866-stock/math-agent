@@ -21,7 +21,13 @@ from app.models import (
     QuestionType,
 )
 from app.services.questions.embeddings import stale_embedding_ids
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import USER_ID
+
+pytestmark = pytest.mark.usefixtures("committed_case")
 
 
 async def _make_import(db_session, *, title="2026年徐汇期末"):
@@ -599,3 +605,41 @@ async def test_reject_candidate_requires_reason_and_records_actor(client, db_ses
     assert event.actor_user_id == USER_ID
     assert event.actor_role == "admin"
     assert event.reason == "切题范围错误"
+
+
+@pytest.mark.asyncio
+async def test_candidate_patch_saves_and_clears_notes_without_touching_vector(
+    client, db_session, monkeypatch
+):
+    """候选 PATCH 保存/清空原文备注，且不改指纹、不删向量（备注不是向量内容）。"""
+    _paper, _job, candidate = await _make_candidate(db_session)
+    fingerprint = candidate.content_fingerprint
+    monkeypatch.setattr(
+        "app.api.reviews.dispatch_candidate_embedding_refresh.delay",
+        lambda *args, **kwargs: pytest.fail("备注不是向量内容，不应投递向量刷新"),
+    )
+
+    saved = await client.patch(
+        f"/api/v1/question-candidates/{candidate.id}",
+        json={"version": 1, "notes_text": "【备注】仅供培优班"},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["notes_text"] == "【备注】仅供培优班"
+    assert saved.json()["content_fingerprint"] == fingerprint
+    assert saved.json()["version"] == 2
+    assert (
+        await db_session.scalar(
+            select(QuestionEmbedding).where(
+                QuestionEmbedding.candidate_id == candidate.id
+            )
+        )
+        is not None
+    )
+
+    cleared = await client.patch(
+        f"/api/v1/question-candidates/{candidate.id}",
+        json={"version": 2, "notes_text": None},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["notes_text"] is None
+    assert cleared.json()["version"] == 3

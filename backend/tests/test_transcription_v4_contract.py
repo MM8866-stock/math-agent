@@ -1,7 +1,7 @@
 """transcription-v4 纯合同回归：确定修正应用、伪造成本、证据与历史兼容。
 
 不连库、不出站；只构造真实请求形状的纯值对象，校验服务端公开结果。
-真实保存/重放/并发保护由 ``test_transcription_v4_persistence.py`` 覆盖。
+真实保存/重放/并发保护由 ``test_transcription_v6_persistence.py`` 覆盖。
 """
 
 from __future__ import annotations
