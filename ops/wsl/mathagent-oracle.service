@@ -1,0 +1,11 @@
+[Unit]
+Description=Send finalized WSL papers to the existing Phoenix project
+
+[Service]
+Type=oneshot
+Environment=MATH_SYNC_TARGET=oracle
+WorkingDirectory=%h/projects/math-agent/backend
+ExecStart=%h/projects/math-agent/backend/.venv/bin/python -B %h/.local/share/mathagent-wsl-sync/data.py run
+UMask=0077
+Nice=10
+TimeoutStartSec=45min
