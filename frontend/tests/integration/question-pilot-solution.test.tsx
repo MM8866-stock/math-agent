@@ -18,7 +18,7 @@ const PAPER_ID = '3f1c2a54-9b6e-4d7a-8c21-5e0f9a7b1d33'
 const OTHER_PAPER_ID = '7c9d1e02-4b3a-4f58-9d61-2a8e5c0f7b44'
 const EMPTY_PAPER_ID = '00000000-0000-4000-8000-000000000000'
 const PILOT_PENDING = '已有导入 AI 解析；题库暂无正式生成任务，打开页面不会触发模型调用。'
-const NO_PILOT_PENDING = '此题尚未生成 AI 答案。打开页面不会触发模型调用。'
+const NO_PILOT_PENDING = '暂无 AI 解答'
 const dimension = {
   review_status: 'none',
   applicability: 'none',
@@ -167,23 +167,23 @@ describe('单题详情导入 AI 解析', () => {
       expect(within(region).getByText('试评答案 B')).toBeVisible()
       expect(within(region).getByText('先配方再比较')).toBeVisible()
       expect(within(region).getByText('步骤一：配方')).toBeVisible()
-      expect(within(region).getByText('第一批 · 批内序号 1 · v3')).toBeVisible()
+      expect(within(region).queryByText(/批内序号/)).toBeNull()
       // 导入 AI 解析只读展示，不重复原文答案与解析文本。
       expect(within(region).queryByText('解析正文')).toBeNull()
-      expect(screen.getByRole('button', { name: 'AI 自动生成' })).toHaveAttribute(
+      expect(screen.getByRole('button', { name: 'AI 解答' })).toHaveAttribute(
         'aria-pressed',
         'true',
       )
-      expect(screen.getByRole('button', { name: '原始答案与解析' })).toHaveAttribute(
+      expect(screen.getByRole('button', { name: /原卷解析|题库解析/ })).toHaveAttribute(
         'aria-pressed',
         'false',
       )
-      expect(await screen.findByText(PILOT_PENDING)).toBeVisible()
+      expect(screen.queryByText(PILOT_PENDING)).toBeNull()
       expect(screen.queryByText(NO_PILOT_PENDING)).toBeNull()
       expect(all.some((entry) => entry.startsWith('POST'))).toBe(false)
       expect(all.some((entry) => entry.includes('/solution-sources'))).toBe(false)
 
-      await user.click(screen.getByRole('button', { name: '原始答案与解析' }))
+      await user.click(screen.getByRole('button', { name: /原卷解析|题库解析/ }))
       const original = await screen.findByRole('region', { name: '原解析（原文识别）' })
       expect(original).toHaveTextContent('解析正文')
       expect(original).toHaveTextContent('A')
@@ -218,7 +218,7 @@ describe('单题详情导入 AI 解析', () => {
     expect(within(historical).queryByText('试评答案 B')).toBeNull()
   })
 
-  it('缺少导入 AI 解析时回退为未生成状态，不默认展开解析视图', async () => {
+  it('缺少导入 AI 解析时回退为未生成状态，默认展开 AI 视图', async () => {
     const user = userEvent.setup()
     server.use(
       http.get(`${BASE}/questions/:questionId`, () =>
@@ -228,17 +228,17 @@ describe('单题详情导入 AI 解析', () => {
     render(<QuestionDetail questionId="q-1" />)
 
     await screen.findByRole('heading', { name: '题目详情' })
-    expect(screen.getByRole('button', { name: 'AI 自动生成' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'AI 解答' })).toHaveAttribute(
       'aria-pressed',
-      'false',
+      'true',
     )
-    expect(screen.getByRole('button', { name: '原始答案与解析' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: /原卷解析|题库解析/ })).toHaveAttribute(
       'aria-pressed',
       'false',
     )
     expect(screen.queryByRole('region', { name: '导入 AI 解析' })).toBeNull()
 
-    await user.click(screen.getByRole('button', { name: 'AI 自动生成' }))
+    await user.click(screen.getByRole('button', { name: 'AI 解答' }))
     expect(await screen.findByText(NO_PILOT_PENDING)).toBeVisible()
     expect(screen.queryByText(PILOT_PENDING)).toBeNull()
     expect(screen.queryByRole('region', { name: '导入 AI 解析' })).toBeNull()
@@ -356,7 +356,7 @@ describe('单题详情导入 AI 解析', () => {
     render(<QuestionDetail questionId="q-1" />)
 
     const region = await screen.findByRole('region', { name: '导入 AI 解析' })
-    expect(within(region).getByText('解析已修订')).toBeVisible()
+    expect(within(region).getByText('修订解析')).toBeVisible()
     expect(within(region).getByText('仅知识点映射待补，不属于原题问题。')).toBeVisible()
     expect(within(region).getByRole('region', { name: '修订解析' })).toHaveTextContent(
       '补全另一支',
@@ -368,6 +368,6 @@ describe('单题详情导入 AI 解析', () => {
     expect(within(region).queryByText('概念理解')).not.toBeInTheDocument()
     expect(within(region).queryByText(/二次复核/)).not.toBeInTheDocument()
     expect(within(region).queryByText('复算通过')).not.toBeInTheDocument()
-    expect(within(region).getByText('二次函数')).toBeInTheDocument()
+    expect(within(screen.getByRole('complementary', { name: '知识与难度' })).getByText('二次函数')).toBeInTheDocument()
   })
 })

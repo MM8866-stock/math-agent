@@ -100,7 +100,8 @@ describe('question cards and selection', () => {
 
     const list = await waitForListReady()
     expect(within(list).queryByRole('heading', { level: 2 })).toBeInTheDocument()
-    expect(within(list).getByRole('link')).toHaveAttribute('href', '/questions/q-1')
+    expect(within(list).getByText('查看详情').closest('a')).toHaveAttribute('href', '/questions/q-1')
+    expect(within(list).getByRole('heading', { level: 2 }).closest('a')).toHaveAttribute('href', '/questions/q-1')
     expect(container.querySelector('.katex')).not.toBeNull()
     expect(within(list).getByRole('button', { name: '复制题目 10231 题干' })).toBeVisible()
     expect(screen.queryByText('选项正文')).not.toBeInTheDocument()
@@ -143,7 +144,7 @@ describe('question cards and selection', () => {
     await user.click(screen.getByRole('checkbox', { name: '选择题目 10231' }))
     await user.click(screen.getByRole('button', { name: '退出多选' }))
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: '题目列表' })).getAllByRole('link')).toHaveLength(2)
+    expect(within(screen.getByRole('region', { name: '题目列表' })).getAllByRole('link', { name: '查看详情' })).toHaveLength(2)
     await user.click(screen.getByRole('button', { name: '多选' }))
     expect(screen.getByText('已选 0 / 本页 2 道')).toBeVisible()
   })
@@ -326,7 +327,7 @@ describe('question cards and selection', () => {
     expect(screen.getByText('已选 1 / 本页 1 道')).toBeVisible()
 
     // 排序字段按钮：切到名称默认升序。
-    await user.click(screen.getByRole('button', { name: /名称/ }))
+    await user.click(screen.getByRole('button', { name: '题干排序' }))
 
     // 排序变化立即回到第 1 页并清空选择，不能只对当前页重排。
     await screen.findByText('第 1 道题')

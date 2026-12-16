@@ -41,7 +41,7 @@ export function TextbookSummary({ view, actions, changed, children }: {
                   {i > 0 && <span className="px-1.5 text-slate-400">›</span>}{part}
                 </span>)}
               </Link>
-              {link.printed_page !== null && <span className="col-start-2 whitespace-nowrap text-xs text-slate-500 sm:col-start-3">第 {link.printed_page} 页</span>}
+              {link.printed_page !== null && <span className="col-start-2 whitespace-nowrap text-xs text-slate-500 sm:col-start-3">· 第 {link.printed_page} 页</span>}
               {(changed || view.source === 'manual') && <QuestionContent className="col-span-full text-sm text-slate-600" text={link.evidence} />}
             </li>
           ))}

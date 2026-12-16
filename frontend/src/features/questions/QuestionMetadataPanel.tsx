@@ -185,7 +185,7 @@ function MetadataSession({ initialScope, question, onQuestionChanged, processing
     courseScope: generatedScope ? metadataScopeLabels[generatedScope] : undefined,
   }
   if (view && view.version === question.version) {
-    projectMetadata(data, view, run?.run_id === targetId ? run : undefined)
+    projectMetadata(data, view, run && run.run_id === targetId ? run : undefined)
   }
   const hasMetadataContent = Boolean(data.knowledge.length || data.methods.length || data.difficulty.length)
   const failed = target?.status === 'failed' || target?.status === 'cancelled'

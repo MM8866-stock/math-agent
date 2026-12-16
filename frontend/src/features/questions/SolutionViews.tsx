@@ -236,8 +236,8 @@ function StructuredSolution({ question, view, sources, exclude }: {
   const layout = questionPresentation(question, { resolveUrl })
   const groups = [
     ['ai', '历史 AI 解答'],
-    ['original', '原卷答案与解析'],
-    ['other', '题库答案与解析'],
+    ['original', '原解析（原文识别）'],
+    ['other', '其他解答'],
   ] as const
   if (!content.length && sources && !sources.has_zjw_annotated_source && !questionFigures(layout.remaining).some((figure) => figure.role === 'solution')) {
     return <p className="text-sm text-[#627585]">暂未收录原始答案与解析</p>

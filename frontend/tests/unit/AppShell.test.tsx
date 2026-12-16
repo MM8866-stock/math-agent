@@ -22,7 +22,7 @@ describe('AppShell', () => {
     expect(screen.getByRole('link', { name: '题目库' })).toBeVisible()
     expect(screen.getByRole('link', { name: '智能组卷' })).toBeVisible()
     expect(screen.getByRole('link', { name: '系统设置' })).toBeVisible()
-    expect(screen.getByRole('link', { name: '难度校准' })).toBeVisible()
+    expect(screen.queryByRole('link', { name: '难度校准' })).not.toBeInTheDocument()
     expect(screen.getByText('采集与审核')).toBeInTheDocument()
     expect(screen.getByText('题库资产')).toBeInTheDocument()
     expect(screen.getByText('系统管理')).toBeInTheDocument()

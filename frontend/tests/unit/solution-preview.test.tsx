@@ -138,7 +138,7 @@ describe('QuestionProcessingPanel 解答预览与决策', () => {
     render(<QuestionProcessingPanel question={makeQuestion()} />)
     expect(await screen.findByText('旧正式答案 -1')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
+    await user.click(screen.getByRole('button', { name: '重新生成解答' }))
     const dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
 
@@ -392,7 +392,7 @@ describe('QuestionProcessingPanel 解答预览与决策', () => {
     expect(await screen.findByText(/预览生成超时/)).toBeInTheDocument()
     expectSaveUnavailable()
 
-    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
+    await user.click(screen.getByRole('button', { name: '重新生成解答' }))
     const dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
     await waitFor(() => expect(generatePosts).toHaveLength(1))
@@ -517,7 +517,7 @@ describe('QuestionProcessingPanel 解答预览与决策', () => {
     expect(await screen.findByText('旧正式答案 -1')).toBeInTheDocument()
 
     // 首次提交：回包丢失
-    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
+    await user.click(screen.getByRole('button', { name: '重新生成解答' }))
     let dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
     await waitFor(() => expect(posts).toHaveLength(1))
@@ -534,7 +534,7 @@ describe('QuestionProcessingPanel 解答预览与决策', () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: '新解答预览' })).not.toBeInTheDocument())
 
     // 再次生成必须使用新幂等键
-    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
+    await user.click(screen.getByRole('button', { name: '重新生成解答' }))
     dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
     await waitFor(() => expect(posts).toHaveLength(2))

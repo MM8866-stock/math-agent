@@ -61,7 +61,7 @@ async function launch(items: unknown[]) {
 describe('试卷详情中的逐题试评', () => {
   it('未匹配的试卷保持原入口，不显示试评导航', async () => {
     await launch([ordinary, { ...ordinary, question_id: 'null', stem_text: '显式空值', pilot_solution: null }])
-    expect(screen.getByRole('link', { name: '没有试评的旧题' })).toHaveAttribute('href', '/questions/plain?fromPaper=fable')
+    expect(screen.getByRole('link', { name: '没有试评的旧题' })).toHaveAttribute('href', '/questions/plain?fromPaper=fable&sourceOrder=1')
     expect(screen.getByRole('link', { name: '显式空值' })).toBeVisible()
     expect(screen.queryByRole('navigation', { name: '试评题导航' })).not.toBeInTheDocument()
   })

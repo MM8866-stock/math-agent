@@ -216,7 +216,7 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
   const showAnswer = Boolean(hasFormalCard && card && (ready || (Boolean(reviewing) && (card.final_answer === null || (card.completeness.status === 'analyzable' && !card.uncertainties.length)))))
   const answerState = card ? resolveCardAnswer(card, showAnswer) : { text: '', warning: null }
   const reviewNotes = card ? [...card.completeness.missing, ...card.completeness.conflicts, ...card.completeness.reasons, ...card.uncertainties] : []
-  const triggerButton = preview && !active ? (
+  const triggerButton = awaitingDecision && !active ? (
     <button type="button" onClick={() => {
       onExpand?.()
       requestAnimationFrame(() => previewRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' }))

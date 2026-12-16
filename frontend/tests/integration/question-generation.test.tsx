@@ -150,7 +150,7 @@ beforeEach(() => {
 })
 
 describe('题目详情：双入口、确认与历史状态', () => {
-  it('双入口默认收起，初始只读取一次处理状态；切到原解析只读来源，来回切换不重复读取', async () => {
+  it('默认显示 AI 解答，初始只读取一次处理状态；切到原解析只读来源，来回切换不重复读取', async () => {
     const user = userEvent.setup()
     const { requests, stop } = observeRequests()
     try {
@@ -158,17 +158,17 @@ describe('题目详情：双入口、确认与历史状态', () => {
       await screen.findByRole('heading', { name: '题目详情' })
       await waitFor(() => expect(requests.some((entry) => entry.includes('/metadata'))).toBe(true))
 
-      const original = screen.getByRole('button', { name: '原始答案与解析' })
-      const ai = screen.getByRole('button', { name: 'AI 自动生成' })
+      const original = screen.getByRole('button', { name: /原卷解析|题库解析/ })
+      const ai = screen.getByRole('button', { name: 'AI 解答' })
       expect(original).toHaveAttribute('aria-pressed', 'false')
-      expect(ai).toHaveAttribute('aria-pressed', 'false')
-      expect(screen.queryByRole('region', { name: 'AI 生成流程' })).toBeNull()
+      expect(ai).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.getByRole('region', { name: 'AI 解答内容' })).toBeVisible()
       // 初始读取一次处理状态用于互斥与状态展示，切换解析不重复读取。
       await waitFor(() => expect(requests.filter((entry) => entry.includes('/processing'))).toHaveLength(1))
       expect(requests.filter((entry) => entry.includes('/solution-sources'))).toHaveLength(0)
 
       await user.click(ai)
-      expect(await screen.findByText('此题尚未生成 AI 答案。打开页面不会触发模型调用。')).toBeVisible()
+      expect(await screen.findByText('暂无 AI 解答')).toBeVisible()
       expect(requests.filter((entry) => entry.includes('/processing'))).toHaveLength(1)
       expect(requests.filter((entry) => entry.includes('/solution-sources'))).toHaveLength(0)
       expect(ai).toHaveAttribute('aria-pressed', 'true')
@@ -182,7 +182,7 @@ describe('题目详情：双入口、确认与历史状态', () => {
       expect(ai).toHaveAttribute('aria-pressed', 'false')
 
       await user.click(ai)
-      expect(await screen.findByText('此题尚未生成 AI 答案。打开页面不会触发模型调用。')).toBeVisible()
+      expect(await screen.findByText('暂无 AI 解答')).toBeVisible()
       expect(requests.filter((entry) => entry.includes('/processing'))).toHaveLength(1)
       expect(requests.filter((entry) => entry.includes('/solution-sources'))).toHaveLength(1)
     } finally {
@@ -201,8 +201,8 @@ describe('题目详情：双入口、确认与历史状态', () => {
       }), { status: 202 })
     }))
     render(<QuestionDetail questionId="q-1" />)
-    await user.click(await screen.findByRole('button', { name: 'AI 自动生成' }))
-    await screen.findByText('此题尚未生成 AI 答案。打开页面不会触发模型调用。')
+    await user.click(await screen.findByRole('button', { name: 'AI 解答' }))
+    await screen.findByText('暂无 AI 解答')
     await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
 
     const dialog = await screen.findByRole('dialog')
@@ -237,14 +237,15 @@ describe('题目详情：双入口、确认与历史状态', () => {
       http.post(`${BASE}/questions/q-1/processing`, () => { posts.push('post'); return HttpResponse.json({}, { status: 500 }) }),
     )
     render(<QuestionDetail questionId="q-1" />)
-    await user.click(await screen.findByRole('button', { name: 'AI 自动生成' }))
+    await user.click(await screen.findByRole('button', { name: 'AI 解答' }))
     expect(await screen.findByText('结果已过期')).toBeVisible()
     expect(screen.getByText(/以下为旧输入的历史结果/)).toBeVisible()
-    const history = screen.getByText('查看历史题意与解法').closest('details')
+    const history = screen.getByText('查看旧版 AI 解答').closest('details')
     expect(history).not.toHaveAttribute('open')
-    expect(history).toHaveTextContent('列举法')
-    expect(screen.queryByRole('region', { name: 'AI 答案' })).toBeNull()
-    expect(screen.getByRole('button', { name: '生成答案与解析' })).toBeVisible()
+    expect(history).toHaveTextContent('列举公共元素')
+    expect(screen.queryByText('答案为 A')).toBeNull()
+    expect(screen.getByText('列举公共元素')).not.toBeVisible()
+    expect(screen.getByRole('button', { name: '重新生成解答' })).toBeVisible()
     expect(posts).toHaveLength(0)
   })
 
@@ -278,8 +279,8 @@ describe('题目详情：双入口、确认与历史状态', () => {
       }), { status: 202 })),
     )
     render(<QuestionDetail questionId="q-1" />)
-    await user.click(await screen.findByRole('button', { name: 'AI 自动生成' }))
-    await screen.findByText('此题尚未生成 AI 答案。打开页面不会触发模型调用。')
+    await user.click(await screen.findByRole('button', { name: 'AI 解答' }))
+    await screen.findByText('暂无 AI 解答')
     expect(questionReads).toBe(1)
     expect(metadataReads).toBe(1)
 
@@ -287,10 +288,10 @@ describe('题目详情：双入口、确认与历史状态', () => {
     await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '确认生成' }))
 
     await waitFor(() => expect(questionReads).toBe(2), { timeout: 5000 })
-    expect(await screen.findByRole('button', { name: /知识点与难度.*已有记录/ })).toBeVisible()
+    expect(await screen.findByRole('heading', { name: '知识点与方法' })).toBeVisible()
     expect(metadataReads).toBe(2)
     expect(await screen.findByText('AI 生成思路')).toBeVisible()
-    expect(await screen.findByRole('region', { name: 'AI 答案' })).toBeVisible()
+    expect(await screen.findByRole('region', { name: 'AI 解答' })).toBeVisible()
     expect(processingReads).toBe(3)
     expect(questionReads).toBe(2)
     expect(metadataReads).toBe(2)
@@ -307,8 +308,8 @@ describe('题目详情：双入口、确认与历史状态', () => {
       }), { status: 202 })
     }))
     render(<QuestionDetail questionId="q-1" />)
-    await user.click(await screen.findByRole('button', { name: 'AI 自动生成' }))
-    await screen.findByText('此题尚未生成 AI 答案。打开页面不会触发模型调用。')
+    await user.click(await screen.findByRole('button', { name: 'AI 解答' }))
+    await screen.findByText('暂无 AI 解答')
     await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
     const dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('checkbox', { name: /本次使用中等思考/ }))
@@ -350,7 +351,7 @@ describe('题目详情：双入口、确认与历史状态', () => {
     expect(await screen.findByText('难度与知识点分析中，请等待任务结束后再生成解答。')).toBeVisible()
     expect(screen.getByRole('button', { name: '生成答案与解析' })).toBeDisabled()
     expect(screen.queryByText('答案与解析生成中，请等待任务结束后再分析。')).toBeNull()
-    expect(screen.getByRole('button', { name: '生成难度与知识点' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '正在分析难度与知识点…' })).toBeDisabled()
   })
 
   it('解答生成进行中时禁用难度与知识点按钮并说明原因', async () => {
@@ -360,11 +361,11 @@ describe('题目详情：双入口、确认与历史状态', () => {
     }))))
     render(<QuestionDetail questionId="q-1" />)
 
-    expect(await screen.findByText('正在生成，状态将自动刷新。')).toBeVisible()
+    expect(await screen.findByText('正在生成答案与解析，状态将自动刷新。')).toBeVisible()
     const metadataButton = await screen.findByRole('button', { name: '生成难度与知识点' })
     await waitFor(() => expect(metadataButton).toBeDisabled())
     expect(screen.getByText('答案与解析生成中，请等待任务结束后再分析。')).toBeVisible()
-    expect(screen.getByRole('button', { name: '生成答案与解析' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '生成中' })).toBeDisabled()
   })
 
   it('analysis_enabled 明确为 false 时禁用独立分析入口，缺省按旧接口兼容保持可用', async () => {
@@ -373,7 +374,7 @@ describe('题目详情：双入口、确认与历史状态', () => {
 
     const disabledButton = await screen.findByRole('button', { name: '生成难度与知识点' })
     await waitFor(() => expect(disabledButton).toBeDisabled())
-    expect(screen.getByText('独立评分尚未开启，请启用 METADATA_ANALYSIS_ENABLED。')).toBeVisible()
+    expect(screen.getByText('暂未开启 AI 分析。')).toBeVisible()
     expect(screen.getByRole('button', { name: '生成答案与解析' })).toBeEnabled()
     disabledView.unmount()
 
@@ -381,7 +382,7 @@ describe('题目详情：双入口、确认与历史状态', () => {
     render(<QuestionDetail questionId="q-1" />)
     const legacyButton = await screen.findByRole('button', { name: '生成难度与知识点' })
     await waitFor(() => expect(legacyButton).toBeEnabled())
-    expect(screen.queryByText('独立评分尚未开启，请启用 METADATA_ANALYSIS_ENABLED。')).toBeNull()
+    expect(screen.queryByText('暂未开启 AI 分析。')).toBeNull()
   })
 
   it('独立分析成功后同步题目版本：题目升版、解答用新版本、结果面板仍展开且不循环刷新', async () => {
@@ -435,16 +436,13 @@ describe('题目详情：双入口、确认与历史状态', () => {
     render(<QuestionDetail questionId="q-1" />)
 
     await user.click(await screen.findByRole('button', { name: '生成难度与知识点' }))
-    await screen.findByText('尚未发起分析。')
+    await screen.findByLabelText('课程范围')
     await user.selectOptions(screen.getByLabelText('课程范围'), 'hs_required')
     await user.click(screen.getByRole('button', { name: '发起分析' }))
 
-    await waitFor(() => expect(screen.getByText('任务状态：分析完成（仅建议）')).toBeVisible(), { timeout: 4000 })
-    // 分析成功会让题目升到新版本：详情必须取到新版本，分析结果面板保持展开可见。
-    await waitFor(() => expect(questionReads).toBe(2))
-    await waitFor(() => expect(screen.getByText('任务状态：分析完成（仅建议）')).toBeVisible())
-    expect(screen.getByRole('region', { name: '题目元数据分析' })).toBeVisible()
-    await waitFor(() => expect(screen.getByText(/未校准估计分：13/)).toBeVisible())
+    await waitFor(() => expect(questionReads).toBe(2), { timeout: 4000 })
+    expect(screen.getByRole('complementary', { name: '知识与难度' })).toBeVisible()
+    expect(screen.queryByText(/仅建议|未校准/)).toBeNull()
     await waitFor(() => expect(metadataReads).toBeGreaterThanOrEqual(2))
 
     // 稳定后不得循环刷新题目或元数据。
@@ -649,7 +647,7 @@ describe('题库多选批量 AI 生成', () => {
     expect(screen.getByText('已选 1 / 本页 1 道')).toBeVisible()
   })
 
-  it('所选题目已有 AI 答案与解析时禁用批量生成', async () => {
+  it('所选题目已有 AI 答案或解析时禁用批量生成', async () => {
     const user = userEvent.setup()
     const q1 = question({ id: 'q-1', question_number: 10231, content_provenance: aiProvenance })
     server.use(http.get(`${BASE}/questions`, () => HttpResponse.json(pageOf([q1]))))
@@ -658,7 +656,7 @@ describe('题库多选批量 AI 生成', () => {
     await user.click(screen.getByRole('button', { name: '多选' }))
     await user.click(screen.getByRole('checkbox', { name: '选择题目 10231' }))
     expect(screen.getByRole('button', { name: '批量 AI 生成答案与解析' })).toBeDisabled()
-    expect(screen.getByText('所选题目已有 AI 答案与解析，无需重复生成')).toBeVisible()
+    expect(screen.getByText('所选题目已有 AI 答案或解析，无需重复生成')).toBeVisible()
   })
 
   it('批量 AI 生成只提交缺少 AI 答案或解析的题目，原始来源不算', async () => {
@@ -692,8 +690,8 @@ describe('题库多选批量 AI 生成', () => {
     await user.click(screen.getByRole('checkbox', { name: '选择题目 10232' }))
     await user.click(screen.getByRole('button', { name: '批量 AI 生成答案与解析' }))
     const dialog = await screen.findByRole('dialog')
-    expect(dialog).toHaveTextContent('本次选择 2 道题目，其中 1 道缺少 AI 答案或解析，将只提交这些题目')
-    expect(dialog).toHaveTextContent('已跳过 1 道已有 AI 答案与解析的题目')
+    expect(dialog).toHaveTextContent('本次选择 2 道题目，其中 1 道尚无 AI 解答，将只提交这些题目')
+    expect(dialog).toHaveTextContent('已跳过 1 道已有 AI 答案或解析的题目')
     await user.click(within(dialog).getByRole('button', { name: '确认批量生成' }))
     const progress = await screen.findByRole('region', { name: '批量 AI 生成进度' })
     expect(await within(progress).findByText('生成成功', {}, { timeout: 5000 })).toBeVisible()

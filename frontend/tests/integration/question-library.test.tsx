@@ -69,27 +69,14 @@ async function waitForListReady(name: '试卷列表' | '题目列表' = '试卷�
   return list
 }
 
-/** 排序改为字段按钮：桌面列头与小屏列表顶端渲染同名按钮。 */
-function sortFieldButton(label: '名称' | '入库时间') {
-  return screen.getByRole('button', { name: new RegExp(label) })
+/** 排序改为字段按钮。 */
+function sortFieldButton(label: '题干排序' | '最新') {
+  return screen.getByRole('button', { name: label })
 }
 
 /** 点击字段按钮触发排序。 */
-async function clickSortField(user: ReturnType<typeof userEvent.setup>, label: '名称' | '入库时间') {
+async function clickSortField(user: ReturnType<typeof userEvent.setup>, label: '题干排序' | '最新') {
   await user.click(sortFieldButton(label))
-}
-
-/** 读取字段按钮的可访问名，其中同时承载当前方向与下一方向。 */
-function sortState(label: '名称' | '入库时间') {
-  const name = sortFieldButton(label).getAttribute('aria-label') || ''
-  const current = /当前升序/.test(name) ? 'asc' : /当前降序/.test(name) ? 'desc' : 'none'
-  const next = /点击按升序排序/.test(name) ? 'asc' : /点击按降序排序/.test(name) ? 'desc' : null
-  return { current, next }
-}
-
-/** 当前方向；字段未激活时返回 none。 */
-function sortDirection(label: '名称' | '入库时间') {
-  return sortState(label).current
 }
 
 beforeEach(() => {
@@ -183,7 +170,7 @@ describe('question library listing', () => {
     const source = within(list).getByText(longPaperTitle)
     expect(source).toBeVisible()
     expect(source.className).not.toMatch(/line-clamp|truncate/)
-    expect(source.className).toMatch(/break-words|overflow-wrap|anywhere/)
+    expect(source.closest('p')?.className).toMatch(/break-words|overflow-wrap|anywhere/)
   })
 
   it('falls back visibly when a question has no source paper', async () => {
@@ -221,15 +208,13 @@ describe('question library listing', () => {
     expect(requests[0].get('page')).toBe('1')
   })
 
-  it('exposes the current and next direction of both sort fields accessibly', async () => {
+  it('exposes both sort buttons and highlights the active one', async () => {
     trackListRequests(() => pageOf([question]))
     render(<QuestionLibrary />)
     await waitForListReady('题目列表')
 
-    expect(sortDirection('入库时间')).toBe('desc')
-    expect(sortState('入库时间').next).toBe('asc')
-    expect(sortState('名称').current).toBe('none')
-    expect(sortState('名称').next).toBe('asc')
+    expect(sortFieldButton('最新')).toHaveClass('text-blue-600')
+    expect(sortFieldButton('题干排序')).not.toHaveClass('text-blue-600')
   })
 
   it('switches field with the documented default direction and toggles on repeat clicks', async () => {
@@ -238,23 +223,20 @@ describe('question library listing', () => {
     render(<QuestionLibrary />)
     await waitForListReady('题目列表')
 
-    await clickSortField(user, '名称')
+    await clickSortField(user, '题干排序')
     await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
     expect(requests[requests.length - 1].get('sort_order')).toBe('asc')
     expect(requests[requests.length - 1].get('page')).toBe('1')
-    expect(sortDirection('名称')).toBe('asc')
+    expect(sortFieldButton('题干排序')).toHaveClass('text-blue-600')
 
-    await clickSortField(user, '名称')
+    await clickSortField(user, '题干排序')
     await waitFor(() => expect(requests[requests.length - 1].get('sort_order')).toBe('desc'))
-    expect(sortDirection('名称')).toBe('desc')
 
-    await clickSortField(user, '入库时间')
+    await clickSortField(user, '最新')
     await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('created_at'))
     expect(requests[requests.length - 1].get('sort_order')).toBe('desc')
     expect(requests[requests.length - 1].get('page')).toBe('1')
-
-    await clickSortField(user, '入库时间')
-    await waitFor(() => expect(requests[requests.length - 1].get('sort_order')).toBe('asc'))
+    expect(sortFieldButton('最新')).toHaveClass('text-blue-600')
   })
 
   it('activates sorting from the keyboard with Enter and Space', async () => {
@@ -263,12 +245,12 @@ describe('question library listing', () => {
     render(<QuestionLibrary />)
     await waitForListReady('题目列表')
 
-    sortFieldButton('名称').focus()
+    sortFieldButton('题干排序').focus()
     await user.keyboard('{Enter}')
     await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
     expect(requests[requests.length - 1].get('sort_order')).toBe('asc')
 
-    sortFieldButton('入库时间').focus()
+    sortFieldButton('最新').focus()
     await user.keyboard(' ')
     await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('created_at'))
     expect(requests[requests.length - 1].get('sort_order')).toBe('desc')
@@ -283,10 +265,10 @@ describe('question library listing', () => {
     render(<QuestionLibrary />)
     await waitForListReady('题目列表')
 
-    await user.selectOptions(screen.getByLabelText('题型'), 'fill_blank')
+    await user.click(screen.getByRole('button', { name: '填空题' }))
     await user.selectOptions(screen.getByLabelText('状态'), 'provisional')
     await user.click(screen.getByRole('button', { name: '搜索' }))
-    await waitFor(() => expect(requests[requests.length - 1].get('question_type')).toBe('fill_blank'))
+    await waitFor(() => expect(requests[requests.length - 1].get('quality_status')).toBe('provisional'))
 
     await user.click(screen.getByRole('button', { name: '下一页' }))
 
@@ -304,7 +286,7 @@ describe('question library listing', () => {
     await waitForListReady('题目列表')
 
     await user.type(screen.getByLabelText('题干、知识与方法'), '尚未提交')
-    await clickSortField(user, '名称')
+    await clickSortField(user, '题干排序')
 
     await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
     expect(requests[requests.length - 1].get('q')).toBeNull()
@@ -361,7 +343,7 @@ describe('question library listing', () => {
     render(<QuestionLibrary />)
     await waitForListReady('题目列表')
 
-    await clickSortField(user, '名称')
+    await clickSortField(user, '题干排序')
     await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
 
     fail = true
@@ -391,10 +373,10 @@ describe('question library listing', () => {
     await waitFor(() => expect(requests).toHaveLength(1))
 
     expect(screen.getByRole('button', { name: /搜索/ })).toBeDisabled()
-    expect(sortFieldButton('入库时间')).toBeDisabled()
-    expect(sortFieldButton('名称')).toBeDisabled()
+    expect(sortFieldButton('最新')).toBeDisabled()
+    expect(sortFieldButton('题干排序')).toBeDisabled()
     expect(screen.getByLabelText('题干、知识与方法')).toBeDisabled()
-    await user.click(sortFieldButton('名称'))
+    await user.click(sortFieldButton('题干排序'))
     await user.click(screen.getByRole('button', { name: /搜索/ }))
     expect(requests).toHaveLength(1)
 
@@ -416,7 +398,7 @@ describe('question library and detail', () => {
     expect(screen.queryByRole('button', { name: '更多复制方式' })).toBeNull()
     expect(screen.queryByText('暂未收录原始答案与解析')).toBeNull()
 
-    await user.click(screen.getByRole('button', { name: '原始答案与解析' }))
+    await user.click(screen.getByRole('button', { name: '原卷解析' }))
     expect(await screen.findByText('暂未收录原始答案与解析')).toBeVisible()
     expect(screen.queryByRole('button', { name: '补充答案与解析' })).toBeNull()
 
@@ -446,7 +428,7 @@ describe('question library and detail', () => {
       expect(screen.queryByRole('img', { name: /原解析/ })).toBeNull()
       expect(screen.queryByText('暂未收录原始答案与解析')).toBeNull()
 
-      await user.click(screen.getByRole('button', { name: '原始答案与解析' }))
+      await user.click(screen.getByRole('button', { name: '原卷解析' }))
       const alert = await waitFor(() => {
         const found = screen.getAllByRole('alert').find((node) => node.textContent?.includes('解析来源加载失败'))
         if (!found) throw new Error('尚未出现解析来源加载失败提示')
@@ -596,14 +578,14 @@ describe('question library and detail', () => {
     const user = userEvent.setup()
     render(<QuestionDetail questionId="q-1" />)
 
-    await user.click(await screen.findByRole('button', { name: '原始答案与解析' }))
+    await user.click(await screen.findByRole('button', { name: '题库解析' }))
     const other = await screen.findByRole('region', { name: '其他解答' })
     expect(within(other).getByText('人工编辑')).toBeVisible()
     expect(within(other).getByText('解析正文')).toBeVisible()
     expect(within(other).queryByText('AI 自动生成')).not.toBeInTheDocument()
     expect(screen.queryByText('原文识别')).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'AI 自动生成' }))
+    await user.click(screen.getByRole('button', { name: 'AI 解答' }))
     const aiSection = await screen.findByRole('region', { name: '历史 AI 解答' })
     expect(within(aiSection).getByText('AI 自动生成')).toBeVisible()
     expect(within(aiSection).getByText('答案')).toBeVisible()
@@ -619,10 +601,10 @@ describe('question library and detail', () => {
     const user = userEvent.setup()
     render(<QuestionDetail questionId="q-1" />)
 
-    await user.click(await screen.findByRole('button', { name: '原始答案与解析' }))
+    await user.click(await screen.findByRole('button', { name: '题库解析' }))
     expect(await screen.findByText('解析正文')).toBeVisible()
     const other = await screen.findByRole('region', { name: '其他解答' })
-    expect(within(other).getAllByText('来源未知')).toHaveLength(2)
+    expect(within(other).getAllByText('来源未标注')).toHaveLength(2)
     for (const label of ['原文识别', 'AI 自动生成', '人工编辑', '未保存修改']) {
       expect(within(other).queryByText(label)).not.toBeInTheDocument()
     }
@@ -649,7 +631,7 @@ describe('question library and detail', () => {
       })),
     )
     render(<QuestionDetail questionId="q-1" />)
-    await user.click(await screen.findByRole('button', { name: '原始答案与解析' }))
+    await user.click(await screen.findByRole('button', { name: '原卷解析' }))
     expect(await screen.findByRole('region', { name: '原解析（原文识别）' })).toBeVisible()
     expect(await screen.findByText('先求定义域再分类讨论。')).toBeVisible()
     expect(screen.getByText('详解步骤如下。')).toBeVisible()
@@ -664,8 +646,8 @@ describe('question library and detail', () => {
 })
 
 describe('annotated question solution views', () => {
-  const original = '原始答案与解析'
-  const ai = 'AI 自动生成'
+  const original = '题库解析'
+  const ai = 'AI 解答'
   const sources = [
     { id: 's1', paper_id: 'paper-1', paper_title: '甲卷', source_order: 1, question_no: '11' },
     { id: 's2', paper_id: 'paper-1', paper_title: '甲卷', source_order: 2, question_no: '12' },
@@ -726,7 +708,7 @@ describe('annotated question solution views', () => {
       const originalButton = await screen.findByRole('button', { name: original })
       const aiButton = screen.getByRole('button', { name: ai })
       expect(originalButton).toHaveAttribute('aria-pressed', 'false')
-      expect(aiButton).toHaveAttribute('aria-pressed', 'false')
+      expect(aiButton).toHaveAttribute('aria-pressed', 'true')
       expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
       // 初始读取一次处理状态用于互斥与状态展示；切换解析视图不重复读取。
       await waitFor(() => expect(requests.filter((entry) => entry.includes('/processing'))).toHaveLength(1))
@@ -739,7 +721,7 @@ describe('annotated question solution views', () => {
         expect(screen.getByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s3'))
         await user.click(button(ai))
         expect(button(ai)).toHaveAttribute('aria-pressed', 'true')
-        expect(await screen.findByRole('region', { name: 'AI 生成流程' })).toBeVisible()
+        expect(await screen.findByRole('region', { name: 'AI 解答内容' })).toBeVisible()
         expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
         expect(screen.queryByRole('region', { name: '其他解答' })).not.toBeInTheDocument()
         expect(screen.queryByRole('region', { name: '历史 AI 解答' })).not.toBeInTheDocument()
@@ -765,11 +747,11 @@ describe('annotated question solution views', () => {
     })
     render(await openPaperSource('s2', 'ai'))
     expect(await screen.findByRole('button', { name: ai })).toHaveAttribute('aria-pressed', 'true')
-    expect(await screen.findByRole('region', { name: 'AI 生成流程' })).toBeVisible()
+    expect(await screen.findByRole('region', { name: 'AI 解答内容' })).toBeVisible()
     expect(screen.queryByRole('img', { name: /解析配图/ })).toBeNull()
     expect(screen.queryByText('解析正文')).toBeNull()
     expect(screen.queryByRole('region', { name: '历史 AI 解答' })).toBeNull()
-    await userEvent.click(button(original))
+    await userEvent.click(screen.getByRole('button', { name: /原卷解析|题库解析/ }))
     expect(screen.getByRole('img', { name: /解析配图/ })).toHaveAttribute('src', '/api/v1/questions/q-1/figures/f1')
     if (!figureOnly) {
       const originalSection = screen.getByRole('region', { name: '原解析（原文识别）' })
@@ -789,7 +771,7 @@ describe('annotated question solution views', () => {
     render(await openPaperSource())
     expect(await screen.findByText(/未留存原图/)).toBeVisible()
     await user.click(button(ai))
-    expect(await screen.findByText(/此题尚未生成 AI 答案/)).toBeVisible()
+    expect(await screen.findByText(/暂无 AI 解答/)).toBeVisible()
     expect(screen.queryByText('暂无 AI 生成解析')).toBeNull()
     expect(screen.queryByRole('region', { name: '历史 AI 解答' })).toBeNull()
   })
@@ -808,7 +790,7 @@ describe('annotated question solution views', () => {
     expect(button('放大原图')).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s3'))
     await user.click(button(ai))
-    expect(await screen.findByRole('region', { name: 'AI 生成流程' })).toBeVisible()
+    expect(await screen.findByRole('region', { name: 'AI 解答内容' })).toBeVisible()
     expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
     expect(screen.queryByText('暂无 AI 生成解析')).toBeNull()
     expect(screen.queryByRole('region', { name: '历史 AI 解答' })).toBeNull()
@@ -823,13 +805,13 @@ describe('annotated question solution views', () => {
       },
     })))
     render(<QuestionDetail questionId="q-1" />)
-    await userEvent.click(await screen.findByRole('button', { name: '原始答案与解析' }))
+    await userEvent.click(await screen.findByRole('button', { name: '题库解析' }))
     expect(screen.getByRole('region', { name: '原解析（原文识别）' })).toHaveTextContent('原文识别')
-    expect(screen.getByRole('region', { name: '其他解答' })).toHaveTextContent('来源未知解析正文')
+    expect(screen.getByRole('region', { name: '其他解答' })).toHaveTextContent('来源未标注解析正文')
     expect(screen.queryByRole('region', { name: '历史 AI 解答' })).not.toBeInTheDocument()
     expect(screen.queryByText('解题思路')).not.toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: 'AI 自动生成' }))
+    await userEvent.click(screen.getByRole('button', { name: 'AI 解答' }))
     const aiSection = await screen.findByRole('region', { name: '历史 AI 解答' })
     expect(within(aiSection).getByText('解题思路')).toBeVisible()
     expect(within(aiSection).getByText('AI 自动生成')).toBeVisible()
@@ -850,7 +832,7 @@ describe('annotated question solution views', () => {
     const print = vi.spyOn(window, 'print').mockImplementation(() => {})
     try {
       const { container } = render(<QuestionDetail questionId="q-1" />)
-      await userEvent.click(await screen.findByRole('button', { name: '原始答案与解析' }))
+      await userEvent.click(await screen.findByRole('button', { name: '题库解析' }))
       expect(await screen.findByText('解析正文')).toBeVisible()
       const area = container.querySelector<HTMLElement>('[data-student-question-content]')
       expect(area).toHaveTextContent('已知集合 A…')
@@ -880,13 +862,13 @@ describe('annotated question solution views', () => {
   it('shows only the existing answer for a question without an annotated source', async () => {
     const user = userEvent.setup()
     render(<QuestionDetail questionId="q-1" />)
-    await user.click(await screen.findByRole('button', { name: '原始答案与解析' }))
+    await user.click(await screen.findByRole('button', { name: '题库解析' }))
     expect(await screen.findByText('解析正文')).toBeVisible()
     expect(screen.getByRole('region', { name: '其他解答' })).toHaveTextContent('解析正文')
     expect(screen.queryByRole('region', { name: '原解析（原文识别）' })).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '历史 AI 解答' })).not.toBeInTheDocument()
     expect(screen.queryByText('未留存原图')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'AI 自动生成' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'AI 解答' })).toBeVisible()
   })
 
   it('clears stale image on navigation and allows retry after an image request fails', async () => {
@@ -900,7 +882,7 @@ describe('annotated question solution views', () => {
     expect(screen.getByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s2'))
     view.rerender(<QuestionDetail questionId="q-2" />)
     expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: '原始答案与解析' })).toHaveAttribute('aria-pressed', 'false')
+    expect(await screen.findByRole('button', { name: '题库解析' })).toHaveAttribute('aria-pressed', 'false')
   })
 })
 
@@ -913,7 +895,7 @@ describe('question library fine filters', () => {
   const STATE_OPTIONS = [
     { value: '', label: '不限' },
     { value: 'confirmed_current', label: '已确认（当前有效）' },
-    { value: 'pending_review', label: '待人工复核' },
+    { value: 'ai_current', label: 'AI 生成' },
     { value: 'stale', label: '已过期' },
     { value: 'unrecorded', label: '未记录' },
   ]
@@ -984,7 +966,7 @@ describe('question library fine filters', () => {
     await user.selectOptions(screen.getByLabelText('答案正文'), 'missing')
     await user.selectOptions(screen.getByLabelText('知识点状态'), 'stale')
     expect(requests).toHaveLength(2)
-    await clickSortField(user, '名称')
+    await clickSortField(user, '题干排序')
 
     await waitFor(() => expect(requests[2]?.get('sort_by')).toBe('name'))
     const params = requests[2]
@@ -1004,16 +986,16 @@ describe('question library fine filters', () => {
     await user.type(screen.getByLabelText('来源标题'), ' 徐汇 ')
     await user.selectOptions(screen.getByLabelText('答案正文'), 'present')
     await user.selectOptions(screen.getByLabelText('解析正文'), 'missing')
-    await user.selectOptions(screen.getByLabelText('知识点状态'), 'pending_review')
+    await user.selectOptions(screen.getByLabelText('知识点状态'), 'ai_current')
     await user.selectOptions(screen.getByLabelText('难度状态'), 'stale')
     await user.click(screen.getByRole('button', { name: '搜索' }))
 
-    await waitFor(() => expect(requests[requests.length - 1].get('knowledge_state')).toBe('pending_review'))
+    await waitFor(() => expect(requests[requests.length - 1].get('knowledge_state')).toBe('ai_current'))
     const params = requests[requests.length - 1]
     expect(params.get('source_title')).toBe('徐汇')
     expect(params.get('answer_text_status')).toBe('present')
     expect(params.get('solution_text_status')).toBe('missing')
-    expect(params.get('knowledge_state')).toBe('pending_review')
+    expect(params.get('knowledge_state')).toBe('ai_current')
     expect(params.get('difficulty_state')).toBe('stale')
     expect(params.get('page')).toBe('1')
     // 参数名必须是后端契约的 snake_case，不能把前端字段名直接透传。
@@ -1062,17 +1044,17 @@ describe('question library fine filters', () => {
     await waitForListReady('题目列表')
 
     await user.type(screen.getByLabelText('题干、知识与方法'), '函数')
-    await user.selectOptions(screen.getByLabelText('题型'), 'choice')
+    await user.click(screen.getByRole('button', { name: '选择题' }))
     await user.type(screen.getByLabelText('来源标题'), '徐汇')
     await user.selectOptions(screen.getByLabelText('答案正文'), 'present')
     await user.selectOptions(screen.getByLabelText('解析正文'), 'missing')
-    await user.selectOptions(screen.getByLabelText('知识点状态'), 'pending_review')
+    await user.selectOptions(screen.getByLabelText('知识点状态'), 'ai_current')
     await user.selectOptions(screen.getByLabelText('难度状态'), 'stale')
     await user.click(screen.getByRole('button', { name: '搜索' }))
     await waitFor(() => expect(requests[requests.length - 1].get('difficulty_state')).toBe('stale'))
     await waitForListReady('题目列表')
 
-    await clickSortField(user, '名称')
+    await clickSortField(user, '题干排序')
     await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
     await waitForListReady('题目列表')
     await user.click(screen.getByRole('button', { name: '下一页' }))

@@ -66,22 +66,36 @@ beforeEach(() => {
   )
 })
 
-async function renderQuestionPage(fromPaper?: string | string[]) {
+async function renderQuestionPage(fromPaper?: string | string[], sourceOrder?: string | string[]) {
   const page = await QuestionPage({
     params: Promise.resolve({ questionId: 'q-1' }),
-    searchParams: Promise.resolve({ fromPaper }),
+    searchParams: Promise.resolve({ fromPaper, sourceOrder }),
   })
   return render(page)
 }
 
 describe('question parent navigation', () => {
-  it('returns to the exact source paper from the URL, not the first paper reference', async () => {
+  it('returns to the exact source paper and order from the URL, not the first paper reference', async () => {
     await renderQuestionPage('paper-1')
 
     const back = await screen.findByRole('link', { name: /返回试卷/ })
-    expect(back).toHaveAttribute('href', '/papers/paper-1')
+    expect(back).toHaveAttribute('href', '/papers/paper-1?order=1')
     expect(back).toHaveTextContent('2026年徐汇期末')
     expect(screen.queryByRole('link', { name: /返回题目库/ })).not.toBeInTheDocument()
+  })
+
+  it('uses sourceOrder when the same paper references the question at multiple positions', async () => {
+    server.use(
+      http.get(`${BASE}/questions/:questionId/papers`, () => HttpResponse.json({
+        items: [
+          sourcePaper,
+          { ...sourcePaper, source_order: 5, question_no: '16' },
+        ],
+      })),
+    )
+    await renderQuestionPage('paper-1', '5')
+
+    expect(await screen.findByRole('link', { name: /返回试卷/ })).toHaveAttribute('href', '/papers/paper-1?order=5')
   })
 
   it.each([
@@ -112,7 +126,7 @@ describe('question parent navigation', () => {
     await user.click(screen.getByRole('button', { name: '确认删除题目' }))
 
     expect(await screen.findByRole('heading', { name: '题目已删除' })).toBeVisible()
-    expect(screen.getByRole('link', { name: /返回试卷/ })).toHaveAttribute('href', '/papers/paper-1')
+    expect(screen.getByRole('link', { name: /返回试卷/ })).toHaveAttribute('href', '/papers/paper-1?order=1')
   })
 
   it('keeps the source return when question loading fails', async () => {
@@ -147,9 +161,9 @@ describe('question parent navigation', () => {
         params: Promise.resolve({ questionId: 'q-1' }),
         searchParams: Promise.resolve({ solutionView: 'ai' }),
       }))
-      expect(await screen.findByRole('button', { name: 'AI 自动生成' })).toHaveAttribute('aria-pressed', 'true')
-      expect(screen.getByRole('button', { name: '原始答案与解析' })).toHaveAttribute('aria-pressed', 'false')
-      expect(await screen.findByRole('region', { name: 'AI 生成流程' })).toBeVisible()
+      expect(await screen.findByRole('button', { name: 'AI 解答' })).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.getByRole('button', { name: /原卷解析|题库解析/ })).toHaveAttribute('aria-pressed', 'false')
+      expect(await screen.findByRole('region', { name: 'AI 解答内容' })).toBeVisible()
       expect(paths.some((path) => path.endsWith('/solution-sources'))).toBe(false)
       view.unmount()
       paths.length = 0
@@ -158,7 +172,7 @@ describe('question parent navigation', () => {
         params: Promise.resolve({ questionId: 'q-1' }),
         searchParams: Promise.resolve({ solutionView: 'original' }),
       }))
-      expect(await screen.findByRole('button', { name: '原始答案与解析' })).toHaveAttribute('aria-pressed', 'true')
+      expect(await screen.findByRole('button', { name: /原卷解析|题库解析/ })).toHaveAttribute('aria-pressed', 'true')
       expect(await screen.findByRole('region', { name: '其他解答' })).toHaveTextContent('解析正文')
       expect(paths.some((path) => path.endsWith('/solution-sources'))).toBe(true)
       // 初始读取一次处理状态用于互斥与状态展示，深链到原解析也不会重复读取。
@@ -168,13 +182,23 @@ describe('question parent navigation', () => {
     }
   })
 
-  it('leaves both solution views closed when the URL value is unknown', async () => {
+  it('defaults to the AI solution view when solutionView is omitted', async () => {
+    render(await QuestionPage({
+      params: Promise.resolve({ questionId: 'q-1' }),
+      searchParams: Promise.resolve({}),
+    }))
+    expect(await screen.findByRole('button', { name: 'AI 解答' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: /原卷解析|题库解析/ })).toHaveAttribute('aria-pressed', 'false')
+    expect(await screen.findByRole('region', { name: 'AI 解答内容' })).toBeVisible()
+  })
+
+  it('defaults to AI when the URL value is unknown', async () => {
     render(await QuestionPage({
       params: Promise.resolve({ questionId: 'q-1' }),
       searchParams: Promise.resolve({ solutionView: 'bogus' }),
     }))
-    expect(await screen.findByRole('button', { name: '原始答案与解析' })).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.getByRole('button', { name: 'AI 自动生成' })).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.queryByRole('region', { name: 'AI 生成流程' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /原卷解析|题库解析/ })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: 'AI 解答' })).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByRole('region', { name: 'AI 解答内容' })).toBeVisible()
   })
 })

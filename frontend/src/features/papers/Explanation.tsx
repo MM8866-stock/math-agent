@@ -4,7 +4,7 @@ import type { ReaderData } from './PaperReaderTypes'
 import styles from './PaperReadingCard.module.css'
 
 export function Note({ title, text }: { title: string; text?: string | null }) {
-  return text?.trim() ? <div className={styles.note}><h3>{title}</h3><QuestionContent text={text} /></div> : null
+  return text?.trim() ? <section aria-label={title} className={styles.note}><h3>{title}</h3><QuestionContent text={text} /></section> : null
 }
 interface SolutionContent {
   answer: string
@@ -36,7 +36,7 @@ export function Explanation({ pilot, id, pending }: { pilot: SolutionContent; id
         <Note title="思路点睛" text={solutionEntry(entry, steps)} />
         {steps.length > 0 && <h3 className="mt-4 text-sm font-semibold">解题步骤</h3>}
         {steps.length ? (
-          <ol className={styles.steps}>
+          <ol aria-label="解题步骤" className={styles.steps}>
             {steps.map((text, i) => (
               <li key={i} tabIndex={-1} id={`${id}-step-${i + 1}`}>
                 <span>{i + 1}</span>

@@ -95,20 +95,22 @@ function serveProcessing(payload: QuestionProcessingDto) {
 }
 
 describe('QuestionProcessingPanel', () => {
-  it('把关键转折关联到实际步骤，过期分析收进折叠的历史结果', async () => {
+  it('步骤隐藏内部推导，旧版解答默认折叠', async () => {
     const result = { ...card,
       turning_points: [{ step_id: 'step:1', description: '关键是仅保留共同元素', evidence_refs: ['solution'] }],
     }
     serveProcessing(processing({ status: 'ready', run: run({ result }) }))
-    render(<QuestionProcessingPanel question={question()} />)
-    expect(await screen.findByRole('region', { name: '解题步骤' })).toHaveTextContent('关键是仅保留共同元素')
+    const first = render(<QuestionProcessingPanel question={question()} />)
+    expect(await screen.findByRole('list', { name: '解题步骤' })).toHaveTextContent('列举公共元素')
+    expect(screen.queryByText('关键是仅保留共同元素')).toBeNull()
+    first.unmount()
     serveProcessing(processing({ status: 'stale', run: run({ status: 'stale', result }) }))
-    await userEvent.click(screen.getByRole('button', { name: '刷新生成状态' }))
+    render(<QuestionProcessingPanel question={question()} />)
     await screen.findByText('结果已过期')
-    const history = screen.getByText('查看历史题意与解法').closest('details')
+    const history = screen.getByText('查看旧版 AI 解答').closest('details')
     expect(history).not.toHaveAttribute('open')
-    expect(history?.querySelector('summary')).not.toHaveTextContent('列举法')
-    expect(history).toHaveTextContent('列举法')
+    expect(history?.querySelector('summary')).not.toHaveTextContent('列举公共元素')
+    expect(history).toHaveTextContent('列举公共元素')
   })
 
   it('打开详情只读状态，不自动创建付费任务', async () => {
@@ -121,8 +123,8 @@ describe('QuestionProcessingPanel', () => {
 
     render(<QuestionProcessingPanel question={question()} />)
 
-    expect(await screen.findByText(/此题尚未生成 AI 答案/)).toBeInTheDocument()
-    expect(screen.getByText(/打开页面不会触发模型调用/)).toBeInTheDocument()
+    expect(await screen.findByText(/暂无 AI 解答/)).toBeInTheDocument()
+    expect(screen.queryByText(/打开页面不会触发模型调用/)).toBeNull()
     // 未点击前不得提交任何请求。
     expect(posts).toHaveLength(0)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -139,7 +141,7 @@ describe('QuestionProcessingPanel', () => {
     }))
 
     render(<QuestionProcessingPanel question={question()} />)
-    await screen.findByText(/此题尚未生成 AI 答案/)
+    await screen.findByText(/暂无 AI 解答/)
 
     await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
     let dialog = await screen.findByRole('dialog')
@@ -170,7 +172,7 @@ describe('QuestionProcessingPanel', () => {
     )))
 
     render(<QuestionProcessingPanel question={question()} />)
-    await screen.findByText(/此题尚未生成 AI 答案/)
+    await screen.findByText(/暂无 AI 解答/)
     await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
     await user.click(await screen.findByRole('button', { name: '确认生成' }))
 
@@ -188,7 +190,7 @@ describe('QuestionProcessingPanel', () => {
     )))
 
     render(<QuestionProcessingPanel question={question()} />)
-    await screen.findByText(/此题尚未生成 AI 答案/)
+    await screen.findByText(/暂无 AI 解答/)
     await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
     await user.click(await screen.findByRole('button', { name: '确认生成' }))
 
@@ -204,17 +206,16 @@ describe('QuestionProcessingPanel', () => {
     expect(screen.getByText('结果已过期')).toBeInTheDocument()
   })
 
-  it('待复核卡片明确不等于人工确认', async () => {
+  it('有疑点时保留提示和步骤', async () => {
     serveProcessing(processing({ status: 'needs_review', run: run({ status: 'needs_review' }) }))
 
     render(<QuestionProcessingPanel question={question()} />)
 
-    expect(await screen.findByText(/不等于人工确认结论/)).toBeInTheDocument()
-    // 特征卡内容照常展示，供人工复核。
-    expect(screen.getByText('列举法')).toBeInTheDocument()
+    expect(await screen.findByText(/存在疑点/)).toBeInTheDocument()
+    expect(screen.getByText('列举公共元素')).toBeInTheDocument()
   })
 
-  it('索引不可用时给出原因与配置入口', async () => {
+  it('解答不展示后台索引状态', async () => {
     serveProcessing(processing({
       status: 'ready',
       run: run(),
@@ -224,31 +225,33 @@ describe('QuestionProcessingPanel', () => {
 
     render(<QuestionProcessingPanel question={question()} />)
 
-    expect(await screen.findByText(/当前独立检索向量模型不可用/)).toBeInTheDocument()
-    expect(screen.getByText(/派生语义索引：不可用/)).toBeInTheDocument()
+    await screen.findByText('列举公共元素')
+    expect(screen.queryByText(/当前独立检索向量模型不可用/)).toBeNull()
+    expect(screen.queryByText(/派生语义索引：不可用/)).toBeNull()
   })
 
-  it('展示冻结的模型与协议身份，便于事后核对', async () => {
+  it('解答不展示后台模型和协议版本', async () => {
     serveProcessing(processing({ status: 'ready', run: run() }))
 
     render(<QuestionProcessingPanel question={question()} />)
 
-    expect(await screen.findByText(/gpt-test/)).toBeInTheDocument()
+    await screen.findByText('列举公共元素')
+    expect(screen.queryByText(/gpt-test/)).toBeNull()
     expect(screen.queryByText(/配置版本/)).not.toBeInTheDocument()
-    expect(screen.getByText(/流程版本 2/)).toBeInTheDocument()
-    expect(screen.getByText(/目录 catalog-v1/)).toBeInTheDocument()
+    expect(screen.queryByText(/流程版本 2/)).toBeNull()
+    expect(screen.queryByText(/目录 catalog-v1/)).toBeNull()
   })
 
   it('生成完成且题目版本未变时仍刷新题目元数据', async () => {
     const changed = vi.fn(async () => {})
     serveProcessing(processing({ status: 'running', run: run({ status: 'running', result: null }) }))
     render(<QuestionProcessingPanel question={question()} onQuestionChanged={changed} />)
-    expect(await screen.findByText(/正在生成，状态将自动刷新/)).toBeInTheDocument()
+    expect(await screen.findByText(/正在生成答案与解析，状态将自动刷新/)).toBeInTheDocument()
     expect(changed).not.toHaveBeenCalled()
 
     serveProcessing(processing({ status: 'ready', run: run() }))
-    await userEvent.click(screen.getByRole('button', { name: '刷新生成状态' }))
-    expect(await screen.findByText('列举法')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '刷新状态' }))
+    expect(await screen.findByText('列举公共元素')).toBeInTheDocument()
     await waitFor(() => expect(changed).toHaveBeenCalledTimes(1))
   })
 
@@ -256,12 +259,12 @@ describe('QuestionProcessingPanel', () => {
     serveProcessing(processing({ status: 'ready', run: run() }))
 
     const { rerender } = render(<QuestionProcessingPanel question={question()} />)
-    expect(await screen.findByText('列举法')).toBeInTheDocument()
+    expect(await screen.findByText('列举公共元素')).toBeInTheDocument()
 
     rerender(<QuestionProcessingPanel question={question({ version: 2 })} />)
 
     expect(await screen.findByText(/题目已被其他操作更新/)).toBeInTheDocument()
-    await waitFor(() => expect(screen.queryByText('列举法')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText('列举公共元素')).not.toBeInTheDocument())
   })
 
   it('解答请求固定携带 solution 模式，未勾选中等思考时不发送思考等级', async () => {
@@ -274,15 +277,15 @@ describe('QuestionProcessingPanel', () => {
     }))
 
     render(<QuestionProcessingPanel question={question()} />)
-    await screen.findByText(/此题尚未生成 AI 答案/)
+    await screen.findByText(/暂无 AI 解答/)
     await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByRole('heading', { name: '确认生成答案与解析' })).toBeVisible()
-    expect(dialog).toHaveTextContent('不会生成难度与知识点')
+    expect(dialog).toHaveTextContent('自动保存为 AI 解答')
     await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
 
     await waitFor(() => expect(posts).toHaveLength(1))
-    expect(posts[0]).toMatchObject({ version: 1, input_hash: HASH, mode: 'solution' })
+    expect(posts[0]).toMatchObject({ version: 1, input_hash: HASH, mode: 'solution', preview: false })
     expect(posts[0]).not.toHaveProperty('solution_thinking_level')
   })
 
@@ -296,7 +299,7 @@ describe('QuestionProcessingPanel', () => {
     }))
 
     render(<QuestionProcessingPanel question={question()} />)
-    await screen.findByText(/此题尚未生成 AI 答案/)
+    await screen.findByText(/暂无 AI 解答/)
     await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
     const dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('checkbox', { name: /本次使用中等思考/ }))
@@ -322,9 +325,9 @@ describe('QuestionProcessingPanel', () => {
 
     render(<QuestionProcessingPanel question={question()} />)
 
-    expect(await screen.findByRole('region', { name: 'AI 答案' })).toHaveTextContent('A={2}')
-    expect(screen.getByText('由第 1 步得出')).toBeInTheDocument()
-    expect(screen.getByText('答案与解析')).toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: 'AI 解答' })).toHaveTextContent('A={2}')
+    expect(screen.queryByText('由第 1 步得出')).toBeNull()
+    expect(screen.getByText('参考答案')).toBeInTheDocument()
     expect(screen.queryByText('知识点、方法与依据')).not.toBeInTheDocument()
     expect(screen.queryByText(/课程适用范围/)).not.toBeInTheDocument()
   })
@@ -343,36 +346,39 @@ describe('QuestionProcessingPanel', () => {
 
     render(<QuestionProcessingPanel question={question()} />)
 
-    expect(await screen.findByText('旧版结果未记录最终答案。可重新生成答案与解析。')).toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: 'AI 答案' })).not.toBeInTheDocument()
+    expect(await screen.findByText('旧版结果未记录最终答案，可重新生成答案与解析。')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '参考答案' })).not.toBeInTheDocument()
     expect(screen.queryByText('知识点、方法与依据')).not.toBeInTheDocument()
   })
 
-  it('缺省模式的旧记录按完整生成展示，并保留旧卡片的知识点', async () => {
+  it('旧卡片只展示解题内容', async () => {
     serveProcessing(processing({ status: 'ready', run: run() }))
 
     render(<QuestionProcessingPanel question={question()} />)
 
-    expect(await screen.findByText('完整生成')).toBeInTheDocument()
-    expect(screen.getByText('知识点、方法与依据')).toBeInTheDocument()
-    expect(screen.getByText(/集合的包含与相等/)).toBeInTheDocument()
+    await screen.findByText('列举公共元素')
+    expect(screen.queryByText('完整生成')).toBeNull()
+    expect(screen.queryByText('知识点、方法与依据')).toBeNull()
+    expect(screen.queryByText(/集合的包含与相等/)).toBeNull()
   })
 
-  it('运行详情展示超时与思考等级，缺省时不渲染这两项', async () => {
+  it('解答隐藏超时与思考等级', async () => {
     serveProcessing(processing({
       status: 'ready',
       run: run({ mode: 'solution', model: { model_name: 'gpt-test', config_version: 3, process_policy_version: 2, timeout_seconds: 180, thinking_level: 'medium' } }),
     }))
     const first = render(<QuestionProcessingPanel question={question()} />)
 
-    expect(await screen.findByText(/超时 180 秒/)).toBeInTheDocument()
-    expect(screen.getByText(/思考等级 medium/)).toBeInTheDocument()
+    await screen.findByText('列举公共元素')
+    expect(screen.queryByText(/超时 180 秒/)).toBeNull()
+    expect(screen.queryByText(/思考等级 medium/)).toBeNull()
     first.unmount()
 
     serveProcessing(processing({ status: 'ready', run: run() }))
     render(<QuestionProcessingPanel question={question()} />)
 
-    expect(await screen.findByText(/gpt-test/)).toBeInTheDocument()
+    await screen.findByText('列举公共元素')
+    expect(screen.queryByText(/gpt-test/)).toBeNull()
     expect(screen.queryByText(/超时 \d+ 秒/)).not.toBeInTheDocument()
     expect(screen.queryByText(/思考等级/)).not.toBeInTheDocument()
   })
@@ -382,7 +388,7 @@ describe('QuestionProcessingPanel', () => {
 
     render(<QuestionProcessingPanel question={question()} metadataActive />)
 
-    expect(await screen.findByText(/此题尚未生成 AI 答案/)).toBeInTheDocument()
+    expect(await screen.findByText(/暂无 AI 解答/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '生成答案与解析' })).toBeDisabled()
     expect(screen.getByText('难度与知识点分析中，请等待任务结束后再生成解答。')).toBeInTheDocument()
     expect(screen.queryByText('保留原文和人工编辑，不生成难度与知识点。')).not.toBeInTheDocument()
@@ -404,7 +410,7 @@ describe('QuestionProcessingPanel', () => {
     }))
 
     render(<QuestionProcessingPanel question={question()} />)
-    await screen.findByText(/此题尚未生成 AI 答案/)
+    await screen.findByText(/暂无 AI 解答/)
     await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
     let dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
@@ -430,11 +436,11 @@ describe('QuestionProcessingPanel', () => {
     const active = vi.fn()
     serveProcessing(processing({ status: 'running', run: run({ status: 'running', result: null }) }))
     render(<QuestionProcessingPanel question={question()} onActiveChange={active} />)
-    expect(await screen.findByText(/正在生成，状态将自动刷新/)).toBeInTheDocument()
+    expect(await screen.findByText(/正在生成答案与解析，状态将自动刷新/)).toBeInTheDocument()
     await waitFor(() => expect(active).toHaveBeenLastCalledWith(true))
 
     serveProcessing(processing({ status: 'ready', run: run() }))
-    await userEvent.click(screen.getByRole('button', { name: '刷新生成状态' }))
+    await userEvent.click(screen.getByRole('button', { name: '刷新状态' }))
     await waitFor(() => expect(active).toHaveBeenLastCalledWith(false))
   })
 
@@ -457,7 +463,7 @@ describe('QuestionProcessingPanel', () => {
     render(<QuestionProcessingPanel question={question()} />)
 
     expect(await screen.findByRole('region', { name: '思路点睛' })).toHaveTextContent('抓住两集合公共元素这一核心条件')
-    expect(screen.getByRole('region', { name: '解题步骤' })).toHaveTextContent('列举公共元素')
+    expect(screen.getByRole('list', { name: '解题步骤' })).toHaveTextContent('列举公共元素')
     expect(screen.getByRole('region', { name: '验算' })).toHaveTextContent('回代集合 A、B 验证元素 2 同时属于两集合')
     expect(screen.getByRole('region', { name: '易错点' })).toHaveTextContent('容易漏掉空集或重复计数')
     expect(screen.queryByText(/二次复核/)).not.toBeInTheDocument()
@@ -481,7 +487,7 @@ describe('QuestionProcessingPanel', () => {
 
     render(<QuestionProcessingPanel question={question()} />)
 
-    expect(await screen.findByRole('region', { name: '解题步骤' })).toHaveTextContent('列举公共元素')
+    expect(await screen.findByRole('list', { name: '解题步骤' })).toHaveTextContent('列举公共元素')
     expect(screen.queryByRole('region', { name: '思路点睛' })).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '验算' })).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '易错点' })).not.toBeInTheDocument()
@@ -504,8 +510,8 @@ describe('QuestionLibrary 初加工筛选与语义检索', () => {
     render(<QuestionLibrary />)
 
     expect(await screen.findByText(/关键词检索/)).toBeInTheDocument()
-    expect(screen.getByText(/关键词覆盖原题与有效特征卡/)).toBeInTheDocument()
-    expect(screen.getByText(/不会自动回退/)).toBeInTheDocument()
+    expect(screen.getByLabelText('检索模式')).toHaveValue('keyword')
+    expect(screen.getByRole('option', { name: '语义（独立向量）' })).toBeInTheDocument()
     expect(queries[0]).not.toContain('search_mode=semantic')
   })
 
@@ -518,7 +524,7 @@ describe('QuestionLibrary 初加工筛选与语义检索', () => {
     }))
 
     render(<QuestionLibrary />)
-    await screen.findByText('初加工：已就绪')
+    await screen.findByText('初加工：AI 生成')
 
     await user.selectOptions(screen.getByLabelText('初加工状态'), 'ready')
     await user.selectOptions(screen.getByLabelText('检索模式'), 'semantic')
@@ -532,8 +538,8 @@ describe('QuestionLibrary 初加工筛选与语义检索', () => {
     expect(decodeURIComponent(applied)).toContain('q=求交集')
     expect(await screen.findByText(/语义检索（按相似度排序）/)).toBeInTheDocument()
     // 语义检索始终按相似度排序，字段排序必须禁用。
-    expect(screen.getByRole('button', { name: /名称/ })).toBeDisabled()
-    expect(screen.getByRole('button', { name: /入库时间/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '题干排序' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '最新' })).toBeDisabled()
   })
 
   it.each([
@@ -600,6 +606,6 @@ describe('QuestionLibrary 初加工筛选与语义检索', () => {
 
     render(<QuestionLibrary />)
 
-    expect(await screen.findByText('初加工：待复核')).toBeInTheDocument()
+    expect(await screen.findByText('初加工：AI 生成 · 有疑点')).toBeInTheDocument()
   })
 })

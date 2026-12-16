@@ -83,7 +83,7 @@ describe('QuestionLibraryCard', () => {
 
     const source = screen.getByText(longTitle)
     expect(source.className).not.toMatch(/line-clamp|truncate/)
-    expect(source.className).toMatch(/break-words|overflow-wrap|anywhere/)
+    expect(source.closest('p')?.className).toMatch(/break-words|overflow-wrap|anywhere/)
   })
 
   it('falls back to a readable label when the question has no source paper', () => {
@@ -157,7 +157,7 @@ describe('QuestionLibraryCard', () => {
         onToggle={vi.fn()}
       />
     )
-    expect(container.querySelector('a')).toBeNull()
+    expect(container.querySelector('a[href^="/questions/"]')).toBeNull()
     expect(screen.getByRole('checkbox', { name: '选择题目 1' })).toBeVisible()
   })
 

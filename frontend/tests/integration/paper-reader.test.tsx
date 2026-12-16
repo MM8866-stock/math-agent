@@ -514,7 +514,7 @@ describe('paper reader', () => {
     expect(screen.getByText('第一步推导')).toBeVisible()
     const evidence = screen.getByRole('complementary', { name: '知识与难度' })
     expect(within(evidence).getByText('核心概念甲')).toBeVisible()
-    expect(within(evidence).getByText('证据甲')).toBeInTheDocument()
+    expect(within(evidence).queryByText('证据甲')).not.toBeInTheDocument()
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: '原卷解析' }))
@@ -569,7 +569,7 @@ describe('paper reader', () => {
     await waitFor(() => expect(dialog).toHaveTextContent('第 1 题 · 服务端真实题干'))
     expect(dialog).not.toHaveTextContent('列表里的旧题干')
     expect(
-      await within(dialog).findByText('此题尚未生成 AI 答案。打开页面不会触发模型调用。'),
+      await within(dialog).findByText('暂无 AI 解答'),
     ).toBeVisible()
     expect(reads.question.filter((id) => id === 'q-1').length).toBeGreaterThan(loadsBeforeDialog)
     expect(writeLog).toEqual([])
@@ -648,7 +648,7 @@ describe('paper reader', () => {
       model: { model_name: 'test-model', config_version: 1, process_policy_version: 1 },
       result: previewCard,
     }
-    let state = processing('q-1', { preview_run: null })
+    let state = processing('q-1', { preview_run: null, requires_preview: true })
     const posts: unknown[] = []
     const decisions: Array<{ runId: string; body: unknown }> = []
     let resolveDecision!: () => void
@@ -684,11 +684,11 @@ describe('paper reader', () => {
     await user.click(screen.getByRole('button', { name: '生成解答' }))
     let dialog = await screen.findByRole('dialog', { name: '生成答案与解析' })
     await waitFor(() =>
-      expect(within(dialog).getByRole('button', { name: '生成答案与解析' })).toBeEnabled(),
+      expect(within(dialog).getByRole('button', { name: '重新生成解答' })).toBeEnabled(),
     )
-    await user.click(within(dialog).getByRole('button', { name: '生成答案与解析' }))
+    await user.click(within(dialog).getByRole('button', { name: '重新生成解答' }))
 
-    const confirm = await screen.findByRole('dialog', { name: '确认生成答案与解析' })
+    const confirm = await screen.findByRole('dialog', { name: '确认重新生成答案与解析' })
     expect(writeLog).toEqual([])
     await user.click(within(confirm).getByRole('button', { name: '确认生成' }))
 
@@ -970,8 +970,7 @@ describe('paper reader', () => {
     expect(await screen.findByRole('heading', { name: '第 3 题' })).toBeVisible()
     const aside3 = screen.getByRole('complementary', { name: '知识与难度' })
     expect(await within(aside3).findByRole('heading', { name: '三维难度' })).toBeVisible()
-    expect(await within(aside3).findByText('维度尚未确定，暂不定级')).toBeVisible()
-    expect(within(aside3).getAllByText('待定').length).toBeGreaterThanOrEqual(2)
+    expect(await within(aside3).findAllByText('待定')).toHaveLength(2)
     expect(aside3.textContent).not.toContain('/ 100')
     expect(screen.getByRole('link', { name: /难度 待定/ })).toBeVisible()
     expect(writeLog).toEqual([])
@@ -1062,9 +1061,9 @@ describe('paper reader', () => {
     expect(aside.textContent).not.toContain('72')
     expect(aside.textContent).not.toContain('/ 100')
 
-    // 正式证据不链接到试评步骤（不渲染 "查看步骤 1 ↗" 跳转链接，只展示静态依据）
+    // 正式证据不链接到试评步骤（不渲染 "查看步骤 1 ↗" 跳转链接或技术步骤号）
     expect(within(aside).queryByRole('link', { name: /查看步骤 1/ })).not.toBeInTheDocument()
-    expect(within(aside).getAllByText('依据：step:1')).toHaveLength(3)
+    expect(within(aside).queryByText(/step:1/)).not.toBeInTheDocument()
     expect(writeLog).toEqual([])
   })
 

@@ -13,10 +13,9 @@ export function ImportedPilotSolution({ pilot }: { pilot: PaperPilotSolution }) 
   const reviewReasons = pilot.review_reasons ?? []
   const catalogGap = pilot.review_owner === '目录缺项'
   const pendingReview = !catalogGap && Boolean(pilot.review_owner || reviewReasons.length)
-  const meta = [pilot.batch, pilot.n ? `批内序号 ${pilot.n}` : null, `v${pilot.version}`].filter(Boolean).join(' · ')
 
   return (
-    <div className="question-math-layout min-w-0 space-y-4 text-[15px] leading-[1.9] text-[#192d3d] [overflow-wrap:anywhere] sm:text-base">
+    <div role="region" aria-label="导入 AI 解析" className="question-math-layout min-w-0 space-y-4 text-[15px] leading-[1.9] text-[#192d3d] [overflow-wrap:anywhere] sm:text-base">
       {(pilot.review_owner || reviewReasons.length > 0) && (
         <div className={`space-y-1.5 rounded-lg p-3.5 text-sm ${catalogGap ? 'bg-[#f0f5fb] text-[#192d3d]' : 'bg-[#fff3e3] text-[#965317]'}`}>
           {pilot.review_owner && <p className="font-semibold">{pilot.review_owner}</p>}
@@ -28,8 +27,6 @@ export function ImportedPilotSolution({ pilot }: { pilot: PaperPilotSolution }) 
       )}
 
       <Explanation pilot={pilot} id={id} pending={pendingReview} />
-
-      {meta && <p className="text-xs text-[#627585]">导入 AI 解析 · {meta}</p>}
     </div>
   )
 }
