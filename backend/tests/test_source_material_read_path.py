@@ -31,17 +31,17 @@ from app.models import (
 from app.services.imports.question_source_bundle_io import SourceMaterialReadContext
 from app.services.questions.review import candidate_for_mutation, candidate_for_read
 from app.utils.errors import BusinessError, ErrorCode
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import USER_ID, engine
 
 ADMIN = Identity(user_id=USER_ID, role=UserRole.admin)
 OTHER_USER = Identity(user_id=uuid.uuid4(), role=UserRole.user)
 
-
-@pytest.fixture(autouse=True)
-def clean_tables(clean_business_tables):
-    """每个用例前清空业务表，避免候选/任务互相干扰。"""
-    del clean_business_tables
-    yield
+_uses_committed = pytest.mark.usefixtures("committed_case")
+_uses_db = pytest.mark.usefixtures("setup_database")
 
 
 async def _make_candidate(db_session, *, job_status=ImportJobStatus.succeeded,
@@ -88,6 +88,7 @@ async def _outcome(call, *args, **kwargs):
         return False, exc.code
 
 
+@_uses_committed
 @pytest.mark.parametrize(
     "scenario",
     ["ok", "missing", "historical", "cancelled", "not_owner", "anonymous"],
@@ -109,6 +110,7 @@ async def test_read_accessor_matches_mutation_accessor(db_session, scenario):
     assert read_result == mutation_result
 
 
+@_uses_committed
 async def test_read_accessor_succeeds_for_active_candidate(db_session):
     """基准分支：可审候选在只读入口能取到，且不因缺少写锁而失败。"""
     _paper, _job, candidate = await _make_candidate(db_session)
@@ -118,6 +120,7 @@ async def test_read_accessor_succeeds_for_active_candidate(db_session):
     assert loaded.id == candidate.id
 
 
+@_uses_committed
 async def test_read_accessor_issues_no_for_update(db_session):
     """只读入口不能拿写锁：收集执行语句断言没有 FOR UPDATE。"""
     _paper, _job, candidate = await _make_candidate(db_session)
@@ -163,6 +166,7 @@ def _prime_material_rows(session, rows):
     session.info["source_material_context"] = SourceMaterialReadContext()
 
 
+@_uses_committed
 async def test_finish_passes_when_rows_unchanged(db_session, monkeypatch):
     """快照内行未被改动时 fence 放行（用测试库会话工厂替换应用工厂）。"""
     from tests.conftest import TestSessionLocal
@@ -178,6 +182,7 @@ async def test_finish_passes_when_rows_unchanged(db_session, monkeypatch):
     await finish_source_material_read(db_session, candidate_id=candidate.id, identity=ADMIN)
 
 
+@_uses_committed
 async def test_finish_rejects_changed_rows(db_session, monkeypatch):
     """读完后行被改动：fence 必须抛版本冲突，不能把旧材料当新结果返回。"""
     from tests.conftest import TestSessionLocal
@@ -206,6 +211,7 @@ async def test_finish_rejects_changed_rows(db_session, monkeypatch):
     assert excinfo.value.code == ErrorCode.VERSION_CONFLICT
 
 
+@_uses_committed
 async def test_mutation_accessor_still_takes_write_locks(db_session):
     """写入口的锁不能被只读改造顺手去掉：任务与试卷仍要 FOR UPDATE。"""
     _paper, _job, candidate = await _make_candidate(db_session)
@@ -226,6 +232,7 @@ async def test_mutation_accessor_still_takes_write_locks(db_session):
     assert len(locking) >= 2, statements
 
 
+@_uses_db
 async def test_material_session_is_repeatable_read_only(monkeypatch):
     """专用材料会话：真实 PG 上必须是 RR + READ ONLY，且 yield 出请求局部 context。
 
@@ -258,6 +265,7 @@ async def test_material_session_is_repeatable_read_only(monkeypatch):
     assert "source_material_rows" not in session.info
 
 
+@_uses_db
 async def test_material_session_rejects_writes(monkeypatch):
     """READ ONLY 快照上的业务写必须被数据库拒绝，GET 不能顺带改数据。"""
     from sqlalchemy.exc import DBAPIError
@@ -284,6 +292,7 @@ async def test_material_session_rejects_writes(monkeypatch):
             await generator.__anext__()
 
 
+@_uses_committed
 async def test_fence_releases_old_snapshot_before_second_connection(db_session, monkeypatch):
     """fence 必须先在旧 RR 会话 rollback/close，再取新连接；小连接池不能自锁。
 
@@ -318,6 +327,7 @@ async def test_fence_releases_old_snapshot_before_second_connection(db_session, 
         await tiny.dispose()
 
 
+@_uses_committed
 async def test_fence_returns_connection_after_failure(db_session, monkeypatch):
     """fence 失败（行已变更）也必须释放两条连接，不能占用后泄漏。"""
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -351,12 +361,13 @@ async def test_fence_returns_connection_after_failure(db_session, monkeypatch):
         await tiny.dispose()
 
 
-async def test_fence_times_out_when_old_connection_is_held(monkeypatch, db_session):
+@_uses_db
+async def test_fence_times_out_when_old_connection_is_held():
     """反例锚点：持有旧连接不放时 pool_size=1 会超时——证明上面的顺序断言有区分力。"""
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
     from sqlalchemy.exc import TimeoutError as PoolTimeout
 
-    tiny = create_async_engine(engine.url, pool_size=1, max_overflow=0, pool_timeout=1)
+    tiny = create_async_engine(engine.url, pool_size=1, max_overflow=0, pool_timeout=0.05)
     factory = async_sessionmaker(bind=tiny, class_=AsyncSession, expire_on_commit=False)
     try:
         async with factory() as first:
@@ -369,6 +380,7 @@ async def test_fence_times_out_when_old_connection_is_held(monkeypatch, db_sessi
         await tiny.dispose()
 
 
+@_uses_db
 async def test_cancelled_material_session_returns_connection(monkeypatch):
     """请求被取消时依赖生成器的 finally 仍要 rollback 并归还连接。"""
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -391,7 +403,7 @@ async def test_cancelled_material_session_returns_connection(monkeypatch):
         await tiny.dispose()
 
 
-async def test_read_source_material_defaults_to_no_get_context():
+def test_read_source_material_defaults_to_no_get_context():
     """``read_source_material`` 默认不创建 GET 证明上下文，旧调用保持强校验。"""
     import inspect
 

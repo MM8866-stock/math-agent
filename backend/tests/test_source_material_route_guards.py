@@ -14,9 +14,7 @@ import asyncio
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import create_engine, event, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import event, select
 
 import app.database as database
 from app.api.dependencies import Identity, UserRole, get_current_identity
@@ -31,7 +29,13 @@ from app.services.imports.stages.extract import run_extracting_questions
 from app.services.imports.stages.layout import run_locating_questions
 from app.services.imports.stages.mineru import run_mineru
 from app.services.imports.stages.route import run_route
-from tests.conftest import TEST_DB_SYNC_URL, USER_ID, TestSessionLocal
+from tests import conftest
+from tests.committed_support import (  # noqa: F401
+    _clean,
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
+from tests.conftest import USER_ID, TestSessionLocal
 from tests.mineru_region_fixtures import (
     ADMIN,
     FakeMinerUClient,
@@ -45,29 +49,35 @@ from tests.mineru_region_fixtures import (
 OTHER_USER = Identity(user_id="11111111-1111-1111-1111-111111111111", role=UserRole.user)
 
 
-@pytest.fixture(autouse=True)
-def model_secret_key(monkeypatch):
+@pytest.fixture(scope="module", autouse=True)
+def model_secret_key():
     """真实模型绑定写入需要一次性 Fernet 密钥，不读宿主配置。"""
     from cryptography.fernet import Fernet
 
-    monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    mp = pytest.MonkeyPatch()
+    mp.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    try:
+        yield
+    finally:
+        mp.undo()
 
 
 @pytest.fixture
-def sessions(clean_business_tables):
-    """真实测试库的同步会话工厂，NullPool 保证各会话独占连接、提交时序可见。"""
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
+def sessions(committed_case, sync_session_factory):
+    """真实测试库的同步会话工厂，复用会话级 NullPool 引擎并按用例独占清理。"""
+    del committed_case
+    return sync_session_factory
 
 
-@pytest.fixture(autouse=True)
-def material_engine(monkeypatch):
+@pytest.fixture(scope="module", autouse=True)
+def material_engine():
     """材料会话工厂指向 questionbank_test；本文件绝不解析业务库连接。"""
-    monkeypatch.setattr(database, "AsyncSessionLocal", TestSessionLocal)
+    mp = pytest.MonkeyPatch()
+    mp.setattr(database, "AsyncSessionLocal", TestSessionLocal)
+    try:
+        yield
+    finally:
+        mp.undo()
 
 
 @pytest.fixture
@@ -247,48 +257,170 @@ def test_material_get_fences_concurrent_change(prepared, sessions, monkeypatch, 
     assert response.json()["error"]["code"] == error_code, response.text
 
 
-def test_material_get_passes_when_nothing_changed(prepared, sessions):
-    """未发生变化时同一身份重复请求全部通过，且字节与持久化内容一致。"""
-    paths = _paths(prepared)
+class TestReadOnlyMaterialRoutes:
+    """只读材料 GET 路由共享一次真实 MinerU/确认流水线准备，类入/出各独占清表一次。"""
 
-    def read_once():
-        return asyncio.run(_request_all(paths, Identity(user_id=USER_ID, role=UserRole.admin)))
+    @pytest.fixture(scope="class")
+    def prepared(self, setup_database, tmp_path_factory, request):
+        mp = pytest.MonkeyPatch()
+        root = tmp_path_factory.mktemp("source_material_readonly") / "storage"
+        work_dir = tmp_path_factory.mktemp("source_material_mineru")
+        mp.setattr(settings, "STORAGE_ROOT", root)
+        install_gateway(mp, RecordingGateway())
+        mp.setattr(
+            "app.services.settings.provider_gateway.SyncSessionLocal",
+            conftest._get_sync_session_factory(),
+        )
+        _clean(setup_database, request)
+        try:
+            yield _prepare_confirmed(
+                conftest._get_sync_session_factory(), work_dir, root
+            )
+        finally:
+            mp.undo()
+            _clean(setup_database, request)
 
-    first = read_once()
-    second = read_once()
-    for name, response in first.items():
-        assert response.status_code == 200, (name, response.text[:300])
-        assert response.content == second[name].content, name
-    assert first["candidate_pdf"].content == prepared["crop_pdf"]
-    assert first["bundle_pdf"].content == prepared["crop_pdf"]
-    assert first["candidate_part"].content == prepared["part_png"]
-    assert first["bundle_image"].content == prepared["part_png"]
-    assert first["candidate_pdf"].headers["content-type"].startswith("application/pdf")
-    assert first["bundle_pdf"].headers["content-type"].startswith("application/pdf")
-    assert first["candidate_part"].headers["content-type"].startswith("image/png")
-    assert first["bundle_image"].headers["content-type"].startswith("image/png")
-    assert first["page_preview"].headers["content-type"].startswith("image/png")
-    assert first["crop_preview"].headers["content-type"].startswith("image/png")
+    def test_material_get_passes_when_nothing_changed(self, prepared):
+        """未发生变化时同一身份重复请求全部通过，且字节与持久化内容一致。"""
+        paths = _paths(prepared)
 
+        def read_once():
+            return asyncio.run(
+                _request_all(paths, Identity(user_id=USER_ID, role=UserRole.admin))
+            )
 
-def test_material_get_permission_matrix(prepared):
-    """重处理任务的未发布材料只给管理员：批次创建者与无关用户都是 403，匿名 401。
+        first = read_once()
+        second = read_once()
+        for name, response in first.items():
+            assert response.status_code == 200, (name, response.text[:300])
+            assert response.content == second[name].content, name
+        assert first["candidate_pdf"].content == prepared["crop_pdf"]
+        assert first["bundle_pdf"].content == prepared["crop_pdf"]
+        assert first["candidate_part"].content == prepared["part_png"]
+        assert first["bundle_image"].content == prepared["part_png"]
+        assert first["candidate_pdf"].headers["content-type"].startswith("application/pdf")
+        assert first["bundle_pdf"].headers["content-type"].startswith("application/pdf")
+        assert first["candidate_part"].headers["content-type"].startswith("image/png")
+        assert first["bundle_image"].headers["content-type"].startswith("image/png")
+        assert first["page_preview"].headers["content-type"].startswith("image/png")
+        assert first["crop_preview"].headers["content-type"].startswith("image/png")
 
-    夹具任务是 ``reparse``：按 ``assert_mineru_actor`` 的既有语义，重处理材料
-    不给批次所有者。初次导入的所有者放行见下一条用例。
-    """
-    path = f"/api/v1/imports/{prepared['job_id']}/bundles/q0001/pdf?bundle_hash={prepared['bundle_hash']}"
-    admin = asyncio.run(_request_one(path, Identity(user_id=USER_ID, role=UserRole.admin)))
-    creator = asyncio.run(_request_one(path, Identity(user_id=USER_ID, role=UserRole.user)))
-    other = asyncio.run(_request_one(path, Identity(user_id=OTHER_USER.user_id, role=UserRole.user)))
-    anonymous = asyncio.run(_request_one(path, None))
+    def test_material_get_permission_matrix(self, prepared):
+        """重处理任务的未发布材料只给管理员：批次创建者与无关用户都是 403，匿名 401。
 
-    assert admin.status_code == 200, admin.text[:300]
-    for response in (creator, other):
-        assert response.status_code == 403, response.text[:300]
-        assert response.json()["error"]["code"] == "PERMISSION_DENIED"
-    assert anonymous.status_code in (401, 403), anonymous.text[:300]
-    assert anonymous.json()["error"]["code"] in {"INVALID_TOKEN", "PERMISSION_DENIED"}
+        夹具任务是 ``reparse``：按 ``assert_mineru_actor`` 的既有语义，重处理材料
+        不给批次所有者。初次导入的所有者放行见下一条用例。
+        """
+        path = f"/api/v1/imports/{prepared['job_id']}/bundles/q0001/pdf?bundle_hash={prepared['bundle_hash']}"
+        admin = asyncio.run(_request_one(path, Identity(user_id=USER_ID, role=UserRole.admin)))
+        creator = asyncio.run(_request_one(path, Identity(user_id=USER_ID, role=UserRole.user)))
+        other = asyncio.run(_request_one(path, Identity(user_id=OTHER_USER.user_id, role=UserRole.user)))
+        anonymous = asyncio.run(_request_one(path, None))
+
+        assert admin.status_code == 200, admin.text[:300]
+        for response in (creator, other):
+            assert response.status_code == 403, response.text[:300]
+            assert response.json()["error"]["code"] == "PERMISSION_DENIED"
+        assert anonymous.status_code in (401, 403), anonymous.text[:300]
+        assert anonymous.json()["error"]["code"] in {"INVALID_TOKEN", "PERMISSION_DENIED"}
+
+    def test_material_get_rejects_other_users_candidate(self, prepared):
+        """候选分支同样受所有者收窄：其他用户拿不到 PDF，也拿不到比对结果。"""
+        other = Identity(user_id=OTHER_USER.user_id, role=UserRole.user)
+        candidate_id = prepared["candidate_id"]
+        for path in (
+            f"/api/v1/question-candidates/{candidate_id}/source-materials/pdf",
+            f"/api/v1/question-candidates/{candidate_id}/source-comparison",
+        ):
+            response = asyncio.run(_request_one(path, other))
+            assert response.status_code == 403, (path, response.text[:300])
+            assert response.json()["error"]["code"] == "PERMISSION_DENIED"
+
+    def test_source_comparison_keeps_json_payload(self, prepared):
+        """比对接口仍是 JSON 载荷：字段与快照内 build_source_comparison 的结果一致。"""
+        response = asyncio.run(
+            _request_one(
+                f"/api/v1/question-candidates/{prepared['candidate_id']}/source-comparison",
+                Identity(user_id=USER_ID, role=UserRole.admin),
+            )
+        )
+        assert response.status_code == 200, response.text[:400]
+        assert response.headers["content-type"].startswith("application/json")
+        body = response.json()
+        assert isinstance(body, dict)
+        # 原文对照必须真的带上逐题部件，不能被冻结成空壳或被跳过序列化。
+        assert body.get("parts"), body
+        assert {"question_key", "bundle_hash"} <= set(body), sorted(body)
+
+    def test_material_get_unknown_candidate_and_job_are_hidden(self, prepared):
+        """不存在的候选/任务：404，不泄露是否存在过。"""
+        missing = "22222222-2222-2222-2222-222222222222"
+        admin = Identity(user_id=USER_ID, role=UserRole.admin)
+        for path in (
+            f"/api/v1/question-candidates/{missing}/source-materials/pdf",
+            f"/api/v1/imports/{missing}/bundles/q0001/pdf?bundle_hash={'0' * 64}",
+        ):
+            response = asyncio.run(_request_one(path, admin))
+            assert response.status_code == 404, (path, response.text[:300])
+            assert response.json()["error"]["code"] == "RESOURCE_NOT_FOUND"
+
+    def test_material_get_missing_part_is_not_found(self, prepared):
+        """已确认材料里没有的部件：404，而不是别的题或别的任务的部件。"""
+        response = asyncio.run(
+            _request_one(
+                f"/api/v1/question-candidates/{prepared['candidate_id']}/source-materials/parts/pdeadbeefdeadbeef",
+                Identity(user_id=USER_ID, role=UserRole.admin),
+            )
+        )
+        assert response.status_code == 404, response.text[:300]
+
+    def test_stale_bundle_hash_is_conflict(self, prepared):
+        """过期包哈希：409，防止把已重开/已重裁的材料当当前材料返回。"""
+        response = asyncio.run(
+            _request_one(
+                f"/api/v1/imports/{prepared['job_id']}/bundles/q0001/pdf?bundle_hash={'f' * 64}",
+                Identity(user_id=USER_ID, role=UserRole.admin),
+            )
+        )
+        assert response.status_code == 409, response.text[:300]
+        assert response.json()["error"]["code"] == "VERSION_CONFLICT"
+
+    def test_material_routes_emit_no_for_update(self, prepared):
+        """材料 GET 真实执行的 SQL 不含 FOR UPDATE；fence 摘要查询确实执行。"""
+        statements: list[str] = []
+
+        def capture(_conn, _cursor, statement, _params, _context, _many):
+            statements.append(statement)
+
+        engine = TestSessionLocal.kw["bind"].sync_engine
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            responses = asyncio.run(
+                _request_all(_paths(prepared), Identity(user_id=USER_ID, role=UserRole.admin))
+            )
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+
+        for name, response in responses.items():
+            assert response.status_code == 200, (name, response.text[:300])
+        assert [sql for sql in statements if "FOR UPDATE" in sql.upper()] == []
+        assert any("jsonb_agg" in sql for sql in statements), "fence 摘要查询缺失"
+        assert [sql for sql in statements if sql.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))] == []
+
+    def test_material_get_is_fully_buffered_before_return(self, prepared):
+        """材料 GET 返回物化后的 Response：有 content-length 且没有流式迭代器。
+
+        FileResponse/延迟迭代器会在 fence 之后才读库或读盘，必须证明不存在这种路径。
+        """
+        response = asyncio.run(
+            _request_one(_paths(prepared)["candidate_pdf"], Identity(user_id=USER_ID, role=UserRole.admin))
+        )
+        assert response.status_code == 200, response.text[:300]
+        assert response.headers.get("content-length") == str(len(response.content))
+        assert len(response.content) == len(prepared["crop_pdf"])
+        assert response.headers.get("transfer-encoding") is None
+        # 已知的流式/文件响应约定：FastAPI 的 FileResponse 不会带 content-length。
+        assert "content-disposition" not in response.headers
 
 
 def test_initial_import_owner_reads_private_material(prepared, sessions):
@@ -306,111 +438,6 @@ def test_initial_import_owner_reads_private_material(prepared, sessions):
     assert owner.content == prepared["crop_pdf"]
     assert other.status_code == 403, other.text[:300]
     assert other.json()["error"]["code"] == "PERMISSION_DENIED"
-
-
-def test_material_get_rejects_other_users_candidate(prepared, sessions):
-    """候选分支同样受所有者收窄：其他用户拿不到 PDF，也拿不到比对结果。"""
-    other = Identity(user_id=OTHER_USER.user_id, role=UserRole.user)
-    candidate_id = prepared["candidate_id"]
-    for path in (
-        f"/api/v1/question-candidates/{candidate_id}/source-materials/pdf",
-        f"/api/v1/question-candidates/{candidate_id}/source-comparison",
-    ):
-        response = asyncio.run(_request_one(path, other))
-        assert response.status_code == 403, (path, response.text[:300])
-        assert response.json()["error"]["code"] == "PERMISSION_DENIED"
-
-
-def test_source_comparison_keeps_json_payload(prepared):
-    """比对接口仍是 JSON 载荷：字段与快照内 build_source_comparison 的结果一致。"""
-    response = asyncio.run(
-        _request_one(
-            f"/api/v1/question-candidates/{prepared['candidate_id']}/source-comparison",
-            Identity(user_id=USER_ID, role=UserRole.admin),
-        )
-    )
-    assert response.status_code == 200, response.text[:400]
-    assert response.headers["content-type"].startswith("application/json")
-    body = response.json()
-    assert isinstance(body, dict)
-    # 原文对照必须真的带上逐题部件，不能被冻结成空壳或被跳过序列化。
-    assert body.get("parts"), body
-    assert {"question_key", "bundle_hash"} <= set(body), sorted(body)
-
-
-def test_material_get_unknown_candidate_and_job_are_hidden(prepared):
-    """不存在的候选/任务：404，不泄露是否存在过。"""
-    missing = "22222222-2222-2222-2222-222222222222"
-    admin = Identity(user_id=USER_ID, role=UserRole.admin)
-    for path in (
-        f"/api/v1/question-candidates/{missing}/source-materials/pdf",
-        f"/api/v1/imports/{missing}/bundles/q0001/pdf?bundle_hash={'0' * 64}",
-    ):
-        response = asyncio.run(_request_one(path, admin))
-        assert response.status_code == 404, (path, response.text[:300])
-        assert response.json()["error"]["code"] == "RESOURCE_NOT_FOUND"
-
-
-def test_material_get_missing_part_is_not_found(prepared):
-    """已确认材料里没有的部件：404，而不是别的题或别的任务的部件。"""
-    response = asyncio.run(
-        _request_one(
-            f"/api/v1/question-candidates/{prepared['candidate_id']}/source-materials/parts/pdeadbeefdeadbeef",
-            Identity(user_id=USER_ID, role=UserRole.admin),
-        )
-    )
-    assert response.status_code == 404, response.text[:300]
-
-
-def test_stale_bundle_hash_is_conflict(prepared):
-    """过期包哈希：409，防止把已重开/已重裁的材料当当前材料返回。"""
-    response = asyncio.run(
-        _request_one(
-            f"/api/v1/imports/{prepared['job_id']}/bundles/q0001/pdf?bundle_hash={'f' * 64}",
-            Identity(user_id=USER_ID, role=UserRole.admin),
-        )
-    )
-    assert response.status_code == 409, response.text[:300]
-    assert response.json()["error"]["code"] == "VERSION_CONFLICT"
-
-
-def test_material_routes_emit_no_for_update(prepared):
-    """材料 GET 真实执行的 SQL 不含 FOR UPDATE；fence 摘要查询确实执行。"""
-    statements: list[str] = []
-
-    def capture(_conn, _cursor, statement, _params, _context, _many):
-        statements.append(statement)
-
-    engine = TestSessionLocal.kw["bind"].sync_engine
-    event.listen(engine, "before_cursor_execute", capture)
-    try:
-        responses = asyncio.run(
-            _request_all(_paths(prepared), Identity(user_id=USER_ID, role=UserRole.admin))
-        )
-    finally:
-        event.remove(engine, "before_cursor_execute", capture)
-
-    for name, response in responses.items():
-        assert response.status_code == 200, (name, response.text[:300])
-    assert [sql for sql in statements if "FOR UPDATE" in sql.upper()] == []
-    assert any("jsonb_agg" in sql for sql in statements), "fence 摘要查询缺失"
-    assert [sql for sql in statements if sql.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))] == []
-
-
-def test_material_get_is_fully_buffered_before_return(prepared):
-    """材料 GET 返回物化后的 Response：有 content-length 且没有流式迭代器。
-
-    FileResponse/延迟迭代器会在 fence 之后才读库或读盘，必须证明不存在这种路径。
-    """
-    response = asyncio.run(
-        _request_one(_paths(prepared)["candidate_pdf"], Identity(user_id=USER_ID, role=UserRole.admin))
-    )
-    assert response.status_code == 200, response.text[:300]
-    assert response.headers.get("content-length") == str(len(response.content))
-    assert len(response.content) == len(prepared["crop_pdf"])
-    assert response.headers.get("transfer-encoding") is None
-    # 已知的流式/文件响应约定：FastAPI 的 FileResponse 不会带 content-length。
-    assert "content-disposition" not in response.headers
 
 
 def test_supplement_figure_then_reads_through_fenced_get(prepared, sessions):

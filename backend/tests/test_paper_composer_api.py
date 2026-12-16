@@ -9,16 +9,23 @@ from __future__ import annotations
 
 import uuid
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
-from httpx import AsyncClient
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
 
-from app.auth.identity import UserRole
+from app.auth.identity import Identity, UserRole
 from app.config import settings
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import USER_ID
 from tests.paper_composer_api_support import (
     ADMIN_USER_ID,
     OTHER_USER_ID,
+    TEST_JWT_SECRET,
     TITLE,
     acting_as,
     auth_headers,
@@ -42,6 +49,88 @@ from tests.paper_composer_support import (
     now,
     seed_question,
 )
+
+
+class _UnexpectedDbSession:
+    """纯 HTTP 校验/鉴权夹具的数据库哨兵：一旦发生任何数据库调用立即断言失败。"""
+
+    def __getattr__(self, name: str):
+        raise AssertionError(f"纯 HTTP 校验用例不应访问数据库: {name}")
+
+
+@pytest_asyncio.fixture
+async def composer_client(
+    committed_case: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """本模块 DB 夹具改用 committed_case（N+1 独占清理），复用原支架实现。"""
+    from tests import paper_composer_api_support
+
+    generator = paper_composer_api_support.composer_client.__wrapped__(
+        committed_case, tmp_path, monkeypatch
+    )
+    client_instance = await anext(generator)
+    try:
+        yield client_instance
+    finally:
+        await generator.aclose()
+
+
+@pytest_asyncio.fixture
+async def no_db_composer_client(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """仅测 FastAPI 参数校验/鉴权/身份投影的 HTTP 客户端，不触发数据库连接与清表。"""
+    from app.api.dependencies import get_current_identity
+    from app.database import get_async_session
+    from app.main import app
+    from app.services.paper_composer.session import get_composer_session
+
+    root = tmp_path / "storage"
+    root.mkdir()
+    monkeypatch.setattr(settings, "STORAGE_ROOT", root)
+    monkeypatch.setattr(settings, "AUTH_BYPASS_FOR_TEST", "0")
+    saved_overrides = dict(app.dependency_overrides)
+
+    async def reject_session():
+        yield _UnexpectedDbSession()
+
+    app.dependency_overrides[get_composer_session] = reject_session
+    app.dependency_overrides[get_async_session] = reject_session
+    app.dependency_overrides[get_current_identity] = lambda: Identity(
+        user_id=USER_ID, role=UserRole.user
+    )
+
+    transport = ASGITransport(app=app)
+    try:
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(saved_overrides)
+
+
+@pytest.fixture
+def no_db_real_jwt(
+    no_db_composer_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """取消身份覆盖以测试真实 JWT 验签，同时保持零数据库连接。"""
+    from app.api.dependencies import get_current_identity
+    from app.main import app
+
+    del no_db_composer_client
+    previous = app.dependency_overrides.pop(get_current_identity, None)
+    monkeypatch.setattr(settings, "AUTH_BYPASS_FOR_TEST", "0")
+    monkeypatch.setattr(settings, "JWT_SECRET", TEST_JWT_SECRET)
+    monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
+    try:
+        yield
+    finally:
+        if previous is not None:
+            app.dependency_overrides[get_current_identity] = previous
 
 
 def assert_private_cache(response) -> None:
@@ -162,12 +251,12 @@ async def test_same_request_key_with_different_payload_conflicts(
     ],
 )
 async def test_strict_generate_input_is_rejected(
-    composer_client: AsyncClient, mutate
+    no_db_composer_client: AsyncClient, mutate
 ) -> None:
     body = build_body(choice=1)
     mutate(body)
 
-    response = await generate(composer_client, body)
+    response = await generate(no_db_composer_client, body)
 
     assert response.status_code == 422
     assert "detail" in response.json()
@@ -177,9 +266,9 @@ async def test_strict_generate_input_is_rejected(
 
 
 async def test_identity_projects_only_verified_identity(
-    composer_client: AsyncClient,
+    no_db_composer_client: AsyncClient,
 ) -> None:
-    response = await composer_client.get("/api/v1/paper-composer/identity")
+    response = await no_db_composer_client.get("/api/v1/paper-composer/identity")
 
     assert response.status_code == 200
     assert_private_cache(response)
@@ -189,30 +278,30 @@ async def test_identity_projects_only_verified_identity(
     assert payload["role"] == "user"
 
     with acting_as(ADMIN_USER_ID, UserRole.admin):
-        admin = await composer_client.get("/api/v1/paper-composer/identity")
+        admin = await no_db_composer_client.get("/api/v1/paper-composer/identity")
     assert admin.status_code == 200
     assert admin.json() == {"user_id": str(ADMIN_USER_ID), "role": "admin"}
 
 
 async def test_anonymous_and_bad_signature_are_401(
-    composer_client: AsyncClient, real_jwt: None
+    no_db_composer_client: AsyncClient, no_db_real_jwt: None
 ) -> None:
-    anonymous = await composer_client.get("/api/v1/paper-composer/identity")
+    anonymous = await no_db_composer_client.get("/api/v1/paper-composer/identity")
     assert anonymous.status_code == 401
     assert error_code(anonymous) == "INVALID_TOKEN"
 
-    generated = await generate(composer_client, build_body(choice=1))
+    generated = await generate(no_db_composer_client, build_body(choice=1))
     assert generated.status_code == 401
 
     bad_token = token_for(USER_ID, secret="wrong-secret-0123456789abcdef0123456789")
-    bad = await composer_client.get(
+    bad = await no_db_composer_client.get(
         "/api/v1/paper-composer/identity", headers=auth_headers(bad_token)
     )
     assert bad.status_code == 401
     assert error_code(bad) == "INVALID_TOKEN"
 
     good_token = token_for(USER_ID)
-    good = await composer_client.get(
+    good = await no_db_composer_client.get(
         "/api/v1/paper-composer/identity", headers=auth_headers(good_token)
     )
     assert good.status_code == 200
@@ -337,20 +426,17 @@ async def test_list_defaults_to_twenty_and_only_own_saved(
     assert other.json()["items"] == []
 
 
-@pytest.mark.parametrize(
-    ("query", "expected"),
-    [
-        ("page=0", 422),
-        ("page_size=0", 422),
-        ("page_size=101", 422),
-        ("page_size=100", 200),
-    ],
-)
+@pytest.mark.parametrize("query", ["page=0", "page_size=0", "page_size=101"])
 async def test_list_rejects_out_of_range_pagination(
-    composer_client: AsyncClient, query: str, expected: int
+    no_db_composer_client: AsyncClient, query: str
 ) -> None:
-    response = await composer_client.get(f"/api/v1/composed-papers?{query}")
-    assert response.status_code == expected
+    response = await no_db_composer_client.get(f"/api/v1/composed-papers?{query}")
+    assert response.status_code == 422
+
+
+async def test_list_accepts_max_page_size(composer_client: AsyncClient) -> None:
+    response = await composer_client.get("/api/v1/composed-papers?page_size=100")
+    assert response.status_code == 200
 
 
 async def test_detail_and_figures_respect_declared_state(
@@ -658,9 +744,9 @@ async def test_options_without_catalogs_is_still_available(
 
 
 async def test_options_requires_identity(
-    composer_client: AsyncClient, real_jwt: None
+    no_db_composer_client: AsyncClient, no_db_real_jwt: None
 ) -> None:
-    response = await composer_client.get("/api/v1/paper-composer/options")
+    response = await no_db_composer_client.get("/api/v1/paper-composer/options")
 
     assert response.status_code == 401
     assert error_code(response) == "INVALID_TOKEN"
