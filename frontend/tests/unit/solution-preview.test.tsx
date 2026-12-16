@@ -477,4 +477,68 @@ describe('QuestionProcessingPanel 解答预览与决策', () => {
     expect(screen.queryByRole('region', { name: '新解答预览' })).not.toBeInTheDocument()
     expect(screen.getByText('第二题正式答案')).toBeInTheDocument()
   })
+
+  it('生成请求到达服务器但回包丢失后，显式刷新可找回预览，点击不保存后再生成必须使用新幂等键', async () => {
+    const user = userEvent.setup()
+    const formalRun = makeRun()
+    const recoveredPreview = makeRun({
+      id: 'run-preview-recovered',
+      status: 'ready',
+      result: makeSolutionCard({ final_answer: { text: '刷新找回的预览答案', step_ids: ['step:1'] } }),
+    })
+    const nextPreview = makeRun({
+      id: 'run-preview-next',
+      status: 'queued',
+      result: null,
+    })
+    const posts: Array<Record<string, unknown>> = []
+    let currentState = makeProcessing({ status: 'ready', run: formalRun, preview_run: null })
+
+    server.use(
+      http.get(`${BASE}/questions/q-1/processing`, () => HttpResponse.json(currentState)),
+      http.post(`${BASE}/questions/q-1/processing`, async ({ request }) => {
+        const body = await request.json() as Record<string, unknown>
+        posts.push(body)
+        if (posts.length === 1) {
+          // 请求已到达服务端并产生预览，但回包丢失
+          currentState = makeProcessing({ status: 'ready', run: formalRun, preview_run: recoveredPreview })
+          return HttpResponse.error()
+        }
+        currentState = makeProcessing({ status: 'ready', run: formalRun, preview_run: nextPreview })
+        return HttpResponse.json(currentState, { status: 202 })
+      }),
+      http.post(`${BASE}/questions/q-1/processing/run-preview-recovered/decision`, () => {
+        currentState = makeProcessing({ status: 'ready', run: formalRun, preview_run: null })
+        return HttpResponse.json(currentState)
+      }),
+    )
+
+    render(<QuestionProcessingPanel question={makeQuestion()} />)
+    expect(await screen.findByText('旧正式答案 -1')).toBeInTheDocument()
+
+    // 首次提交：回包丢失
+    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
+    let dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(await within(dialog).findByRole('alert')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: '返回' }))
+
+    // 显式刷新找回预览
+    await user.click(screen.getByRole('button', { name: '刷新生成状态' }))
+    const preview = await screen.findByRole('region', { name: '新解答预览' })
+    expect(preview).toHaveTextContent('刷新找回的预览答案')
+
+    // 点击不保存
+    await user.click(within(preview).getByRole('button', { name: '不保存' }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: '新解答预览' })).not.toBeInTheDocument())
+
+    // 再次生成必须使用新幂等键
+    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
+    dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
+    await waitFor(() => expect(posts).toHaveLength(2))
+    expect(posts[1].idempotency_key).not.toBe(posts[0].idempotency_key)
+    expect(posts[1]).toMatchObject({ mode: 'solution', preview: true })
+  })
 })

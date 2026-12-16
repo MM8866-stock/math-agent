@@ -628,8 +628,34 @@ describe('paper reader', () => {
 
   it('writes only after confirmation and shows the refreshed answer after closing', async () => {
     const paperCalls = paperReads([row(1)])
-    let state = processing('q-1')
+    const previewCard = solutionCard({
+      final_answer: { text: '新生成的答案', step_ids: ['s1'] },
+      steps: [step('s1', '先求导再比较', ['证据丙'])],
+    })
+    const previewRun: NonNullable<QuestionProcessingDto['run']> = {
+      id: 'run-preview-q-1',
+      status: 'ready',
+      input_hash: 'hash-1',
+      created_at: '2026-07-12T00:00:00Z',
+      started_at: '2026-07-12T00:00:00Z',
+      finished_at: '2026-07-12T00:01:00Z',
+      attempts: 1,
+      error_code: null,
+      error_message: null,
+      protocol_version: 'v1',
+      catalog_version: 'c1',
+      mode: 'solution',
+      model: { model_name: 'test-model', config_version: 1, process_policy_version: 1 },
+      result: previewCard,
+    }
+    let state = processing('q-1', { preview_run: null })
     const posts: unknown[] = []
+    const decisions: Array<{ runId: string; body: unknown }> = []
+    let resolveDecision!: () => void
+    const decisionPending = new Promise<void>((resolve) => {
+      resolveDecision = resolve
+    })
+
     server.use(
       http.get(`${BASE}/questions/:questionId`, ({ params }) =>
         HttpResponse.json(question(String(params.questionId))),
@@ -640,13 +666,13 @@ describe('paper reader', () => {
       ),
       http.post(`${BASE}/questions/:questionId/processing`, async ({ request }) => {
         posts.push(await request.json())
-        state = readyProcessing(
-          'q-1',
-          solutionCard({
-            final_answer: { text: '新生成的答案', step_ids: ['s1'] },
-            steps: [step('s1', '先求导再比较', ['证据丙'])],
-          }),
-        )
+        state = processing('q-1', { preview_run: previewRun })
+        return HttpResponse.json(state)
+      }),
+      http.post(`${BASE}/questions/:questionId/processing/:runId/decision`, async ({ params, request }) => {
+        decisions.push({ runId: String(params.runId), body: await request.json() })
+        await decisionPending
+        state = readyProcessing('q-1', previewCard, { preview_run: null })
         return HttpResponse.json(state)
       }),
     )
@@ -656,7 +682,7 @@ describe('paper reader', () => {
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: '生成解答' }))
-    const dialog = await screen.findByRole('dialog', { name: '生成答案与解析' })
+    let dialog = await screen.findByRole('dialog', { name: '生成答案与解析' })
     await waitFor(() =>
       expect(within(dialog).getByRole('button', { name: '生成答案与解析' })).toBeEnabled(),
     )
@@ -667,13 +693,33 @@ describe('paper reader', () => {
     await user.click(within(confirm).getByRole('button', { name: '确认生成' }))
 
     await waitFor(() => expect(posts).toHaveLength(1))
-    expect(posts[0]).toMatchObject({ version: 1, input_hash: 'hash-1', mode: 'solution' })
+    expect(posts[0]).toMatchObject({ version: 1, input_hash: 'hash-1', mode: 'solution', preview: true })
     expect(writeLog).toEqual(['POST /api/v1/questions/q-1/processing'])
-    expect(await within(dialog).findByText('新生成的答案')).toBeVisible()
+    expect(await within(dialog).findByRole('region', { name: '新解答预览' })).toHaveTextContent('新生成的答案')
 
+    // 未保存前关闭窗口：卷内仍为原状态，入口变为「查看解答预览」
     await user.click(within(dialog).getByRole('button', { name: '关闭生成窗口' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '生成答案与解析' })).not.toBeInTheDocument())
+    expect(screen.getByText('暂无 AI 解答')).toBeVisible()
+    expect(screen.queryByText('新生成的答案')).not.toBeInTheDocument()
+
+    // 重开后点击「保存解答」，请求未完成时禁用关闭按钮且 Esc 不关闭
+    await user.click(await screen.findByRole('button', { name: '查看解答预览' }))
+    dialog = await screen.findByRole('dialog', { name: '生成答案与解析' })
+    const preview = await within(dialog).findByRole('region', { name: '新解答预览' })
+    await user.click(within(preview).getByRole('button', { name: '保存解答' }))
+
+    await waitFor(() => expect(decisions).toHaveLength(1))
+    expect(within(dialog).getByRole('button', { name: '关闭生成窗口' })).toBeDisabled()
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('dialog', { name: '生成答案与解析' })).toBeInTheDocument()
+
+    resolveDecision()
     await waitFor(() => expect(paperCalls.questionLoads()).toBeGreaterThan(1))
+    if (screen.queryByRole('dialog', { name: '生成答案与解析' })) {
+      await user.click(within(dialog).getByRole('button', { name: '关闭生成窗口' }))
+    }
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '生成答案与解析' })).not.toBeInTheDocument())
     expect(await screen.findByText('新生成的答案')).toBeVisible()
     expect(screen.queryByText('暂无 AI 解答')).not.toBeInTheDocument()
   })
