@@ -8,9 +8,21 @@ from pydantic import JsonValue, model_validator
 from app.services.imports.ai_review_compact import Evidence, _has_content
 from app.services.imports.ai_review_contract import Identifier, _Strict
 from app.services.imports.ai_review_reprints import FigureExclusion, FigureProof, exclusion_pairs
+from app.services.imports.ai_review_text import verification_failure_code
 from app.services.imports.ai_review_transcription_v4 import FieldName
 
 DisplayStatus = Literal["passed", "corrected", "needs_review", "failed", "stale"]
+FailureReason = Literal[
+    "timeout",
+    "service_error",
+    "model_unavailable",
+    "budget_exhausted",
+    "latex_invalid",
+    "response_invalid",
+    "source_invalid",
+    "secondary_failed",
+    "record_invalid",
+]
 DisplayField = FieldName
 Action = Literal["add", "remove", "replace", "deduplicate", "reassign", "reorder", "exclude_figure", "none"]
 Outcome = Literal["applied", "verified", "pending", "rejected", "unresolved"]
@@ -89,11 +101,14 @@ class ReviewDisplay(_Strict):
     status: DisplayStatus
     items: list[DisplayItem]
     stale_reason: Literal["content_changed"] | None = None
+    failure_reason: FailureReason | None = None
 
     @model_validator(mode="after")
     def coherent_status(self):
         if self.stale_reason and self.status != "stale":
             raise ValueError("只有过期记录可声明失效原因")
+        if self.failure_reason and self.status != "failed":
+            raise ValueError("只有失败记录可声明失败原因")
         if self.status in ("passed", "corrected"):
             outcomes = {item.outcome for item in self.items}
             if outcomes - {"applied", "verified"} or ("applied" in outcomes) != (self.status == "corrected"):
@@ -127,6 +142,73 @@ def applied_exclusions(request: dict, figures: list, operations: list[dict]) -> 
     pairs = [FigureProof.model_validate({k: op[k] for k in FigureProof.model_fields}) for op in operations
              if new.get(op["figure_id"]) == op["kept_figure_id"]]
     return AppliedExclusions(before=len(figures) - len(prior), after=len(figures) - len(final), pairs=pairs).model_dump()
+
+
+# 仅依据后端可信错误码、后端固定中文校验文案与二审结构化元数据归类，绝不透传模型自由文本或上游正文。
+_FAILURE_REASON_BY_CODE: dict[str, FailureReason] = {
+    "ai_review_timeout": "timeout",
+    "secondary_review_timeout": "timeout",
+    "timeout": "timeout",
+    "ai_review_call_failed": "service_error",
+    "secondary_review_call_failed": "service_error",
+    "ai_review_internal_error": "service_error",
+    "ai_review_receipt_unknown": "service_error",
+    "ai_review_interrupted": "service_error",
+    "ai_review_model_unavailable": "model_unavailable",
+    "ai_review_config_invalid": "model_unavailable",
+    "secondary_review_unavailable": "model_unavailable",
+    "secondary_review_unconfigured": "model_unavailable",
+    "secondary_review_disabled": "model_unavailable",
+    "secondary_review_model_unavailable": "model_unavailable",
+    "ai_review_budget_exhausted": "budget_exhausted",
+    "ai_review_invalid_response": "response_invalid",
+    "ai_review_identity_mismatch": "response_invalid",
+    "ai_review_image_coverage": "response_invalid",
+    "ai_review_generation_forbidden": "response_invalid",
+    "ai_review_post_repair_verify_invalid": "response_invalid",
+    "ai_review_post_repair_verify_mismatch": "response_invalid",
+    "ai_review_post_repair_verify_coverage": "response_invalid",
+    "ai_review_figure_mapping_incomplete": "response_invalid",
+    "ai_review_source_missing": "source_invalid",
+    "ai_review_source_invalid": "source_invalid",
+    "ai_review_source_too_large": "source_invalid",
+    "ai_review_input_too_large": "source_invalid",
+    "ai_review_post_repair_verify_input_too_large": "source_invalid",
+    "ai_review_source_changed": "source_invalid",
+    "ai_review_post_repair_verify_failed": "secondary_failed",
+}
+
+
+def _map_failure_code(code: object, message: object = None) -> FailureReason | None:
+    if not isinstance(code, str) or not code:
+        return None
+    if code == "ai_review_invalid_response" and isinstance(message, str) and (
+        "LaTeX" in message or "非法控制字符" in message
+    ):
+        return "latex_invalid"
+    return _FAILURE_REASON_BY_CODE.get(code)
+
+
+def _classify_failure_reason(record: dict, public: dict) -> FailureReason | None:
+    verify = public.get("post_repair_verification")
+    if isinstance(verify, dict) and verify.get("triggered") and not verify.get("verified"):
+        verify_code = verify.get("failure_code") or verify.get("skip_reason") or verification_failure_code(record)
+        mapped = _map_failure_code(verify_code)
+        if mapped is not None:
+            return mapped
+        if verify.get("failure_kind") == "technical":
+            return "secondary_failed"
+    fallback: FailureReason | None = None
+    for row in reversed(public.get("issues", [])):
+        if not isinstance(row, dict):
+            continue
+        mapped = _map_failure_code(row.get("code"), row.get("message"))
+        if mapped is None:
+            continue
+        if mapped != "secondary_failed":
+            return mapped
+        fallback = mapped
+    return fallback
 
 
 # 仅翻译已知业务代码，未编码的历史记录不从 reason、message 或证据文案猜测原因。
@@ -262,11 +344,13 @@ def _display(record: dict, public: dict) -> ReviewDisplay:
                 details["evidence"] = observations[field]["evidence"]
             items.append(DisplayItem(field=field, outcome=outcome, **details))
         proposed_fields = {item.field for item in items if item.outcome == outcome and item.field}
-        for row in verify["issues"]:
+        for row in verify.get("issues", []):
             item = _problem(row, outcome=outcome)
+            if status == "failed" and item.field is None and item.issue_type is None:
+                continue
             if item.field not in proposed_fields and item not in items:
                 items.append(item)
-        if not any(item.outcome == outcome for item in items):
+        if status != "failed" and not any(item.outcome == outcome for item in items):
             items.append(DisplayItem(action="none", outcome=outcome))
     elif verify.get("triggered"):
         items.append(DisplayItem(action="none", outcome="verified"))
@@ -305,6 +389,8 @@ def _display(record: dict, public: dict) -> ReviewDisplay:
     for row in public.get("issues", []):
         if not has_problem or row.get("code") in _ISSUES:
             item = _problem(row)
+            if status == "failed" and item.field is None and item.issue_type is None:
+                continue
             if item not in items:
                 items.append(item)
     if status == "passed":
@@ -314,10 +400,14 @@ def _display(record: dict, public: dict) -> ReviewDisplay:
             status = "corrected"
     if status == "needs_review" and not any(item.outcome in ("pending", "unresolved", "rejected") for item in items):
         items.append(DisplayItem(action="none", outcome="pending"))
-    display = ReviewDisplay(status=status, items=items)
+    extra: dict[str, object] = {}
     if status == "stale" and record.get("stale_reason") == "content_changed":
-        display.stale_reason = "content_changed"
-    return display
+        extra["stale_reason"] = "content_changed"
+    elif status == "failed":
+        failure_reason = _classify_failure_reason(record, public)
+        if failure_reason is not None:
+            extra["failure_reason"] = failure_reason
+    return ReviewDisplay(status=status, items=items, **extra)
 
 
 def public_review_display(record: dict, public: dict) -> dict:
@@ -325,8 +415,15 @@ def public_review_display(record: dict, public: dict) -> dict:
         display = _display(record, public)
     except (ValueError, TypeError, RecursionError):
         # 兼容损坏的旧审计，明确标记异常，不能据此新造通过或已应用记录。
-        display = ReviewDisplay(
-            status="stale" if public.get("status") == "stale" else "failed",
-            items=[DisplayItem(action="none", outcome="unresolved", code="invalid_review_record")],
-        )
+        if public.get("status") == "stale":
+            display = ReviewDisplay(
+                status="stale",
+                items=[DisplayItem(action="none", outcome="unresolved", code="invalid_review_record")],
+            )
+        else:
+            display = ReviewDisplay(
+                status="failed",
+                items=[],
+                failure_reason="record_invalid",
+            )
     return display.model_dump(exclude_unset=True)

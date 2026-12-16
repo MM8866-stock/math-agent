@@ -16,10 +16,12 @@ from app.services.imports.ai_review_display import (
     AppliedExclusions,
     DisplayField,
     DisplayStatus,
+    FailureReason,
     IssueType,
     Outcome,
     ReviewDisplay,
     applied_exclusions,
+    public_review_display,
 )
 from app.services.imports.ai_review_native_schema import transcription_v7_native_schema
 from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
@@ -281,6 +283,7 @@ def test_display_enum_sync_and_optional_frontend_parity():
         ("issues", IssueType),
         ("actions", Action),
         ("outcomes", Outcome),
+        ("failureReasons", FailureReason),
     ):
         assert f"export const {name} = {json.dumps(get_args(enum_type))} as const" in rendered
     for issue, rule in REPAIR_RULES.items():
@@ -382,8 +385,10 @@ def test_serialize_ai_review_display_passed_corrected_needs_review_failed_stale(
     # 1. passed
     passed_rec = _base_record(status="passed")
     passed_view = serialize_ai_review(passed_rec)
+    assert "failure_reason" not in passed_view["display"]
     passed_display = ReviewDisplay.model_validate(passed_view["display"])
     assert passed_display.status == "passed"
+    assert passed_display.failure_reason is None
     assert all(item.outcome == "verified" for item in passed_display.items)
 
     # 2. corrected with before/after actual proof
@@ -394,6 +399,7 @@ def test_serialize_ai_review_display_passed_corrected_needs_review_failed_stale(
     corrected_rec = _base_record(status="passed", stem_text="旧题干", result=decision.result, validated=decision.response)
     corrected_rec["content_hash"] = "new-hash"
     corrected_view = serialize_ai_review(corrected_rec)
+    assert "failure_reason" not in corrected_view["display"]
     corrected_display = ReviewDisplay.model_validate(corrected_view["display"])
     assert corrected_display.status == "corrected"
     applied_items = [item for item in corrected_display.items if item.outcome == "applied"]
@@ -409,6 +415,7 @@ def test_serialize_ai_review_display_passed_corrected_needs_review_failed_stale(
     needs_rec = _base_record(status="needs_review")
     needs_rec["issues"] = [{"code": "ambiguous", "message": "字迹模糊"}]
     needs_view = serialize_ai_review(needs_rec)
+    assert "failure_reason" not in needs_view["display"]
     needs_display = ReviewDisplay.model_validate(needs_view["display"])
     assert needs_display.status == "needs_review"
     assert any(item.outcome == "unresolved" for item in needs_display.items)
@@ -419,11 +426,14 @@ def test_serialize_ai_review_display_passed_corrected_needs_review_failed_stale(
     failed_view = serialize_ai_review(failed_rec)
     failed_display = ReviewDisplay.model_validate(failed_view["display"])
     assert failed_display.status == "failed"
+    assert failed_display.failure_reason == "timeout"
+    assert failed_display.items == []
 
     # 5. stale (content_changed)
     stale_rec = _base_record(status="stale")
     stale_rec["stale_reason"] = "content_changed"
     stale_view = serialize_ai_review(stale_rec)
+    assert "failure_reason" not in stale_view["display"]
     stale_display = ReviewDisplay.model_validate(stale_view["display"])
     assert stale_display.status == "stale"
     assert stale_display.stale_reason == "content_changed"
@@ -728,3 +738,178 @@ def test_serialize_ai_review_display_resolved_confirmed_issue_does_not_turn_need
     display = ReviewDisplay.model_validate(view["display"])
     assert display.status == "corrected"
     assert not any(item.outcome in {"pending", "unresolved", "rejected"} for item in display.items)
+
+
+@pytest.mark.parametrize("status", ["passed", "corrected", "needs_review", "stale"])
+def test_review_display_rejects_failure_reason_when_not_failed(status):
+    items = (
+        [{"field": "stem_text", "outcome": "applied", "action": "replace", "before": "a", "after": "b", "evidence": _evidence()}]
+        if status == "corrected"
+        else []
+    )
+    with pytest.raises(ValidationError, match="只有失败记录可声明失败原因"):
+        ReviewDisplay.model_validate({"status": status, "items": items, "failure_reason": "timeout"})
+
+
+def test_review_display_rejects_unknown_failure_reason():
+    with pytest.raises(ValidationError):
+        ReviewDisplay.model_validate({"status": "failed", "items": [], "failure_reason": "unknown_reason"})
+
+
+@pytest.mark.parametrize(
+    ("code", "message", "expected_reason"),
+    [
+        ("ai_review_invalid_response", "AI 审核生成的修正内容存在 LaTeX 语法未闭合，请人工核对", "latex_invalid"),
+        ("ai_review_invalid_response", "AI 审核生成的修正内容包含非法控制字符，请人工核对", "latex_invalid"),
+        ("ai_review_invalid_response", "AI 审核生成的修正内容包含疑似误转义的 LaTeX 命令，请人工核对", "latex_invalid"),
+        ("ai_review_invalid_response", "AI 审核返回格式不完整或无效，请人工核对", "response_invalid"),
+        ("ai_review_identity_mismatch", "AI 审核结果与当前题目或材料不一致", "response_invalid"),
+        ("ai_review_image_coverage", "AI 审核未核对全部来源图片", "response_invalid"),
+        ("ai_review_generation_forbidden", "图文审核不能自动生成答案或解析，请人工核对", "response_invalid"),
+        ("ai_review_post_repair_verify_invalid", "修后二轮复核返回格式无效，已转人工核对", "response_invalid"),
+        ("ai_review_post_repair_verify_mismatch", "修后二轮复核与当前题目标识不一致，已转人工核对", "response_invalid"),
+        ("ai_review_post_repair_verify_coverage", "修后二轮复核未覆盖全部送审图片，已转人工核对", "response_invalid"),
+        ("ai_review_timeout", "AI 审核调用超时，请人工核对；其他题目继续审核", "timeout"),
+        ("secondary_review_timeout", "独立二审调用超时", "timeout"),
+        ("timeout", "调用超时", "timeout"),
+        ("ai_review_call_failed", "AI 审核网络调用失败，请人工核对；其他题目继续审核", "service_error"),
+        ("secondary_review_call_failed", "独立二审调用失败", "service_error"),
+        ("ai_review_internal_error", "AI 审核执行异常，请人工核对并检查服务", "service_error"),
+        ("ai_review_receipt_unknown", "审核已预占、已收结果或送达不明，未重复发送", "service_error"),
+        ("ai_review_interrupted", "审核中断", "service_error"),
+        ("ai_review_model_unavailable", "冻结的独立审核模型已不存在或停用", "model_unavailable"),
+        ("ai_review_config_invalid", "AI 审核调用配置无效，请检查配置", "model_unavailable"),
+        ("secondary_review_unavailable", "二次审核模型不可用", "model_unavailable"),
+        ("secondary_review_unconfigured", "二次审核未启用，已转人工核对", "model_unavailable"),
+        ("secondary_review_disabled", "二次审核已禁用", "model_unavailable"),
+        ("secondary_review_model_unavailable", "二次审核模型不可用", "model_unavailable"),
+        ("ai_review_budget_exhausted", "本题审核调用次数已用尽，请人工核对", "budget_exhausted"),
+        ("ai_review_source_missing", "本题没有完整的来源图片", "source_invalid"),
+        ("ai_review_source_invalid", "审核来源图片缺失、过大或摘要不符", "source_invalid"),
+        ("ai_review_source_too_large", "本题全部审核图片超过容量限制，请人工核对", "source_invalid"),
+        ("ai_review_input_too_large", "本题完整审核输入超过冻结容量限制，请人工核对", "source_invalid"),
+        ("ai_review_post_repair_verify_input_too_large", "修后二轮复核输入超过冻结容量限制，已转人工核对", "source_invalid"),
+        ("ai_review_source_changed", "审核期间来源材料发生变化，请人工核对", "source_invalid"),
+        ("ai_review_post_repair_verify_failed", "二次审核未通过，已转人工核对", "secondary_failed"),
+    ],
+)
+def test_serialize_ai_review_display_failed_classifies_reason_without_dummy_items(code, message, expected_reason):
+    rec = _base_record(status="failed")
+    rec["issues"] = [{"code": code, "message": message}]
+    view = serialize_ai_review(rec)
+    display = ReviewDisplay.model_validate(view["display"])
+    assert display.status == "failed"
+    assert display.failure_reason == expected_reason
+    assert display.items == []
+
+
+def test_serialize_ai_review_display_failed_keeps_real_structured_items_and_omits_unknown_reason():
+    # 命中 _ISSUES 的真实结构问题应保留条目，并同时给出结构化失败原因
+    rec = _base_record(status="failed")
+    rec["issues"] = [{"code": "ai_review_figure_mapping_incomplete", "message": "配图映射不确定，不能自动确认"}]
+    view = serialize_ai_review(rec)
+    display = ReviewDisplay.model_validate(view["display"])
+    assert display.status == "failed"
+    assert display.failure_reason == "response_invalid"
+    assert len(display.items) == 1
+    assert display.items[0].field == "figures"
+    assert display.items[0].issue_type == "figure_assignment"
+    assert display.items[0].outcome == "unresolved"
+
+    # 未知错误码不猜测 failure_reason，且不往 items 塞空兜底条目
+    unknown_rec = _base_record(status="failed")
+    unknown_rec["issues"] = [{"code": "legacy_unknown_error", "message": "未知失败"}]
+    unknown_view = serialize_ai_review(unknown_rec)
+    assert "failure_reason" not in unknown_view["display"]
+    unknown_display = ReviewDisplay.model_validate(unknown_view["display"])
+    assert unknown_display.status == "failed"
+    assert unknown_display.failure_reason is None
+    assert unknown_display.items == []
+
+
+def test_serialize_ai_review_display_failed_secondary_technical_modes():
+    # 1. 二审技术异常带具体 failure_code 且无初审提议字段：不塞空 DisplayItem
+    rec_timeout = _base_record(status="failed")
+    rec_timeout["issues"] = [{"code": "ai_review_post_repair_verify_failed", "message": "二次审核未通过：超时"}]
+    rec_timeout["post_repair_verification"] = {
+        "triggered": True,
+        "verified": False,
+        "reasons": ["solution_figure_found"],
+        "issues": [],
+        "failure_code": "ai_review_timeout",
+        "failure_kind": "technical",
+    }
+    view_timeout = serialize_ai_review(rec_timeout)
+    display_timeout = ReviewDisplay.model_validate(view_timeout["display"])
+    assert display_timeout.status == "failed"
+    assert display_timeout.failure_reason == "timeout"
+    assert display_timeout.items == []
+
+    # 2. 二审技术异常无更具体 failure_code 且无初审提议：回落 secondary_failed 且 items 为空
+    rec_generic = _base_record(status="failed")
+    rec_generic["issues"] = [{"code": "ai_review_post_repair_verify_failed", "message": "二次审核未通过"}]
+    rec_generic["post_repair_verification"] = {
+        "triggered": True,
+        "verified": False,
+        "reasons": ["large_rewrite:stem_text"],
+        "issues": [],
+        "failure_kind": "technical",
+    }
+    view_generic = serialize_ai_review(rec_generic)
+    display_generic = ReviewDisplay.model_validate(view_generic["display"])
+    assert display_generic.status == "failed"
+    assert display_generic.failure_reason == "secondary_failed"
+    assert display_generic.items == []
+
+    # 3. 二审技术异常前初审已有具体字段提议 + 真实结构问题：保留真实条目，跳过纯故障码
+    req = _request(stem_text="旧题干")
+    data = wire(req)
+    data["fields"]["stem_text"] = _typed_repair("建议题干", "text_incorrect", "replace")
+    rec_proposed = _base_record(status="failed", stem_text="旧题干", validated=data)
+    rec_proposed["issues"] = [
+        {"code": "ai_review_structural_gate", "message": "题目结构有疑问"},
+        {"code": "ai_review_post_repair_verify_failed", "message": "二次审核未通过：模型不可用"},
+    ]
+    rec_proposed["post_repair_verification"] = {
+        "triggered": True,
+        "verified": False,
+        "reasons": ["large_rewrite:stem_text"],
+        "issues": [],
+        "failure_code": "secondary_review_unavailable",
+        "failure_kind": "technical",
+    }
+    view_proposed = serialize_ai_review(rec_proposed)
+    display_proposed = ReviewDisplay.model_validate(view_proposed["display"])
+    assert display_proposed.status == "failed"
+    assert display_proposed.failure_reason == "model_unavailable"
+    assert any(
+        item.field == "stem_text" and item.issue_type == "text_incorrect"
+        and item.action == "replace" and item.outcome == "pending"
+        for item in display_proposed.items
+    )
+    assert any(
+        item.issue_type == "structure_inconsistent" and item.code == "ai_review_structural_gate"
+        for item in display_proposed.items
+    )
+    assert all(item.code != "ai_review_post_repair_verify_failed" for item in display_proposed.items)
+    assert all(item.field is not None or item.issue_type is not None for item in display_proposed.items)
+
+
+def test_public_review_display_corrupted_record_fallback():
+    # 非 stale 损坏记录兜底返回 items=[] + failure_reason="record_invalid"
+    broken_non_stale = public_review_display({"result": {"broken": True}}, {"status": "passed"})
+    assert broken_non_stale == {"status": "failed", "items": [], "failure_reason": "record_invalid"}
+    ReviewDisplay.model_validate(broken_non_stale)
+
+    unknown_status = public_review_display({}, {"status": "unexpected"})
+    assert unknown_status == {"status": "failed", "items": [], "failure_reason": "record_invalid"}
+    ReviewDisplay.model_validate(unknown_status)
+
+    # stale 损坏记录保持原状（不声明 failure_reason）
+    broken_stale = public_review_display({"result": {"broken": True}}, {"status": "stale"})
+    assert broken_stale == {
+        "status": "stale",
+        "items": [{"outcome": "unresolved", "action": "none", "code": "invalid_review_record"}],
+    }
+    assert "failure_reason" not in broken_stale
+    ReviewDisplay.model_validate(broken_stale)

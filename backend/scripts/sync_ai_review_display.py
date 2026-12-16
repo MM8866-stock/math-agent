@@ -19,6 +19,7 @@ def render() -> str:
         "issues": contract.IssueType,
         "actions": contract.Action,
         "outcomes": contract.Outcome,
+        "failureReasons": contract.FailureReason,
     }
     lines = ["// 由 backend/scripts/sync_ai_review_display.py 生成，请勿手工修改。"]
     for name, enum in enums.items():
