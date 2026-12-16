@@ -12,6 +12,7 @@ import pytest
 from tests.tier_router import (
     PRIMARY_TIERS,
     classify_test_item,
+    find_ci_l2_db_files,
     find_impacted_test_files,
     main as tier_router_main,
     plan_regression,
@@ -43,17 +44,58 @@ def test_classify_test_item_enforces_mutually_exclusive_tiers():
 
 
 def test_plan_regression_skips_backend_on_frontend_or_docs_only_changes():
-    for changes in (
-        ["frontend/src/app/page.tsx", "docs/README.md"],
-        ["AGENTS.md", ".codex/config.toml"],
-    ):
-        plan = plan_regression(tier="auto", changed_files=changes, repo_root=REPO_ROOT)
-        assert plan.effective_tier == "skip"
-        assert plan.run_backend is False
-        assert not (plan.run_unit or plan.run_db or plan.run_offline_e2e or plan.run_migration)
+    fe_and_docs = plan_regression(
+        tier="auto",
+        changed_files=["frontend/src/app/page.tsx", "docs/README.md"],
+        repo_root=REPO_ROOT,
+    )
+    assert fe_and_docs.effective_tier == "skip"
+    assert fe_and_docs.run_backend is False
+    assert fe_and_docs.run_frontend is True
+    assert not (
+        fe_and_docs.run_unit
+        or fe_and_docs.run_db
+        or fe_and_docs.run_offline_e2e
+        or fe_and_docs.run_migration
+    )
+
+    docs_only = plan_regression(
+        tier="auto",
+        changed_files=["AGENTS.md", ".codex/config.toml"],
+        repo_root=REPO_ROOT,
+    )
+    assert docs_only.effective_tier == "skip"
+    assert docs_only.run_backend is False
+    assert docs_only.run_frontend is False
 
 
-def test_plan_regression_l2_runs_core_only_for_ordinary_business_changes():
+def test_plan_regression_skips_frontend_on_pure_backend_changes_but_keeps_shared_e2e():
+    be_only = plan_regression(
+        tier="auto",
+        changed_files=["backend/app/services/questions/queries.py"],
+        repo_root=REPO_ROOT,
+    )
+    assert be_only.run_backend is True
+    assert be_only.run_frontend is False
+
+    shared_zjw = plan_regression(
+        tier="auto",
+        changed_files=["scripts/zjw/render-paper.mjs"],
+        repo_root=REPO_ROOT,
+    )
+    assert shared_zjw.run_backend is True
+    assert shared_zjw.run_frontend is True
+
+    explicit_l3 = plan_regression(
+        tier="l3",
+        changed_files=["backend/app/services/questions/queries.py"],
+        repo_root=REPO_ROOT,
+    )
+    assert explicit_l3.run_backend is True
+    assert explicit_l3.run_frontend is True
+
+
+def test_plan_regression_l2_runs_core_and_dynamic_impacted_db_suites():
     plan = plan_regression(
         tier="l2",
         changed_files=["backend/app/services/questions/queries.py"],
@@ -67,6 +109,26 @@ def test_plan_regression_l2_runs_core_only_for_ordinary_business_changes():
     assert plan.run_migration is False
     assert plan.pytest_mark_expr == "unit or db"
     assert plan.escalation_reasons == ()
+    assert "tests/test_question_api.py" in plan.ci_l2_db_files
+    assert "tests/test_security.py" in plan.ci_l2_db_files
+
+
+@pytest.mark.parametrize(
+    ("changed_path", "expected_test_file"),
+    [
+        ("backend/app/api/papers.py", "tests/test_paper_api.py"),
+        ("backend/app/services/papers/queries.py", "tests/test_paper_api.py"),
+        ("backend/app/api/questions.py", "tests/test_question_api.py"),
+        ("backend/app/services/questions/publishing.py", "tests/test_question_api.py"),
+        ("backend/app/api/reviews.py", "tests/test_ai_review_engine.py"),
+        ("backend/app/services/imports/submission.py", "tests/test_import_file_api.py"),
+        ("backend/app/services/settings/usage_accounting.py", "tests/test_settings_api.py"),
+    ],
+)
+def test_ci_l2_db_files_seals_business_domain_blind_spots(changed_path: str, expected_test_file: str):
+    """验证云端 L2 在改动常规业务接口与服务时动态并入对应业务集成测试，消除硬编码白名单漏检。"""
+    l2_files = find_ci_l2_db_files([changed_path], repo_root=REPO_ROOT)
+    assert expected_test_file in l2_files
 
 
 def test_plan_regression_l2_dynamically_adds_migration_and_offline_e2e():
@@ -152,6 +214,22 @@ def test_plan_regression_l1_targets_impacted_files_and_falls_back_to_unit():
     assert default_l1.run_unit is True and default_l1.run_db is False
 
 
+def test_ast_cache_invalidates_when_test_file_content_changes(tmp_path: Path):
+    fake_repo = tmp_path / "repo"
+    (fake_repo / "backend" / "app").mkdir(parents=True)
+    (fake_repo / "backend" / "tests").mkdir(parents=True)
+    (fake_repo / "backend" / "app" / "alpha.py").write_text("X = 1\n", encoding="utf-8")
+    (fake_repo / "backend" / "app" / "beta.py").write_text("Y = 2\n", encoding="utf-8")
+    test_file = fake_repo / "backend" / "tests" / "test_sample.py"
+    test_file.write_text("import app.alpha\n", encoding="utf-8")
+
+    assert find_impacted_test_files(["backend/app/alpha.py"], repo_root=fake_repo) == ("tests/test_sample.py",)
+    assert find_impacted_test_files(["backend/app/beta.py"], repo_root=fake_repo) == ()
+
+    test_file.write_text("import app.beta  # updated\n", encoding="utf-8")
+    assert find_impacted_test_files(["backend/app/beta.py"], repo_root=fake_repo) == ("tests/test_sample.py",)
+
+
 def test_tier_router_cli_and_github_output(tmp_path: Path, capsys):
     gh_out = tmp_path / "github_output.txt"
     rc = tier_router_main(
@@ -170,12 +248,16 @@ def test_tier_router_cli_and_github_output(tmp_path: Path, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["effective_tier"] == "l2"
     assert payload["pytest_mark_expr"] == "unit or db"
+    assert payload["run_frontend"] is False
     kv = dict(line.split("=", 1) for line in gh_out.read_text(encoding="utf-8").splitlines() if line)
     assert kv["effective_tier"] == "l2"
+    assert kv["run_backend"] == "true"
+    assert kv["run_frontend"] == "false"
     assert kv["run_unit"] == "true"
     assert kv["run_db"] == "true"
     assert kv["run_offline_e2e"] == "false"
     assert kv["run_migration"] == "false"
+    assert "tests/test_question_api.py" in kv["ci_l2_db_files"].split()
 
 
 def test_pytest_tryfirst_auto_markers_partition_selected_modules():

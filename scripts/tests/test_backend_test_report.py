@@ -135,3 +135,41 @@ class BackendReportTest(unittest.TestCase):
         self.assertEqual(index["latest"]["pass_rate_percent"], 100)
         self.assertEqual(report.refresh(self.root), index)
         self.assertIn("6:35", (self.root / "backend-tests/latest.md").read_text())
+
+    def test_ci_sharded_l3_report_verifies_all_shards_and_fails_on_missing_shard(self):
+        run = self.run_dir("ci-sharded")
+        meta = report.read_json(run / "run.json")
+        report.write_json(run / "run.json", dict(meta, source="ci"))
+        report.write_json(
+            run / "collection.json",
+            [
+                "tests/test_a.py::test_1",
+                "tests/test_b.py::test_2",
+                "tests/test_c.py::test_3",
+            ],
+        )
+        report.write_json(run / "plan_summary.json", {"groups_count": 3})
+        for idx, mod, case in [
+            (0, "tests.test_a", "test_1"),
+            (1, "tests.test_b", "test_2"),
+            (2, "tests.test_c", "test_3"),
+        ]:
+            (run / f"shard-{idx}.xml").write_text(
+                f'<testsuite tests="1"><testcase classname="{mod}" name="{case}" time="1.0"/></testsuite>'
+            )
+
+        step = self.root / "sharded_job.md"
+        with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(step)):
+            self.assertEqual(report.finish(run, 0), 0)
+        summary = report.read_json(run / "summary.json")
+        self.assertTrue(summary["complete"])
+        self.assertEqual(summary["status"], "passed")
+        self.assertEqual(summary["passed"], 3)
+
+        # 若任意一片崩溃未产出 XML，必须 Fail-Closed 标记为 incomplete 并返回非零退出码。
+        (run / "shard-2.xml").unlink()
+        with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(step)):
+            self.assertEqual(report.finish(run, 0), 1)
+        broken_summary = report.read_json(run / "summary.json")
+        self.assertFalse(broken_summary["complete"])
+        self.assertEqual(broken_summary["missing_reports"], ["shard-2.xml"])

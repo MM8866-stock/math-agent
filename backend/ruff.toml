@@ -1,5 +1,5 @@
-# 后端 Ruff 静态检查配置（从 backend/ 执行 `ruff check app/` 自动生效）。
-# 目标：把原工程规范中可机械判定的条款下沉为 CI 门禁。
+# 后端 Ruff 静态检查配置（从 backend/ 执行 `ruff check app/ tests/` 自动生效）。
+# 目标：把原工程规范中可机械判定的条款下沉为 CI 门禁，同时覆盖业务代码与测试代码。
 
 target-version = "py314"
 
@@ -29,3 +29,5 @@ ignore = [
 [lint.per-file-ignores]
 # 合法 CLI 输出入口允许使用 print。
 "app/cli.py" = ["T201"]
+# 测试目录启用完整语法、未定义符号、静默吞异常与 SQL 拼接门禁，仅豁免测试内局部常量命名与紧凑断言写法。
+"tests/**/*.py" = ["E701", "E702", "N806", "T201"]

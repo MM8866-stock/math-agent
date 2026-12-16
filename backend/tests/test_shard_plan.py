@@ -472,3 +472,64 @@ def test_verify_handles_only_verified_dynamic_param_ids():
     assert drifted_dup.ok is False
     assert drifted_dup.extra == {pdf_exe2: 1}
     assert drifted_dup.duplicates == {pdf_exe2: 2}
+
+
+def test_cli_weights_option_and_tracked_shard_weights_file(tmp_path: Path, capsys):
+    weights_file = Path(__file__).resolve().parent / "shard_weights.json"
+    assert weights_file.is_file(), "缺少供云端 L3 均衡三路并行的基准权重文件 tests/shard_weights.json"
+    tracked_weights = json.loads(weights_file.read_text(encoding="utf-8"))
+    assert len(tracked_weights) >= 250
+    assert all(
+        isinstance(k, str) and k.startswith("tests/") and isinstance(v, (int, float)) and v >= 0
+        for k, v in tracked_weights.items()
+    )
+
+    collection_path = tmp_path / "collection.json"
+    collection_payload = build_collection_payload(
+        [
+            "tests/test_heavy.py::test_1",
+            "tests/test_mid_a.py::test_1",
+            "tests/test_mid_b.py::test_1",
+            "tests/test_light.py::test_1",
+            "tests/test_untracked_new.py::test_1",
+            "tests/test_untracked_new.py::test_2",
+        ]
+    )
+    collection_path.write_text(json.dumps(collection_payload), encoding="utf-8")
+
+    custom_weights = tmp_path / "weights.json"
+    custom_weights.write_text(
+        json.dumps(
+            {
+                "tests/test_heavy.py": 18.0,
+                "tests/test_mid_a.py": 10.0,
+                "tests/test_mid_b.py": 10.0,
+                "tests/test_light.py": 6.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    shards_dir = tmp_path / "shards"
+    assert (
+        main(
+            [
+                "--collection",
+                str(collection_path),
+                "--weights",
+                str(custom_weights),
+                "--groups",
+                "3",
+                "--out",
+                str(shards_dir),
+            ]
+        )
+        == 0
+    )
+    _ = capsys.readouterr()
+    summary = json.loads((shards_dir / "plan_summary.json").read_text(encoding="utf-8"))
+    assert summary["disjoint"] is True
+    assert summary["union_matches_collection"] is True
+    assert summary["used_fallback_rate"] is False
+    assert summary["history"]["weights_module_count"] == 4
+    assert summary["estimated_modules"]["tests/test_untracked_new.py"]["estimated_seconds"] == pytest.approx(20.0)

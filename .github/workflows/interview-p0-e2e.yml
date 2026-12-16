@@ -1,23 +1,70 @@
 name: Interview P0 owned E2E
 
 on:
+  schedule:
+    # 每日凌晨 03:30（北京时间 / UTC 19:30）自动拉取当前锁定镜像摘要执行全栈真实浏览器回归（与 03:00 L3 错峰）。
+    - cron: '30 19 * * *'
   workflow_dispatch:
     inputs:
       postgres_digest:
-        description: 'pgvector/pgvector PostgreSQL 16 digest (sha256:…, linux/amd64)'
-        required: true
+        description: 'pgvector/pgvector PostgreSQL 16 digest (sha256:…, linux/amd64；留空则自动解析当前锁定摘要)'
+        required: false
+        default: ''
         type: string
       redis_digest:
-        description: 'library/redis 7 digest (sha256:…, linux/amd64)'
-        required: true
+        description: 'library/redis 7 digest (sha256:…, linux/amd64；留空则自动解析当前锁定摘要)'
+        required: false
+        default: ''
         type: string
 
 permissions:
   contents: read
 
 jobs:
+  resolve-images:
+    name: Resolve immutable image digests
+    runs-on: ubuntu-24.04
+    outputs:
+      postgres_digest: ${{ steps.pin.outputs.postgres_digest }}
+      redis_digest: ${{ steps.pin.outputs.redis_digest }}
+    steps:
+      - name: Resolve or validate linux/amd64 sha256 digests
+        id: pin
+        env:
+          INPUT_PG_DIGEST: ${{ inputs.postgres_digest }}
+          INPUT_REDIS_DIGEST: ${{ inputs.redis_digest }}
+        run: |
+          set -euo pipefail
+          digest_pattern='^sha256:[a-f0-9]{64}$'
+
+          resolve_digest() {
+            local raw_input="$1" image_ref="$2"
+            if [[ -n "$raw_input" ]]; then
+              if [[ ! "$raw_input" =~ $digest_pattern ]]; then
+                echo "Invalid explicit digest for ${image_ref}: must be lowercase sha256." >&2
+                exit 2
+              fi
+              printf '%s\n' "$raw_input"
+              return 0
+            fi
+            docker --host unix:///var/run/docker.sock pull --quiet --platform linux/amd64 "$image_ref" >/dev/null
+            local repo_digest
+            repo_digest=$(docker --host unix:///var/run/docker.sock image inspect "$image_ref" --format '{{index .RepoDigests 0}}')
+            local resolved="${repo_digest#*@}"
+            if [[ ! "$resolved" =~ $digest_pattern ]]; then
+              echo "Failed to resolve canonical sha256 digest for ${image_ref}." >&2
+              exit 2
+            fi
+            printf '%s\n' "$resolved"
+          }
+
+          pg_digest=$(resolve_digest "$INPUT_PG_DIGEST" "docker.io/pgvector/pgvector:pg16")
+          redis_digest=$(resolve_digest "$INPUT_REDIS_DIGEST" "docker.io/library/redis:7")
+          printf 'postgres_digest=%s\nredis_digest=%s\n' "$pg_digest" "$redis_digest" >> "$GITHUB_OUTPUT"
+
   owned-e2e:
     name: Owned production E2E (${{ matrix.case }})
+    needs: resolve-images
     # This Playwright lock supports Ubuntu 24.04, not the newer ubuntu-latest image.
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -34,8 +81,8 @@ jobs:
     steps:
       - name: Validate image pins and runner prerequisites
         env:
-          PG_DIGEST: ${{ inputs.postgres_digest }}
-          REDIS_DIGEST: ${{ inputs.redis_digest }}
+          PG_DIGEST: ${{ needs.resolve-images.outputs.postgres_digest }}
+          REDIS_DIGEST: ${{ needs.resolve-images.outputs.redis_digest }}
         run: |
           digest_pattern='^sha256:[a-f0-9]{64}$'
           if [[ ! "$PG_DIGEST" =~ $digest_pattern || ! "$REDIS_DIGEST" =~ $digest_pattern ]]; then
@@ -60,16 +107,33 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - name: Install project dependencies
         run: |
           python3 -m pip install -r backend/requirements-dev.txt
           npm --prefix frontend ci
+      - name: Restore cached Playwright Chromium
+        id: pw_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/frontend/node_modules/.cache/ms-playwright
+          key: pw-owned-e2e-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
       - name: Install Chromium
         working-directory: frontend
-        run: ./node_modules/.bin/playwright install --with-deps chromium
+        env:
+          PW_HIT: ${{ steps.pw_cache.outputs.cache-hit }}
+        run: |
+          if [ "$PW_HIT" = "true" ]; then
+            ./node_modules/.bin/playwright install-deps chromium
+          else
+            ./node_modules/.bin/playwright install --with-deps chromium
+          fi
       - name: Pull pinned images into the same Docker Engine
         run: |
           docker --host unix:///var/run/docker.sock pull --platform linux/amd64 "$P0_PG_IMAGE"

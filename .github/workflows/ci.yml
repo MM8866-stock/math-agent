@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    # 每日凌晨 03:00（北京时间 / UTC 19:00）触发 L3 后端全量兜底回归，防止低频层腐烂。
+    # 每日凌晨 03:00（北京时间 / UTC 19:00）触发 L3 全量兜底回归，防止低频层腐烂。
     - cron: '0 19 * * *'
   workflow_dispatch:
     inputs:
@@ -25,34 +25,19 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  backend:
-    # 锁定的 Playwright 1.60 在 Ubuntu 26.04 上无法安装 Chromium。
+  # 第一阶段：零容器、零第三方依赖的秒级预检与多轨路由规划。
+  plan:
     runs-on: ubuntu-24.04
-    env:
-      DATABASE_URL_ASYNC: postgresql+asyncpg://postgres:test-password@127.0.0.1:5432/questionbank
-      DATABASE_URL_SYNC: postgresql+psycopg2://postgres:test-password@127.0.0.1:5432/questionbank
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: test-password
-          POSTGRES_DB: questionbank
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-      redis:
-        image: redis:7
-        ports: ['6379:6379']
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
+    outputs:
+      effective_tier: ${{ steps.tier.outputs.effective_tier }}
+      run_backend: ${{ steps.tier.outputs.run_backend }}
+      run_frontend: ${{ steps.tier.outputs.run_frontend }}
+      run_unit: ${{ steps.tier.outputs.run_unit }}
+      run_db: ${{ steps.tier.outputs.run_db }}
+      run_offline_e2e: ${{ steps.tier.outputs.run_offline_e2e }}
+      run_migration: ${{ steps.tier.outputs.run_migration }}
+      require_completeness_verify: ${{ steps.tier.outputs.require_completeness_verify }}
+      ci_l2_db_files: ${{ steps.tier.outputs.ci_l2_db_files }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,9 +45,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
-          cache: pip
-          cache-dependency-path: backend/requirements-dev.txt
-      - name: Resolve backend regression tier (L1/L2/L3)
+      - name: Resolve regression tier and cross-stack tracks (L1/L2/L3)
         id: tier
         working-directory: backend
         env:
@@ -84,20 +67,18 @@ jobs:
           fi
       - name: Run repository preflight
         run: python scripts/repository_preflight.py
-      - name: Test documentation validator and scaffold (stdlib only)
-        run: python -S -m unittest scripts/tests/test_check_docs.py scripts/tests/test_new_doc.py scripts/tests/test_backend_test_report.py -v
+      - name: Check cross-stack error codes and migration single-head contract
+        run: python -S scripts/check_cross_stack_contracts.py
+      - name: Test documentation validator, report, and contract checkers (stdlib only)
+        run: |
+          python -S -m unittest \
+            scripts/tests/test_check_docs.py \
+            scripts/tests/test_new_doc.py \
+            scripts/tests/test_backend_test_report.py \
+            scripts/tests/test_check_cross_stack_contracts.py \
+            -v
       - name: Check documentation guidelines
         run: python -S scripts/check_docs.py
-      - uses: actions/setup-node@v4
-        if: steps.tier.outputs.run_backend == 'true'
-        with:
-          node-version: '24'
-      - name: Install backend dependencies for isolated Python probes
-        if: steps.tier.outputs.run_backend == 'true'
-        run: |
-          python -m venv backend/.venv
-          backend/.venv/bin/python -m pip install -r backend/requirements-dev.txt
-          echo "$GITHUB_WORKSPACE/backend/.venv/bin" >> "$GITHUB_PATH"
       - name: Test HTTP contract harness and isolated Python probes
         if: steps.tier.outputs.run_offline_e2e == 'true'
         env:
@@ -106,122 +87,379 @@ jobs:
         run: |
           mkdir -m 700 "$PI_SCRATCH_DIR"
           python -S -m unittest discover -s tools/migration_parity/tests -t . -v
-      - name: Run lint
-        if: steps.tier.outputs.run_backend == 'true'
+
+  # 后端轨道 A（L2 常规合入门禁）：缓存虚拟环境 + 静态检查 + 纯单测 + 保底核心契约与动态受影响业务库表集。
+  backend-l2:
+    needs: plan
+    if: needs.plan.outputs.run_backend == 'true' && needs.plan.outputs.effective_tier != 'l3'
+    runs-on: ubuntu-24.04
+    env:
+      DATABASE_URL_ASYNC: postgresql+asyncpg://postgres:test-password@127.0.0.1:5432/questionbank
+      DATABASE_URL_SYNC: postgresql+psycopg2://postgres:test-password@127.0.0.1:5432/questionbank
+      PLAYWRIGHT_BROWSERS_PATH: /home/runner/.cache/ms-playwright
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: test-password
+          POSTGRES_DB: questionbank
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        id: setup_py
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: scripts/zjw/package-lock.json
+      - name: Restore cached backend virtualenv
+        id: venv_cache
+        uses: actions/cache@v4
+        with:
+          path: backend/.venv
+          key: venv-${{ runner.os }}-py${{ steps.setup_py.outputs.python-version }}-${{ hashFiles('backend/requirements*.txt') }}
+      - name: Install backend dependencies for isolated Python probes
+        env:
+          VENV_HIT: ${{ steps.venv_cache.outputs.cache-hit }}
+        run: |
+          if [ "$VENV_HIT" != "true" ]; then
+            python -m venv backend/.venv
+            backend/.venv/bin/python -m pip install -r backend/requirements-dev.txt
+          fi
+          echo "$GITHUB_WORKSPACE/backend/.venv/bin" >> "$GITHUB_PATH"
+      - name: Run lint (app and tests)
         working-directory: backend
-        run: ruff check app/
+        run: ruff check app/ tests/
       - name: Run typecheck
-        if: steps.tier.outputs.run_backend == 'true'
         working-directory: backend
         run: python -m basedpyright -p pyrightconfig.json
-      - name: Collect full test inventory for L3 completeness verification
-        id: l3_inventory
-        if: steps.tier.outputs.require_completeness_verify == 'true'
-        working-directory: backend
-        env:
-          MA_COLLECTION_OUT: ${{ runner.temp }}/tier-reports/collection.json
-        run: |
-          python -B ../scripts/backend_test_report.py start --ci-dir "${{ runner.temp }}/tier-reports"
-          python -B -m pytest --collect-only -q -p no:cacheprovider -p tests.shard_plan tests >/dev/null
-      # 第一层/基础纯单测层：不连接数据库、不启动容器，验证全部纯逻辑与安全/协议契约。
+      - name: Verify cloud workflow topology and gate contracts
+        run: python -m unittest scripts/tests/test_ci_workflow_contract.py -v
       - name: Test backend unit tier
-        if: steps.tier.outputs.run_unit == 'true'
+        if: needs.plan.outputs.run_unit == 'true'
         working-directory: backend
         env:
           ENV: testing
           AUTH_BYPASS_FOR_TEST: '0'
           PYTHONDONTWRITEBYTECODE: '1'
-        run: |
-          mkdir -p "${{ runner.temp }}/tier-reports"
-          python -B -m pytest -q -p no:cacheprovider -m unit tests \
-            --junitxml="${{ runner.temp }}/tier-reports/unit.xml"
+        run: python -B -m pytest -q -p no:cacheprovider -m unit tests
+      - name: Restore cached Playwright Chromium for offline E2E
+        id: pw_cache
+        if: needs.plan.outputs.run_offline_e2e == 'true'
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.cache/ms-playwright
+          key: pw-chromium-${{ runner.os }}-${{ hashFiles('scripts/zjw/package-lock.json') }}
       - name: Install Chromium for question renderer contracts
-        if: steps.tier.outputs.run_offline_e2e == 'true' || steps.tier.outputs.run_db == 'true'
+        if: needs.plan.outputs.run_offline_e2e == 'true'
         working-directory: scripts/zjw
+        env:
+          PW_HIT: ${{ steps.pw_cache.outputs.cache-hit }}
         run: |
           npm ci
-          npm exec -- playwright install --with-deps chromium
-      # 专项离线端到端工装层：仅在触碰离线运行壳/存储/鉴权/脚本或升级至 L3 时执行。
+          if [ "$PW_HIT" = "true" ]; then
+            npm exec -- playwright install-deps chromium
+          else
+            npm exec -- playwright install --with-deps chromium
+          fi
       - name: Test offline E2E harness tier
-        if: steps.tier.outputs.run_offline_e2e == 'true'
+        if: needs.plan.outputs.run_offline_e2e == 'true'
         working-directory: backend
         env:
           ENV: testing
           AUTH_BYPASS_FOR_TEST: '0'
           PYTHONDONTWRITEBYTECODE: '1'
-        run: |
-          mkdir -p "${{ runner.temp }}/tier-reports"
-          python -B -m pytest -q -p no:cacheprovider -m offline_e2e tests \
-            --junitxml="${{ runner.temp }}/tier-reports/offline_e2e.xml"
-      # 迁移基线检查（快路径 ~3s，确保默认库结构与 ORM 一致）；历史迁移契约仅在 run_migration=true 时执行。
+        run: python -B -m pytest -q -p no:cacheprovider -m offline_e2e tests
       - name: Check Alembic head and metadata consistency
-        if: steps.tier.outputs.run_db == 'true' || steps.tier.outputs.run_migration == 'true'
+        if: needs.plan.outputs.run_db == 'true' || needs.plan.outputs.run_migration == 'true'
         working-directory: backend
         run: |
           alembic upgrade head
           alembic check
-      # 专项迁移契约层：仅在触碰迁移/模型或升级至 L3 时执行。
       - name: Test migration contract tier
-        if: steps.tier.outputs.run_migration == 'true'
+        if: needs.plan.outputs.run_migration == 'true'
         working-directory: backend
-        run: |
-          mkdir -p "${{ runner.temp }}/tier-reports"
-          python -B -m pytest -q -p no:cacheprovider -m migration tests \
-            --junitxml="${{ runner.temp }}/tier-reports/migration.xml"
-      # 核心数据库集成层：L2 运行精选高价值契约集，L3（底座改动/定时巡检）运行全量 db 分层。
-      - name: Test backend contracts (L2 core)
-        if: steps.tier.outputs.run_db == 'true' && steps.tier.outputs.effective_tier != 'l3'
+        run: python -B -m pytest -q -p no:cacheprovider -m migration tests
+      - name: Test backend contracts (L2 core + impacted DB suites)
+        if: needs.plan.outputs.run_db == 'true'
         working-directory: backend
-        run: |
-          python -m pytest -q \
-            tests/test_metadata_*.py \
-            tests/test_question_metadata_*.py \
-            tests/test_import_metadata_analysis.py \
-            tests/test_import_metadata_selection.py \
-            tests/test_chat_usage_recording.py \
-            tests/test_three_model_roles_migration.py \
-            tests/test_model_metrics_retention_closeout.py \
-            tests/test_discovery_tasks.py \
-            tests/test_question_source_bundle.py \
-            tests/test_source_material_verification_cache.py \
-            tests/test_source_material_integrity.py \
-            tests/test_source_material_figure_scope.py \
-            tests/test_source_material_read_path.py \
-            tests/test_source_material_route_guards.py \
-            tests/test_source_material_read_concurrency.py \
-            tests/test_security.py \
-            tests/test_recognition_eval.py \
-            tests/test_import_zjw_api.py \
-            tests/test_import_zjw_placeholder_lifecycle.py \
-            tests/test_zjw_paper_renderer.py \
-            tests/test_zjw_reprocessing.py \
-            tests/test_question_figure_deletion.py \
-            tests/test_zjw_asset_localizer.py \
-            tests/test_deletion_services.py \
-            tests/test_zjw_question_mvp.py \
-            tests/test_question_regions.py \
-            tests/test_paper_review_regeneration.py \
-            tests/test_model_usage_api.py \
-            tests/test_deletion_api.py
-          python scripts/initialize_question_metadata.py --check-only
-      - name: Test backend DB tier (L3 full)
-        if: steps.tier.outputs.effective_tier == 'l3'
-        working-directory: backend
-        run: |
-          mkdir -p "${{ runner.temp }}/tier-reports"
-          python -B -m pytest -q -p no:cacheprovider -m db tests \
-            --junitxml="${{ runner.temp }}/tier-reports/db.xml"
-          python scripts/initialize_question_metadata.py --check-only
-      - name: Verify and summarize L3 full-suite results
-        if: always() && (steps.l3_inventory.outcome == 'success' || steps.l3_inventory.outcome == 'failure')
         env:
-          RUN_STATUS: ${{ job.status }}
+          L2_DB_FILES: ${{ needs.plan.outputs.ci_l2_db_files }}
+          MIGRATION_ALREADY_RAN: ${{ needs.plan.outputs.run_migration }}
         run: |
+          read -r -a TARGET_SUITES <<< "$L2_DB_FILES"
+          if [ "${#TARGET_SUITES[@]}" -eq 0 ]; then
+            echo "L2 数据库门禁文件清单为空，拒绝放行。" >&2
+            exit 1
+          fi
+          if [ "$MIGRATION_ALREADY_RAN" = "true" ]; then
+            MARK_FILTER="db"
+          else
+            MARK_FILTER="db or migration"
+          fi
+          python -B -m pytest -q -p no:cacheprovider -m "$MARK_FILTER" "${TARGET_SUITES[@]}"
+          python scripts/initialize_question_metadata.py --check-only
+
+  # 后端轨道 B-1（L3 全量收集与三路均衡排产）：无需启动数据库/Redis 容器，离线收集并按基准权重切分三片。
+  backend-l3-plan:
+    needs: plan
+    if: needs.plan.outputs.run_backend == 'true' && needs.plan.outputs.effective_tier == 'l3'
+    runs-on: ubuntu-24.04
+    env:
+      DATABASE_URL_ASYNC: postgresql+asyncpg://postgres:test-password@127.0.0.1:5432/questionbank
+      DATABASE_URL_SYNC: postgresql+psycopg2://postgres:test-password@127.0.0.1:5432/questionbank
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        id: setup_py
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - name: Restore cached backend virtualenv
+        id: venv_cache
+        uses: actions/cache@v4
+        with:
+          path: backend/.venv
+          key: venv-${{ runner.os }}-py${{ steps.setup_py.outputs.python-version }}-${{ hashFiles('backend/requirements*.txt') }}
+      - name: Install backend dependencies
+        env:
+          VENV_HIT: ${{ steps.venv_cache.outputs.cache-hit }}
+        run: |
+          if [ "$VENV_HIT" != "true" ]; then
+            python -m venv backend/.venv
+            backend/.venv/bin/python -m pip install -r backend/requirements-dev.txt
+          fi
+          echo "$GITHUB_WORKSPACE/backend/.venv/bin" >> "$GITHUB_PATH"
+      - name: Run lint (app and tests)
+        working-directory: backend
+        run: ruff check app/ tests/
+      - name: Run typecheck
+        working-directory: backend
+        run: python -m basedpyright -p pyrightconfig.json
+      - name: Verify cloud workflow topology and gate contracts
+        run: python -m unittest scripts/tests/test_ci_workflow_contract.py -v
+      - name: Collect full test inventory and build balanced 3-shard plan
+        working-directory: backend
+        env:
+          REPORT_DIR: ${{ runner.temp }}/tier-reports
+          MA_COLLECTION_OUT: ${{ runner.temp }}/tier-reports/collection.json
+        run: |
+          python -B ../scripts/backend_test_report.py start --ci-dir "$REPORT_DIR"
+          python -B -m pytest --collect-only -q -p no:cacheprovider -p tests.shard_plan tests >/dev/null
+          python -B -m tests.shard_plan \
+            --collection "$REPORT_DIR/collection.json" \
+            --weights tests/shard_weights.json \
+            --groups 3 \
+            --out "$REPORT_DIR/shards"
+          cp "$REPORT_DIR/shards/plan_summary.json" "$REPORT_DIR/plan_summary.json"
+      - name: Upload L3 shard plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-l3-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tier-reports
+          if-no-files-found: error
+
+  # 后端轨道 B-2（L3 三路并行实跑）：三台独立 Runner 并行执行全量四层用例，互不争抢库锁。
+  backend-l3-shard:
+    needs: [plan, backend-l3-plan]
+    if: needs.plan.outputs.run_backend == 'true' && needs.plan.outputs.effective_tier == 'l3'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    env:
+      DATABASE_URL_ASYNC: postgresql+asyncpg://postgres:test-password@127.0.0.1:5432/questionbank
+      DATABASE_URL_SYNC: postgresql+psycopg2://postgres:test-password@127.0.0.1:5432/questionbank
+      PLAYWRIGHT_BROWSERS_PATH: /home/runner/.cache/ms-playwright
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: test-password
+          POSTGRES_DB: questionbank
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        id: setup_py
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: scripts/zjw/package-lock.json
+      - name: Restore cached backend virtualenv
+        id: venv_cache
+        uses: actions/cache@v4
+        with:
+          path: backend/.venv
+          key: venv-${{ runner.os }}-py${{ steps.setup_py.outputs.python-version }}-${{ hashFiles('backend/requirements*.txt') }}
+      - name: Install backend dependencies
+        env:
+          VENV_HIT: ${{ steps.venv_cache.outputs.cache-hit }}
+        run: |
+          if [ "$VENV_HIT" != "true" ]; then
+            python -m venv backend/.venv
+            backend/.venv/bin/python -m pip install -r backend/requirements-dev.txt
+          fi
+          echo "$GITHUB_WORKSPACE/backend/.venv/bin" >> "$GITHUB_PATH"
+      - name: Download L3 shard plan
+        uses: actions/download-artifact@v4
+        with:
+          name: backend-l3-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tier-reports
+      - name: Check if shard requires Playwright Chromium
+        id: check_pw
+        env:
+          SHARD_FILE: ${{ runner.temp }}/tier-reports/shards/${{ matrix.shard }}.txt
+        run: |
+          if grep -Eq '(_offline\.py$|^tests/test_(e2e_|owned_|interview_|zjw_))' "$SHARD_FILE"; then
+            echo "need_pw=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "need_pw=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore cached Playwright Chromium
+        id: pw_cache
+        if: steps.check_pw.outputs.need_pw == 'true'
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.cache/ms-playwright
+          key: pw-chromium-${{ runner.os }}-${{ hashFiles('scripts/zjw/package-lock.json') }}
+      - name: Install Chromium for question renderer contracts
+        if: steps.check_pw.outputs.need_pw == 'true'
+        working-directory: scripts/zjw
+        env:
+          PW_HIT: ${{ steps.pw_cache.outputs.cache-hit }}
+        run: |
+          npm ci
+          if [ "$PW_HIT" = "true" ]; then
+            npm exec -- playwright install-deps chromium
+          else
+            npm exec -- playwright install --with-deps chromium
+          fi
+      - name: Upgrade test baseline schema and verify metadata (shard 0 checks consistency)
+        working-directory: backend
+        env:
+          SHARD_INDEX: ${{ matrix.shard }}
+        run: |
+          alembic upgrade head
+          if [ "$SHARD_INDEX" = "0" ]; then
+            alembic check
+          fi
+      - name: Run assigned L3 test shard
+        working-directory: backend
+        env:
+          ENV: testing
+          AUTH_BYPASS_FOR_TEST: '0'
+          PYTHONDONTWRITEBYTECODE: '1'
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_FILE: ${{ runner.temp }}/tier-reports/shards/${{ matrix.shard }}.txt
+          XML_OUT: ${{ runner.temp }}/shard-xml/shard-${{ matrix.shard }}.xml
+        run: |
+          mkdir -p "$(dirname "$XML_OUT")"
+          mapfile -t SHARD_MODULES < "$SHARD_FILE"
+          if [ "${#SHARD_MODULES[@]}" -eq 0 ]; then
+            printf '<testsuite tests="0"/>\n' > "$XML_OUT"
+            exit 0
+          fi
+          python -B -m pytest -q -p no:cacheprovider "${SHARD_MODULES[@]}" --junitxml="$XML_OUT"
+          if [ "$SHARD_INDEX" = "0" ]; then
+            python scripts/initialize_question_metadata.py --check-only
+          fi
+      - name: Upload shard JUnit XML
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-l3-shard-xml-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard-xml/shard-${{ matrix.shard }}.xml
+          if-no-files-found: warn
+
+  # 后端轨道 B-3（L3 完整性对账与归档）：标准库秒级核对三片全部收集用例恰好执行一次且零清理错误。
+  backend-l3-report:
+    needs: [plan, backend-l3-plan, backend-l3-shard]
+    if: always() && needs.plan.outputs.run_backend == 'true' && needs.plan.outputs.effective_tier == 'l3'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Download L3 shard plan
+        if: needs.backend-l3-plan.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: backend-l3-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tier-reports
+      - name: Download L3 shard JUnit XMLs
+        if: needs.backend-l3-plan.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: backend-l3-shard-xml-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/tier-reports
+          merge-multiple: true
+      - name: Verify and summarize L3 full-suite results
+        env:
+          PLAN_RESULT: ${{ needs.backend-l3-plan.result }}
+          SHARD_RESULT: ${{ needs.backend-l3-shard.result }}
+          REPORT_DIR: ${{ runner.temp }}/tier-reports
+        run: |
+          if [ "$PLAN_RESULT" != "success" ]; then
+            echo "L3 分片规划阶段未成功（result=$PLAN_RESULT），中止汇总并判定失败。" >&2
+            exit 1
+          fi
           rc=0
-          if [ "$RUN_STATUS" != success ]; then rc=1; fi
-          python -B scripts/backend_test_report.py finish "${{ runner.temp }}/tier-reports" --exit-code "$rc"
+          if [ "$SHARD_RESULT" != "success" ]; then
+            rc=1
+          fi
+          python -B scripts/backend_test_report.py finish "$REPORT_DIR" --exit-code "$rc"
       - name: Archive L3 summary
-        if: always() && (steps.l3_inventory.outcome == 'success' || steps.l3_inventory.outcome == 'failure')
+        if: always() && needs.backend-l3-plan.result == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: backend-l3-${{ github.run_id }}-${{ github.run_attempt }}
@@ -230,13 +468,15 @@ jobs:
             ${{ runner.temp }}/tier-reports/summary.json
           if-no-files-found: error
 
-  frontend:
+  # 前端轨道 1：静态规范、类型检查、生产打包与浏览器存储原语校验（与前端双分片单测并行执行）。
+  frontend-quality-and-build:
+    needs: plan
+    if: needs.plan.outputs.run_frontend == 'true'
     runs-on: ubuntu-24.04
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: /home/runner/.cache/ms-playwright
     steps:
       - uses: actions/checkout@v4
-        with:
-          # e2e-production 回归测试读取并核对修复前的构建脚本。
-          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -250,19 +490,25 @@ jobs:
       - name: Run lint
         working-directory: frontend
         run: npm run lint
-      # 独立类型门禁：先 next typegen 生成 .next/types，再跑 tsc。
-      # tsconfig 把 dev 服务持续改写的 .next/dev/types 排除在外，避免读到写了一半的
-      # 生成文件就误报语法错误。
       - name: Run typecheck
         working-directory: frontend
         run: npm run typecheck
-      - name: Run unit tests
-        working-directory: frontend
-        run: npm run test
-      # 仅验证真实 IndexedDB 原语；不启动应用/DB，不冒充登录端到端门禁。
+      - name: Restore cached Playwright Chromium for browser storage check
+        id: pw_cache
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.cache/ms-playwright
+          key: pw-chromium-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
       - name: Install Chromium for browser storage checks
         working-directory: frontend
-        run: npm exec -- playwright install --with-deps chromium
+        env:
+          PW_HIT: ${{ steps.pw_cache.outputs.cache-hit }}
+        run: |
+          if [ "$PW_HIT" = "true" ]; then
+            npm exec -- playwright install-deps chromium
+          else
+            npm exec -- playwright install --with-deps chromium
+          fi
       - name: Test browser installation primitive
         working-directory: frontend
         run: node scripts/check-installation-browser.mjs
@@ -275,3 +521,91 @@ jobs:
       - name: Verify ZJW Playwright version
         working-directory: scripts/zjw
         run: test "$(npm exec -- playwright --version)" = "Version 1.60.0"
+
+  # 前端轨道 2：双路并行分片执行 Vitest 单元与集成测试，将 5 分钟单测耗时直接折半。
+  frontend-unit:
+    needs: plan
+    if: needs.plan.outputs.run_frontend == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/2', '2/2']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # e2e-production 回归测试读取并核对修复前的构建脚本历史。
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Run Vitest shard
+        working-directory: frontend
+        env:
+          VITEST_SHARD: ${{ matrix.shard }}
+        run: npm run test -- --shard="$VITEST_SHARD"
+
+  # 总汇总闸门：Fail-Closed 核对所有应跑轨道全部成功，统一作为分支保护与 Phoenix 自动部署上游门禁。
+  ci-gate:
+    needs:
+      - plan
+      - backend-l2
+      - backend-l3-report
+      - frontend-quality-and-build
+      - frontend-unit
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify all scheduled CI tracks succeeded
+        env:
+          PLAN_RES: ${{ needs.plan.result }}
+          EFFECTIVE_TIER: ${{ needs.plan.outputs.effective_tier }}
+          RUN_BACKEND: ${{ needs.plan.outputs.run_backend }}
+          RUN_FRONTEND: ${{ needs.plan.outputs.run_frontend }}
+          BACKEND_L2_RES: ${{ needs.backend-l2.result }}
+          BACKEND_L3_RES: ${{ needs.backend-l3-report.result }}
+          FE_BUILD_RES: ${{ needs.frontend-quality-and-build.result }}
+          FE_UNIT_RES: ${{ needs.frontend-unit.result }}
+        run: |
+          fail=0
+          check_track() {
+            local label="$1" expected="$2" actual="$3"
+            if [ "$expected" = "required" ]; then
+              if [ "$actual" != "success" ]; then
+                echo "::error::轨道 [$label] 期望 success，实际为 ${actual:-unknown}"
+                fail=1
+              fi
+            fi
+          }
+
+          check_track "plan" "required" "$PLAN_RES"
+          if [ "$RUN_BACKEND" = "true" ]; then
+            if [ "$EFFECTIVE_TIER" = "l3" ]; then
+              check_track "backend-l3-report" "required" "$BACKEND_L3_RES"
+            else
+              check_track "backend-l2" "required" "$BACKEND_L2_RES"
+            fi
+          fi
+          if [ "$RUN_FRONTEND" = "true" ]; then
+            check_track "frontend-quality-and-build" "required" "$FE_BUILD_RES"
+            check_track "frontend-unit" "required" "$FE_UNIT_RES"
+          fi
+
+          {
+            echo "## CI 多轨门禁汇总"
+            echo ""
+            echo "| 轨道 | 计划调度 | 实际结果 |"
+            echo "| --- | --- | --- |"
+            echo "| 预检与路由规划 (plan) | 必跑 | ${PLAN_RES} |"
+            echo "| 后端 L2 门禁 (backend-l2) | $([ "$RUN_BACKEND" = "true" ] && [ "$EFFECTIVE_TIER" != "l3" ] && echo 必跑 || echo 跳过) | ${BACKEND_L2_RES} |"
+            echo "| 后端 L3 三路并行全量 (backend-l3) | $([ "$RUN_BACKEND" = "true" ] && [ "$EFFECTIVE_TIER" = "l3" ] && echo 必跑 || echo 跳过) | ${BACKEND_L3_RES} |"
+            echo "| 前端静态与生产构建 (frontend-quality-and-build) | $([ "$RUN_FRONTEND" = "true" ] && echo 必跑 || echo 跳过) | ${FE_BUILD_RES} |"
+            echo "| 前端双路并行单测 (frontend-unit) | $([ "$RUN_FRONTEND" = "true" ] && echo 必跑 || echo 跳过) | ${FE_UNIT_RES} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          exit "$fail"

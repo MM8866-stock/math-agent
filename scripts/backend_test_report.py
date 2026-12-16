@@ -341,7 +341,15 @@ def finish(run: Path, exit_code: int) -> int:
                 verification["ok"] = False
     summary = summarize(run, metadata, verification)
     if metadata["source"] == "ci":
-        expected = {"unit.xml", "offline_e2e.xml", "migration.xml", "db.xml"}
+        plan_summary_path = run / "plan_summary.json"
+        if plan_summary_path.is_file():
+            plan_meta = read_json(plan_summary_path)
+            groups_count = plan_meta.get("groups_count")
+            if not isinstance(groups_count, int) or isinstance(groups_count, bool) or groups_count < 1:
+                raise ValueError(f"{plan_summary_path} 中的 groups_count 无效")
+            expected = {f"shard-{idx}.xml" for idx in range(groups_count)}
+        else:
+            expected = {"unit.xml", "offline_e2e.xml", "migration.xml", "db.xml"}
         missing = sorted(expected.difference(path.name for path in xml))
         if missing:
             summary.update(complete=False, status="incomplete", missing_reports=missing)

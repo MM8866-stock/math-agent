@@ -6,6 +6,7 @@
      MA_COLLECTION_OUT=/tmp/run/collection.json python -m pytest --collect-only -q -p tests.shard_plan tests
   2. 生成均衡分组清单：
      python -m tests.shard_plan --collection /tmp/run/collection.json --history <xml_dir> --groups 3 --out /tmp/run/shards
+     python -m tests.shard_plan --collection /tmp/run/collection.json --weights tests/shard_weights.json --groups 3 --out /tmp/run/shards
   3. 核对执行完整性（全量多重集 + teardown 错误单列）：
      python -m tests.shard_plan --verify --collection /tmp/run/collection.json --junit 0.xml 1.xml 2.xml
 """
@@ -708,12 +709,30 @@ def verify_execution(
     )
 
 
+def _load_weight_map(path: Path) -> dict[str, float]:
+    """读取 JSON 格式的模块基准耗时权重映射（module_path -> seconds）。"""
+    if not path.is_file():
+        raise FileNotFoundError(f"权重文件不存在：{path}")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"权重文件格式无效（期望 JSON 对象）：{path}")
+    weights: dict[str, float] = {}
+    for mod, sec in raw.items():
+        if not isinstance(mod, str) or not isinstance(sec, (int, float)) or isinstance(sec, bool):
+            raise ValueError(f"权重条目类型无效：{mod!r} -> {sec!r}")
+        if sec < 0:
+            raise ValueError(f"模块 {mod!r} 权重耗时不能为负数：{sec}")
+        weights[_normalize_path(mod)] = float(sec)
+    return weights
+
+
 def write_shard_files(
     *,
     collection_path: Path,
     out_dir: Path,
     groups: int = 3,
     history_path: Path | None = None,
+    weights_path: Path | None = None,
 ) -> dict[str, object]:
     """生成 <out_dir>/0.txt..{groups-1}.txt 与 plan_summary.json。"""
     modules, counts, _ = load_collection(collection_path)
@@ -768,6 +787,12 @@ def write_shard_files(
             "event_files": [str(p) for p in event_files],
             "events": events_payload,
             "events_match_xml_count": events_match_xml_count,
+        }
+    elif weights_path is not None:
+        history_seconds = _load_weight_map(weights_path)
+        history_info = {
+            "source": str(weights_path),
+            "weights_module_count": len(history_seconds),
         }
 
     plan = build_shard_plan(counts=counts, seconds=history_seconds, groups=groups)
@@ -827,11 +852,12 @@ def write_shard_files(
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m tests.shard_plan",
-        description="按历史 JUnit 耗时生成动态 LPT 测试分组，或核对执行完整性。",
+        description="按历史 JUnit 耗时或基准权重生成动态 LPT 测试分组，或核对执行完整性。",
     )
     parser.add_argument("--verify", action="store_true", help="切换到执行完整性核对模式")
     parser.add_argument("--collection", type=Path, required=True, help="收集清单 collection.json 路径")
     parser.add_argument("--history", type=Path, default=None, help="历史 JUnit XML（及可选 events.jsonl）所在目录或文件")
+    parser.add_argument("--weights", type=Path, default=None, help="模块基准耗时权重 JSON 文件（无 --history 时生效）")
     parser.add_argument("--groups", type=int, default=3, help="分组数量（默认 3）")
     parser.add_argument("--out", type=Path, default=None, help="分组输出目录（生成模式必填；核对模式可选保存 JSON 报告）")
     parser.add_argument(
@@ -915,6 +941,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         out_dir=args.out,
         groups=args.groups,
         history_path=args.history,
+        weights_path=args.weights,
     )
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
     return 0
