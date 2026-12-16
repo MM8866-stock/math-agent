@@ -115,7 +115,7 @@ export function ComposerForm({ draft, options, disabled, canGenerate, generating
             ) : null}
           </select>
         </label>
-        <p id="composer-difficulty-hint" className="text-xs leading-relaxed text-slate-500">估计难度·未校准，非正式难度。选择分档仅使用已有估计分，不会自动触发模型分析；缺失或当前不可靠的估计不纳入所选分档，题量不足时不放宽条件补题。</p>
+        <p id="composer-difficulty-hint" className="text-xs leading-relaxed text-slate-500">组卷沿用历史筛选条件，与题目详情的三维档位分开。筛选不会触发模型分析，题量不足时不放宽条件补题。</p>
         {estimatedDifficulties.length === 0 ? <p className="text-xs text-slate-500">当前服务仅支持难度不限。</p> : null}
         {!difficultyAvailable ? <p role="status" className="text-xs text-amber-800">已保留原难度条件；新生成前请明确选择当前服务提供的难度，不会自动改为难度不限。</p> : null}
       </fieldset>
