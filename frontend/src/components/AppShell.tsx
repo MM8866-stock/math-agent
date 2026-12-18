@@ -19,7 +19,7 @@ import {
 } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { getWorkbenchCounts } from '@/lib/api/imports'
 import type { WorkbenchCountsDto } from '@/lib/api/types'
@@ -125,39 +125,69 @@ export function AppShell({ children }: AppShellProps) {
   return <AuthenticatedShell key={`${state.user.id}:${state.user.role}`}>{children}</AuthenticatedShell>
 }
 
+const WORKBENCH_COUNTS_MIN_INTERVAL_MS = 30_000
+
 function AuthenticatedShell({ children }: AppShellProps) {
   const pathname = usePathname() || ''
   const { logout } = useAuth()
   const currentUser = useCurrentUser()
   const [counts, setCounts] = useState<WorkbenchCountsDto | null>(null)
+  const lastFetchedAtRef = useRef<number>(0)
+  const activeControllerRef = useRef<AbortController | null>(null)
+  const inFlightRef = useRef<boolean>(false)
+
+  const fetchCounts = useCallback((force = false) => {
+    if (!force) {
+      if (inFlightRef.current) return
+      if (
+        lastFetchedAtRef.current > 0
+        && Date.now() - lastFetchedAtRef.current < WORKBENCH_COUNTS_MIN_INTERVAL_MS
+      ) {
+        return
+      }
+    }
+    activeControllerRef.current?.abort()
+    const controller = new AbortController()
+    activeControllerRef.current = controller
+    inFlightRef.current = true
+    void getWorkbenchCounts(controller.signal)
+      .then((next) => {
+        if (!controller.signal.aborted) {
+          lastFetchedAtRef.current = Date.now()
+          setCounts(next)
+        }
+      })
+      .catch(() => {
+        // 侧边栏角标为增强信息，失败静默忽略，不干扰主流程
+      })
+      .finally(() => {
+        if (activeControllerRef.current === controller) {
+          activeControllerRef.current = null
+          inFlightRef.current = false
+        }
+      })
+  }, [])
 
   useEffect(() => {
-    let activeController: AbortController | null = null
-    const fetchCounts = () => {
-      activeController?.abort()
-      const controller = new AbortController()
-      activeController = controller
-      void getWorkbenchCounts(controller.signal)
-        .then((next) => {
-          if (!controller.signal.aborted) setCounts(next)
-        })
-        .catch(() => {
-          // 侧边栏角标为增强信息，失败静默忽略，不干扰主流程
-        })
-    }
-    fetchCounts()
-    const onRefresh = () => fetchCounts()
+    fetchCounts(true)
+    const onRefresh = () => fetchCounts(true)
     const onVisible = () => {
-      if (document.visibilityState === 'visible') fetchCounts()
+      if (document.visibilityState === 'visible') fetchCounts(false)
     }
     window.addEventListener('mathagent:workbench-counts-changed', onRefresh)
     document.addEventListener('visibilitychange', onVisible)
     return () => {
-      activeController?.abort()
+      activeControllerRef.current?.abort()
+      activeControllerRef.current = null
+      inFlightRef.current = false
       window.removeEventListener('mathagent:workbench-counts-changed', onRefresh)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [pathname])
+  }, [fetchCounts])
+
+  useEffect(() => {
+    fetchCounts(false)
+  }, [pathname, fetchCounts])
 
   const navBadge = (href: string): { text: string; tone: string } | null => {
     if (!counts) return null
