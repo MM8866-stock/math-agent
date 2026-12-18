@@ -536,12 +536,21 @@ function hasDiagnostics(review: AiReviewDto, display?: AiReviewDisplay | null): 
 function InvalidDisplayNotice({
   review,
   solutionFiguresPending,
+  candidate,
   onLocateSource,
+  onRetryAiReview,
+  retryingAiReview = false,
+  retryAiReviewDisabled = false,
 }: {
   review: AiReviewDto
   solutionFiguresPending: boolean
+  candidate?: ReviewContextDto['candidate'] | null
   onLocateSource?: (request: { imageIds: string[]; field?: string }) => AiReviewSourceLocateResult | void
+  onRetryAiReview?: () => void
+  retryingAiReview?: boolean
+  retryAiReviewDisabled?: boolean
 }) {
+  const showRetryAction = Boolean(onRetryAiReview && candidate?.can_retry_ai_review === true)
   return (
     <section aria-label="AI审核" className="mt-4 space-y-2.5 rounded-lg border border-slate-200 bg-white p-3.5 text-sm text-slate-900">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -555,8 +564,18 @@ function InvalidDisplayNotice({
           <p className="mt-0.5">当前题含待核实的解析配图，请在原图区确认后再通过。</p>
         </div>
       ) : null}
-      <div className="pt-0.5">
+      <div className="flex flex-wrap items-center gap-2 pt-0.5">
         <LocateSourceAction imageIds={[]} onLocateSource={onLocateSource} />
+        {showRetryAction ? (
+          <button
+            type="button"
+            disabled={retryingAiReview || retryAiReviewDisabled}
+            onClick={onRetryAiReview}
+            className="rounded border border-indigo-300 bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-800 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+          >
+            {retryingAiReview ? '重新 AI 审核中…' : '重新 AI 审核本题'}
+          </button>
+        ) : null}
       </div>
       {hasDiagnostics(review) ? (
         <LazyDisclosure
@@ -577,19 +596,29 @@ export function AiReviewDisplayView({
   solutionFiguresPending = false,
   candidate,
   onLocateSource,
+  onRetryAiReview,
+  retryingAiReview = false,
+  retryAiReviewDisabled = false,
 }: {
   review: AiReviewDto
   rawDisplay: unknown
   solutionFiguresPending?: boolean
   candidate?: ReviewContextDto['candidate'] | null
   onLocateSource?: (request: { imageIds: string[]; field?: string }) => AiReviewSourceLocateResult | void
+  onRetryAiReview?: () => void
+  retryingAiReview?: boolean
+  retryAiReviewDisabled?: boolean
 }) {
   if (!isAiReviewDisplay(rawDisplay)) {
     return (
       <InvalidDisplayNotice
         review={review}
         solutionFiguresPending={solutionFiguresPending}
+        candidate={candidate}
         onLocateSource={onLocateSource}
+        onRetryAiReview={onRetryAiReview}
+        retryingAiReview={retryingAiReview}
+        retryAiReviewDisabled={retryAiReviewDisabled}
       />
     )
   }
@@ -601,6 +630,9 @@ export function AiReviewDisplayView({
       solutionFiguresPending={solutionFiguresPending}
       candidate={candidate}
       onLocateSource={onLocateSource}
+      onRetryAiReview={onRetryAiReview}
+      retryingAiReview={retryingAiReview}
+      retryAiReviewDisabled={retryAiReviewDisabled}
     />
   )
 }
@@ -611,15 +643,22 @@ function ValidAiReviewDisplay({
   solutionFiguresPending,
   candidate,
   onLocateSource,
+  onRetryAiReview,
+  retryingAiReview = false,
+  retryAiReviewDisabled = false,
 }: {
   review: AiReviewDto
   display: AiReviewDisplay
   solutionFiguresPending: boolean
   candidate?: ReviewContextDto['candidate'] | null
   onLocateSource?: (request: { imageIds: string[]; field?: string }) => AiReviewSourceLocateResult | void
+  onRetryAiReview?: () => void
+  retryingAiReview?: boolean
+  retryAiReviewDisabled?: boolean
 }) {
   const isStale = display.status === 'stale'
   const isFailed = display.status === 'failed'
+  const showRetryAction = Boolean(!isStale && onRetryAiReview && candidate?.can_retry_ai_review === true)
   const classified = useMemo(() => classifyDisplayItems(display), [display])
   const regenerationFlag = useMemo(() => detectSolutionRegenerationFlag(review, candidate), [candidate, review])
   const failureReasonText = useMemo(
@@ -710,7 +749,33 @@ function ValidAiReviewDisplay({
           className="space-y-2 border-t border-slate-100 pt-2.5 text-xs"
         >
           <p className="font-medium text-slate-800">失败原因：{failureReasonText}</p>
-          <LocateSourceAction imageIds={[]} onLocateSource={onLocateSource} />
+          <div className="flex flex-wrap items-center gap-2">
+            <LocateSourceAction imageIds={[]} onLocateSource={onLocateSource} />
+            {showRetryAction ? (
+              <button
+                type="button"
+                disabled={retryingAiReview || retryAiReviewDisabled}
+                onClick={onRetryAiReview}
+                className="rounded border border-indigo-300 bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-800 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+              >
+                {retryingAiReview ? '重新 AI 审核中…' : '重新 AI 审核本题'}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {!isFailed && showRetryAction ? (
+        <div aria-label="单题重审操作" className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 text-xs">
+          <button
+            type="button"
+            disabled={retryingAiReview || retryAiReviewDisabled}
+            onClick={onRetryAiReview}
+            className="rounded border border-indigo-300 bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-800 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+          >
+            {retryingAiReview ? '重新 AI 审核中…' : '重新 AI 审核本题'}
+          </button>
+          <span className="text-slate-500">仅重跑本题未完成的技术故障审核阶段，不影响本卷其他题目。</span>
         </div>
       ) : null}
 

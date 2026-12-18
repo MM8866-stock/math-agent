@@ -11,6 +11,9 @@ interface AiReviewStatusProps {
   solutionFiguresPending?: boolean
   candidate?: ReviewContextDto['candidate'] | null
   onLocateSource?: (request: { imageIds: string[]; field?: string }) => AiReviewSourceLocateResult | void
+  onRetryAiReview?: () => void
+  retryingAiReview?: boolean
+  retryAiReviewDisabled?: boolean
 }
 
 const CONTENT_CONCERNS = {
@@ -469,7 +472,15 @@ function ReviewHeader({ historical, title }: { historical: boolean; title: strin
 }
 
 /** 独立于历史双路识别的只读审核摘要，不参与按钮权限或审核门禁。 */
-export function AiReviewStatus({ review, solutionFiguresPending = false, candidate, onLocateSource }: AiReviewStatusProps) {
+export function AiReviewStatus({
+  review,
+  solutionFiguresPending = false,
+  candidate,
+  onLocateSource,
+  onRetryAiReview,
+  retryingAiReview = false,
+  retryAiReviewDisabled = false,
+}: AiReviewStatusProps) {
   const data = record(review)
   if (!data) return null
 
@@ -481,6 +492,9 @@ export function AiReviewStatus({ review, solutionFiguresPending = false, candida
         solutionFiguresPending={solutionFiguresPending}
         candidate={candidate}
         onLocateSource={onLocateSource}
+        onRetryAiReview={onRetryAiReview}
+        retryingAiReview={retryingAiReview}
+        retryAiReviewDisabled={retryAiReviewDisabled}
       />
     )
   }
@@ -642,6 +656,18 @@ export function AiReviewStatus({ review, solutionFiguresPending = false, candida
       {!result && !passed && !issues.length && !concerns.length && !(verificationTriggered && !verificationVerified)
         ? <p className="mt-2">未提供具体疑问，请对照来源材料核对。</p>
         : null}
+      {!historical && onRetryAiReview && candidate?.can_retry_ai_review === true ? (
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={retryingAiReview || retryAiReviewDisabled}
+            onClick={onRetryAiReview}
+            className="rounded border border-indigo-300 bg-white px-2.5 py-1 text-xs font-medium text-indigo-800 hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {retryingAiReview ? '重新 AI 审核中…' : '重新 AI 审核本题'}
+          </button>
+        </div>
+      ) : null}
     </section>
   )
 }

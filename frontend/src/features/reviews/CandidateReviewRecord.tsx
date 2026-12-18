@@ -9,7 +9,7 @@ import { storedOptions } from '@/lib/question-options'
 import { ReprintReview } from './ReprintReview'
 import { AiReviewStatus } from './AiReviewStatus'
 import { extractSourceLocateTarget, type AiReviewSourceLocateResult } from './aiReviewDisplayModel'
-import { API_BASE_URL, getReviewContext, type ReviewContextDto } from '@/lib/api'
+import { API_BASE_URL, getReviewContext, retryCandidateAiReview, type ReviewContextDto } from '@/lib/api'
 import { regenerateCandidate, reparseCandidate, saveRejectionSuggestion, type PaperCandidateDto } from '@/lib/api/paper-reviews'
 import { PaperReviewProblem, paperReviewError } from './paperReviewErrors'
 import { candidateReviewLabel } from './paperReviewModel'
@@ -36,6 +36,8 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
   const [confirm, setConfirm] = useState<'leave' | 'regenerate' | null>(null)
   const [reparseOpen, setReparseOpen] = useState<string | null>(null)
   const reparseOperation = useRef<{ key: string; id: string } | null>(null)
+  const [retryingAiReview, setRetryingAiReview] = useState(false)
+  const aiReviewRetryOperation = useRef<{ key: string; id: string } | null>(null)
   const sourceLocateRef = useRef<((partIds: string[]) => AiReviewSourceLocateResult) | null>(null)
   const alive = useRef(true)
   const sending = useRef(false)
@@ -90,6 +92,35 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
   const candidate = context?.candidate
   const reparseKey = candidate ? `${candidate.id}:${candidate.version}:${candidate.bundle_hash}:${candidate.content_hash}` : null
   const canVisualReparse = Boolean(!history && editable && candidate && canReparseCandidate(candidate) && reviewTokens(candidate).kind === 'confirmed')
+  const canRetryAiReview = Boolean(!history && candidate?.can_retry_ai_review === true)
+
+  const retryAiReview = async () => {
+    if (sending.current || retryingAiReview || !candidate || !canRetryAiReview || dirty) return
+    const opKey = `${candidate.id}:${candidate.version}:${candidate.content_hash ?? ''}`
+    if (aiReviewRetryOperation.current?.key !== opKey) {
+      aiReviewRetryOperation.current = { key: opKey, id: crypto.randomUUID() }
+    }
+    sending.current = true
+    setRetryingAiReview(true)
+    setBusy(true)
+    setError(null)
+    try {
+      await retryCandidateAiReview(candidate.id, aiReviewRetryOperation.current.id)
+      if (alive.current) {
+        onChanged('已提交本题重新 AI 审核；后台完成后本卷审核状态将自动更新。')
+      }
+    } catch (cause) {
+      if (alive.current) {
+        setError(`重新 AI 审核未提交：${paperReviewError(cause)}`)
+      }
+    } finally {
+      sending.current = false
+      if (alive.current) {
+        setRetryingAiReview(false)
+        setBusy(false)
+      }
+    }
+  }
 
   const reparse = async (configurationHash: string) => {
     if (sending.current || !editable || !candidate || !reparseKey || reparseOpen !== reparseKey || reparseOperation.current?.key !== reparseKey) {
@@ -169,6 +200,9 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
           solutionFiguresPending={!history && solutionFigureReviewPending(candidate)}
           candidate={candidate}
           onLocateSource={handleLocateSource}
+          onRetryAiReview={canRetryAiReview ? () => { void retryAiReview() } : undefined}
+          retryingAiReview={retryingAiReview}
+          retryAiReviewDisabled={busy || loading || dirty}
         />
         {candidate?.answer_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">答案<ContentProvenance provenance={candidate.content_provenance?.answer} /></h2>{layout.render('answer_text', '', 'mt-2 text-sm')}</div> : null}
         {candidate?.analysis_text?.trim() ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">分析<ContentProvenance provenance={candidate.content_provenance?.analysis} /></h2>{layout.render('analysis_text', '', 'mt-2 text-sm')}</div> : null}

@@ -53,6 +53,9 @@ interface CandidateEditorProps {
   onNext: () => void
   approveBlockedReason?: string | null
   onLocateSource?: (request: { imageIds: string[]; field?: string }) => AiReviewSourceLocateResult | void
+  onRetryAiReview?: () => void
+  retryingAiReview?: boolean
+  retryAiReviewDisabled?: boolean
 }
 
 const OPTION_LABELS = 'ABCDEFGH'
@@ -73,6 +76,9 @@ export function CandidateEditor({
   onNext,
   approveBlockedReason = null,
   onLocateSource,
+  onRetryAiReview,
+  retryingAiReview = false,
+  retryAiReviewDisabled = false,
 }: CandidateEditorProps) {
   const manualSource = manualSourceCandidate(context.candidate)
   const pdfManualSource = context.candidate.split_evidence?.source_type === 'pdf_manual'
@@ -221,6 +227,9 @@ export function CandidateEditor({
         solutionFiguresPending={solutionFigureReviewPending(context.candidate)}
         candidate={context.candidate}
         onLocateSource={onLocateSource}
+        onRetryAiReview={onRetryAiReview}
+        retryingAiReview={retryingAiReview}
+        retryAiReviewDisabled={retryAiReviewDisabled}
       />
       {recognitionFailed ? (
         <div role="alert" className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">

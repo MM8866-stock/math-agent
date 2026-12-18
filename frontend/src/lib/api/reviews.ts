@@ -123,3 +123,20 @@ export async function submitReprintSheet(candidateId: string, sheet: ReprintShee
   )
   return data
 }
+
+export interface CandidateAiReviewRetryDto {
+  candidate_id: string
+  import_job_id: string
+  operation_id: string
+  queued: boolean
+  status: string
+}
+
+/** 仅对当前未人工触碰的 AI 审核技术故障单题发起持久重审。 */
+export async function retryCandidateAiReview(candidateId: string, operationId: string) {
+  const { data } = await api.post<CandidateAiReviewRetryDto>(
+    `/question-candidates/${encodeURIComponent(candidateId)}/ai-review/retry`,
+    { operation_id: operationId },
+  )
+  return data
+}

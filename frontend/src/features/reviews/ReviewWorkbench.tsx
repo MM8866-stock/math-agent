@@ -12,7 +12,7 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } fro
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 
 import type { CandidateDto, CandidatePatchDto, ReviewBatchDto, ReviewContextDto, ReviewItemDto, ReviewListParams, ReviewPresentationDto, SolutionFigureRect } from '@/lib/api'
-import { approveCandidate, batchReviews, getImportRegions, getReviewContext, getSourceComparison, linkDuplicateCandidate, listReviews, rejectCandidate, reopenImportRegions, saveSolutionFigures, updateCandidate } from '@/lib/api'
+import { approveCandidate, batchReviews, getImportRegions, getReviewContext, getSourceComparison, linkDuplicateCandidate, listReviews, rejectCandidate, reopenImportRegions, retryCandidateAiReview, saveSolutionFigures, updateCandidate } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { CandidateEditor, type CandidateDraft } from './CandidateEditor'
@@ -158,18 +158,29 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
 
   const [reparseOpen, setReparseOpen] = useState<string | null>(null)
   const reparseOperation = useRef<{ key: string; id: string } | null>(null)
+  const [retryingAiReview, setRetryingAiReview] = useState(false)
+  const aiReviewRetryOpRef = useRef<{ key: string; id: string } | null>(null)
+  const aiReviewPollTimerRef = useRef<number | null>(null)
+  const clearAiReviewPoll = useCallback(() => {
+    if (aiReviewPollTimerRef.current !== null) {
+      window.clearTimeout(aiReviewPollTimerRef.current)
+      aiReviewPollTimerRef.current = null
+    }
+  }, [])
   const dirty = draft ? serializeDraft(draft) !== baseline : false
   const repaired = baseline !== '' && baseline !== storedBaseline
   const reparseKey = context ? `${context.candidate.id}:${context.candidate.version}:${context.candidate.bundle_hash}:${context.candidate.content_hash}` : null
 
   const selectId = useCallback((candidateId: string | null) => {
     cancelApproval('已切换题目，本次自动批准已取消。')
+    clearAiReviewPoll()
+    setRetryingAiReview(false)
     materialVerificationRef.current = null
     materialReadinessRef.current = null
     setReparseOpen(null)
     selectedIdRef.current = candidateId
     setSelectedId(candidateId)
-  }, [cancelApproval])
+  }, [cancelApproval, clearAiReviewPoll])
 
   const applyCandidate = useCallback((candidate: CandidateDto, presentation?: ReviewPresentationDto | null) => {
     const nextDraft = toDraft(candidate, presentation)
@@ -270,10 +281,85 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     const timer = window.setTimeout(() => void loadQueue(initialPaperId ? { paper_id: initialPaperId } : {}, true, initialCandidateId, Boolean(initialCandidateId)), 0)
     return () => {
       window.clearTimeout(timer)
+      clearAiReviewPoll()
       queueRequestRef.current += 1
       contextRequestRef.current += 1
     }
-  }, [loadQueue, initialPaperId, initialCandidateId])
+  }, [clearAiReviewPoll, loadQueue, initialPaperId, initialCandidateId])
+
+  const handleRetryAiReview = async () => {
+    if (!context || busy || dirty || submissionDisabled || retryingAiReview || context.candidate.can_retry_ai_review !== true) return
+    const target = context.candidate
+    const opKey = `${target.id}:${target.version}:${target.content_hash ?? ''}`
+    if (aiReviewRetryOpRef.current?.key !== opKey) {
+      aiReviewRetryOpRef.current = { key: opKey, id: crypto.randomUUID() }
+    }
+    const operationId = aiReviewRetryOpRef.current.id
+    const prevVersion = target.version
+    const prevStatus = target.status
+    const prevReviewedAt = target.ai_review?.reviewed_at ?? null
+    cancelApproval('已发起重新 AI 审核本题，本次自动批准已取消。')
+    clearAiReviewPoll()
+    setRetryingAiReview(true)
+    setSubmissionDisabled(true)
+    setError(null)
+    try {
+      await retryCandidateAiReview(target.id, operationId)
+      if (selectedIdRef.current !== target.id) return
+      setNotice('已提交本题重新 AI 审核，正在等待后台完成重审与分流…')
+      let attempts = 0
+      const poll = async () => {
+        if (selectedIdRef.current !== target.id) return
+        attempts += 1
+        try {
+          const fresh = await getReviewContext(target.id)
+          if (selectedIdRef.current !== target.id) return
+          const settled = (
+            fresh.candidate.version !== prevVersion
+            || fresh.candidate.status !== prevStatus
+            || (fresh.candidate.ai_review?.reviewed_at ?? null) !== prevReviewedAt
+            || fresh.candidate.can_retry_ai_review !== true
+          )
+          if (settled) {
+            setRetryingAiReview(false)
+            const autoApproved = fresh.candidate.status === 'approved' && fresh.formal_question?.quality_status !== 'provisional'
+            if (autoApproved) {
+              if (onExit) {
+                onExit()
+                return
+              }
+              setNotice('本题重新 AI 审核已通过并自动更新状态。')
+              setSubmissionDisabled(false)
+              void loadQueue(filters, true)
+              return
+            }
+            const nextDraft = toDraft(fresh.candidate, fresh.presentation)
+            setContext(fresh)
+            setDraft(nextDraft)
+            setBaseline(serializeDraft(nextDraft))
+            setStoredBaseline(serializeDraft(toDraft(fresh.candidate)))
+            setSubmissionDisabled(false)
+            setNotice('本题已完成重新 AI 审核，请核对最新审核结论。')
+            return
+          }
+        } catch {
+          // 恢复重路由窗口内上下文可能短暂不可读，继续轮询直至后台收尾或超时。
+        }
+        if (attempts < 25 && selectedIdRef.current === target.id) {
+          aiReviewPollTimerRef.current = window.setTimeout(() => { void poll() }, 2000)
+        } else if (selectedIdRef.current === target.id) {
+          setRetryingAiReview(false)
+          setNotice('后台仍在处理本题重新 AI 审核，请稍后刷新本卷查看最新结果。')
+        }
+      }
+      aiReviewPollTimerRef.current = window.setTimeout(() => { void poll() }, 1500)
+    } catch (retryErr) {
+      if (selectedIdRef.current !== target.id) return
+      setRetryingAiReview(false)
+      setSubmissionDisabled(false)
+      setError(toErrorView(retryErr).message)
+    }
+  }
 
   const moveTo = (candidateId: string | null) => {
     setLeaveOpen(false)
@@ -1186,6 +1272,9 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
                 onReject={(reason) => void reject(reason)}
                 onNext={() => requestMove(nextId)}
                 onLocateSource={handleLocateSource}
+                onRetryAiReview={context.candidate.can_retry_ai_review === true ? () => { void handleRetryAiReview() } : undefined}
+                retryingAiReview={retryingAiReview}
+                retryAiReviewDisabled={busy || dirty || submissionDisabled}
               />
             ) : <PanelPlaceholder label={contextLoading ? '正在加载候选题' : error || '当前没有待审核题目'} />}
             {context && sourceReviewMode(context.candidate) === 'confirmed' && context.candidate.bundle_hash && context.candidate.content_hash ? (

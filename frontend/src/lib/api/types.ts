@@ -1163,6 +1163,8 @@ export interface CandidateDto {
   regenerated_from_id?: UUID | null
   /** 后端判定的单题视觉重解析可用性；历史响应可能缺失。 */
   can_reparse?: boolean
+  /** 后端判定的单题未触碰 AI 审核技术故障显式重审可用性；历史响应可能缺失。 */
+  can_retry_ai_review?: boolean
 }
 
 /** 候选项通过审核后落库的正式题目。 */

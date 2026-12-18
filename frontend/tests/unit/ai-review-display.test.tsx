@@ -703,5 +703,41 @@ describe('AI 审核固定模板展示', () => {
       expect(regenBanner).toBeVisible()
       expect(within(regenBanner).getByText('查看重生成依据').closest('details')).not.toHaveAttribute('open')
     })
+
+    it('单题未触碰技术故障支持在审核卡片直接触发“重新 AI 审核本题”', async () => {
+      const user = userEvent.setup()
+      const onRetryAiReview = vi.fn()
+
+      const { rerender } = render(
+        <AiReviewStatus
+          review={makeReview({ status: 'failed', failure_reason: 'timeout', items: [] })}
+          candidate={{ can_retry_ai_review: true } as Parameters<typeof AiReviewStatus>[0]['candidate']}
+          onRetryAiReview={onRetryAiReview}
+        />,
+      )
+      const retryButton = panel().getByRole('button', { name: '重新 AI 审核本题' })
+      expect(retryButton).toBeEnabled()
+      await user.click(retryButton)
+      expect(onRetryAiReview).toHaveBeenCalledTimes(1)
+
+      rerender(
+        <AiReviewStatus
+          review={makeReview({ status: 'needs_review', items: [] })}
+          candidate={{ can_retry_ai_review: true } as Parameters<typeof AiReviewStatus>[0]['candidate']}
+          onRetryAiReview={onRetryAiReview}
+          retryingAiReview
+        />,
+      )
+      expect(panel().getByRole('button', { name: '重新 AI 审核中…' })).toBeDisabled()
+
+      rerender(
+        <AiReviewStatus
+          review={makeReview({ status: 'failed', failure_reason: 'timeout', items: [] })}
+          candidate={{ can_retry_ai_review: false } as Parameters<typeof AiReviewStatus>[0]['candidate']}
+          onRetryAiReview={onRetryAiReview}
+        />,
+      )
+      expect(panel().queryByRole('button', { name: /重新 AI 审核/ })).toBeNull()
+    })
   })
 })
