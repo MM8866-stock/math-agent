@@ -4,6 +4,7 @@
 
 import { useId } from 'react'
 import type { MineruRegionOptionDto, RecognitionOptionsDto } from '@/lib/api'
+import { isEnglishSubject } from '@/lib/subjects'
 import { isAiExceptionReview, RULE_ASSEMBLY_STRATEGY } from '@/lib/view-models/imports'
 
 export const BLOCK_FIELD_ASSEMBLY_VERSION = 'confirmed-block-fields-v2'
@@ -41,7 +42,15 @@ export function zjwQuestionAvailable(option: RecognitionOptionsDto['zjw_question
     && Boolean(option.model_name?.trim()) && Boolean(option.review_model_name?.trim())
 }
 
-function RouteDescription({ option }: { option?: MineruRegionOptionDto | null }) {
+function RouteDescription({ option, english = false }: { option?: MineruRegionOptionDto | null; english?: boolean }) {
+  if (english) {
+    return <>
+      <p className="text-xs text-slate-600">MinerU 整卷提取 → 定位裁剪 → 规则字段组装 → AI 对照原图与文字核对；不调用逐题字段识别 LLM。</p>
+      <p className="text-xs text-slate-600">正常裁剪默认通过；异常裁剪保留人工处理，之后仍可查看清单并重开。AI 仅对照原图与文字核对题干、选项、配图、答案与解析，不会替代人工入库；英语题统一须人工确认后入库，遇缺音频或缺少共享材料须人工核对。</p>
+      <p className="text-xs text-amber-800">本批次所选年级对全部试卷生效（固定附带地区「上海」、学段「高中」）；不解题、不生成答案或解析，原图没有答案或解析时可正常留空，发布遵守已有门禁。</p>
+      {option?.review_model_name ? <p className="text-xs text-slate-600">审核模型：{option.review_model_name}</p> : null}
+    </>
+  }
   return <>
     <p className="text-xs text-slate-600">MinerU 整卷提取 → 定位裁剪 → 规则字段组装 → AI 仅图文核对；不调用逐题字段识别 LLM。</p>
     <p className="text-xs text-slate-600">正常裁剪默认通过；异常裁剪保留人工处理，之后仍可查看清单并重开。AI 仅核对题干、选项、配图、答案与解析是否与原图一致，正常题目自动通过，仅疑问进入人工队列。</p>
@@ -51,14 +60,22 @@ function RouteDescription({ option }: { option?: MineruRegionOptionDto | null })
 }
 
 /** 新建 PDF：只允许当前规则字段组装＋AI 图文审核流程，不可用时明确禁止提交。 */
-export function MineruRegionRoute({ option }: { option?: MineruRegionOptionDto | null }) {
+export function MineruRegionRoute({ option, subject }: { option?: MineruRegionOptionDto | null; subject?: string }) {
   const available = mineruRegionAvailable(option)
+  const english = isEnglishSubject(subject)
   return (
     <section aria-label="导入流程" className="space-y-2 rounded-xl bg-slate-50 p-3">
-      <p className="text-sm font-medium text-slate-800">自动提取与图文核对，仅疑问需人工处理</p>
+      <p className="text-sm font-medium text-slate-800">
+        {english ? 'AI 核对原图与文字，英语题须人工确认后入库' : '自动提取与图文核对，仅疑问需人工处理'}
+      </p>
+      {english ? (
+        <p className="text-xs leading-5 text-slate-600">
+          AI 仅对照图文，不会替代人工入库；遇缺音频或缺少材料须人工核对。本批次选择的年级对全部试卷生效。
+        </p>
+      ) : null}
       <details className="text-xs leading-5 text-slate-600">
         <summary className="cursor-pointer py-1 font-medium">流程与责任说明</summary>
-        <div className="mt-2 space-y-2"><RouteDescription option={option} /></div>
+        <div className="mt-2 space-y-2"><RouteDescription option={option} english={english} /></div>
       </details>
       {!available ? (
         <p role="alert" className="text-xs text-amber-800">
