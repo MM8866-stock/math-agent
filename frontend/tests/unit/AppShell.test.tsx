@@ -19,6 +19,7 @@ describe('AppShell', () => {
 
     expect(screen.getByRole('link', { name: '导入中心' })).toBeVisible()
     expect(screen.getByRole('link', { name: '审核中心' })).toBeVisible()
+    expect(screen.getByRole('link', { name: '查重与归并' })).toBeVisible()
     expect(screen.getByRole('link', { name: '试卷库' })).toBeVisible()
     expect(screen.getByRole('link', { name: '题目库' })).toBeVisible()
     expect(screen.getByRole('link', { name: '智能组卷' })).toBeVisible()
@@ -39,6 +40,7 @@ describe('AppShell', () => {
     )
 
     expect(screen.queryByRole('link', { name: '系统设置' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '查重与归并' })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: '难度校准' })).not.toBeInTheDocument()
     expect(screen.queryByText('系统管理')).not.toBeInTheDocument()
   })

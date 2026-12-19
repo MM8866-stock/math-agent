@@ -46,6 +46,7 @@ const navigationGroups: ReadonlyArray<NavigationGroup> = [
     items: [
       { href: '/imports', label: '导入中心', icon: UploadCloud },
       { href: '/reviews', label: '审核中心', icon: ClipboardCheck },
+      { href: '/question-dedup', label: '查重与归并', icon: Layers, adminOnly: true },
     ],
   },
   {
