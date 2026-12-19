@@ -1,0 +1,1323 @@
+/* 样式职责：学情档案/考试成绩/任务与复查编辑弹窗的专用样式（明亮白卡、暖灰底、深蓝字、橙色强调）。 */
+
+.dialog {
+  --le-canvas: #f6f3ee;
+  --le-card: #ffffff;
+  --le-card-subtle: #faf8f4;
+  --le-border: #e6dfd5;
+  --le-border-strong: #d5ccc0;
+  --le-text: #182433;
+  --le-text-secondary: #536173;
+  --le-text-muted: #7c8796;
+  --le-accent: #e06538;
+  --le-accent-hover: #c95429;
+  --le-accent-soft: #fdf1eb;
+  --le-accent-border: #f3cbb8;
+  --le-focus-ring: rgba(224, 101, 56, 0.22);
+  --le-green: #1f7a5c;
+  --le-green-soft: #eaf7f2;
+  --le-green-border: #bde4d6;
+  --le-amber: #a86411;
+  --le-amber-soft: #fef6e6;
+  --le-amber-border: #f1dab0;
+  --le-danger: #c43636;
+  --le-danger-hover: #a72a2a;
+  --le-danger-soft: #fef0f0;
+  --le-danger-border: #f3c6c6;
+
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--le-border);
+  border-radius: 18px;
+  background: var(--le-canvas);
+  color: var(--le-text);
+  width: min(680px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: min(88dvh, 820px);
+  box-shadow:
+    0 24px 60px -16px rgba(24, 36, 51, 0.24),
+    0 8px 20px -8px rgba(24, 36, 51, 0.12);
+  overflow: hidden;
+  z-index: 60;
+}
+
+.dialogWide {
+  width: min(780px, calc(100vw - 24px));
+  max-height: min(92dvh, 880px);
+}
+
+.dialog::backdrop {
+  background: rgba(24, 36, 51, 0.46);
+  backdrop-filter: blur(2px);
+}
+
+.dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-height: inherit;
+  flex: 1 1 auto;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+/* 顶部标题栏 */
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px 16px;
+  background: var(--le-card);
+  border-bottom: 1px solid var(--le-border);
+  flex-shrink: 0;
+}
+
+.headerTitleGroup {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.headerMetaRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.kindBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--le-accent-soft);
+  border: 1px solid var(--le-accent-border);
+  color: var(--le-accent-hover);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.modeHint {
+  font-size: 12px;
+  color: var(--le-text-muted);
+}
+
+.title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--le-text);
+  overflow-wrap: anywhere;
+}
+
+.subtitle {
+  margin: 3px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--le-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.closeButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border: 1px solid var(--le-border);
+  border-radius: 10px;
+  background: var(--le-card);
+  color: var(--le-text-secondary);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.closeButton:hover:not(:disabled) {
+  background: var(--le-canvas);
+  color: var(--le-text);
+  border-color: var(--le-border-strong);
+}
+
+.closeButton:focus-visible {
+  outline: none;
+  border-color: var(--le-accent);
+  box-shadow: 0 0 0 3px var(--le-focus-ring);
+}
+
+.closeButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 可滚动主体区 */
+.body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 18px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* 白色分组卡片 */
+.card {
+  background: var(--le-card);
+  border: 1px solid var(--le-border);
+  border-radius: 14px;
+  padding: 16px 18px;
+  box-shadow: 0 1px 2px rgba(24, 36, 51, 0.03);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cardHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.cardHeadingWrap {
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.cardTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--le-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cardTitleDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--le-accent);
+  flex-shrink: 0;
+}
+
+.cardDescription {
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--le-text-muted);
+}
+
+.summaryPill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--le-card-subtle);
+  border: 1px solid var(--le-border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--le-text-secondary);
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
+}
+
+.summaryPillAccent {
+  background: var(--le-accent-soft);
+  border-color: var(--le-accent-border);
+  color: var(--le-accent-hover);
+}
+
+.summaryPillGreen {
+  background: var(--le-green-soft);
+  border-color: var(--le-green-border);
+  color: var(--le-green);
+}
+
+/* 网格布局 */
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+  min-width: 0;
+}
+
+.grid3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 12px;
+  min-width: 0;
+}
+
+.gridExamTop {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 12px 14px;
+  min-width: 0;
+}
+
+.rankPairGroup {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+  min-width: 0;
+}
+
+.rankBox {
+  background: var(--le-card-subtle);
+  border: 1px solid var(--le-border);
+  border-radius: 11px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.rankBoxTitle {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--le-text-secondary);
+}
+
+.rankInputsRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+/* 表单字段 */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.labelRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--le-text);
+  line-height: 1.35;
+}
+
+.required {
+  color: var(--le-accent);
+  margin-left: 3px;
+}
+
+.labelHint {
+  font-size: 12px;
+  color: var(--le-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.input,
+.textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--le-border-strong);
+  border-radius: 10px;
+  background: var(--le-card);
+  color: var(--le-text);
+  font-size: 14px;
+  line-height: 1.45;
+  padding: 8px 11px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.input {
+  height: 38px;
+}
+
+.inputNumeric {
+  font-variant-numeric: tabular-nums;
+}
+
+.textarea {
+  resize: vertical;
+  min-height: 82px;
+}
+
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--le-text-muted);
+}
+
+.input:hover:not(:disabled),
+.textarea:hover:not(:disabled) {
+  border-color: #bfb4a6;
+}
+
+.input:focus,
+.textarea:focus {
+  outline: none;
+  border-color: var(--le-accent);
+  box-shadow: 0 0 0 3px var(--le-focus-ring);
+}
+
+.input:disabled,
+.textarea:disabled {
+  background: var(--le-card-subtle);
+  color: var(--le-text-muted);
+  cursor: not-allowed;
+}
+
+.inputError {
+  border-color: var(--le-danger);
+  background: #fffafa;
+}
+
+.inputError:focus {
+  border-color: var(--le-danger);
+  box-shadow: 0 0 0 3px rgba(196, 54, 54, 0.16);
+}
+
+.inputWithSuffix {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.inputWithSuffix .input {
+  padding-right: 34px;
+}
+
+.inputSuffix {
+  position: absolute;
+  right: 11px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--le-text-muted);
+  pointer-events: none;
+}
+
+.inputWithAction {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.helperText {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--le-text-muted);
+}
+
+.fieldError {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--le-danger);
+  overflow-wrap: anywhere;
+}
+
+/* 快捷标签组 */
+.chipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--le-border);
+  background: var(--le-card-subtle);
+  color: var(--le-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.chip:hover:not(:disabled) {
+  border-color: var(--le-accent-border);
+  background: var(--le-accent-soft);
+  color: var(--le-accent-hover);
+}
+
+.chip:focus-visible {
+  outline: none;
+  border-color: var(--le-accent);
+  box-shadow: 0 0 0 3px var(--le-focus-ring);
+}
+
+.chipActive {
+  border-color: var(--le-accent);
+  background: var(--le-accent-soft);
+  color: var(--le-accent-hover);
+  font-weight: 600;
+}
+
+.chipAdded {
+  border-color: var(--le-green-border);
+  background: var(--le-green-soft);
+  color: var(--le-green);
+  font-weight: 600;
+}
+
+.chip:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* 科目成绩卡片列表 */
+.scoreList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.scoreCard {
+  background: var(--le-card-subtle);
+  border: 1px solid var(--le-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.scoreCardError {
+  border-color: var(--le-danger-border);
+  background: #fff9f9;
+}
+
+.scoreCardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.scoreCardMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.scoreIndex {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #ebe4d9;
+  color: var(--le-text);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.scoreRateTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--le-accent-soft);
+  border: 1px solid var(--le-accent-border);
+  color: var(--le-accent-hover);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.scoreAbsentTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f1ede6;
+  border: 1px solid var(--le-border);
+  color: var(--le-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.scoreCardActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.subtleButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--le-border);
+  background: var(--le-card);
+  color: var(--le-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.subtleButton:hover:not(:disabled) {
+  border-color: var(--le-border-strong);
+  color: var(--le-text);
+  background: #f4efe8;
+}
+
+.subtleButton:focus-visible {
+  outline: none;
+  border-color: var(--le-accent);
+  box-shadow: 0 0 0 3px var(--le-focus-ring);
+}
+
+.subtleButtonActive {
+  border-color: var(--le-accent-border);
+  background: var(--le-accent-soft);
+  color: var(--le-accent-hover);
+}
+
+.subtleButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.removeIconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--le-border);
+  background: var(--le-card);
+  color: var(--le-text-muted);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.removeIconButton:hover:not(:disabled) {
+  border-color: var(--le-danger-border);
+  background: var(--le-danger-soft);
+  color: var(--le-danger);
+}
+
+.removeIconButton:focus-visible {
+  outline: none;
+  border-color: var(--le-danger);
+  box-shadow: 0 0 0 3px rgba(196, 54, 54, 0.16);
+}
+
+.removeIconButton:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.scorePrimaryGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 0.9fr);
+  gap: 10px 12px;
+  min-width: 0;
+}
+
+.scoreExtraPanel {
+  padding-top: 10px;
+  border-top: 1px dashed var(--le-border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.scoreExtraCaption {
+  margin: 0;
+  font-size: 12px;
+  color: var(--le-text-muted);
+}
+
+.scoreToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 2px;
+}
+
+.addSubjectButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--le-accent-border);
+  background: var(--le-accent-soft);
+  color: var(--le-accent-hover);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.addSubjectButton:hover:not(:disabled) {
+  border-color: var(--le-accent);
+  background: #fbe6dc;
+}
+
+.addSubjectButton:focus-visible {
+  outline: none;
+  border-color: var(--le-accent);
+  box-shadow: 0 0 0 3px var(--le-focus-ring);
+}
+
+.addSubjectButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 共享试卷关联选择器 */
+.paperPicker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.selectedPaperCard {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--le-accent-border);
+  background: var(--le-accent-soft);
+  min-width: 0;
+}
+
+.selectedPaperInfo {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.selectedPaperIcon {
+  color: var(--le-accent);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.selectedPaperText {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.selectedPaperTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--le-text);
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.selectedPaperMeta {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--le-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.selectedPaperActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.paperSearchRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.paperSearchInputWrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.paperSearchIcon {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--le-text-muted);
+  pointer-events: none;
+}
+
+.paperSearchInput {
+  padding-left: 34px;
+}
+
+.paperResultsBox {
+  border: 1px solid var(--le-border);
+  border-radius: 11px;
+  background: var(--le-card-subtle);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.paperStatusRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 14px;
+  font-size: 13px;
+  color: var(--le-text-secondary);
+}
+
+.paperStatusLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.paperErrorRow {
+  background: var(--le-danger-soft);
+  color: var(--le-danger);
+}
+
+.paperResultsList {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.paperResultItem {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--le-text);
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.paperResultItem:hover:not(:disabled) {
+  background: var(--le-card);
+  border-color: var(--le-border);
+}
+
+.paperResultItem:focus-visible {
+  outline: none;
+  border-color: var(--le-accent);
+  box-shadow: 0 0 0 2px var(--le-focus-ring);
+}
+
+.paperResultItemSelected {
+  background: var(--le-accent-soft);
+  border-color: var(--le-accent-border);
+}
+
+.paperResultBody {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.paperResultTitle {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--le-text);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.paperResultTags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--le-text-muted);
+}
+
+.paperResultTag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #ede7de;
+  color: var(--le-text-secondary);
+}
+
+.paperResultFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 12px;
+  border-top: 1px solid var(--le-border);
+  background: var(--le-card);
+  font-size: 12px;
+  color: var(--le-text-muted);
+}
+
+/* 任务状态三段选择 */
+.statusGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.statusOption {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--le-border);
+  background: var(--le-card-subtle);
+  color: var(--le-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.statusOption:hover:not(:disabled) {
+  border-color: var(--le-border-strong);
+  background: var(--le-card);
+}
+
+.statusOption:focus-visible {
+  outline: none;
+  border-color: var(--le-accent);
+  box-shadow: 0 0 0 3px var(--le-focus-ring);
+}
+
+.statusOption:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.statusOptionPending {
+  border-color: var(--le-amber-border);
+  background: var(--le-amber-soft);
+}
+
+.statusOptionDone {
+  border-color: var(--le-accent-border);
+  background: var(--le-accent-soft);
+}
+
+.statusOptionVerified {
+  border-color: var(--le-green-border);
+  background: var(--le-green-soft);
+}
+
+.statusHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.statusDesc {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--le-text-secondary);
+}
+
+.reviewNotice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--le-card-subtle);
+  border: 1px dashed var(--le-border-strong);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--le-text-secondary);
+}
+
+/* 顶部/底部错误提示栏 */
+.alertStack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 22px 0;
+  background: var(--le-card);
+  border-top: 1px solid var(--le-border);
+  flex-shrink: 0;
+}
+
+.alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--le-danger-border);
+  background: var(--le-danger-soft);
+  color: var(--le-danger);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.alertIcon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+/* 底部操作栏 */
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 14px 22px 16px;
+  background: var(--le-card);
+  border-top: 1px solid var(--le-border);
+  flex-shrink: 0;
+}
+
+.footerWithAlert {
+  border-top: 0;
+  padding-top: 12px;
+}
+
+.footerLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.footerRight {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--le-focus-ring);
+}
+
+.button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.buttonSecondary {
+  border: 1px solid var(--le-border-strong);
+  background: var(--le-card);
+  color: var(--le-text-secondary);
+}
+
+.buttonSecondary:hover:not(:disabled) {
+  background: var(--le-canvas);
+  color: var(--le-text);
+}
+
+.buttonPrimary {
+  border: 1px solid var(--le-accent);
+  background: var(--le-accent);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(224, 101, 56, 0.25);
+}
+
+.buttonPrimary:hover:not(:disabled) {
+  background: var(--le-accent-hover);
+  border-color: var(--le-accent-hover);
+}
+
+.buttonDangerOutline {
+  border: 1px solid var(--le-danger-border);
+  background: var(--le-card);
+  color: var(--le-danger);
+}
+
+.buttonDangerOutline:hover:not(:disabled) {
+  background: var(--le-danger-soft);
+  border-color: var(--le-danger);
+}
+
+.buttonDangerSolid {
+  border: 1px solid var(--le-danger);
+  background: var(--le-danger);
+  color: #ffffff;
+}
+
+.buttonDangerSolid:hover:not(:disabled) {
+  background: var(--le-danger-hover);
+  border-color: var(--le-danger-hover);
+}
+
+.buttonDangerSolid:focus-visible,
+.buttonDangerOutline:focus-visible {
+  box-shadow: 0 0 0 3px rgba(196, 54, 54, 0.22);
+}
+
+/* 二次确认删除遮罩（位于原生 dialog 内部，保持同层顶层堆叠） */
+.confirmOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: rgba(24, 36, 51, 0.52);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.confirmCard {
+  width: min(440px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  background: var(--le-card);
+  border: 1px solid var(--le-border);
+  border-radius: 16px;
+  padding: 20px;
+  box-shadow: 0 18px 40px -12px rgba(24, 36, 51, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.confirmHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.confirmIconWrap {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--le-danger-soft);
+  border: 1px solid var(--le-danger-border);
+  color: var(--le-danger);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.confirmTitle {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--le-text);
+  line-height: 1.35;
+}
+
+.confirmDesc {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--le-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.confirmCascadeBox {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--le-danger-soft);
+  border: 1px solid var(--le-danger-border);
+  color: var(--le-danger);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.confirmActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.spin {
+  animation: le-spin 0.9s linear infinite;
+}
+
+@keyframes le-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 窄屏适配：确保零横向溢出 */
+@media (max-width: 640px) {
+  .dialog,
+  .dialogWide {
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+    border-radius: 16px;
+  }
+
+  .header {
+    padding: 14px 16px 12px;
+  }
+
+  .body {
+    padding: 14px 16px;
+  }
+
+  .card {
+    padding: 14px;
+  }
+
+  .alertStack {
+    padding: 10px 16px 0;
+  }
+
+  .footer {
+    padding: 12px 16px 14px;
+  }
+
+  .grid2,
+  .grid3,
+  .gridExamTop,
+  .rankPairGroup,
+  .scorePrimaryGrid,
+  .statusGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .paperSearchRow {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .selectedPaperCard {
+    flex-direction: column;
+  }
+
+  .selectedPaperActions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .footerLeft,
+  .footerRight {
+    width: 100%;
+  }
+
+  .footerRight {
+    justify-content: flex-end;
+    margin-left: 0;
+  }
+
+  .footerRight .button {
+    flex: 1 1 auto;
+  }
+}

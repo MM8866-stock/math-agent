@@ -103,7 +103,7 @@ export function parseDecimal(raw: string, label: string): ParseNumberResult {
   if (!Number.isFinite(value)) {
     return { kind: 'error', message: `${label}请输入有效数字` }
   }
-  return { kind: 'ok', value }
+  return { kind: 'ok', value: value === 0 ? 0 : value }
 }
 
 /** 解析整数；空串返回 empty，0 正常返回 ok(0)。 */
@@ -117,7 +117,7 @@ export function parseInteger(raw: string, label: string): ParseNumberResult {
   if (!Number.isSafeInteger(value)) {
     return { kind: 'error', message: `${label}数值超出范围` }
   }
-  return { kind: 'ok', value }
+  return { kind: 'ok', value: value === 0 ? 0 : value }
 }
 
 function numberToDraft(value: number | null | undefined): string {
@@ -445,10 +445,10 @@ export function validateExamDraft(draft: ExamDraft): ValidationResult<ExamInput,
       recordScore(row.key, 'subject', '请填写科目名称')
     } else if (subject.length > LIMITS.subject) {
       recordScore(row.key, 'subject', `科目名称不能超过 ${LIMITS.subject} 个字`)
-    } else if (seenSubjects.has(subject)) {
+    } else if (seenSubjects.has(subject.toLowerCase())) {
       recordScore(row.key, 'subject', '科目名称重复，请区分或移除重复项')
     } else {
-      seenSubjects.add(subject)
+      seenSubjects.add(subject.toLowerCase())
     }
 
     let fullScore: number | null = null
