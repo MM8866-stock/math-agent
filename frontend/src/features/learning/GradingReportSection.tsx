@@ -3,12 +3,15 @@
 'use client'
 
 import { AlertCircle, Loader2, RefreshCw } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { getGrading, type GradingRun } from '@/lib/api/learningGrading'
 
 import { formatRate, formatScore } from './formatters'
 import styles from './Grading.module.css'
+import { gradingInsights } from './gradeBreakdown'
+import { GradingInsights } from './GradingInsights'
+import insightStyles from './GradingInsights.module.css'
 import {
   GradingMathText,
   ITEM_KIND_LABEL,
@@ -28,10 +31,15 @@ export interface GradingReportSectionProps {
 }
 
 export function GradingReportSection({ studentId, gradingId, onLoaded }: GradingReportSectionProps) {
+  const sectionId = useId()
   const [run, setRun] = useState<GradingRun | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
+  const [onlyLost, setOnlyLost] = useState(false)
+  const [highlightedIndex, setHighlightedIndex] = useState<number | null>(null)
+  const itemRefs = useRef<Array<HTMLElement | null>>([])
+  const highlightTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -40,6 +48,8 @@ export function GradingReportSection({ studentId, gradingId, onLoaded }: Grading
         const data = await getGrading(studentId, gradingId, controller.signal)
         if (!controller.signal.aborted && data.id === gradingId) {
           setRun(data)
+          setOnlyLost(false)
+          setHighlightedIndex(null)
           if (data.status === 'confirmed' && data.items.length) onLoaded(data.id)
           setError(null)
         }
@@ -57,6 +67,14 @@ export function GradingReportSection({ studentId, gradingId, onLoaded }: Grading
     return () => controller.abort()
   }, [gradingId, onLoaded, reloadNonce, studentId])
 
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current)
+      }
+    }
+  }, [])
+
   const handleRetry = () => {
     setLoading(true)
     setError(null)
@@ -66,6 +84,36 @@ export function GradingReportSection({ studentId, gradingId, onLoaded }: Grading
   const summary = useMemo(
     () => (run ? summarizeGradingItems(run.items) : null),
     [run],
+  )
+
+  const insights = useMemo(
+    () =>
+      run && run.status === 'confirmed' && run.items.length > 0
+        ? gradingInsights(run.items)
+        : null,
+    [run],
+  )
+
+  const effectiveOnlyLost = onlyLost && Boolean(insights?.missed)
+
+  const handleSelectItem = useCallback(
+    (index: number) => {
+      setHighlightedIndex(index)
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current)
+      }
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedIndex((prev) => (prev === index ? null : prev))
+        highlightTimerRef.current = null
+      }, 2400)
+
+      const target = itemRefs.current[index]
+      if (!target) return
+      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      target.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' })
+      target.focus({ preventScroll: true })
+    },
+    [],
   )
 
   return (
@@ -102,17 +150,76 @@ export function GradingReportSection({ studentId, gradingId, onLoaded }: Grading
       ) : !run || run.items.length === 0 ? (
         <p className={styles.mutedText}>本场考试关联的批改记录暂无逐题明细。</p>
       ) : (
-        <div className={styles.reportItemList}>
-          {run.items.map((item, index) => {
-            const statusMeta = ITEM_STATUS_META[item.status]
-            const referenceSourceMeta = getReferenceSourceMeta(item)
-            const knowledgeSourceMeta = getKnowledgeSourceMeta(item)
-            const showSourceBadge = !(item.status === 'uncertain' && item.source === 'review')
-            return (
-              <article
-                key={item.key || `${index}-${item.number}`}
-                className={styles.reportItemCard}
-              >
+        <>
+          {insights && (
+            <>
+              <GradingInsights
+                key={run.id}
+                items={run.items}
+                insights={insights}
+                onSelectItem={handleSelectItem}
+              />
+
+              <div className={`${insightStyles.filterBar} ${insightStyles.noPrint}`}>
+                <p className={insightStyles.filterHint}>
+                  {effectiveOnlyLost
+                    ? `当前仅看 ${insights.missed} 道失分题（打印时将包含全部 ${run.items.length} 题）`
+                    : `逐题明细 · 共 ${run.items.length} 题`}
+                </p>
+                <div className={insightStyles.filterGroup} role="group" aria-label="逐题筛选">
+                  <button
+                    type="button"
+                    aria-pressed={!effectiveOnlyLost}
+                    className={`${insightStyles.filterBtn} ${
+                      !effectiveOnlyLost ? insightStyles.filterBtnActive : ''
+                    }`}
+                    onClick={() => setOnlyLost(false)}
+                  >
+                    显示全部（{run.items.length}）
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={effectiveOnlyLost}
+                    disabled={insights.missed === 0}
+                    className={`${insightStyles.filterBtn} ${
+                      effectiveOnlyLost ? insightStyles.filterBtnActive : ''
+                    }`}
+                    onClick={() => setOnlyLost(true)}
+                  >
+                    只看失分题（{insights.missed}）
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className={styles.reportItemList}>
+            {run.items.map((item, index) => {
+              const statusMeta = ITEM_STATUS_META[item.status]
+              const referenceSourceMeta = getReferenceSourceMeta(item)
+              const knowledgeSourceMeta = getKnowledgeSourceMeta(item)
+              const showSourceBadge = !(item.status === 'uncertain' && item.source === 'review')
+              const isFilteredOut = effectiveOnlyLost && !insights?.lostIndexes.has(index)
+              const isHighlighted = highlightedIndex === index
+              return (
+                <article
+                  key={item.key || `${index}-${item.number}`}
+                  id={`${sectionId}-item-${index}`}
+                  ref={(el) => {
+                    itemRefs.current[index] = el
+                  }}
+                  tabIndex={-1}
+                  style={isFilteredOut ? { display: 'none' } : undefined}
+                  aria-label={`第 ${item.number} 题`}
+                  className={[
+                    styles.reportItemCard,
+                    insightStyles.reportItemCardTarget,
+                    isFilteredOut ? insightStyles.screenOnlyHidden : '',
+                    isHighlighted ? insightStyles.itemCardHighlighted : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                >
                 <div className={styles.reportItemHead}>
                   <div className={styles.reportItemMeta}>
                     <strong>第 {item.number} 题</strong>
@@ -187,9 +294,10 @@ export function GradingReportSection({ studentId, gradingId, onLoaded }: Grading
                   </div>
                 </div>
               </article>
-            )
-          })}
-        </div>
+              )
+            })}
+          </div>
+        </>
       )}
     </section>
   )

@@ -15,7 +15,7 @@ export function gradingInsights(items: GradeItem[]) {
   const groups = new Map<string, Topic>()
   let missingKnowledge = 0
   let lost = 0
-  let missed = 0
+  const lostIndexes = new Set<number>()
 
   items.forEach((item, index) => {
     if (item.score === null || item.full_score === null || item.status === 'uncertain' || item.source === 'review') return
@@ -30,7 +30,7 @@ export function gradingInsights(items: GradeItem[]) {
 
     const names = new Set(item.knowledge.map(name => name.trim()).filter(Boolean))
     if (gap > 0) {
-      missed += 1
+      lostIndexes.add(index)
       lost += gap
       if (!names.size || item.knowledge_source === 'none') missingKnowledge += 1
     }
@@ -57,5 +57,5 @@ export function gradingInsights(items: GradeItem[]) {
   const byKind = Array.from(kinds, ([kind, { count, score, full }]) => ({
     kind, count, score: score / 100, full: full / 100, rate: score * 100 / full, lost: (full - score) / 100,
   }))
-  return { byKind, topics, missingKnowledge, lost: lost / 100, missed }
+  return { byKind, topics, missingKnowledge, lost: lost / 100, lostIndexes, missed: lostIndexes.size }
 }

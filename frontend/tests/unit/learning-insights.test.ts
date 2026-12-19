@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { GradeItem } from '@/lib/api/learningGrading'
-import { gradingInsights } from '@/features/learning/gradingInsights'
+import { gradingInsights } from '@/features/learning/gradeBreakdown'
 
 const item: GradeItem = {
   key: null, number: '一、1', stem: '求解', kind: 'subjective', answer: 'x=4', reference: 'x=5',
@@ -16,7 +16,7 @@ it('分题型统计，单题重复标签去重，多标签不重复增加总失�
     { ...item, kind: 'unknown', status: 'incorrect', score: 0, knowledge_source: 'none', knowledge: [] },
   ])
   expect(result).toEqual({
-    lost: 11.2, missed: 3, missingKnowledge: 1,
+    lost: 11.2, missed: 3, missingKnowledge: 1, lostIndexes: new Set([0, 2, 3]),
     topics: [
       { name: '代入', missed: 2, count: 2, indexes: [0, 2], source: 'model', lost: 6.2 },
       { name: '方程', missed: 1, count: 2, indexes: [0], source: 'mixed', lost: 1.2 },
@@ -34,5 +34,5 @@ it('未评分题不算失分，满分卷没有待订正知识点', () => {
     { ...item, score: null, status: 'uncertain', source: 'review' },
     { ...item, score: 5, status: 'correct' },
   ])
-  expect(report).toMatchObject({ lost: 0, missed: 0, topics: [], byKind: [{ rate: 100, count: 1 }] })
+  expect(report).toMatchObject({ lost: 0, missed: 0, lostIndexes: new Set(), topics: [], byKind: [{ rate: 100, count: 1 }] })
 })

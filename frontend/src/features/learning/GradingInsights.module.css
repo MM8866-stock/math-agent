@@ -1,0 +1,723 @@
+/* 样式职责：考试报告中“失分分析”面板（题型得分条、优先订正知识点与错题定位、逐题筛选与 A4 打印排版）。 */
+
+.insightsPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--gr-surface-warm, #faf8f4);
+  border: 1px solid var(--gr-border, #ebe5dc);
+  color: var(--gr-ink, #17253b);
+  min-width: 0;
+}
+
+.insightsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--gr-border, #ebe5dc);
+}
+
+.insightsTitleWrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.titleAccent {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--gr-accent, #e46b3c);
+  flex-shrink: 0;
+}
+
+.titleAccentGreen {
+  background: var(--gr-green, #1e8e63);
+}
+
+.insightsTitle {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--gr-ink, #17253b);
+}
+
+.summaryPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: var(--gr-accent-soft, #fff2eb);
+  border: 1px solid var(--gr-accent-border, #fad6c4);
+  color: var(--gr-accent-hover, #cf592b);
+  white-space: nowrap;
+}
+
+.summaryPillPerfect {
+  background: var(--gr-green-soft, #edf9f3);
+  border-color: var(--gr-green-border, #c8ebd8);
+  color: var(--gr-green, #1e8e63);
+}
+
+.insightsGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--gr-surface, #ffffff);
+  border: 1px solid var(--gr-border, #ebe5dc);
+  min-width: 0;
+}
+
+.blockHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.blockTitle {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--gr-ink, #17253b);
+}
+
+.blockSub {
+  font-size: 11px;
+  color: var(--gr-ink-muted, #7b889b);
+}
+
+/* ==================== 题型得分条 ==================== */
+
+.kindList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.kindRow {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.kindRowHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.kindLabelGroup {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kindName {
+  font-weight: 700;
+  color: var(--gr-ink, #17253b);
+}
+
+.kindCount {
+  font-size: 11px;
+  color: var(--gr-ink-muted, #7b889b);
+  font-variant-numeric: tabular-nums;
+}
+
+.kindMetrics {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--gr-ink-secondary, #4e5f77);
+}
+
+.kindRate {
+  font-weight: 700;
+  color: var(--gr-ink, #17253b);
+}
+
+.kindRateFull {
+  font-weight: 700;
+  color: var(--gr-green, #1e8e63);
+}
+
+.kindLost {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--gr-red, #c94736);
+}
+
+.kindFullTag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--gr-green, #1e8e63);
+}
+
+.kindBarTrack {
+  position: relative;
+  height: 7px;
+  width: 100%;
+  border-radius: 999px;
+  background: #eae3d8;
+  overflow: hidden;
+}
+
+.kindBarFill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.kindBarGreen {
+  background: linear-gradient(90deg, #43b587 0%, var(--gr-green, #1e8e63) 100%);
+}
+
+.kindBarOrange {
+  background: linear-gradient(90deg, #ef8e63 0%, var(--gr-accent, #e46b3c) 100%);
+}
+
+.kindBarRed {
+  background: linear-gradient(90deg, #df6f60 0%, var(--gr-red, #c94736) 100%);
+}
+
+/* ==================== 优先订正知识点 ==================== */
+
+.topicList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.topicRow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--gr-surface-warm, #faf8f4);
+  border: 1px solid var(--gr-border, #ebe5dc);
+  min-width: 0;
+}
+
+.topicRowTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.topicTitleGroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.rankBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--gr-accent-soft, #fff2eb);
+  border: 1px solid var(--gr-accent-border, #fad6c4);
+  color: var(--gr-accent-hover, #cf592b);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.topicName {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--gr-ink, #17253b);
+  overflow-wrap: anywhere;
+}
+
+.sourceBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.sourcePaper {
+  background: var(--gr-green-soft, #edf9f3);
+  border: 1px solid var(--gr-green-border, #c8ebd8);
+  color: var(--gr-green, #1e8e63);
+}
+
+.sourceModel {
+  background: var(--gr-amber-soft, #fef7e7);
+  border: 1px solid var(--gr-amber-border, #f5dfae);
+  color: var(--gr-amber, #b26a12);
+}
+
+.sourceMixed {
+  background: var(--gr-blue-soft, #eef5fc);
+  border: 1px solid var(--gr-blue-border, #cfe1f4);
+  color: var(--gr-blue, #2f5d8a);
+}
+
+.topicStats {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.topicLost {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--gr-red, #c94736);
+}
+
+.topicMissed {
+  font-size: 11.5px;
+  color: var(--gr-ink-secondary, #4e5f77);
+}
+
+.topicQuestionRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.topicQuestionLabel {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--gr-ink-muted, #7b889b);
+  white-space: nowrap;
+}
+
+.questionChip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--gr-border-strong, #ded6c9);
+  background: var(--gr-surface, #ffffff);
+  color: var(--gr-ink, #17253b);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.questionChip:hover {
+  background: var(--gr-accent-soft, #fff2eb);
+  border-color: var(--gr-accent-border, #fad6c4);
+  color: var(--gr-accent-hover, #cf592b);
+}
+
+.questionChip:focus-visible {
+  outline: 2px solid var(--gr-accent, #e46b3c);
+  outline-offset: 2px;
+}
+
+.expandBtn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--gr-border-strong, #ded6c9);
+  background: var(--gr-surface, #ffffff);
+  color: var(--gr-ink-secondary, #4e5f77);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.expandBtn:hover {
+  background: var(--gr-accent-soft, #fff2eb);
+  border-color: var(--gr-accent-border, #fad6c4);
+  color: var(--gr-accent-hover, #cf592b);
+}
+
+.expandBtn:focus-visible {
+  outline: 2px solid var(--gr-accent, #e46b3c);
+  outline-offset: 2px;
+}
+
+/* ==================== 满分态 / 缺标提示 / 口径说明 ==================== */
+
+.fullScoreNotice,
+.missingNotice {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.fullScoreNotice {
+  background: var(--gr-green-soft, #edf9f3);
+  border: 1px solid var(--gr-green-border, #c8ebd8);
+  color: #165e42;
+}
+
+.missingNotice {
+  background: var(--gr-amber-soft, #fef7e7);
+  border: 1px solid var(--gr-amber-border, #f5dfae);
+  color: #6b4108;
+}
+
+.mutedNote {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--gr-ink-muted, #7b889b);
+}
+
+.insightsFootnote {
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px dashed var(--gr-border-strong, #ded6c9);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--gr-ink-muted, #7b889b);
+}
+
+/* ==================== 逐题筛选栏与题卡定位聚焦 ==================== */
+
+.filterBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.filterHint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--gr-ink-muted, #7b889b);
+}
+
+.filterGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.filterBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--gr-border, #ebe5dc);
+  background: var(--gr-surface-warm, #faf8f4);
+  color: var(--gr-ink-secondary, #4e5f77);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.filterBtn:hover:not(:disabled) {
+  border-color: var(--gr-border-strong, #ded6c9);
+  background: var(--gr-surface, #ffffff);
+  color: var(--gr-ink, #17253b);
+}
+
+.filterBtnActive {
+  background: var(--gr-accent-soft, #fff2eb);
+  border-color: var(--gr-accent-border, #fad6c4);
+  color: var(--gr-accent-hover, #cf592b);
+}
+
+.filterBtn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.filterBtn:focus-visible {
+  outline: 2px solid var(--gr-accent, #e46b3c);
+  outline-offset: 2px;
+}
+
+.reportItemCardTarget {
+  scroll-margin-top: 20px;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.reportItemCardTarget:focus-visible {
+  outline: 2px solid var(--gr-accent, #e46b3c);
+  outline-offset: 2px;
+}
+
+.itemCardHighlighted {
+  border-color: var(--gr-accent, #e46b3c);
+  box-shadow: 0 0 0 3px var(--gr-focus-ring, rgba(228, 107, 60, 0.24));
+}
+
+/* ==================== 移动端适配 ==================== */
+
+@media (max-width: 860px) {
+  .insightsGrid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+}
+
+@media (max-width: 640px) {
+  .insightsPanel {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .block {
+    padding: 10px 11px;
+  }
+
+  .topicRow {
+    padding: 8px 10px;
+  }
+
+  .questionChip {
+    padding: 4px 9px;
+    font-size: 12px;
+  }
+
+  .filterBar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .filterBtn {
+    padding: 6px 12px;
+  }
+}
+
+/* ==================== 打印 / 另存为 PDF 样式 ==================== */
+
+@media print {
+  .noPrint {
+    display: none !important;
+  }
+
+  /* 打印覆盖屏幕筛选的内联样式。避免使用 hidden，基础样式会强制隐藏打印内容。 */
+  .screenOnlyHidden {
+    display: flex !important;
+  }
+
+  .insightsPanel {
+    display: block;
+    background: #ffffff;
+    border: 1px solid #dfd8cd;
+    border-radius: 10px;
+    padding: 6px 10px;
+    margin-bottom: 10px;
+  }
+
+  .insightsHeader {
+    padding-bottom: 6px;
+    margin-bottom: 8px;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .insightsTitle {
+    font-size: 12.5px;
+  }
+
+  .summaryPill,
+  .sourceBadge,
+  .rankBadge,
+  .kindBarTrack,
+  .kindBarFill,
+  .fullScoreNotice,
+  .missingNotice {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .summaryPill {
+    font-size: 10.5px;
+    padding: 1px 8px;
+  }
+
+  /* 块级自然流排版，避免 Grid 在 A4 分页时整体推到下一页造成大面积留白 */
+  .insightsGrid {
+    display: block;
+  }
+
+  .block {
+    display: block;
+    padding: 5px 8px;
+    border-radius: 8px;
+    border-color: #e6dfd5;
+    background: #ffffff;
+  }
+
+  .block + .block {
+    margin-top: 5px;
+  }
+
+  .blockHeader {
+    margin-bottom: 6px;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .blockTitle {
+    font-size: 11.5px;
+  }
+
+  .blockSub {
+    font-size: 10px;
+  }
+
+  .kindList {
+    display: block;
+  }
+
+  .kindRow {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .kindRow + .kindRow {
+    margin-top: 6px;
+  }
+
+  .kindRowHead,
+  .kindMetrics {
+    font-size: 11px;
+  }
+
+  .kindBarTrack {
+    height: 6px;
+  }
+
+  .topicList {
+    display: block;
+  }
+
+  .topicRow {
+    padding: 6px 8px;
+    border-radius: 7px;
+    background: #fcfbf9;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .topicRow + .topicRow {
+    margin-top: 6px;
+  }
+
+  .topicName {
+    font-size: 11.5px;
+  }
+
+  .topicLost,
+  .topicMissed {
+    font-size: 10.5px;
+  }
+
+  .sourceBadge {
+    font-size: 9.5px;
+    padding: 0 6px;
+  }
+
+  .questionChip {
+    padding: 1px 6px;
+    border-radius: 5px;
+    border: 1px solid #ded6c9;
+    background: #ffffff;
+    color: #17253b;
+    font-size: 10.5px;
+    box-shadow: none;
+  }
+
+  .fullScoreNotice,
+  .missingNotice {
+    padding: 6px 9px;
+    font-size: 10.5px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .insightsFootnote {
+    break-before: avoid;
+    margin-top: 5px;
+    padding-top: 3px;
+    font-size: 10px;
+    line-height: 1.45;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .itemCardHighlighted {
+    border-color: #dfd8cd;
+    box-shadow: none;
+  }
+}
