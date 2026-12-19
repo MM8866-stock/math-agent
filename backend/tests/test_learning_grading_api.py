@@ -163,3 +163,36 @@ async def test_invalid_upload_failure_and_timeout_do_not_create_an_exam(client, 
     assert expired["status"] == "failed" and "超时" in expired["error"]
     assert (await client.delete(url, params={"version": expired["version"]})).status_code == 204
     assert (await client.get(student)).json()["exams"] == []
+
+
+async def test_uploaded_sheet_uses_published_answer_and_conflicting_key_needs_review(client, db_session, monkeypatch):
+    path = f"{ROOT}/{(await create(client, ROOT, STUDENT))['id']}/gradings"
+    paper, job = await _make_paper(db_session)
+    q, candidate = await _add_question(db_session, paper, job)
+    q.question_type = candidate.question_type = QuestionType.fill_blank
+    q.stem_text = candidate.stem_text = ITEM["stem"]
+    q.answer_text = "1/2"
+    await db_session.commit()
+    paper_id = str(paper.id)
+
+    async def with_paper(pages, questions):
+        question, = questions
+        assert len(pages) == 1 and question["reference"] == "1/2"
+        return [{**ITEM, "key": question["key"], "number": question["number"], "reference": "2/3"}]
+
+    monkeypatch.setattr(learning_vision, "analyze_sheet", with_paper)
+    data = upload()
+    data["params"]["paper_id"] = paper_id
+    created = await client.post(path, **data)
+    assert created.status_code == 202
+    url = f"{path}/{created.json()['id']}"
+    run = (await client.get(url)).json()
+    item, = run["items"]
+    assert item["reference"] == "1/2" and item["reference_source"] == "paper"
+    assert item["source"] == "review" and item["score"] is None
+    assert (await client.post(url + "/confirm", json={**EXAM, "version": run["version"]})).status_code == 400
+    edit = {"index": 0, "answer": "0.5", "full_score": 4, "manual_score": 4, "note": "核对原卷，计算正确"}
+    saved = (await client.patch(url, json={"version": run["version"], "edits": [edit]})).json()
+    assert saved["items"][0]["source"] == "manual"
+    confirmed = await client.post(url + "/confirm", json={**EXAM, "version": saved["version"]})
+    assert confirmed.status_code == 200 and confirmed.json()["paper_id"] == paper_id
