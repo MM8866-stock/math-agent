@@ -6,12 +6,14 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  Compass,
   ExternalLink,
   FileText,
   Filter,
   Loader2,
   RotateCcw,
   Save,
+  SkipForward,
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react'
@@ -37,6 +39,8 @@ import {
 } from './EditorValidation'
 import { formatRate, formatScore } from './formatters'
 import styles from './Grading.module.css'
+import { GradingNavigator } from './GradingNavigator'
+import navStyles from './GradingNavigator.module.css'
 import {
   GradingMathText,
   ITEM_KIND_LABEL,
@@ -60,9 +64,64 @@ import {
   type ItemDraft,
   type ItemDraftErrors,
 } from './GradingTypes'
+import { SheetPageButton } from './SheetPreview'
 
 type ItemFilter = 'all' | 'uncertain' | 'wrong' | 'missing' | 'dirty'
 type BatchScope = 'missing' | 'filtered' | 'choice' | 'fill_blank' | 'complex' | 'all'
+
+function scrollBehavior(): ScrollBehavior {
+  if (
+    typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return 'auto'
+  }
+  return 'smooth'
+}
+
+function scrollAndFocusElement(element: HTMLElement) {
+  element.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
+  element.focus({ preventScroll: true })
+}
+
+function isItemNeedsAttention(item: GradeItem): boolean {
+  return isItemNeedsReview(item) || item.full_score === null || item.score === null
+}
+
+function formatSummaryScore(summary: ReturnType<typeof summarizeGradingItems>): {
+  value: string
+  sub: string
+} {
+  if (summary.count === 0) {
+    return { value: '—', sub: '暂无题目' }
+  }
+  if (summary.allScored) {
+    return {
+      value: `${formatScore(summary.totalScore)} / ${formatScore(summary.totalFull)}`,
+      sub: summary.rate !== null ? `得分率 ${formatRate(summary.rate)}` : '满分合计为 0',
+    }
+  }
+  const hasAnyScore = summary.count > summary.missingScore
+  const hasAnyFull = summary.count > summary.missingFull
+  const missingParts = [
+    summary.missingFull > 0 ? `缺满分 ${summary.missingFull} 题` : null,
+    summary.missingScore > 0 ? `缺得分 ${summary.missingScore} 题` : null,
+  ].filter((part): part is string => part !== null)
+
+  if (!hasAnyScore && !hasAnyFull) {
+    return {
+      value: '待补分',
+      sub: missingParts.join(' · '),
+    }
+  }
+  return {
+    value: `${hasAnyScore ? formatScore(summary.totalScore) : '待补'} / ${
+      hasAnyFull ? formatScore(summary.totalFull) : '待设'
+    }`,
+    sub: missingParts.join(' · '),
+  }
+}
 
 export interface GradingReviewPanelProps {
   studentId: string
@@ -285,10 +344,16 @@ function GradingReviewInner({
   const [batchScope, setBatchScope] = useState<BatchScope>('missing')
   const [batchValue, setBatchValue] = useState('')
   const [batchError, setBatchError] = useState<string | null>(null)
+  const [activeItemIndex, setActiveItemIndex] = useState<number | null>(null)
+  const [navCollapsed, setNavCollapsed] = useState(false)
+  const [jumpNotice, setJumpNotice] = useState<string | null>(null)
 
   const mountedRef = useRef(true)
   const savingRef = useRef(false)
   const activeTargetRef = useRef({ studentId, runId: run.id, version: run.version })
+  const navigatorRef = useRef<HTMLElement | null>(null)
+  const cardRefs = useRef<Map<number, HTMLElement>>(new Map())
+  const pendingJumpIndexRef = useRef<number | null>(null)
 
   useEffect(() => {
     activeTargetRef.current = { studentId, runId: run.id, version: run.version }
@@ -337,6 +402,82 @@ function GradingReviewInner({
         return true
       })
   }, [dirtyIndexes, filter, run.items])
+
+  const visibleIndexSet = useMemo(
+    () => new Set(visibleEntries.map((entry) => entry.index)),
+    [visibleEntries],
+  )
+
+  const attentionIndexes = useMemo(() => {
+    const indexes: number[] = []
+    for (let index = 0; index < run.items.length; index += 1) {
+      const item = run.items[index]
+      if (item && isItemNeedsAttention(item)) {
+        indexes.push(index)
+      }
+    }
+    return indexes
+  }, [run.items])
+
+  useEffect(() => {
+    const targetIndex = pendingJumpIndexRef.current
+    if (targetIndex === null) return
+    const targetEl = cardRefs.current.get(targetIndex)
+    if (!targetEl) return
+    pendingJumpIndexRef.current = null
+    scrollAndFocusElement(targetEl)
+  }, [filter, visibleEntries])
+
+  const handleSelectFilter = (nextFilter: ItemFilter) => {
+    pendingJumpIndexRef.current = null
+    setJumpNotice(null)
+    setFilter(nextFilter)
+  }
+
+  const handleJumpToItem = (index: number) => {
+    const targetItem = run.items[index]
+    if (!targetItem) return
+    setActiveItemIndex(index)
+
+    if (visibleIndexSet.has(index)) {
+      pendingJumpIndexRef.current = null
+      setJumpNotice(null)
+      const targetEl = cardRefs.current.get(index)
+      if (targetEl) {
+        scrollAndFocusElement(targetEl)
+      }
+      return
+    }
+
+    const label = targetItem.number.trim() || String(index + 1)
+    pendingJumpIndexRef.current = index
+    setFilter('all')
+    setJumpNotice(`第 ${label} 题不在当前筛选内，已切回「全部」并定位（未保存修改已保留）。`)
+  }
+
+  const handleJumpNextAttention = () => {
+    if (attentionIndexes.length === 0) return
+    const nextIndex =
+      activeItemIndex === null
+        ? attentionIndexes[0]
+        : (attentionIndexes.find((idx) => idx > activeItemIndex) ?? attentionIndexes[0])
+    if (nextIndex !== undefined) {
+      handleJumpToItem(nextIndex)
+    }
+  }
+
+  const handleBackToNavigator = () => {
+    setNavCollapsed(false)
+    const navEl = navigatorRef.current
+    if (navEl) {
+      scrollAndFocusElement(navEl)
+    }
+  }
+
+  const setCardRef = (index: number, el: HTMLElement | null) => {
+    if (el) cardRefs.current.set(index, el)
+    else cardRefs.current.delete(index)
+  }
 
   const clearRowError = (index: number, field?: keyof ItemDraftErrors) => {
     setRowErrors((prev) => {
@@ -443,7 +584,7 @@ function GradingReviewInner({
     setDrafts(baselines.map((item) => ({ ...item })))
     setRowErrors({})
     setSaveError(null)
-    if (filter === 'dirty') setFilter('all')
+    if (filter === 'dirty') handleSelectFilter('all')
   }
 
   const handleApplyBatchFullScore = () => {
@@ -548,6 +689,7 @@ function GradingReviewInner({
   const canConfirmNow = editable && dirtyCount === 0 && summary.canConfirmServerState
   const statusMeta = RUN_STATUS_META[run.status]
   const confirmedExamId = run.status === 'confirmed' ? run.exam_id : null
+  const scoreDisplay = formatSummaryScore(summary)
 
   return (
     <div className={styles.mainStage}>
@@ -615,9 +757,9 @@ function GradingReviewInner({
           <div className={`${styles.callout} ${styles.calloutGreen}`} role="status">
             <CheckCircle2 size={18} className={styles.calloutIcon} aria-hidden="true" />
             <div className={styles.calloutBody}>
-              <p className={styles.calloutTitle}>该批改记录已确认并写入正式学情成绩（只读归档）</p>
+              <p className={styles.calloutTitle}>已写入正式学情成绩（只读归档）</p>
               <span>
-                对应考试「{run.exam_name || '已生成考试'}」已加入学生成绩与可打印考试报告。如需调整名称、日期、类别或总排名，可在考试记录中编辑该考试的其他信息。
+                考试「{run.exam_name || '已生成考试'}」已生成报告；名称、日期、类别或排名可在考试记录中修改。
               </span>
             </div>
           </div>
@@ -626,17 +768,9 @@ function GradingReviewInner({
         {/* 核心汇总 KPI */}
         <div className={styles.kpiStrip}>
           <div className={styles.kpiBox}>
-            <span className={styles.kpiLabel}>当前总分 / 满分</span>
-            <span className={styles.kpiValue}>
-              {summary.count > 0
-                ? `${formatScore(summary.totalScore)} / ${formatScore(summary.totalFull)}`
-                : '—'}
-            </span>
-            <span className={styles.kpiSub}>
-              {summary.rate !== null
-                ? `得分率 ${formatRate(summary.rate)}`
-                : `待补满分 ${summary.missingFull} 题 · 待补得分 ${summary.missingScore} 题`}
-            </span>
+            <span className={styles.kpiLabel}>已保存总分 / 满分</span>
+            <span className={styles.kpiValue}>{scoreDisplay.value}</span>
+            <span className={styles.kpiSub}>{scoreDisplay.sub}</span>
           </div>
 
           <div className={styles.kpiBox}>
@@ -651,7 +785,7 @@ function GradingReviewInner({
             <span className={styles.kpiLabel}>待核对题目</span>
             <span className={styles.kpiValue}>{summary.uncertain} 题</span>
             <span className={styles.kpiSub}>
-              {summary.uncertain > 0 ? '全部核对并消除待核后方可写入学情' : '已无待核对项'}
+              {summary.uncertain > 0 ? '核对清零后可写入学情' : '已全部核对'}
             </span>
           </div>
 
@@ -663,15 +797,39 @@ function GradingReviewInner({
             <span className={styles.kpiSub}>
               {editable
                 ? dirtyCount > 0
-                  ? '请先保存修改，再确认写入学情'
-                  : '与服务器记录一致'
+                  ? '保存并重判后生效'
+                  : '与已保存记录一致'
                 : `版本号 v${run.version}`}
             </span>
           </div>
         </div>
+
+        <p className={navStyles.kpiFootnote}>
+          当前统计基于已保存结果
+          {editable && dirtyCount > 0
+            ? `，另有 ${dirtyCount} 题草稿改动将在「保存并重判」后更新。`
+            : editable
+              ? '，草稿改动需点击「保存并重判」后计入。'
+              : '（只读归档）。'}
+        </p>
       </section>
 
-      {/* 吸顶筛选 + 批量设分 + 保存操作条 */}
+      {/* 紧凑题号导航 */}
+      <GradingNavigator
+        items={run.items}
+        dirtyIndexes={dirtyIndexes}
+        visibleIndexes={visibleIndexSet}
+        filterActive={filter !== 'all'}
+        activeIndex={activeItemIndex}
+        attentionCount={attentionIndexes.length}
+        collapsed={navCollapsed}
+        onToggleCollapsed={() => setNavCollapsed((prev) => !prev)}
+        onJumpTo={handleJumpToItem}
+        onJumpNextAttention={handleJumpNextAttention}
+        containerRef={navigatorRef}
+      />
+
+      {/* 吸顶筛选 + 返回导航 + 批量设分 + 保存操作条 */}
       <div className={styles.toolbarBar} role="region" aria-label="题目筛选与保存工具栏">
         <div className={styles.filterGroup} role="group" aria-label="筛选题目">
           <Filter size={14} color="#7b889b" aria-hidden="true" />
@@ -679,7 +837,7 @@ function GradingReviewInner({
             type="button"
             className={`${styles.chipBtn} ${filter === 'all' ? styles.chipBtnActive : ''}`}
             aria-pressed={filter === 'all'}
-            onClick={() => setFilter('all')}
+            onClick={() => handleSelectFilter('all')}
           >
             全部 ({summary.count})
           </button>
@@ -687,7 +845,7 @@ function GradingReviewInner({
             type="button"
             className={`${styles.chipBtn} ${filter === 'uncertain' ? styles.chipBtnActive : ''}`}
             aria-pressed={filter === 'uncertain'}
-            onClick={() => setFilter('uncertain')}
+            onClick={() => handleSelectFilter('uncertain')}
           >
             待核对 ({summary.uncertain})
           </button>
@@ -695,7 +853,7 @@ function GradingReviewInner({
             type="button"
             className={`${styles.chipBtn} ${filter === 'wrong' ? styles.chipBtnActive : ''}`}
             aria-pressed={filter === 'wrong'}
-            onClick={() => setFilter('wrong')}
+            onClick={() => handleSelectFilter('wrong')}
           >
             错题/失分 ({summary.wrongOrLost})
           </button>
@@ -704,7 +862,7 @@ function GradingReviewInner({
               type="button"
               className={`${styles.chipBtn} ${filter === 'missing' ? styles.chipBtnActive : ''}`}
               aria-pressed={filter === 'missing'}
-              onClick={() => setFilter('missing')}
+              onClick={() => handleSelectFilter('missing')}
             >
               待补分 ({summary.missingAnyScore})
             </button>
@@ -714,59 +872,89 @@ function GradingReviewInner({
               type="button"
               className={`${styles.chipBtn} ${filter === 'dirty' ? styles.chipBtnActive : ''}`}
               aria-pressed={filter === 'dirty'}
-              onClick={() => setFilter('dirty')}
+              onClick={() => handleSelectFilter('dirty')}
             >
               已改未存 ({dirtyCount})
             </button>
           )}
         </div>
 
-        {editable && (
+        {(editable || run.items.length > 0) && (
           <div className={styles.toolbarActions}>
-            <button
-              type="button"
-              className={styles.ghostBtn}
-              disabled={locked || run.items.length === 0}
-              aria-expanded={batchOpen}
-              onClick={() => {
-                setBatchOpen((prev) => !prev)
-                setBatchError(null)
-              }}
-            >
-              <SlidersHorizontal size={13} aria-hidden="true" />
-              批量设满分
-            </button>
-            {dirtyCount > 0 && (
+            {run.items.length > 0 && (
               <button
                 type="button"
                 className={styles.ghostBtn}
-                disabled={locked}
-                onClick={handleResetAll}
+                onClick={handleBackToNavigator}
               >
-                <RotateCcw size={13} aria-hidden="true" />
-                放弃修改
+                <Compass size={13} aria-hidden="true" />
+                题号导航
               </button>
             )}
-            <button
-              type="button"
-              className={styles.primaryBtn}
-              disabled={locked || dirtyCount === 0}
-              onClick={() => void handleSave()}
-            >
-              {saving ? (
-                <Loader2 size={14} className={styles.spin} aria-hidden="true" />
-              ) : (
-                <Save size={14} aria-hidden="true" />
-              )}
-              {saving
-                ? '保存并重判中…'
-                : dirtyCount > 0
-                  ? `保存并重判 (${dirtyCount} 题)`
-                  : '保存并重判'}
-            </button>
+            {attentionIndexes.length > 0 && (
+              <button
+                type="button"
+                className={styles.ghostBtn}
+                onClick={handleJumpNextAttention}
+              >
+                <SkipForward size={13} aria-hidden="true" />
+                下一待核/补分
+              </button>
+            )}
+            {editable && (
+              <>
+                <button
+                  type="button"
+                  className={styles.ghostBtn}
+                  disabled={locked || run.items.length === 0}
+                  aria-expanded={batchOpen}
+                  onClick={() => {
+                    setBatchOpen((prev) => !prev)
+                    setBatchError(null)
+                  }}
+                >
+                  <SlidersHorizontal size={13} aria-hidden="true" />
+                  批量设满分
+                </button>
+                {dirtyCount > 0 && (
+                  <button
+                    type="button"
+                    className={styles.ghostBtn}
+                    disabled={locked}
+                    onClick={handleResetAll}
+                  >
+                    <RotateCcw size={13} aria-hidden="true" />
+                    放弃修改
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={styles.primaryBtn}
+                  disabled={locked || dirtyCount === 0}
+                  onClick={() => void handleSave()}
+                >
+                  {saving ? (
+                    <Loader2 size={14} className={styles.spin} aria-hidden="true" />
+                  ) : (
+                    <Save size={14} aria-hidden="true" />
+                  )}
+                  {saving
+                    ? '保存并重判中…'
+                    : dirtyCount > 0
+                      ? `保存并重判 (${dirtyCount} 题)`
+                      : '保存并重判'}
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>
+
+      {jumpNotice && (
+        <p className={navStyles.jumpNotice} role="status" aria-live="polite">
+          {jumpNotice}
+        </p>
+      )}
 
       {/* 批量设置满分展开条 */}
       {editable && batchOpen && (
@@ -855,7 +1043,7 @@ function GradingReviewInner({
           <button
             type="button"
             className={styles.secondaryBtn}
-            onClick={() => setFilter('all')}
+            onClick={() => handleSelectFilter('all')}
           >
             查看全部 {run.items.length} 道题
           </button>
@@ -868,14 +1056,18 @@ function GradingReviewInner({
             if (!draft || !base) return null
             return (
               <GradingItemCard
-                key={item.key || `${index}-${item.number}`}
+                key={`${index}-${item.key ?? item.number}`}
                 idPrefix={`${idPrefix}-item-${index}`}
+                index={index}
                 item={item}
                 draft={draft}
                 baseline={base}
                 errors={rowErrors[index]}
                 editable={editable}
                 disabled={locked}
+                active={activeItemIndex === index}
+                cardRef={(el) => setCardRef(index, el)}
+                onCardFocus={() => setActiveItemIndex(index)}
                 onAnswerChange={(val) => handleAnswerChange(index, val)}
                 onFullScoreChange={(val) => handleFullScoreChange(index, val)}
                 onManualScoreChange={(val) => handleManualScoreChange(index, val)}
@@ -896,9 +1088,6 @@ function GradingReviewInner({
                 <span className={styles.accentDotGreen} aria-hidden="true" />
                 <h3 className={styles.cardTitle}>确认并写入学情成绩</h3>
               </div>
-              <p className={styles.cardSubtitle}>
-                所有题目均已保存、满分与得分齐全且无「待核对」项时，可填写考试信息并将本次结果正式写入学生档案。
-              </p>
             </div>
           </div>
 
@@ -906,22 +1095,22 @@ function GradingReviewInner({
             <div className={`${styles.callout} ${styles.calloutAmber}`} role="status">
               <AlertTriangle size={18} className={styles.calloutIcon} aria-hidden="true" />
               <div className={styles.calloutBody}>
-                <p className={styles.calloutTitle}>暂未满足写入学情的条件</p>
+                <p className={styles.calloutTitle}>满足以下条件后可写入学情</p>
                 <ul className={styles.calloutList}>
                   {run.items.length === 0 && <li>当前记录没有可写入的题目。</li>}
                   {dirtyCount > 0 && (
                     <li>
-                      尚有 <strong>{dirtyCount}</strong> 道题的修改未保存，请先点击上方「保存并重判」。
+                      <strong>{dirtyCount}</strong> 题修改未保存，请先点击「保存并重判」。
                     </li>
                   )}
                   {summary.uncertain > 0 && (
                     <li>
-                      尚有 <strong>{summary.uncertain}</strong> 道题处于「待核对」状态，请人工核对给分并保存。
+                      <strong>{summary.uncertain}</strong> 题待核对，请核对给分并保存。
                     </li>
                   )}
                   {(summary.missingFull > 0 || summary.missingScore > 0) && (
                     <li>
-                      尚有 <strong>{summary.missingAnyScore}</strong> 道题缺少满分或得分（缺满分{' '}
+                      <strong>{summary.missingAnyScore}</strong> 题待补分（缺满分{' '}
                       {summary.missingFull} 题，缺得分 {summary.missingScore} 题），请补齐并保存。
                     </li>
                   )}
@@ -931,7 +1120,10 @@ function GradingReviewInner({
                     <button
                       type="button"
                       className={styles.quickBtn}
-                      onClick={() => setFilter('uncertain')}
+                      onClick={() => {
+                        handleSelectFilter('uncertain')
+                        handleBackToNavigator()
+                      }}
                     >
                       筛选待核对 ({summary.uncertain})
                     </button>
@@ -940,7 +1132,10 @@ function GradingReviewInner({
                     <button
                       type="button"
                       className={styles.quickBtn}
-                      onClick={() => setFilter('missing')}
+                      onClick={() => {
+                        handleSelectFilter('missing')
+                        handleBackToNavigator()
+                      }}
                     >
                       筛选待补分 ({summary.missingAnyScore})
                     </button>
@@ -949,7 +1144,10 @@ function GradingReviewInner({
                     <button
                       type="button"
                       className={styles.quickBtn}
-                      onClick={() => setFilter('dirty')}
+                      onClick={() => {
+                        handleSelectFilter('dirty')
+                        handleBackToNavigator()
+                      }}
                     >
                       筛选已改未存 ({dirtyCount})
                     </button>
@@ -961,10 +1159,10 @@ function GradingReviewInner({
             <div className={`${styles.callout} ${styles.calloutGreen}`} role="status">
               <CheckCircle2 size={18} className={styles.calloutIcon} aria-hidden="true" />
               <div className={styles.calloutBody}>
-                <p className={styles.calloutTitle}>全部题目已核对完成，可写入正式学情</p>
+                <p className={styles.calloutTitle}>全部题目已核对完成</p>
                 <span>
-                  将自动新建一条考试记录：总分 <strong>{formatScore(summary.totalScore)}</strong> /{' '}
-                  {formatScore(summary.totalFull)} 分（{formatRate(summary.rate)}），不覆盖历史考试；写入后成绩与关联试卷将锁定。
+                  总分 <strong>{formatScore(summary.totalScore)}</strong> /{' '}
+                  {formatScore(summary.totalFull)} 分（{formatRate(summary.rate)}），填写下方信息即可写入学生档案。
                 </span>
               </div>
             </div>
@@ -1095,7 +1293,7 @@ function GradingReviewInner({
 
             <div className={styles.confirmFooter}>
               <span className={styles.mutedText}>
-                确认后将新建学情考试并附带本份逐题诊断报告，历史记录不可在此覆盖。
+                确认后将新建考试记录并锁定本次成绩，不覆盖历史记录。
               </span>
               <button
                 type="submit"
@@ -1113,18 +1311,33 @@ function GradingReviewInner({
           </form>
         </section>
       )}
+
+      {run.items.length > 0 && (
+        <button
+          type="button"
+          className={navStyles.mobileBackBtn}
+          onClick={handleBackToNavigator}
+        >
+          <Compass size={14} aria-hidden="true" />
+          题号导航
+        </button>
+      )}
     </div>
   )
 }
 
 interface GradingItemCardProps {
   idPrefix: string
+  index: number
   item: GradeItem
   draft: ItemDraft
   baseline: ItemDraft
   errors?: ItemDraftErrors
   editable: boolean
   disabled: boolean
+  active: boolean
+  cardRef: (el: HTMLElement | null) => void
+  onCardFocus: () => void
   onAnswerChange: (value: string) => void
   onFullScoreChange: (value: string) => void
   onManualScoreChange: (value: string) => void
@@ -1134,12 +1347,16 @@ interface GradingItemCardProps {
 
 function GradingItemCard({
   idPrefix,
+  index,
   item,
   draft,
   baseline,
   errors,
   editable,
   disabled,
+  active,
+  cardRef,
+  onCardFocus,
   onAnswerChange,
   onFullScoreChange,
   onManualScoreChange,
@@ -1159,9 +1376,14 @@ function GradingItemCard({
 
   return (
     <article
-      className={`${styles.itemCard} ${
+      ref={cardRef}
+      id={`${idPrefix}-card`}
+      data-item-index={index}
+      tabIndex={-1}
+      onFocusCapture={onCardFocus}
+      className={`${styles.itemCard} ${navStyles.cardTarget} ${
         needsReview ? styles.itemCardUncertain : ''
-      } ${dirty ? styles.itemCardDirty : ''}`}
+      } ${dirty ? styles.itemCardDirty : ''} ${active ? navStyles.cardTargetActive : ''}`}
       aria-label={`第 ${item.number} 题`}
     >
       {/* 头部：题号、页码、题型、来源、状态、得分/满分 */}
@@ -1172,8 +1394,11 @@ function GradingItemCard({
           <span className={`${styles.badge} ${styles.badgeNeutral}`}>
             {ITEM_KIND_LABEL[item.kind]}
           </span>
-          <span className={`${styles.badge} ${styles.badgeNeutral}`}>
-            {item.page !== null ? `第 ${item.page} 页` : '手填/标准卷'}
+          <span className={navStyles.pageCluster}>
+            <span className={`${styles.badge} ${styles.badgeNeutral}`}>
+              {item.page !== null ? `第 ${item.page} 页` : '手填/标准卷'}
+            </span>
+            <SheetPageButton page={item.page} />
           </span>
           {showSourceBadge && (
             <span
@@ -1245,8 +1470,8 @@ function GradingItemCard({
           <div className={styles.calloutBody}>
             <span>
               {canRuleRegrade(item)
-                ? '已修改学生答案：原人工给分与备注已清空，原 AI 诊断在保存后失效；保存后将按题库标准答案自动重新判分。'
-                : '已修改学生答案：原人工给分与备注已清空，原 AI 诊断已失效；本题缺少可自动核算的题库标准答案，保存后需人工核对给分。'}
+                ? '已改学生答案：原人工给分与备注已清空，保存后将按题库标准答案重判。'
+                : '已改学生答案：原人工给分与备注已清空，本题无题库标准答案，保存后需人工给分。'}
             </span>
           </div>
         </div>

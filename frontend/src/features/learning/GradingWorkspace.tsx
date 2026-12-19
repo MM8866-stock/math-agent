@@ -37,6 +37,7 @@ import {
   gradingErrorMessage,
   toGradingSummary,
 } from './GradingTypes'
+import { SheetPreviewProvider } from './SheetPreview'
 
 export interface GradingWorkspaceProps {
   student: Student
@@ -82,6 +83,7 @@ export function GradingWorkspace({
 
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [activeRun, setActiveRun] = useState<GradingRun | null>(null)
+  const [sheet, setSheet] = useState<{ runId: string, file: File } | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState<string | null>(null)
   const [pollError, setPollError] = useState<string | null>(null)
@@ -314,6 +316,7 @@ export function GradingWorkspace({
       setPollError(null)
       setHistory((prev) => upsertSummary(prev, toGradingSummary(next)))
       if (selectedIdRef.current === next.id) {
+        if (next.status === 'failed') setSheet(null)
         setActiveRun(next)
         setDetailError(null)
         setDetailLoading(false)
@@ -351,6 +354,7 @@ export function GradingWorkspace({
   const executeNavigation = useCallback(
     (nav: PendingNavigation) => {
       reportDirty(false)
+      setSheet(null)
       if (nav.kind === 'back') {
         onBack()
         return
@@ -389,10 +393,11 @@ export function GradingWorkspace({
     [activeRun, detailError, dirty, executeNavigation, selectedId, workspaceBusy],
   )
 
-  const handleStarted = (run: GradingRun, originStudentId: string) => {
+  const handleStarted = (run: GradingRun, originStudentId: string, file: File | null) => {
     if (!mountedRef.current || studentIdRef.current !== originStudentId) return
     setHistory((prev) => upsertSummary(prev, toGradingSummary(run)))
     if (selectedIdRef.current !== null) return
+    setSheet(file && run.status !== 'failed' ? { runId: run.id, file } : null)
     selectedIdRef.current = run.id
     setSelectedId(run.id)
     setActiveRun(run)
@@ -434,6 +439,7 @@ export function GradingWorkspace({
       setHistory((prev) => prev.filter((item) => item.id !== target.id))
       if (selectedIdRef.current === target.id) {
         reportDirty(false)
+        setSheet(null)
         selectedIdRef.current = null
         setSelectedId(null)
         setActiveRun(null)
@@ -517,7 +523,7 @@ export function GradingWorkspace({
           </div>
           <h1 className={styles.pageTitle}>{student.name} · 答卷批改与逐题诊断工作区</h1>
           <p className={styles.pageSubtitle}>
-            支持上传私有已作答试卷或仅选标准卷手填作答；逐题核对、改答重判并确认后正式写入学情与可打印考试报告。
+            上传答卷自动批改，或选择标准卷手填答案。核对并确认后，成绩会写入学情并生成考试报告。
           </p>
         </div>
 
@@ -761,18 +767,24 @@ export function GradingWorkspace({
               </div>
             </div>
           ) : activeRun ? (
-            <GradingReviewPanel
+            <SheetPreviewProvider
               key={activeRun.id}
               studentId={student.id}
               run={activeRun}
-              busyGlobal={busyGlobal || startSubmitting || discarding}
-              onRunUpdated={handleRunUpdated}
-              onConfirmed={handleConfirmed}
-              onRequestDiscard={() => setDiscardTarget(toGradingSummary(activeRun))}
-              onDirtyChange={reportDirty}
-              onBusyChange={setReviewBusy}
-              onViewExamReport={onViewExamReport}
-            />
+              file={sheet?.runId === activeRun.id ? sheet.file : null}
+            >
+              <GradingReviewPanel
+                studentId={student.id}
+                run={activeRun}
+                busyGlobal={busyGlobal || startSubmitting || discarding}
+                onRunUpdated={handleRunUpdated}
+                onConfirmed={handleConfirmed}
+                onRequestDiscard={() => setDiscardTarget(toGradingSummary(activeRun))}
+                onDirtyChange={reportDirty}
+                onBusyChange={setReviewBusy}
+                onViewExamReport={onViewExamReport}
+              />
+            </SheetPreviewProvider>
           ) : null}
         </section>
       </div>

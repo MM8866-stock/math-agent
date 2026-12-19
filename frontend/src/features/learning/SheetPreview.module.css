@@ -1,0 +1,549 @@
+/* 样式职责：学情批改「查看原卷」紧凑触发按钮与原生模态预览弹窗样式。 */
+
+.triggerBtn,
+.dialog {
+  --sp-ink: #17253b;
+  --sp-ink-secondary: #4e5f77;
+  --sp-ink-muted: #7b889b;
+  --sp-surface: #ffffff;
+  --sp-surface-warm: #faf8f4;
+  --sp-surface-inset: #f5f1ea;
+  --sp-canvas: #f6f3ee;
+  --sp-border: #ebe5dc;
+  --sp-border-strong: #ded6c9;
+  --sp-accent: #e46b3c;
+  --sp-accent-hover: #cf592b;
+  --sp-accent-soft: #fff2eb;
+  --sp-accent-border: #fad6c4;
+  --sp-blue: #2f5d8a;
+  --sp-blue-soft: #eef5fc;
+  --sp-blue-border: #cfe1f4;
+  --sp-red: #c94736;
+  --sp-red-soft: #fdf0ee;
+  --sp-red-border: #f6cdc6;
+}
+
+/* ==================== 紧凑「查看原卷」触发按钮 ==================== */
+
+.triggerBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+  color: var(--sp-blue);
+  background: var(--sp-blue-soft);
+  border: 1px solid var(--sp-blue-border);
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.triggerBtn:hover:not(:disabled) {
+  background: #e1eefb;
+  border-color: #a9c8e8;
+  color: #1f4870;
+}
+
+.triggerBtn:focus-visible,
+.dialog :is(button, input):focus-visible {
+  outline: 2px solid var(--sp-accent);
+  outline-offset: 2px;
+}
+
+/* ==================== 原生模态弹窗 ==================== */
+
+.dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--sp-border);
+  border-radius: 18px;
+  background: var(--sp-canvas);
+  color: var(--sp-ink);
+  width: min(940px, calc(100vw - 24px));
+  max-height: min(90dvh, 880px);
+  box-shadow: 0 24px 60px -16px rgba(24, 36, 51, 0.28);
+  overflow: hidden;
+  z-index: 60;
+}
+
+.dialogWithPages {
+  height: min(90dvh, 880px);
+}
+
+.dialog::backdrop {
+  background: rgba(24, 36, 51, 0.48);
+  backdrop-filter: blur(2px);
+}
+
+.dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ==================== 弹窗顶栏 ==================== */
+
+.dialogHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  background: var(--sp-surface);
+  border-bottom: 1px solid var(--sp-border);
+  flex-shrink: 0;
+}
+
+.headerHeading {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dialogTitle {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--sp-ink);
+}
+
+.pageBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--sp-ink-secondary);
+  background: var(--sp-surface-inset);
+  border: 1px solid var(--sp-border);
+  font-variant-numeric: tabular-nums;
+}
+
+.dialogSubtitle {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--sp-ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==================== 翻页与缩放工具栏 ==================== */
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+  background: var(--sp-surface-warm);
+  border-bottom: 1px solid var(--sp-border);
+  flex-shrink: 0;
+}
+
+.toolbarGroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pageCounter {
+  margin: 0 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sp-ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ==================== 弹窗内按钮 ==================== */
+
+.secondaryBtn,
+.ghostBtn,
+.toolBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-weight: 600;
+  border-radius: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.secondaryBtn {
+  padding: 8px 14px;
+  font-size: 13px;
+  color: var(--sp-ink);
+  background: var(--sp-surface);
+  border: 1px solid var(--sp-border-strong);
+  box-shadow: 0 1px 2px rgba(23, 37, 59, 0.04);
+}
+
+.secondaryBtn:hover:not(:disabled) {
+  background: var(--sp-surface-warm);
+  border-color: #cfc5b4;
+}
+
+.ghostBtn {
+  padding: 6px 10px;
+  font-size: 12.5px;
+  color: var(--sp-ink-secondary);
+  background: var(--sp-surface-warm);
+  border: 1px solid var(--sp-border);
+}
+
+.ghostBtn:hover:not(:disabled) {
+  color: var(--sp-ink);
+  background: var(--sp-surface);
+  border-color: var(--sp-border-strong);
+}
+
+.toolBtn {
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+  color: var(--sp-ink);
+  background: var(--sp-surface);
+  border: 1px solid var(--sp-border-strong);
+}
+
+.toolBtn:hover:not(:disabled) {
+  background: var(--sp-surface-inset);
+  border-color: #cfc5b4;
+}
+
+.zoomResetBtn {
+  min-width: 56px;
+  font-variant-numeric: tabular-nums;
+}
+
+.secondaryBtn:disabled,
+.ghostBtn:disabled,
+.toolBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* ==================== 图片预览视口 ==================== */
+
+.viewport {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+  background: #ece7df;
+}
+
+.pageImage {
+  display: block;
+  margin: 0 auto;
+  height: auto;
+  max-width: none;
+  border-radius: 8px;
+  background: var(--sp-surface);
+  border: 1px solid var(--sp-border-strong);
+  box-shadow: 0 8px 24px -12px rgba(23, 37, 59, 0.22);
+  user-select: none;
+}
+
+/* ==================== 重选原件 / 加载 / 错误态 ==================== */
+
+.panelBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.statePanel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 36px 20px;
+  border-radius: 14px;
+  background: var(--sp-surface);
+  border: 1px solid var(--sp-border);
+}
+
+.stateIcon {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--sp-blue-soft);
+  color: var(--sp-blue);
+  border: 1px solid var(--sp-blue-border);
+}
+
+.stateTitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--sp-ink);
+}
+
+.stateDesc {
+  margin: 0;
+  max-width: 460px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--sp-ink-secondary);
+}
+
+.callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  border: 1px solid var(--sp-border);
+  background: var(--sp-surface);
+  color: var(--sp-ink-secondary);
+}
+
+.calloutBlue {
+  background: var(--sp-blue-soft);
+  border-color: var(--sp-blue-border);
+  color: #214467;
+}
+
+.calloutBlue .calloutTitle,
+.calloutBlue .calloutIcon {
+  color: var(--sp-blue);
+}
+
+.calloutRed {
+  background: var(--sp-red-soft);
+  border-color: var(--sp-red-border);
+  color: #8f2d20;
+}
+
+.calloutRed .calloutTitle,
+.calloutRed .calloutIcon {
+  color: var(--sp-red);
+}
+
+.calloutIcon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.calloutBody {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.calloutTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--sp-ink);
+}
+
+.hiddenFileInput {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 26px 18px;
+  border: 1.5px dashed var(--sp-border-strong);
+  border-radius: 14px;
+  background: var(--sp-surface);
+  text-align: center;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.dropzoneActive {
+  border-color: var(--sp-accent);
+  background: var(--sp-accent-soft);
+}
+
+.dropzoneIcon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--sp-surface-inset);
+  color: var(--sp-blue);
+  border: 1px solid var(--sp-border);
+}
+
+.dropzoneTitle {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--sp-ink);
+}
+
+.dropzoneHint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--sp-ink-secondary);
+}
+
+.dropzoneActions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.filePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--sp-surface-inset);
+  border: 1px solid var(--sp-border);
+  font-size: 12px;
+  color: var(--sp-ink-secondary);
+}
+
+.filePillName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--sp-ink);
+}
+
+/* ==================== 底栏与动效 ==================== */
+
+.dialogFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  padding: 9px 18px;
+  background: var(--sp-surface);
+  border-top: 1px solid var(--sp-border);
+  font-size: 11.5px;
+  color: var(--sp-ink-muted);
+  flex-shrink: 0;
+}
+
+.shortcutHint {
+  white-space: nowrap;
+}
+
+.spin {
+  animation: sp-spin 0.9s linear infinite;
+}
+
+@keyframes sp-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ==================== 响应式与打印 ==================== */
+
+@media (max-width: 640px) {
+  .dialog {
+    width: calc(100vw - 14px);
+    max-height: calc(100dvh - 14px);
+    border-radius: 14px;
+  }
+
+  .dialogWithPages {
+    height: calc(100dvh - 14px);
+  }
+
+  .dialogHeader {
+    padding: 12px 14px;
+  }
+
+  .toolbar {
+    padding: 8px 14px;
+    gap: 8px;
+  }
+
+  .viewport {
+    padding: 10px;
+  }
+
+  .panelBody {
+    padding: 14px;
+  }
+
+  .dialogFooter {
+    padding: 8px 14px;
+  }
+
+  .shortcutHint {
+    display: none;
+  }
+}
+
+@media print {
+  .triggerBtn,
+  .dialog {
+    display: none !important;
+  }
+}

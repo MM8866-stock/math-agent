@@ -42,7 +42,7 @@ export interface GradingStartPanelProps {
   latestReadyDraft: GradingSummary | null
   initialPaperId?: string | null
   initialPaperTitle?: string | null
-  onStarted: (run: GradingRun, studentId: string) => void
+  onStarted: (run: GradingRun, studentId: string, file: File | null) => void
   onSelectRun: (id: string) => void
   onRefreshHistory: () => void
   onBusyChange: (busy: boolean) => void
@@ -179,7 +179,7 @@ export function GradingStartPanel({
       setFile(null)
       setFileError(null)
       if (fileInputRef.current) fileInputRef.current.value = ''
-      onStarted(run, submitStudentId)
+      onStarted(run, submitStudentId, file)
     } catch (error) {
       submittingRef.current = false
       if (!mountedRef.current) return
@@ -276,7 +276,7 @@ export function GradingStartPanel({
               </span>
             </div>
             <p className={styles.cardSubtitle}>
-              关联已自动识别入库的空白标准试卷后，系统会按标准卷题号、参考答案与知识点核对；不上传答卷文件时也可直接手填作答并触发规则题自动批改。
+              选择后按标准卷的题号、参考答案和知识点批改。没有答卷文件时，可手填答案。
             </p>
           </div>
         </div>
@@ -316,7 +316,7 @@ export function GradingStartPanel({
               </span>
             </div>
             <p className={styles.cardSubtitle}>
-              为「{studentName}」上传单份已作答试卷文件。文件与上方标准卷至少选择一项；已选标准卷时可留空不上传，直接手填学生答案。
+              为「{studentName}」上传一份已作答试卷。未选标准卷时，系统将直接从答卷识别题目。
             </p>
           </div>
         </div>
@@ -437,10 +437,10 @@ export function GradingStartPanel({
                 <strong>建议提前遮挡或裁去学生姓名、学号、条码等个人身份信息</strong>后再上传。
               </li>
               <li>
-                <strong>原答卷文件不会保留在系统中</strong>，仅用于本次识别处理。
+                <strong>系统不保存原件。</strong>浏览器在本次核对期间暂存文件。查看原卷时会发回本系统临时校验和渲染，不重复调用模型。重新打开记录后需重选同一原件。
               </li>
               <li>
-                批改结果会先保存为本学生的<strong>待核对草稿，尚未写入正式学情成绩</strong>，经您逐题核对并主动确认后才会生成考试记录。
+                批改结果先保存为<strong>待核对草稿</strong>，确认后才写入成绩。
               </li>
             </ul>
           </div>

@@ -1,0 +1,402 @@
+/* 样式职责：批改核对面板的紧凑题号导航、聚焦卡片高亮与移动端返回导航按钮样式。 */
+
+.navCard {
+  background: var(--gr-surface, #ffffff);
+  border: 1px solid var(--gr-border, #ebe5dc);
+  border-radius: 18px;
+  padding: 13px 16px;
+  box-shadow: var(--gr-shadow, 0 1px 2px rgba(23, 37, 59, 0.04), 0 8px 24px -10px rgba(23, 37, 59, 0.07));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  scroll-margin-top: 12px;
+}
+
+.navCard:focus {
+  outline: none;
+}
+
+.navCard:focus-visible {
+  outline: 2px solid var(--gr-accent, #e46b3c);
+  outline-offset: 2px;
+}
+
+.navHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.navHeading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.navTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--gr-ink, #17253b);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.navCount {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--gr-ink-secondary, #4e5f77);
+  font-variant-numeric: tabular-nums;
+}
+
+.navHint {
+  font-size: 11.5px;
+  color: var(--gr-ink-muted, #7b889b);
+}
+
+.navActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.nextAttentionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 9px;
+  border: 1px solid var(--gr-amber-border, #f5dfae);
+  background: var(--gr-amber-soft, #fef7e7);
+  color: var(--gr-amber, #b26a12);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.nextAttentionBtn:hover:not(:disabled) {
+  background: #fdecc8;
+  border-color: var(--gr-amber, #b26a12);
+}
+
+.nextAttentionBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.toggleBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 9px;
+  border: 1px solid var(--gr-border, #ebe5dc);
+  background: var(--gr-surface-warm, #faf8f4);
+  color: var(--gr-ink-secondary, #4e5f77);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.toggleBtn:hover {
+  background: var(--gr-surface, #ffffff);
+  border-color: var(--gr-border-strong, #ded6c9);
+  color: var(--gr-ink, #17253b);
+}
+
+/* ==================== 状态图例（颜色 + 非颜色文字） ==================== */
+
+.legendRow {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--gr-ink-secondary, #4e5f77);
+  font-variant-numeric: tabular-nums;
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.legendTag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  border: 1px solid var(--gr-border, #ebe5dc);
+}
+
+.legendMissing {
+  border-style: dashed;
+  border-width: 1.5px;
+  border-color: var(--gr-amber, #b26a12);
+  background: var(--gr-surface-warm, #faf8f4);
+  color: var(--gr-amber, #b26a12);
+}
+
+.legendDirty {
+  border-color: var(--gr-accent, #e46b3c);
+  background: var(--gr-accent, #e46b3c);
+  color: #ffffff;
+}
+
+/* ==================== 有界滚动题号网格 ==================== */
+
+.grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
+  gap: 6px;
+  max-height: 164px;
+  overflow-y: auto;
+  padding: 3px 4px 3px 2px;
+  scrollbar-width: thin;
+}
+
+.tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-height: 44px;
+  min-width: 0;
+  padding: 4px 5px;
+  border-radius: 10px;
+  border: 1px solid var(--gr-border, #ebe5dc);
+  background: var(--gr-surface-warm, #faf8f4);
+  color: var(--gr-ink, #17253b);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition:
+    border-color 0.14s ease,
+    background-color 0.14s ease,
+    box-shadow 0.14s ease,
+    opacity 0.14s ease;
+}
+
+.tile:hover {
+  filter: brightness(0.97);
+}
+
+.tile:focus-visible {
+  outline: 2px solid var(--gr-accent, #e46b3c);
+  outline-offset: 2px;
+  z-index: 2;
+}
+
+.toneCorrect {
+  background: var(--gr-green-soft, #edf9f3);
+  border-color: var(--gr-green-border, #c8ebd8);
+  color: var(--gr-green, #1e8e63);
+}
+
+.tonePartial {
+  background: var(--gr-blue-soft, #eef5fc);
+  border-color: var(--gr-blue-border, #cfe1f4);
+  color: var(--gr-blue, #2f5d8a);
+}
+
+.toneIncorrect {
+  background: var(--gr-red-soft, #fdf0ee);
+  border-color: var(--gr-red-border, #f6cdc6);
+  color: var(--gr-red, #c94736);
+}
+
+.toneBlank {
+  background: var(--gr-surface-inset, #f5f1ea);
+  border-color: var(--gr-border-strong, #ded6c9);
+  color: var(--gr-ink-secondary, #4e5f77);
+}
+
+.toneUncertain {
+  background: var(--gr-amber-soft, #fef7e7);
+  border-color: var(--gr-amber-border, #f5dfae);
+  color: var(--gr-amber, #b26a12);
+}
+
+.tileMissing {
+  border-style: dashed;
+  border-width: 1.5px;
+}
+
+.tileDirty {
+  box-shadow: inset 0 0 0 1.5px var(--gr-accent, #e46b3c);
+}
+
+.tileHidden {
+  opacity: 0.66;
+}
+
+.tileHidden:hover,
+.tileHidden:focus-visible {
+  opacity: 1;
+}
+
+.tileActive {
+  box-shadow: 0 0 0 2px var(--gr-ink, #17253b);
+  z-index: 1;
+}
+
+.tileDirty.tileActive {
+  box-shadow:
+    inset 0 0 0 1.5px var(--gr-accent, #e46b3c),
+    0 0 0 2px var(--gr-ink, #17253b);
+}
+
+.tileNum {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--gr-ink, #17253b);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tileStatus {
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.dirtyTag {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: var(--gr-accent, #e46b3c);
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.35;
+  pointer-events: none;
+}
+
+/* ==================== 面板补充辅助类（不修改 Grading.module.css） ==================== */
+
+.kpiFootnote {
+  margin: -4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--gr-ink-muted, #7b889b);
+}
+
+.jumpNotice {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--gr-blue, #2f5d8a);
+  background: var(--gr-blue-soft, #eef5fc);
+  border: 1px solid var(--gr-blue-border, #cfe1f4);
+}
+
+.pageCluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cardTarget {
+  scroll-margin-top: 84px;
+}
+
+.cardTarget:focus {
+  outline: none;
+}
+
+.cardTarget:focus-visible {
+  outline: 2px solid var(--gr-accent, #e46b3c);
+  outline-offset: 2px;
+}
+
+.cardTargetActive {
+  box-shadow:
+    0 0 0 2px var(--gr-accent, #e46b3c),
+    var(--gr-shadow, 0 1px 2px rgba(23, 37, 59, 0.04), 0 8px 24px -10px rgba(23, 37, 59, 0.07));
+}
+
+.mobileBackBtn {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .navCard {
+    padding: 11px 12px;
+  }
+
+  .grid {
+    grid-template-columns: repeat(auto-fill, minmax(50px, 1fr));
+    max-height: 136px;
+  }
+
+  .cardTarget {
+    scroll-margin-top: 16px;
+  }
+
+  .mobileBackBtn {
+    position: fixed;
+    right: 14px;
+    bottom: 16px;
+    z-index: 25;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 8px 13px;
+    border-radius: 999px;
+    border: 1px solid var(--gr-border-strong, #ded6c9);
+    background: var(--gr-surface, #ffffff);
+    color: var(--gr-ink, #17253b);
+    font-size: 12.5px;
+    font-weight: 700;
+    box-shadow: 0 6px 20px -4px rgba(23, 37, 59, 0.24);
+    cursor: pointer;
+  }
+
+  .mobileBackBtn:focus-visible {
+    outline: 2px solid var(--gr-accent, #e46b3c);
+    outline-offset: 2px;
+  }
+}
+
+@media (max-width: 480px) {
+  .navActions {
+    margin-left: 0;
+  }
+}
+
+@media print {
+  .navCard,
+  .mobileBackBtn {
+    display: none !important;
+  }
+}
