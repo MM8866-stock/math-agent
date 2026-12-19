@@ -4,6 +4,7 @@
 
 import { ArrowLeft, CheckCircle2, ExternalLink, FilePlus2, Printer, Sparkles } from 'lucide-react'
 import Link from 'next/link'
+import { useState } from 'react'
 
 import type { Exam, Student, Task } from '@/lib/api/learning'
 
@@ -19,6 +20,7 @@ import {
 } from './formatters'
 import { SubjectBarChart } from './SubjectBarChart'
 import { TrendChart } from './TrendChart'
+import { GradingReportSection } from './GradingReportSection'
 
 export interface ExamReportViewProps {
   student: Student
@@ -53,6 +55,8 @@ export function ExamReportView({
   onBack,
   onAddExam,
 }: ExamReportViewProps) {
+  const [loadedGrading, setLoadedGrading] = useState<string | null>(null)
+  const awaitingDetail = !demo && selectedExam?.grading_id && loadedGrading !== selectedExam.grading_id
   const handlePrint = () => {
     window.print()
   }
@@ -147,7 +151,10 @@ export function ExamReportView({
             <select
               className={styles.selectControl}
               value={selectedExam.id}
-              onChange={(e) => onSelectExam(e.target.value)}
+              onChange={(e) => {
+                setLoadedGrading(null)
+                onSelectExam(e.target.value)
+              }}
               aria-label="选择要生成报告的考试"
             >
               {exams.map((exam) => (
@@ -158,7 +165,7 @@ export function ExamReportView({
             </select>
           </label>
 
-          <button type="button" className={styles.primaryButton} onClick={handlePrint}>
+          <button type="button" className={styles.primaryButton} onClick={handlePrint} disabled={Boolean(awaitingDetail)}>
             <Printer size={15} aria-hidden="true" />
             打印 / 保存 PDF
           </button>
@@ -499,6 +506,15 @@ export function ExamReportView({
             )}
           </div>
         </section>
+
+        {!demo && selectedExam.grading_id && (
+          <GradingReportSection
+            key={`${student.id}:${selectedExam.grading_id}`}
+            studentId={student.id}
+            gradingId={selectedExam.grading_id}
+            onLoaded={setLoadedGrading}
+          />
+        )}
       </article>
     </div>
   )

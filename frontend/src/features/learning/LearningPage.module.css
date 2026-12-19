@@ -65,6 +65,7 @@
   .content { padding-top: 18px; }
 }
 @media print {
+  :global(body):has(.shell) :global([data-sonner-toaster]) { display: none !important; }
   .toolbar { display: none; }
   .shell, .content { background: white; min-height: 0; padding: 0; }
 }

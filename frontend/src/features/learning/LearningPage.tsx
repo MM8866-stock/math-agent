@@ -2,15 +2,20 @@
 
 import { isAxiosError } from 'axios'
 import { ChevronDown, GraduationCap, Pencil, Plus, RefreshCw } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import {
   getProfile, listStudents, removeRecord, saveExam, saveStudent, saveTask,
-  type ExamInput, type Profile, type Student, type StudentInput, type Task, type TaskInput,
+  type Exam, type ExamInput, type Profile, type Student, type StudentInput, type Task, type TaskInput,
 } from '@/lib/api/learning'
+import type { GradingRun } from '@/lib/api/learningGrading'
+import { AuthContext } from '@/lib/auth/AuthProvider'
 import { Dashboard } from './Dashboard'
 import { exampleProfile } from './demo'
+import { GradingExamEditor } from './GradingExamEditor'
+import { GradingWorkspace } from './GradingWorkspace'
 import { LearningEditor, type EditorState } from './LearningEditor'
 import styles from './LearningPage.module.css'
 
@@ -31,14 +36,36 @@ function message(error: unknown, fallback: string) {
 }
 
 export function LearningPage() {
+  const auth = useContext(AuthContext)
+  const authUserKey = auth?.state.status === 'authenticated' ? auth.state.user.id : 'anon'
+  // 切换登录账号时整体重建页面状态，立即清空旧学生与批改草稿并中止所有请求和轮询。
+  return <LearningPageInner key={authUserKey} />
+}
+
+function LearningPageInner() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null)
   const [selection, setSelection] = useState<{ id?: string }>({})
   const [loadError, setLoadError] = useState<string | null>(null)
   const [editor, setEditor] = useState<EditorState | null>(null)
+  const [gradingExamEditor, setGradingExamEditor] = useState<Exam | null>(null)
+  const [mode, setMode] = useState<'dashboard' | 'grading'>('dashboard')
+  const [gradingDirty, setGradingDirty] = useState(false)
+  const [gradingBusy, setGradingBusy] = useState(false)
+  const [pendingStudentSwitch, setPendingStudentSwitch] = useState<string | null>(null)
+  const [dashboardTarget, setDashboardTarget] = useState<{
+    nonce: number
+    view?: 'overview' | 'report'
+    examId?: string
+  }>({ nonce: 0 })
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const writing = useRef(false)
+  const activeStudentIdRef = useRef<string | null>(null)
   const [refreshing, setRefreshing] = useState(true)
+
+  useEffect(() => {
+    activeStudentIdRef.current = workspace?.profile.student.id ?? null
+  }, [workspace])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -71,9 +98,32 @@ export function LearningPage() {
   }
 
   function open(next: EditorState | null) {
-    if (writing.current) return
+    if (writing.current || gradingBusy) return
     setSaveError(null)
+    setGradingExamEditor(null)
     setEditor(next)
+  }
+
+  function openEditExam(value: Exam) {
+    if (writing.current || gradingBusy) return
+    setSaveError(null)
+    if (value.grading_id) {
+      setEditor(null)
+      setGradingExamEditor(value)
+    } else {
+      setGradingExamEditor(null)
+      setEditor({ kind: 'exam', value })
+    }
+  }
+
+  function requestStudentSwitch(nextId: string) {
+    if (saving || refreshing || gradingBusy) return
+    if (mode === 'grading' && gradingDirty) {
+      setPendingStudentSwitch(nextId)
+      return
+    }
+    setGradingDirty(false)
+    refresh(nextId)
   }
 
   async function mutate(action: () => Promise<string | undefined>, success: string) {
@@ -84,11 +134,12 @@ export function LearningPage() {
     try {
       const id = await action()
       setEditor(null)
+      setGradingExamEditor(null)
       toast.success(success)
       refresh(id)
     } catch (error) {
       const detail = message(error, '操作未确认，请刷新档案核对后再试。')
-      if (editor) setSaveError(detail)
+      if (editor || gradingExamEditor) setSaveError(detail)
       else toast.error(detail)
     } finally {
       writing.current = false
@@ -107,7 +158,8 @@ export function LearningPage() {
 
   const { students, profile, demo } = workspace
   const { student } = profile
-  const busy = saving || refreshing
+  const pageBusy = saving || refreshing
+  const busy = pageBusy || gradingBusy
   function submit(body: StudentInput | ExamInput | TaskInput) {
     if (!editor) return
     if (editor.kind === 'student' && 'name' in body && 'target_rate' in body) {
@@ -146,6 +198,46 @@ export function LearningPage() {
     }, '记录已删除')
   }
 
+  function saveLockedExam(body: ExamInput) {
+    if (demo || !gradingExamEditor) return
+    const target = gradingExamEditor
+    void mutate(async () => {
+      await saveExam(student.id, body, target)
+      return student.id
+    }, '考试信息已更新')
+  }
+
+  function removeLockedExam() {
+    if (demo || !gradingExamEditor) return
+    const target = gradingExamEditor
+    void mutate(async () => {
+      await removeRecord(student.id, 'exam', target)
+      return student.id
+    }, '考试记录已删除')
+  }
+
+  function openExamReport(examId: string) {
+    if (gradingBusy) return
+    setGradingDirty(false)
+    setGradingBusy(false)
+    setMode('dashboard')
+    setDashboardTarget((prev) => ({ nonce: prev.nonce + 1, view: 'report', examId }))
+  }
+
+  function handleConfirmedGrading(confirmedRun: GradingRun, originStudentId: string) {
+    if (originStudentId !== activeStudentIdRef.current) return
+    toast.success('已确认批改并写入正式学情成绩')
+    setGradingDirty(false)
+    setGradingBusy(false)
+    setMode('dashboard')
+    setDashboardTarget((prev) => ({
+      nonce: prev.nonce + 1,
+      view: 'report',
+      examId: confirmedRun.exam_id ?? undefined,
+    }))
+    refresh(originStudentId)
+  }
+
   return (
     <main className={styles.shell}>
       <div className={styles.toolbar}>
@@ -154,7 +246,7 @@ export function LearningPage() {
           <span className={styles.title}>学情分析</span>
           <label className={styles.switcher}>
             <select aria-label="当前学生" disabled={busy} value={student.id}
-              onChange={event => refresh(event.target.value)}>
+              onChange={event => requestStudentSwitch(event.target.value)}>
               {students.map(item => <option key={item.id} value={item.id}>
                 {[item.name, item.class_name, item.term].filter(Boolean).join(' · ')}
               </option>)}
@@ -183,16 +275,75 @@ export function LearningPage() {
       <div className={styles.content} aria-busy={busy}>
         {refreshing && selection.id !== student.id
           ? <div className={styles.notice} role="status">正在切换档案…</div>
-          : <Dashboard key={student.id} profile={profile} demo={demo} busy={busy}
-              onAddExam={() => open({ kind: 'exam' })}
-              onEditExam={value => open({ kind: 'exam', value })}
-              onAddTask={() => open({ kind: 'task' })}
-              onEditTask={value => open({ kind: 'task', value })}
-              onToggleTask={toggleTask}
-            />}
+          : mode === 'grading'
+            ? <GradingWorkspace
+                key={student.id}
+                student={student}
+                demo={demo}
+                busyGlobal={pageBusy}
+                onBack={() => {
+                  setGradingDirty(false)
+                  setGradingBusy(false)
+                  setMode('dashboard')
+                }}
+                onCreateStudent={() => open({ kind: 'student' })}
+                onConfirmed={handleConfirmedGrading}
+                onViewExamReport={openExamReport}
+                onDirtyChange={setGradingDirty}
+                onBusyChange={setGradingBusy}
+              />
+            : <Dashboard
+                key={`${student.id}:${dashboardTarget.nonce}`}
+                profile={profile}
+                demo={demo}
+                busy={busy}
+                initialView={dashboardTarget.view}
+                initialReportExamId={dashboardTarget.examId}
+                onOpenGrading={() => setMode('grading')}
+                onAddExam={() => open({ kind: 'exam' })}
+                onEditExam={openEditExam}
+                onAddTask={() => open({ kind: 'task' })}
+                onEditTask={value => open({ kind: 'task', value })}
+                onToggleTask={toggleTask}
+              />}
       </div>
       {editor && <LearningEditor editor={editor} busy={busy} error={saveError}
         onClose={() => open(null)} onDelete={remove} onSave={submit} />}
+      {gradingExamEditor && (
+        <GradingExamEditor
+          key={`${gradingExamEditor.id}:${gradingExamEditor.version}`}
+          exam={gradingExamEditor}
+          busy={busy}
+          error={saveError}
+          onClose={() => {
+            if (!writing.current) {
+              setSaveError(null)
+              setGradingExamEditor(null)
+            }
+          }}
+          onSave={saveLockedExam}
+          onDelete={removeLockedExam}
+          onViewReport={openExamReport}
+        />
+      )}
+      <ConfirmDialog
+        open={pendingStudentSwitch !== null}
+        title="切换学生将放弃未保存的批改修改"
+        description="当前答卷批改工作区有尚未保存的修改。切换学生将清空当前草稿并中止状态轮询，确认继续吗？"
+        confirmLabel="放弃修改并切换"
+        busy={busy}
+        danger
+        onCancel={() => {
+          if (!busy) setPendingStudentSwitch(null)
+        }}
+        onConfirm={() => {
+          if (busy) return
+          const targetId = pendingStudentSwitch
+          setPendingStudentSwitch(null)
+          setGradingDirty(false)
+          if (targetId !== null) refresh(targetId)
+        }}
+      />
     </main>
   )
 }

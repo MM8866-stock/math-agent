@@ -23,6 +23,7 @@ import {
   Sparkles,
   TrendingUp,
   Trophy,
+  UploadCloud,
 } from 'lucide-react'
 import Link from 'next/link'
 import { useMemo, useState } from 'react'
@@ -48,6 +49,9 @@ import { TrendChart } from './TrendChart'
 export interface DashboardProps {
   profile: Profile
   demo: boolean
+  onOpenGrading?: () => void
+  initialView?: DashboardView
+  initialReportExamId?: string
   onAddExam: () => void
   onEditExam: (exam: Exam) => void
   onAddTask: () => void
@@ -72,6 +76,9 @@ const VIEW_META: Record<DashboardView, { eyebrow: string; label: string }> = {
 export function Dashboard({
   profile,
   demo,
+  onOpenGrading,
+  initialView,
+  initialReportExamId,
   onAddExam,
   onEditExam,
   onAddTask,
@@ -87,11 +94,11 @@ export function Dashboard({
     [summary.overdue],
   )
 
-  const [activeView, setActiveView] = useState<DashboardView>('overview')
+  const [activeView, setActiveView] = useState<DashboardView>(initialView ?? 'overview')
   const [selectedCategory, setSelectedCategory] = useState<string>('')
   const [selectedSubject, setSelectedSubject] = useState<string | null>(null)
   const [selectedDetailExamId, setSelectedDetailExamId] = useState<string>('')
-  const [selectedReportExamId, setSelectedReportExamId] = useState<string>('')
+  const [selectedReportExamId, setSelectedReportExamId] = useState<string>(initialReportExamId ?? '')
   const [rankScope, setRankScope] = useState<RankScope | null>(null)
   const [taskFilter, setTaskFilter] = useState<TaskFilter>('all')
   const [taskSubjectFilter, setTaskSubjectFilter] = useState<string>('all')
@@ -431,6 +438,22 @@ export function Dashboard({
               虚构演示数据 · 只读
             </span>
           )}
+          {onOpenGrading && (
+            <button
+              type="button"
+              className={demo ? styles.secondaryButton : styles.primaryButton}
+              onClick={onOpenGrading}
+              disabled={busy}
+              title={
+                demo
+                  ? '演示档案不可写，点击查看说明并新建真实学生档案'
+                  : '上传私有答卷或关联标准卷进行自动批改与逐题诊断'
+              }
+            >
+              <UploadCloud size={15} aria-hidden="true" />
+              导入答卷
+            </button>
+          )}
           <button
             type="button"
             className={styles.secondaryButton}
@@ -443,7 +466,7 @@ export function Dashboard({
           </button>
           <button
             type="button"
-            className={styles.primaryButton}
+            className={onOpenGrading && !demo ? styles.secondaryButton : styles.primaryButton}
             onClick={() => openReportForExam()}
           >
             <FileText size={15} aria-hidden="true" />
@@ -721,6 +744,22 @@ export function Dashboard({
                 </div>
               </div>
               <div className={styles.emptyGuideActions}>
+                {onOpenGrading && (
+                  <button
+                    type="button"
+                    className={styles.primaryButton}
+                    onClick={onOpenGrading}
+                    disabled={busy}
+                    title={
+                      demo
+                        ? '演示档案不可写，新建真实学生后即可导入答卷'
+                        : '导入私有已作答试卷或选标准卷自动批改'
+                    }
+                  >
+                    <UploadCloud size={15} aria-hidden="true" />
+                    导入答卷
+                  </button>
+                )}
                 {allExamsAbsent && summary.exams[0] && (
                   <button
                     type="button"
@@ -738,7 +777,7 @@ export function Dashboard({
                 )}
                 <button
                   type="button"
-                  className={styles.primaryButton}
+                  className={onOpenGrading ? styles.secondaryButton : styles.primaryButton}
                   onClick={onAddExam}
                   disabled={mutationsDisabled}
                   title={disabledReason}
@@ -1564,16 +1603,30 @@ export function Dashboard({
               <ArrowLeft size={15} aria-hidden="true" />
               返回学情总览
             </button>
-            <button
-              type="button"
-              className={styles.primaryButton}
-              onClick={onAddExam}
-              disabled={mutationsDisabled}
-              title={disabledReason ?? '录入一场新考试'}
-            >
-              <FilePlus2 size={15} aria-hidden="true" />
-              录入新考试
-            </button>
+            <div className={styles.heroActions}>
+              {onOpenGrading && (
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={onOpenGrading}
+                  disabled={busy}
+                  title={demo ? '演示档案不可写，新建真实学生后即可导入答卷' : '导入答卷自动批改并写入考试'}
+                >
+                  <UploadCloud size={15} aria-hidden="true" />
+                  导入答卷
+                </button>
+              )}
+              <button
+                type="button"
+                className={styles.primaryButton}
+                onClick={onAddExam}
+                disabled={mutationsDisabled}
+                title={disabledReason ?? '录入一场新考试'}
+              >
+                <FilePlus2 size={15} aria-hidden="true" />
+                录入新考试
+              </button>
+            </div>
           </div>
 
           <section className={styles.card} aria-label="全部考试记录">
@@ -1645,6 +1698,11 @@ export function Dashboard({
                             <span className={`${styles.tag} ${styles.tagOrange}`}>
                               {exam.category}
                             </span>
+                            {exam.grading_id && (
+                              <span className={`${styles.tag} ${styles.tagGreen}`}>
+                                答卷批改
+                              </span>
+                            )}
                             <span className={styles.examRecordDate}>
                               {exam.exam_date}
                             </span>
@@ -1702,7 +1760,12 @@ export function Dashboard({
                             className={styles.secondaryButtonSm}
                             onClick={() => onEditExam(exam)}
                             disabled={mutationsDisabled}
-                            title={disabledReason ?? `编辑“${exam.name}”成绩与排名`}
+                            title={
+                              disabledReason
+                              ?? (exam.grading_id
+                                ? `编辑“${exam.name}”其他信息或删除（成绩与关联试卷由答卷批改锁定）`
+                                : `编辑“${exam.name}”成绩与排名`)
+                            }
                           >
                             <Pencil size={13} aria-hidden="true" />
                             编辑
@@ -1752,6 +1815,7 @@ export function Dashboard({
       {/* ==================== 视图 6：考试报告 ==================== */}
       {activeView === 'report' && (
         <ExamReportView
+          key={effectiveReportExam?.id}
           student={student}
           exams={summary.exams}
           selectedExam={effectiveReportExam}

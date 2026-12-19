@@ -141,3 +141,54 @@ describe('学情分析工作台', () => {
     }))
   })
 })
+
+it('答卷换成无效文件后不能提交之前选择的学生原件', async () => {
+  loadProfile()
+  server.use(http.get(collection + '/a/gradings', () => HttpResponse.json([])))
+  const { container } = render(<LearningPage />)
+  const entries = await screen.findAllByRole('button', { name: '导入答卷' })
+  fireEvent.click(entries[0])
+  await screen.findByText('选择答卷文件')
+  const file = container.querySelector('input[type="file"]')!
+  fireEvent.change(file, { target: { files: [new File(['pdf'], 'first.pdf', { type: 'application/pdf' })] } })
+  await waitFor(() => expect(button('识别并批改')).toBeEnabled())
+  expect(screen.getByText('first.pdf')).toBeVisible()
+  fireEvent.change(file, { target: { files: [new File(['bad'], 'second.txt', { type: 'text/plain' })] } })
+  expect(screen.queryByText('first.pdf')).toBeNull()
+  expect(button('识别并批改')).toBeDisabled()
+})
+
+it('批改报告等逐题明细加载后才可打印，切换考试不保留上一场诊断', async () => {
+  const [first, second] = profile.exams
+  const exams = [{ ...first, grading_id: 'graded' }, { ...second, grading_id: 'next' }]
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  server.use(
+    http.get(collection, () => HttpResponse.json([student])),
+    http.get(collection + '/a', () => HttpResponse.json({ student, exams, tasks: [] })),
+    http.get(collection + '/a/gradings/:id', async ({ params }) => {
+      if (params.id === 'next') await pending
+      return HttpResponse.json({
+        id: params.id, status: 'confirmed', items: [{
+          number: '1', stem: '求和', kind: 'fill_blank', answer: '13', reference: '12', page: 1,
+          knowledge: [], knowledge_source: 'none', reference_source: 'paper', full_score: 4, score: 0,
+          status: 'incorrect', source: 'rule', diagnosis: params.id === 'next' ? '另一场诊断' : '本次诊断',
+          advice: '代入验算',
+        }],
+      })
+    }),
+  )
+  render(<LearningPage />)
+  fireEvent.click(await screen.findByRole('button', { name: '生成考试报告' }))
+  expect(await screen.findByText('本次诊断')).toBeVisible()
+  expect(button('打印 / 保存 PDF')).toBeEnabled()
+  fireEvent.change(screen.getByLabelText('选择要生成报告的考试'), { target: { value: second.id } })
+  try {
+    expect(screen.queryByText('本次诊断')).toBeNull()
+    expect(button('打印 / 保存 PDF')).toBeDisabled()
+  } finally {
+    release()
+  }
+  expect(await screen.findByText('另一场诊断')).toBeVisible()
+  expect(button('打印 / 保存 PDF')).toBeEnabled()
+})
