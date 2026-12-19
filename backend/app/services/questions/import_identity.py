@@ -20,7 +20,13 @@ from app.models import (
 )
 from app.services.composer_snapshots.storage import read_storage_bytes, validate_image
 from app.services.imports.limits import MAX_ASSET_BYTES
-from app.services.questions.merge_identity import display_key, identity
+from app.services.paper_composer.eligibility import explicit_high_school_math
+from app.services.questions.merge_identity import (
+    compatibility_issue,
+    display_key,
+    formal_display_key,
+    formal_identity,
+)
 from app.services.questions.option_figures import require_option_figure_binding
 from app.utils.errors import BusinessError
 
@@ -121,18 +127,10 @@ def _key(db: Session, q: Question) -> tuple | None:
     images = _images(db, q)
     if images is None:
         return None
-    return identity(
+    return formal_identity(
         dict(subject=q.subject, question_type=q.question_type, stem_text=q.stem_text, options_json=options),
         images,
     )
-
-
-def _compatible(q: Question, other: Question) -> bool:
-    # 独立提取的公式可能不在题干中。无法证明一致时，宁可保留两题。
-    if q.formulas != other.formulas and (q.formulas or other.formulas):
-        return False
-    a, b = (q.answer_text or "").strip(), (other.answer_text or "").strip()
-    return not a or not b or display_key(a) == display_key(b)
 
 
 def find_exact_target(db: Session, question: Question) -> tuple[Question, str] | None:
@@ -140,7 +138,9 @@ def find_exact_target(db: Session, question: Question) -> tuple[Question, str] |
     if question.quality_status != QuestionQuality.active or not question.stem_text:
         return None
     lock_import_identity(db, [question])
-    stem = display_key(question.stem_text)
+    math = question.subject in ("math", "数学")
+    stem_key = formal_display_key if math else display_key
+    stem = stem_key(question.stem_text)
     rows = db.execute(
         select(Question.id, Question.stem_text)
         .where(
@@ -153,7 +153,7 @@ def find_exact_target(db: Session, question: Question) -> tuple[Question, str] |
         .order_by((Question.content_fingerprint == question.content_fingerprint).desc())
     )
     # 高频题干也要检查所有可能的主记录，避免截断后遗漏冲突。只加载题面一致的完整记录。
-    ids = [row.id for row in rows if display_key(row.stem_text) == stem]
+    ids = [row.id for row in rows if stem_key(row.stem_text) == stem]
     if not ids:
         return None
     key = _key(db, question)
@@ -164,7 +164,7 @@ def find_exact_target(db: Session, question: Question) -> tuple[Question, str] |
         candidate = db.get(Question, question_id, populate_existing=True)
         if candidate is None or candidate.quality_status != QuestionQuality.active or _key(db, candidate) != key:
             continue
-        if target is not None or not _compatible(question, candidate):
+        if target is not None or candidate.id == question.id:
             return None
         target = candidate
     if target is None:
@@ -180,13 +180,30 @@ def find_exact_target(db: Session, question: Question) -> tuple[Question, str] |
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    if target is None or _key(db, target) != key or not _compatible(question, target):
+    if target is None or _key(db, target) != key:
         return None
-    answers = db.scalars(
-        select(Question.answer_text)
-        .where(Question.merged_into_id == target.id, Question.answer_text.is_not(None))
-        .execution_options(include_merged_questions=True)
-    )
-    if len({display_key(a) for a in (target.answer_text, question.answer_text, *answers) if a and a.strip()}) > 1:
+    # 组卷按主记录的明确学段筛选，不能因复用旧题丢失新增题的资格。
+    if explicit_high_school_math(question) and not explicit_high_school_math(target):
         return None
+    # 已归档原题只保留发布时的题面，主记录后续可能被编辑。
+    # 锁住并刷新归档行，重新验证题型、选项顺序和每张题图的文件与归属。
+    aliases = db.scalars(
+        select(Question)
+        .where(Question.merged_into_id == target.id)
+        .order_by(Question.id)
+        .with_for_update(read=True)
+        .execution_options(include_merged_questions=True, populate_existing=True)
+    ).all()
+    if math:
+        if any(_key(db, alias) != key for alias in aliases):
+            return None
+        records = (dict(answer_text=q.answer_text, formulas=q.formulas) for q in (target, question, *aliases))
+        if compatibility_issue(records):
+            return None
+    else:
+        if question.formulas != target.formulas and (question.formulas or target.formulas):
+            return None
+        answers = [target.answer_text, question.answer_text, *(alias.answer_text for alias in aliases)]
+        if len({display_key(a) for a in answers if a and a.strip()}) > 1:
+            return None
     return target, "fingerprint" if target.content_fingerprint == question.content_fingerprint else "normalized"

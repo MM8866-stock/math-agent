@@ -516,3 +516,101 @@ def test_archive_rollback_and_retry_leaves_no_dirty_links(sync_session_factory, 
         assert len(pqs_p2) == 1 and pqs_p2[0].question_id == main_id
         for key in ("processing", "textbook", "metadata"):
             assert calls[key] == [main_id]
+
+
+def test_new_layout_reuses_one_target_but_archived_formula_conflict_blocks(sync_session_factory, monkeypatch):
+    calls = _stub_enqueues(monkeypatch)
+    with sync_session_factory() as db:
+        def publish(stem, answer, formula):
+            paper, job = _seed_paper_and_job(db)
+            candidate = _add_candidate(db, job, stem_text=stem, answer_text=answer, formulas={"items": [formula]})
+            return _publish(db, paper=paper, job=job, candidate=candidate)
+
+        first = publish(r"已知 $x^{2}\geq 0$，求值______。", "1", r"$x^{2}\geq 0$")
+        alias = publish(r"已知 $x^2≥0$,求值___", "$1$", "x^2≥0")
+        assert first.created_question and not alias.created_question
+        assert first.question_id == alias.question_id
+        assert calls["processing"] == [first.question_id]
+        old = db.scalar(select(Question).where(Question.merged_into_id == first.question_id)
+                        .execution_options(include_merged_questions=True))
+        assert old is not None
+        old.formulas = {"items": ["x>0"]}
+        db.flush()
+        new = publish(r"已知 $x^2\ge 0$，求值___。", "1", "x^2≥0")
+        assert new.created_question and new.question_id != first.question_id
+        db.commit()
+
+
+def test_edited_main_cannot_silently_absorb_old_alias(sync_session_factory, monkeypatch):
+    _stub_enqueues(monkeypatch)
+    with sync_session_factory() as db:
+        def publish(stem):
+            paper, job = _seed_paper_and_job(db)
+            candidate = _add_candidate(db, job, stem_text=stem, answer_text=None, formulas=None)
+            return _publish(db, paper=paper, job=job, candidate=candidate)
+
+        first = publish("求 $x>0$ 的解集")
+        assert publish("求 $x>0$ 的解集。").question_id == first.question_id
+        main = db.get(Question, first.question_id)
+        main.stem_text = "求 $x<0$ 的解集"
+        db.flush()
+        new = publish("求 $x<0$ 的解集")
+        assert new.created_question and new.question_id != first.question_id
+        db.commit()
+
+
+def test_explicit_high_school_question_is_not_hidden_by_unknown_stage(sync_session_factory, monkeypatch):
+    _stub_enqueues(monkeypatch)
+    with sync_session_factory() as db:
+        results = []
+        for stage in (None, "高中"):
+            paper, job = _seed_paper_and_job(db)
+            paper.stage = stage
+            cand = _add_candidate(db, job, stem_text="已知 $a=2$，求 $2a$。", answer_text="4")
+            results.append(_publish(db, paper=paper, job=job, candidate=cand))
+        assert results[0].created_question and results[1].created_question
+        assert results[0].question_id != results[1].question_id
+
+
+def test_batch_detects_drift_and_rolls_back_all_links(sync_session_factory, tmp_path, monkeypatch):
+    from app.models import PaperQuestion
+    from scripts import merge_questions as merge
+
+    with sync_session_factory() as db:
+        paper, job = _seed_paper_and_job(db)
+        job.status = ImportJobStatus.succeeded
+
+        def add(number):
+            q = Question(question_type=QuestionType.subjective, stem_text="已知 $x^2≥0$，求值。",
+                         content_fingerprint=uuid.uuid4().hex.ljust(64, "0"), subject="math", created_by_job_id=job.id)
+            db.add(q)
+            db.flush()
+            db.add(PaperQuestion(question_id=q.id, paper_id=paper.id, source_order=number, linked_by_job_id=job.id))
+            db.flush()
+            return q.id
+
+        keep, old = add(1), add(2)
+        db.commit()
+        rows, stages, _, _ = merge.plan(db)
+        pairs = merge.mappings(stages)
+        assert [(p["old_id"], p["final_id"]) for p in pairs] == [(old, keep)]
+        db.commit()
+        add(3)
+        with pytest.raises(RuntimeError, match="同组新增"):
+            merge.revalidate(db, rows, {keep, old})
+        db.rollback()
+        occurrence = db.scalar(select(PaperQuestion).where(PaperQuestion.question_id == old))
+        occurrence.question_no = "变动"
+        db.flush()
+        with pytest.raises(RuntimeError, match="引用已改变"):
+            merge.revalidate(db, rows, {keep, old})
+        db.rollback()
+
+        def fail_revision(*args):
+            raise RuntimeError("回滚验证")
+
+        monkeypatch.setattr(merge, "bump_question_corpus_revision", fail_revision)
+        with pytest.raises(RuntimeError, match="回滚验证"), db.begin():
+            merge.apply_plan(db, rows, pairs, tmp_path, str(uuid.uuid4()))
+        assert db.get(Question, old).merged_into_id is None
+        assert set(db.scalars(select(PaperQuestion.question_id))) == {keep, old}

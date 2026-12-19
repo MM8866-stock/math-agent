@@ -1,0 +1,167 @@
+"""正式查重边界，离线关系不构成归并凭证。"""
+
+from hashlib import sha256
+import json
+from uuid import uuid4
+
+import pytest
+
+from app.services.questions.merge_identity import (
+    answer_key, compatibility_issue, formal_display_key, formal_identity, formula_key,
+)
+from scripts.merge_questions import (
+    RULE, aliases_match, approved_stages, complete_winner, digest, group_digests, group_issue,
+)
+from scripts.scan_question_relations import template
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    (r"已知：$x^{2}\leqslant 1$。求值______。", r"已知: $x^2≤1$.求值___"),
+    (r"$\dfrac{1}{2}\ge\sqrt{a}$", r"$\frac12≥\sqrt a$"),
+    (r"$x_{1}\in A\cap B$", r"$x_1∈A∩B$"),
+    (r"$\lvert x\rvert\ne 0$", r"$|x|≠0$"),
+])
+def test_provable_layout(left, right):
+    assert formal_display_key(left) == formal_display_key(right)
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    (r"$x\subset A$", r"$x\subseteq A$"),
+    (r"$\sqrt{12}$", r"$\sqrt12$"),
+    (r"$\frac{12}{3}$", r"$\frac1{23}$"),
+    (r"$x^{12}$", r"$x^12$"),
+    (r"$\mathbf{a}$", "$a$"),
+    (r"$\mathbb{R}$", "$R$"),
+    (r"$\sin x$", r"$\sinx$"),
+    (r"$x$ $y$", "$xy$"),
+    (r"$\Vert x\Vert$", r"$\vert x\vert$"),
+    (r"$1\,2$", "$12$"),
+    ("$1 2$", "$12$"),
+    ("$x<0$", "$x≤0$"),
+    (r"$\begin{matrix}1\\2\end{matrix}$", r"$\begin{matrix}12\end{matrix}$"),
+    ("$x+y$", "$a+b$"),
+    ("$x+2$", "$x+3$"),
+])
+def test_not_equivalent(left, right):
+    assert formal_display_key(left) != formal_display_key(right)
+
+
+def test_complete_question_includes_order_labels_and_actual_image():
+    row = dict(subject="math", question_type="choice", stem_text="下列说法正确的是（ ）", options_json=["$x≥1$", "B"])
+    opts = [{"label": "A", "text": r"$x\geq 1$"}, {"label": "B", "text": "B"}]
+    other = dict(row, options_json={"options": opts})
+    key = formal_identity(row, ())
+    assert key is not None and key == formal_identity(other, ())
+    assert key != formal_identity(dict(other, options_json=opts[::-1]), ())
+    assert key != formal_identity(dict(row, options_json=["$x≥2$", "B"]), ())
+    assert formal_identity(row, (("A", "hash"),)) is None
+    assert formal_identity(dict(row, options_json=["A"]), ()) is None
+    assert formal_identity(dict(row, options_json=[opts[0], opts[0]]), ()) is None
+    assert formal_identity(dict(row, stem_text="如图"), ()) is None
+    image = dict(row, options_json=[opts[0], {"label": "B", "text": ""}])
+    assert formal_identity(image, ()) is None
+    assert formal_identity(image, (("A", "hash"),)) is None
+    assert formal_identity(image, (("B", "hash"),))
+    assert formal_identity(image, (("B", "hash"),)) != formal_identity(image, (("B", "other"),))
+
+
+def test_formula_and_answer_compatibility():
+    assert answer_key("36") == answer_key("$36$")
+    assert answer_key("A") == answer_key("$A$。")
+    assert answer_key("x=2") != answer_key("2")
+    assert formula_key({"items": [r"$a\le 1$"]}) == formula_key({"items": ["a≤1"]})
+    assert formula_key({"items": ["a", "b"]}) != formula_key({"items": ["b", "a"]})
+    assert formula_key({"items": ["a"]}) != formula_key({"items": ["a"], "note": "extra"})
+    assert compatibility_issue([dict(answer_text=v, formulas=None) for v in ("A", None, "B")]) == "answer_conflict"
+
+
+def _row(number=1, **kwargs):
+    fields = dict.fromkeys(("manual", "edited", "ready", "assessed", "difficulty", "knowledge", "linked",
+                            "has_answer", "has_solution", "has_analysis", "has_key_point", "has_notes", "original",
+                            "original_solution", "solution_images", "composer_eligible"), False)
+    fields.update(id=uuid4(), subject="math", question_type="subjective", question_number=number, answer_text=None, formulas=None,
+                  level=None, difficulty_label=None)
+    fields.update(kwargs)
+    return fields
+
+
+def test_aliases_protection_and_conflicts_apply_to_whole_group():
+    primary, other = _row(answer_text="A"), _row(2)
+    alias = _row(3, answer_text="B")
+    aliases = {other["id"]: [alias]}
+    group = [primary, other]
+    assert group_issue(group, aliases, set(), set()) == "answer_conflict"
+    alias.update(answer_text=None, formulas={"items": ["x=1"]})
+    assert group_issue(group, aliases, set(), set()) == "formula_conflict"
+    alias.update(formulas=None)
+    assert group_issue(group, aliases, {alias["id"]}, set()) == "busy"
+    assert group_issue(group, aliases, set(), {str(primary["id"])}) == "in_flight_offline"
+    assert group_issue(group, aliases, set(), set()) is None
+    primary["manual"] = other["edited"] = True
+    assert group_issue(group, aliases, set(), set()) == "manual_conflict"
+
+
+def test_no_splicing_or_losing_existing_work():
+    a, b = _row(1, ready=True, has_answer=True), _row(2, linked=True, has_solution=True)
+    assert complete_winner([a, b]) is None
+    c = _row(3, linked=True, has_solution=True, has_answer=True, ready=True)
+    assert complete_winner([a, b, c]) is c
+    a["manual"] = True
+    assert complete_winner([a, b, c]) is None
+
+
+def test_templates_candidate_only_preserve_repetition_and_tex_commands():
+    assert template("求x+x", numeric=False) == template("求y+y", numeric=False)
+    assert template("求x+x", numeric=False) != template("求x+y", numeric=False)
+    assert template("求x+1", numeric=False) != template("求y+2", numeric=False)
+    assert template(r"\sin x", numeric=False) != template(r"\cos x", numeric=False)
+    assert template("求2+2", numeric=True) != template("求2+3", numeric=True)
+
+
+@pytest.mark.parametrize("stem", ["___。", "如 图，求面积", "计算 $x+1", r"计算 $\sqrt{2$", r"求 $\displaystyle$", "求 $x^$"])
+def test_incomplete_material_is_not_a_duplicate(stem):
+    row = dict(subject="math", question_type="subjective", stem_text=stem, options_json=None)
+    assert formal_identity(row, ()) is None
+
+
+def test_old_alias_must_still_be_the_same_question():
+    old = _row(stem_text="求 $x>0$ 的解集", options_json=None, figures=None)
+    key = formal_identity(old, ())
+    assert aliases_match(key, [old], {})
+    assert not aliases_match(key, [dict(old, stem_text="求 $x<0$ 的解集")], {})
+    assert not aliases_match(key, [dict(old, figures=[{"role": "stem"}])], {})
+
+
+def test_no_loss_of_composer_eligibility():
+    eligible = _row(2, composer_eligible=True)
+    unknown = _row(1)
+    assert complete_winner([unknown, eligible]) is eligible
+    unknown.update(ready=True)
+    assert complete_winner([unknown, eligible]) is None
+
+
+def test_rehearsal_is_bound_to_each_whole_group_and_protection_list(tmp_path):
+    a, b, new = [_row(n, version=1) for n in range(1, 4)]
+    rows = {row["id"]: row for row in (a, b, new)}
+    stages = [[(a, b)], []]
+    groups = group_digests(rows, stages)
+    approved = tmp_path / "plan.json"
+    database = "isolated_test"
+    data = dict(trace="t", database=database, rule=RULE, protected=digest([]), groups=groups)
+    approved.write_text(json.dumps(data))
+    expected = sha256(approved.read_bytes()).hexdigest()
+    (tmp_path / "summary.json").write_text(json.dumps(dict(trace="t", database=database, apply=False, plan_sha256=expected)))
+    assert approved_stages(approved, database, set(), stages, groups) == (stages, expected)
+    with pytest.raises(RuntimeError):
+        approved_stages(approved, database, {str(a["id"])}, stages, groups)
+    enlarged = [stages[0], [(new, b)]]
+    with pytest.raises(RuntimeError):
+        approved_stages(approved, database, set(), enlarged, group_digests(rows, enlarged))
+    a["links"] = [("candidate", "changed")]
+    with pytest.raises(RuntimeError):
+        approved_stages(approved, database, set(), stages, group_digests(rows, stages))
+    approved.write_text(json.dumps(data) + " ")
+    with pytest.raises(RuntimeError):
+        approved_stages(approved, database, set(), stages, groups)
