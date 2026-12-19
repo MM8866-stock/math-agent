@@ -17,6 +17,7 @@ import {
   formatScore,
   truncateLabel,
 } from './formatters'
+import { useChartWidth } from './useChartWidth'
 
 export interface SubjectBarChartProps {
   exam: Exam | null
@@ -46,6 +47,7 @@ export function SubjectBarChart({
 }: SubjectBarChartProps) {
   const svgRef = useRef<SVGSVGElement | null>(null)
   const barRefs = useRef<Array<SVGGElement | null>>([])
+  const { containerRef, containerWidth } = useChartWidth()
   const [activeSubject, setActiveSubject] = useState<string | null>(null)
   const [exportStatus, setExportStatus] = useState<{ kind: 'idle' | 'ok' | 'err'; text: string }>({
     kind: 'idle',
@@ -55,13 +57,33 @@ export function SubjectBarChart({
   const scores: Score[] = exam?.scores ?? []
   const hasScores = scores.length > 0
 
+  const desktopBaseWidth = compact ? 380 : 420
+  const isNarrow = containerWidth !== null && containerWidth < desktopBaseWidth
   const padTop = 38
-  const padRight = 18
+  const padRight = isNarrow ? 10 : 18
   const padBottom = 38
-  const padLeft = 42
-  const plotHeight = compact ? 156 : 186
-  const slotWidth = Math.max(66, Math.min(92, scores.length > 0 ? 440 / scores.length : 80))
-  const svgWidth = Math.max(compact ? 380 : 420, padLeft + padRight + Math.max(scores.length, 1) * slotWidth)
+  const padLeft = isNarrow ? 36 : 42
+  const yTickOffset = isNarrow ? 6 : 8
+  const yFontSize = isNarrow ? 10 : 10.5
+  const scoreFontSize = isNarrow ? 10 : 10.5
+  const rateFontSize = isNarrow ? 9.5 : 10
+  const subjectFontSize = isNarrow ? 11 : 11.5
+  const plotHeight = isNarrow ? (compact ? 156 : 178) : compact ? 156 : 186
+  const slotWidth = isNarrow
+    ? compact
+      ? 50
+      : 54
+    : Math.max(66, Math.min(92, scores.length > 0 ? 440 / scores.length : 80))
+  const baseWidth = isNarrow ? containerWidth : desktopBaseWidth
+  const requiredWidth = padLeft + padRight + Math.max(scores.length, 1) * slotWidth
+  const svgWidth = Math.max(baseWidth, requiredWidth)
+  const svgMinWidth = isNarrow
+    ? svgWidth > containerWidth
+      ? svgWidth
+      : undefined
+    : svgWidth > 740
+      ? svgWidth * 0.8
+      : undefined
   const svgHeight = padTop + plotHeight + padBottom
   const plotWidth = svgWidth - padLeft - padRight
 
@@ -204,12 +226,12 @@ export function SubjectBarChart({
           )}
 
           <div className={showList ? styles.subjectOverviewSplit : undefined}>
-            <div className={styles.chartScroll}>
+            <div ref={containerRef} className={styles.chartScroll}>
               <svg
                 ref={svgRef}
                 viewBox={`0 0 ${svgWidth} ${svgHeight}`}
                 className={styles.chartSvg}
-                style={{ minWidth: svgWidth > 740 ? svgWidth * 0.8 : undefined }}
+                style={svgMinWidth !== undefined ? { minWidth: svgMinWidth } : undefined}
                 role="group"
                 aria-label={`${exam.name}各科得分率柱状图`}
                 onMouseLeave={() => setActiveSubject(null)}
@@ -228,11 +250,11 @@ export function SubjectBarChart({
                         strokeWidth={1}
                       />
                       <text
-                        x={padLeft - 8}
+                        x={padLeft - yTickOffset}
                         y={y + 4}
                         textAnchor="end"
                         fill="#8A96A8"
-                        fontSize={10.5}
+                        fontSize={yFontSize}
                         fontFamily={CHART_FONT}
                       >
                         {tick}%
@@ -256,7 +278,7 @@ export function SubjectBarChart({
                 {scores.map((item, index) => {
                   const cellWidth = plotWidth / scores.length
                   const centerX = padLeft + cellWidth * (index + 0.5)
-                  const barWidth = Math.min(34, Math.max(20, cellWidth * 0.48))
+                  const barWidth = Math.min(34, Math.max(isNarrow ? 18 : 20, cellWidth * (isNarrow ? 0.44 : 0.48)))
                   const barX = centerX - barWidth / 2
                   const rate = scoreRate(item.score, item.full_score)
                   const classAvgRate = scoreRate(item.class_average, item.full_score)
@@ -321,7 +343,7 @@ export function SubjectBarChart({
                             y={Math.max(12, barTopY - 17)}
                             textAnchor="middle"
                             fill="#17253B"
-                            fontSize={10.5}
+                            fontSize={scoreFontSize}
                             fontWeight={600}
                             fontFamily={CHART_FONT}
                           >
@@ -332,7 +354,7 @@ export function SubjectBarChart({
                             y={Math.max(24, barTopY - 5)}
                             textAnchor="middle"
                             fill={reachedTarget ? '#1E8E63' : '#C95428'}
-                            fontSize={10}
+                            fontSize={rateFontSize}
                             fontWeight={600}
                             fontFamily={CHART_FONT}
                           >
@@ -391,7 +413,7 @@ export function SubjectBarChart({
                         y={baselineY + 18}
                         textAnchor="middle"
                         fill={isActive ? '#E46B3C' : '#334155'}
-                        fontSize={11.5}
+                        fontSize={subjectFontSize}
                         fontWeight={isActive ? 600 : 500}
                         fontFamily={CHART_FONT}
                       >

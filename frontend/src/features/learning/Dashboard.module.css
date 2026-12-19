@@ -984,6 +984,7 @@
 
 .chartScroll {
   width: 100%;
+  min-width: 0;
   max-width: 100%;
   overflow-x: auto;
   overflow-y: visible;
@@ -994,7 +995,7 @@
   display: block;
   width: 100%;
   height: auto;
-  min-width: 340px;
+  min-width: 0;
 }
 
 .chartPoint {
@@ -1979,11 +1980,11 @@
   }
 
   .subjectOverviewSplit {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .reportChartsGrid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1991,7 +1992,7 @@
   .mainSplit,
   .twoColEqual,
   .reportTwoCol {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -2130,10 +2131,6 @@
 
   .card {
     padding: 15px;
-  }
-
-  .chartSvg {
-    min-width: 300px;
   }
 
   .reportSheet {
@@ -2335,8 +2332,15 @@
     font-size: 10.5px;
   }
 
+  .chartScroll,
   .reportChartsGrid .chartScroll {
     overflow: visible;
+  }
+
+  .chartSvg {
+    min-width: 0 !important;
+    width: 100%;
+    height: auto;
   }
 
   .reportChartsGrid .chartSvg {

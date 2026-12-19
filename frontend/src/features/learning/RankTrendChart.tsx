@@ -16,6 +16,7 @@ import {
   truncateLabel,
 } from './formatters'
 import type { TrendPoint } from './TrendChart'
+import { useChartWidth } from './useChartWidth'
 
 export type RankScope = 'grade' | 'class'
 
@@ -32,6 +33,8 @@ export interface RankTrendChartProps {
 const CHART_FONT =
   '"PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif'
 
+const NARROW_CONTAINER_BREAKPOINT = 460
+
 export function RankTrendChart({
   points,
   scope,
@@ -44,6 +47,7 @@ export function RankTrendChart({
   const gradientId = useId()
   const svgRef = useRef<SVGSVGElement | null>(null)
   const pointRefs = useRef<Array<SVGGElement | null>>([])
+  const { containerRef, containerWidth } = useChartWidth()
   const [hoveredExamId, setHoveredExamId] = useState<string | null>(null)
   const [focusedExamId, setFocusedExamId] = useState<string | null>(null)
   const [exportStatus, setExportStatus] = useState<{ kind: 'idle' | 'ok' | 'err'; text: string }>({
@@ -80,12 +84,34 @@ export function RankTrendChart({
   const activeIndex = activeExamId ? points.findIndex((p) => p.exam.id === activeExamId) : -1
   const activePoint = activeIndex >= 0 ? points[activeIndex] : null
 
-  const plotHeight = 220
+  const isNarrow = containerWidth !== null && containerWidth < NARROW_CONTAINER_BREAKPOINT
+  const plotHeight = isNarrow ? 195 : 220
   const padTop = 28
-  const padRight = 50
-  const padBottom = 56
-  const padLeft = 84
-  const svgWidth = Math.max(680, padLeft + padRight + Math.max(points.length - 1, 1) * 92)
+  const padRight = isNarrow ? 34 : 50
+  const padBottom = isNarrow ? 54 : 56
+  const digits = String(effectiveBottom).length
+  const yTickOffset = Math.max(28, 14 + digits * 4)
+  const padLeft = Math.max(isNarrow ? 72 : 84, yTickOffset + 25 + digits * 7)
+  const axisFontSize = isNarrow ? 10.5 : 11
+  const valueFontSize = isNarrow ? 11 : 11.5
+  const examNameMaxChars = isNarrow
+    ? points.length <= 3
+      ? 6
+      : 5
+    : points.length > 6
+      ? 5
+      : 8
+  const minStep = isNarrow ? 78 : 92
+  const baseWidth = isNarrow ? containerWidth : 680
+  const requiredWidth = padLeft + padRight + Math.max(points.length - 1, 1) * minStep
+  const svgWidth = Math.max(baseWidth, requiredWidth)
+  const svgMinWidth = isNarrow
+    ? svgWidth > containerWidth
+      ? svgWidth
+      : undefined
+    : svgWidth > 740
+      ? svgWidth * 0.8
+      : undefined
   const svgHeight = padTop + plotHeight + padBottom
   const plotWidth = svgWidth - padLeft - padRight
 
@@ -258,12 +284,12 @@ export function RankTrendChart({
           </p>
         </div>
       ) : (
-        <div className={styles.chartScroll}>
+        <div ref={containerRef} className={styles.chartScroll}>
           <svg
             ref={svgRef}
             viewBox={`0 0 ${svgWidth} ${svgHeight}`}
             className={styles.chartSvg}
-            style={{ minWidth: svgWidth > 740 ? svgWidth * 0.8 : undefined }}
+            style={svgMinWidth !== undefined ? { minWidth: svgMinWidth } : undefined}
             role="group"
             aria-label={`${studentName}${subjectLabel}${scopeLabel}趋势图`}
             onMouseLeave={() => setHoveredExamId(null)}
@@ -288,11 +314,11 @@ export function RankTrendChart({
                     strokeWidth={1}
                   />
                   <text
-                    x={padLeft - 28}
+                    x={padLeft - yTickOffset}
                     y={y + 4}
                     textAnchor="end"
                     fill="#8A96A8"
-                    fontSize={11}
+                    fontSize={axisFontSize}
                     fontFamily={CHART_FONT}
                   >
                     第{tick}名
@@ -398,7 +424,7 @@ export function RankTrendChart({
                         y={Math.max(15, y - 10)}
                         textAnchor="middle"
                         fill="#17253B"
-                        fontSize={11.5}
+                        fontSize={valueFontSize}
                         fontWeight={600}
                         fontFamily={CHART_FONT}
                       >
@@ -434,7 +460,7 @@ export function RankTrendChart({
                     y={padTop + plotHeight + 18}
                     textAnchor="middle"
                     fill={isActive ? '#17253B' : '#64748B'}
-                    fontSize={11}
+                    fontSize={axisFontSize}
                     fontFamily={CHART_FONT}
                   >
                     {formatShortDate(pt.exam.exam_date)}
@@ -444,10 +470,10 @@ export function RankTrendChart({
                     y={padTop + plotHeight + 35}
                     textAnchor="middle"
                     fill={isActive ? '#2F5D8A' : '#7B889B'}
-                    fontSize={11}
+                    fontSize={axisFontSize}
                     fontFamily={CHART_FONT}
                   >
-                    {truncateLabel(pt.exam.name, points.length > 6 ? 5 : 8)}
+                    {truncateLabel(pt.exam.name, examNameMaxChars)}
                   </text>
                 </g>
               )

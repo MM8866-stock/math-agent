@@ -18,6 +18,7 @@ import {
   formatShortDate,
   truncateLabel,
 } from './formatters'
+import { useChartWidth } from './useChartWidth'
 
 export interface TrendPoint {
   exam: Exam
@@ -45,6 +46,7 @@ const CHART_FONT =
   '"PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif'
 
 const Y_TICKS = [0, 20, 40, 60, 80, 100]
+const NARROW_CONTAINER_BREAKPOINT = 460
 
 export function TrendChart({
   points,
@@ -61,6 +63,7 @@ export function TrendChart({
   const gradientId = useId()
   const svgRef = useRef<SVGSVGElement | null>(null)
   const pointRefs = useRef<Array<SVGGElement | null>>([])
+  const { containerRef, containerWidth } = useChartWidth()
   const [hoveredExamId, setHoveredExamId] = useState<string | null>(null)
   const [focusedExamId, setFocusedExamId] = useState<string | null>(null)
   const [exportStatus, setExportStatus] = useState<{ kind: 'idle' | 'ok' | 'err'; text: string }>({
@@ -85,15 +88,37 @@ export function TrendChart({
   const summaryPoint = activePoint ?? latestValidPoint
   const hasAnyValidPoint = latestValidPoint !== null
 
-  // SVG 坐标系计算：随考试数量适度拉宽，避免标签拥挤
-  const plotHeight = compact ? 185 : 225
+  // SVG 坐标系计算：窄屏按容器可用宽度建模保证字号 1:1 可读，桌面沿用原有比例
+  const isNarrow = containerWidth !== null && containerWidth < NARROW_CONTAINER_BREAKPOINT
+  const plotHeight = isNarrow ? (compact ? 175 : 195) : compact ? 185 : 225
   const padTop = 26
-  const padRight = 50
-  const padBottom = 56
-  const padLeft = 65
-  const minStep = compact ? 74 : 92
-  const baseWidth = compact ? 640 : 700
-  const svgWidth = Math.max(baseWidth, padLeft + padRight + Math.max(points.length - 1, 1) * minStep)
+  const padRight = isNarrow ? 34 : 50
+  const padBottom = isNarrow ? 54 : 56
+  // 给首个数据点的百分比预留半个标签宽度，避免与纵轴刻度重叠。
+  const padLeft = isNarrow ? 60 : 65
+  const yTickOffset = isNarrow ? 25 : 28
+  const targetBadgeOffset = 25
+  const targetBadgeWidth = isNarrow ? 82 : 84
+  const axisFontSize = isNarrow ? 10.5 : 11
+  const valueFontSize = isNarrow ? 11 : 11.5
+  const examNameMaxChars = isNarrow
+    ? points.length <= 3
+      ? 6
+      : 5
+    : points.length > 6
+      ? 5
+      : 8
+  const minStep = isNarrow ? (compact ? 72 : 78) : compact ? 74 : 92
+  const baseWidth = isNarrow ? containerWidth : compact ? 640 : 700
+  const requiredWidth = padLeft + padRight + Math.max(points.length - 1, 1) * minStep
+  const svgWidth = Math.max(baseWidth, requiredWidth)
+  const svgMinWidth = isNarrow
+    ? svgWidth > containerWidth
+      ? svgWidth
+      : undefined
+    : svgWidth > 740
+      ? svgWidth * 0.8
+      : undefined
   const svgHeight = padTop + plotHeight + padBottom
   const plotWidth = svgWidth - padLeft - padRight
 
@@ -174,15 +199,16 @@ export function TrendChart({
   }
 
   // 计算浮层提示框位置（确保不溢出左右边缘）
-  const tooltipWidth = 228
+  const tooltipWidth = isNarrow ? Math.min(228, Math.max(140, svgWidth - 16)) : 228
   const tooltipHeight = 104
   const getTooltipPosition = (index: number, point: TrendPoint) => {
     const px = getX(index)
     const py = point.rate !== null ? getY(point.rate) : padTop + plotHeight - 28
     const half = tooltipWidth / 2
+    const minLeft = padLeft + tooltipWidth <= svgWidth - 8 ? padLeft : 8
     let x = px - half
-    if (x < padLeft) x = padLeft
-    if (x + tooltipWidth > svgWidth - 8) x = svgWidth - tooltipWidth - 8
+    if (x < minLeft) x = minLeft
+    if (x + tooltipWidth > svgWidth - 8) x = Math.max(8, svgWidth - tooltipWidth - 8)
     const showBelow = py - tooltipHeight - 14 < 6
     const y = showBelow ? Math.min(py + 16, svgHeight - tooltipHeight - 8) : py - tooltipHeight - 14
     return { x, y }
@@ -278,12 +304,12 @@ export function TrendChart({
           </p>
         </div>
       ) : (
-        <div className={styles.chartScroll}>
+        <div ref={containerRef} className={styles.chartScroll}>
           <svg
             ref={svgRef}
             viewBox={`0 0 ${svgWidth} ${svgHeight}`}
             className={styles.chartSvg}
-            style={{ minWidth: svgWidth > 740 ? svgWidth * 0.8 : undefined }}
+            style={svgMinWidth !== undefined ? { minWidth: svgMinWidth } : undefined}
             role="group"
             aria-label={`${studentName}${subjectLabel}成绩趋势折线图，共${points.length}次考试，目标得分率${formatRate(targetRate)}`}
             onMouseLeave={() => setHoveredExamId(null)}
@@ -309,11 +335,11 @@ export function TrendChart({
                     strokeWidth={1}
                   />
                   <text
-                    x={padLeft - 28}
+                    x={padLeft - yTickOffset}
                     y={y + 4}
                     textAnchor="end"
                     fill="#8A96A8"
-                    fontSize={11}
+                    fontSize={axisFontSize}
                     fontFamily={CHART_FONT}
                   >
                     {tick}%
@@ -334,19 +360,19 @@ export function TrendChart({
                 strokeDasharray="5 4"
               />
               <rect
-                x={padLeft + 25}
+                x={padLeft + targetBadgeOffset}
                 y={Math.max(4, targetY - 21)}
-                width={84}
+                width={targetBadgeWidth}
                 height={18}
                 rx={9}
                 fill="#FFFFFF"
                 fillOpacity={0.92}
               />
               <text
-                x={padLeft + 31}
+                x={padLeft + targetBadgeOffset + 6}
                 y={Math.max(16, targetY - 8)}
                 fill="#64748B"
-                fontSize={11}
+                fontSize={axisFontSize}
                 fontWeight={500}
                 fontFamily={CHART_FONT}
               >
@@ -481,7 +507,7 @@ export function TrendChart({
                           y={Math.max(14, y - 10)}
                           textAnchor="middle"
                           fill="#17253B"
-                          fontSize={11.5}
+                          fontSize={valueFontSize}
                           fontWeight={600}
                           fontFamily={CHART_FONT}
                         >
@@ -519,7 +545,7 @@ export function TrendChart({
                     y={padTop + plotHeight + 18}
                     textAnchor="middle"
                     fill={isActive ? '#17253B' : '#64748B'}
-                    fontSize={11}
+                    fontSize={axisFontSize}
                     fontWeight={isActive ? 600 : 400}
                     fontFamily={CHART_FONT}
                   >
@@ -530,10 +556,10 @@ export function TrendChart({
                     y={padTop + plotHeight + 35}
                     textAnchor="middle"
                     fill={isActive ? '#E46B3C' : '#7B889B'}
-                    fontSize={11}
+                    fontSize={axisFontSize}
                     fontFamily={CHART_FONT}
                   >
-                    {truncateLabel(pt.exam.name, points.length > 6 ? 5 : 8)}
+                    {truncateLabel(pt.exam.name, examNameMaxChars)}
                   </text>
                 </g>
               )
