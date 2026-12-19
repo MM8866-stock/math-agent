@@ -22,7 +22,14 @@ import tempfile
 import textwrap
 import unittest
 
-from tests.offline_fork_runner import run_isolated_python
+from tests.offline_fork_runner import ModuleChildPrefetcher, run_isolated_python
+
+_PREFETCHER = ModuleChildPrefetcher(
+    __file__,
+    skip_methods=("test_module_has_no_write_path_when_executed_as_a_script",),
+)
+if "pytest" in sys.modules:
+    _prefetch_source_children = _PREFETCHER.pytest_fixture()
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -210,41 +217,48 @@ def _report(result):
 '''
 
 
+def _execute_source_child(body: str, prelude: str, timeout: int):
+    with tempfile.TemporaryDirectory(prefix='mathagent-source-offline-') as directory:
+        root = Path(os.path.realpath(directory))
+        os.chmod(root, 0o700)
+        source = (
+            'import pathlib\nROOT = pathlib.Path({!r})\n'.format(str(REPO))
+            + prelude
+            + textwrap.dedent(body)
+        )
+        env = {
+            'PATH': os.defpath,
+            'HOME': str(root),
+            'TMPDIR': str(root),
+            'LANG': 'en_US.UTF-8',
+            'LC_ALL': 'en_US.UTF-8',
+            'PYTHONDONTWRITEBYTECODE': '1',
+            'SOURCE_TEST_ROOT': str(root),
+        }
+        return run_isolated_python(
+            source,
+            cwd=str(root),
+            env=env,
+            timeout=timeout,
+        )
+
+
 class ImportSourceOfflineTests(unittest.TestCase):
     def _run_child(self, body, *, prelude=PRELUDE, timeout=240):
-        with tempfile.TemporaryDirectory(prefix='mathagent-source-offline-') as directory:
-            root = Path(os.path.realpath(directory))
-            os.chmod(root, 0o700)
-            source = (
-                'import pathlib\nROOT = pathlib.Path({!r})\n'.format(str(REPO))
-                + prelude
-                + textwrap.dedent(body)
-            )
-            env = {
-                'PATH': os.defpath,
-                'HOME': str(root),
-                'TMPDIR': str(root),
-                'LANG': 'en_US.UTF-8',
-                'LC_ALL': 'en_US.UTF-8',
-                'PYTHONDONTWRITEBYTECODE': '1',
-                'SOURCE_TEST_ROOT': str(root),
-            }
-            completed = run_isolated_python(
-                source,
-                cwd=str(root),
-                env=env,
-                timeout=timeout,
-            )
-            self.assertEqual(
-                completed.returncode,
-                0,
-                'child failed:\nstdout={}\nstderr={}'.format(completed.stdout, completed.stderr),
-            )
-            try:
-                return json.loads(completed.stdout)
-            except json.JSONDecodeError:
-                self.fail('child produced no JSON:\nstdout={}\nstderr={}'.format(
-                    completed.stdout, completed.stderr))
+        completed = _PREFETCHER.run_cached(
+            (body, prelude, timeout),
+            lambda: _execute_source_child(body, prelude, timeout),
+        )
+        self.assertEqual(
+            completed.returncode,
+            0,
+            'child failed:\nstdout={}\nstderr={}'.format(completed.stdout, completed.stderr),
+        )
+        try:
+            return json.loads(completed.stdout)
+        except json.JSONDecodeError:
+            self.fail('child produced no JSON:\nstdout={}\nstderr={}'.format(
+                completed.stdout, completed.stderr))
 
     # -- shared assertions -------------------------------------------------
 

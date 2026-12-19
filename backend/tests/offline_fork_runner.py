@@ -18,8 +18,10 @@
 from __future__ import annotations
 
 import atexit
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+import copy
 import json
 import os
 from pathlib import Path
@@ -385,3 +387,115 @@ def run_isolated_python(
 ) -> subprocess.CompletedProcess[str]:
     """公共入口：在预导入隔离 fork 子进程中并发执行一次性离线测试脚本。"""
     return _DEFAULT_SERVER.run(code, cwd=cwd, env=env, argv=argv, timeout=timeout)
+
+
+class ModuleChildPrefetcher:
+    """模块级并发预取与去重缓存：仅在 pytest 模块执行窗口内生效，退出即清空。"""
+
+    def __init__(
+        self,
+        module_file: str | Path,
+        *,
+        max_workers: int | None = None,
+        skip_methods: Sequence[str] = (),
+    ) -> None:
+        self._module_path = Path(module_file).resolve()
+        self._max_workers = max_workers or min(4, max(1, os.cpu_count() or 1))
+        self._skip = frozenset(skip_methods)
+        self._lock = threading.Lock()
+        self._active = False
+        self._inflight: dict[tuple, threading.Event] = {}
+        self._results: dict[tuple, tuple[object, BaseException | None]] = {}
+
+    def run_cached(self, key: tuple, runner: Callable[[], object]):
+        """在活跃预取窗口内按 key 去重并复用子进程结果（深拷贝返回）；窗口外直通执行。"""
+        with self._lock:
+            if not self._active:
+                active = False
+                wait_event = None
+                own_event = None
+            elif key in self._results:
+                value, error = self._results[key]
+                if error is not None:
+                    raise error
+                return copy.deepcopy(value)
+            elif key in self._inflight:
+                wait_event = self._inflight[key]
+                own_event = None
+                active = True
+            else:
+                wait_event = None
+                own_event = threading.Event()
+                self._inflight[key] = own_event
+                active = True
+
+        if not active:
+            return runner()
+
+        if wait_event is not None:
+            wait_event.wait()
+            with self._lock:
+                value, error = self._results[key]
+            if error is not None:
+                raise error
+            return copy.deepcopy(value)
+
+        assert own_event is not None
+        try:
+            result = runner()
+        except BaseException as exc:
+            with self._lock:
+                self._results[key] = (None, exc)
+                self._inflight.pop(key, None)
+            own_event.set()
+            raise
+        with self._lock:
+            self._results[key] = (result, None)
+            self._inflight.pop(key, None)
+        own_event.set()
+        return copy.deepcopy(result)
+
+    def pytest_fixture(self):
+        """生成绑定到目标测试模块的 autouse module-scope fixture。"""
+        import pytest
+
+        @pytest.fixture(scope="module", autouse=True)
+        def _prefetch_module_children(request):
+            selected = [
+                item
+                for item in request.session.items
+                if Path(item.path).resolve() == self._module_path
+                and getattr(item, "cls", None) is not None
+                and item.originalname not in self._skip
+            ]
+            with self._lock:
+                self._active = True
+                self._inflight.clear()
+                self._results.clear()
+            try:
+                if len(selected) > 1:
+                    seen: list[tuple[type, str]] = []
+                    seen_set: set[tuple[type, str]] = set()
+                    for item in selected:
+                        pair = (item.cls, item.originalname)
+                        if pair not in seen_set:
+                            seen_set.add(pair)
+                            seen.append(pair)
+
+                    def _probe(pair: tuple[type, str]) -> None:
+                        cls, method_name = pair
+                        with suppress(BaseException):
+                            getattr(cls(method_name), method_name)()
+
+                    with ThreadPoolExecutor(
+                        max_workers=min(len(seen), self._max_workers)
+                    ) as pool:
+                        list(pool.map(_probe, seen))
+                yield
+            finally:
+                with self._lock:
+                    self._active = False
+                    self._inflight.clear()
+                    self._results.clear()
+
+        return _prefetch_module_children

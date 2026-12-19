@@ -3,16 +3,20 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import sys
 import tempfile
 import textwrap
 import unittest
 
-from tests.offline_fork_runner import run_isolated_python
+from tests.offline_fork_runner import ModuleChildPrefetcher, run_isolated_python
 
 REPO = Path(__file__).resolve().parents[2]
+_PREFETCHER = ModuleChildPrefetcher(__file__)
+if "pytest" in sys.modules:
+    _prefetch_transport_children = _PREFETCHER.pytest_fixture()
 
 
-def _child(body: str) -> dict:
+def _execute_transport_child(body: str):
     prelude = f"""
 import base64
 import copy
@@ -44,13 +48,17 @@ sys.addaudithook(deny_mutation_and_network)
             "ENV": "testing", "AUTH_BYPASS_FOR_TEST": "1",
             "E2E_FAKE_CASES": "import_pipeline",
         }
-        result = run_isolated_python(
+        return run_isolated_python(
             textwrap.dedent(prelude) + "\n" + textwrap.dedent(body),
             cwd=directory, env=environment, timeout=30,
         )
-        if result.returncode:
-            raise AssertionError("Private unit child failed:\n" + result.stdout + result.stderr)
-        return json.loads(result.stdout)
+
+
+def _child(body: str) -> dict:
+    result = _PREFETCHER.run_cached((body,), lambda: _execute_transport_child(body))
+    if result.returncode:
+        raise AssertionError("Private unit child failed:\n" + result.stdout + result.stderr)
+    return json.loads(result.stdout)
 
 
 # The following layer deliberately simulates ONLY the context supplier/settings

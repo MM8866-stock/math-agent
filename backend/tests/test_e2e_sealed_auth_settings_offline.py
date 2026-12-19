@@ -8,7 +8,6 @@ import copy
 import os
 from pathlib import Path
 import socket
-import subprocess
 import sys
 import textwrap
 import unittest
@@ -158,11 +157,14 @@ class RealSealedAppImportOfflineTests(unittest.TestCase):
             database.async_engine.sync_engine.dispose()
             print('real sealed Settings and app engines imported without network or SQL echo')
         ''')
-        result = subprocess.run(
-            [sys.executable, '-I', '-B', '-c', program, str(Path(__file__).resolve().parents[2] / 'scripts')],
+        from tests.offline_fork_runner import run_isolated_python
+
+        result = run_isolated_python(
+            program,
             cwd=Path(__file__).resolve().parent,
             env={'PATH': os.defpath, 'PYTHONDONTWRITEBYTECODE': '1', 'DEBUG': 'true'},
-            capture_output=True, text=True, timeout=20,
+            argv=[str(Path(__file__).resolve().parents[2] / 'scripts')],
+            timeout=20,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('real sealed Settings and app engines imported', result.stdout)

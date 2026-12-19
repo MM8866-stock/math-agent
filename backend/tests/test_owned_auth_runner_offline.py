@@ -1,4 +1,5 @@
 """Process-isolation checks only; never create containers/connect to services."""
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -66,8 +67,14 @@ with tempfile.TemporaryDirectory(prefix='owned-auth-offline-') as temporary:
         raise AssertionError('foreign DNS allowed')
 print('sealed process verified without network')
 '''
-        result = subprocess.run([sys.executable, '-c', textwrap.dedent(program)], cwd=ROOT,
-                                capture_output=True, text=True, timeout=15)
+        from tests.offline_fork_runner import run_isolated_python
+
+        result = run_isolated_python(
+            textwrap.dedent(program),
+            cwd=ROOT,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'),
+            timeout=15,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('sealed process verified', result.stdout)
 

@@ -27,7 +27,14 @@ import tempfile
 import textwrap
 import unittest
 
-from tests.offline_fork_runner import run_isolated_python
+from tests.offline_fork_runner import ModuleChildPrefetcher, run_isolated_python
+
+_PREFETCHER = ModuleChildPrefetcher(
+    __file__,
+    skip_methods=("test_module_source_imports_only_the_standard_library",),
+)
+if "pytest" in sys.modules:
+    _prefetch_takeover_children = _PREFETCHER.pytest_fixture()
 
 REPO = Path(__file__).resolve().parents[2]
 BACKEND = REPO / "backend"
@@ -56,7 +63,7 @@ sys.addaudithook(deny_mutation_and_network)
 """
 
 
-def _child(body: str, *, cold: bool = False) -> dict:
+def _execute_takeover_child(body: str, cold: bool) -> subprocess.CompletedProcess[str]:
     with tempfile.TemporaryDirectory(prefix="mathagent-takeover-unit-") as directory:
         environment = {
             "PATH": "/usr/bin:/bin", "HOME": directory, "TMPDIR": directory,
@@ -65,18 +72,21 @@ def _child(body: str, *, cold: bool = False) -> dict:
         }
         source = textwrap.dedent(_PRELUDE) + "\n" + textwrap.dedent(body)
         if cold:
-            result = subprocess.run(
+            return subprocess.run(
                 [sys.executable, "-I", "-B", "-c", source],
                 cwd=directory, env=environment, text=True, capture_output=True, timeout=60,
             )
-        else:
-            result = run_isolated_python(
-                source,
-                cwd=directory, env=environment, timeout=60,
-            )
-        if result.returncode:
-            raise AssertionError("Private unit child failed:\n" + result.stdout + result.stderr)
-        return json.loads(result.stdout)
+        return run_isolated_python(
+            source,
+            cwd=directory, env=environment, timeout=60,
+        )
+
+
+def _child(body: str, *, cold: bool = False) -> dict:
+    result = _PREFETCHER.run_cached((body, cold), lambda: _execute_takeover_child(body, cold))
+    if result.returncode:
+        raise AssertionError("Private unit child failed:\n" + result.stdout + result.stderr)
+    return json.loads(result.stdout)
 
 
 # Simulated layer: grant/context supplier, settings seal comparison, session

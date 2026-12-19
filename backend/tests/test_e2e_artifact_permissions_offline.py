@@ -1597,6 +1597,7 @@ LATE_FROM_IMPORT_BODY = r'''
 import dis
 import sys
 import threading
+import time
 
 import e2e_artifact_permissions as artifact_permissions
 import e2e_storage_guard as storage_guard
@@ -1613,11 +1614,38 @@ CALLS = {"n": 0}
 STORE_OPS = frozenset((dis.opmap["STORE_FAST"], dis.opmap["STORE_NAME"]))
 
 
+def _importer_parked_on_audit_lock(ident):
+    if ident is None:
+        return False
+    current = sys._current_frames().get(ident)
+    saw_grab = False
+    saw_guard_audit = False
+    while current is not None:
+        code = current.f_code
+        if code.co_name == "grab":
+            saw_grab = True
+        elif code.co_name == "audit" and code.co_filename.endswith("e2e_storage_guard.py"):
+            saw_guard_audit = True
+        current = current.f_back
+    return saw_grab and saw_guard_audit
+
+
 def require():
     CALLS["n"] += 1
     if CALLS["n"] == 3:
         START.set()
-        STATE["grabbed"] = GRABBED.wait(20)
+        deadline = time.monotonic() + 5.0
+        stable_hits = 0
+        while time.monotonic() < deadline and not GRABBED.is_set():
+            if _importer_parked_on_audit_lock(thread.ident):
+                stable_hits += 1
+                if stable_hits >= 2:
+                    break
+            else:
+                stable_hits = 0
+            time.sleep(0.001)
+        STATE["parked_on_audit_lock"] = stable_hits >= 2
+        STATE["grabbed"] = GRABBED.wait(0.02)
         return dict(CANONICAL, run_id="b" * 32)
     return dict(CANONICAL)
 
@@ -1682,6 +1710,7 @@ except BaseException as error:
 
 report = {
     "install_error": install_error,
+    "parked_on_audit_lock": bool(STATE.get("parked_on_audit_lock")),
     "grabbed": bool(STATE.get("grabbed")),
     "captured_is_original": captured is ORIGINAL,
     "captured_is_current": captured is not None and captured is getattr(artifacts, "store_binary_asset", None),
@@ -2383,8 +2412,7 @@ _TAKEOVER_CASES = ("import_pipeline", "import_worker_takeover")
 
 
 def _prefetch_tasks_for(test_names: set[str]) -> list[tuple[tuple, object]]:
-    # Longest-first (LPT) scheduling: `late_from_import` blocks for a 20s race
-    # window at ~0% CPU, so starting it first overlaps the rest of the suite.
+    # Schedule independent isolated child probes concurrently across bounded workers.
     tasks: list[tuple[tuple, object]] = []
     if "test_a_concurrent_import_cannot_observe_the_wrapper_in_the_window" in test_names:
         tasks.append((
@@ -3190,9 +3218,10 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         )
 
         self.assertEqual(report["install_error"], "RuntimeError", report)
-        # The importer is serialized by the guard audit lock: it cannot reach the
-        # import statement while the installer holds the window, so no wrapper is
-        # ever captured, and the module is imported only after the rollback.
+        # The importer is serialized by the guard audit lock: it reaches the audit
+        # hook lock while the installer holds the window, cannot reach the binding
+        # store opcode, and completes the import only after the rollback.
+        self.assertTrue(report["parked_on_audit_lock"], report)
         self.assertFalse(report["grabbed"], report)
         rollback = report["rollback"]
         self.assertFalse(rollback["installed"], report)

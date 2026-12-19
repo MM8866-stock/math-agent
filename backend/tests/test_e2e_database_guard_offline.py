@@ -9,7 +9,6 @@ import importlib
 import os
 from pathlib import Path
 import socket
-import subprocess
 import sys
 import textwrap
 from types import SimpleNamespace
@@ -332,11 +331,14 @@ class RealPoolOrderOfflineTests(unittest.TestCase):
             assert 'app.config' not in sys.modules
             print('real parent Pool ordering passed without DB/network')
         ''')
-        result = subprocess.run(
-            [sys.executable, '-I', '-B', '-c', program, str(Path(__file__).resolve().parents[2] / 'scripts')],
+        from tests.offline_fork_runner import run_isolated_python
+
+        result = run_isolated_python(
+            program,
             cwd=Path(__file__).resolve().parent,
             env={'PATH': os.defpath, 'PYTHONDONTWRITEBYTECODE': '1'},
-            capture_output=True, text=True, timeout=15,
+            argv=[str(Path(__file__).resolve().parents[2] / 'scripts')],
+            timeout=15,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('real parent Pool ordering passed', result.stdout)

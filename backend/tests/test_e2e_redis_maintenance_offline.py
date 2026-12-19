@@ -1,8 +1,6 @@
 """Isolated Redis construction checks: never create a network connection."""
 import os
 from pathlib import Path
-import subprocess
-import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -76,9 +74,16 @@ for requested in (None, MaintNotificationsConfig(enabled=True), MaintNotificatio
     disabled(conn)
 print('offline maintenance guard assertions passed')
 '''
+        from tests.offline_fork_runner import run_isolated_python
+
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
-        result = subprocess.run([sys.executable, '-c', program, str(ROOT / 'scripts')],
-                                capture_output=True, text=True, env=env, timeout=15)
+        result = run_isolated_python(
+            program,
+            cwd=ROOT,
+            env=env,
+            argv=[str(ROOT / 'scripts')],
+            timeout=15,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('offline maintenance guard assertions passed', result.stdout)
 
@@ -224,9 +229,16 @@ for mode in ('inject-business', 'wrong-server', 'wrong-db'):
 assert 'app.config' not in sys.modules
 print('offline wire guard assertions passed')
 '''
+        from tests.offline_fork_runner import run_isolated_python
+
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
-        result = subprocess.run([sys.executable, '-c', program, str(ROOT / 'scripts')],
-                                capture_output=True, text=True, env=env, timeout=15)
+        result = run_isolated_python(
+            program,
+            cwd=ROOT,
+            env=env,
+            argv=[str(ROOT / 'scripts')],
+            timeout=15,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('offline wire guard assertions passed', result.stdout)
 

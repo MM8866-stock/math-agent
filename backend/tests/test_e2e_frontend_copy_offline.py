@@ -39,11 +39,15 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT / "backend") not in sys.path:
+    sys.path.insert(0, str(ROOT / "backend"))
+from tests.offline_fork_runner import ModuleChildPrefetcher  # noqa: E402
 
 FIXED_ERROR = "E2E_CONTROL: invalid or changed frontend copy context"
 
@@ -1399,33 +1403,55 @@ def _failure_report(completed: subprocess.CompletedProcess[str]) -> dict:
     }
 
 
+_FRONTEND_COPY_PREFETCHER = ModuleChildPrefetcher(__file__)
+if "pytest" in sys.modules:
+    _prefetch_frontend_copy_children = _FRONTEND_COPY_PREFETCHER.pytest_fixture()
+
+
+def _execute_frontend_copy_child(
+    body: str,
+    root: Path | None,
+    extra_env: tuple[tuple[str, str], ...],
+) -> subprocess.CompletedProcess[str]:
+    from tests.offline_fork_runner import run_isolated_python
+
+    def _run_in(target_root: Path) -> subprocess.CompletedProcess[str]:
+        environment = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(target_root),
+            "TMPDIR": str(target_root / "tmp"),
+            "LANG": "C.UTF-8",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "FRONTEND_COPY_TEST_ROOT": str(target_root),
+            "FRONTEND_COPY_TEST_REPO": str(ROOT),
+        }
+        environment.update(dict(extra_env))
+        (target_root / "tmp").mkdir(mode=0o700, exist_ok=True)
+        return run_isolated_python(
+            PRELUDE + body,
+            cwd=str(target_root),
+            env=environment,
+            timeout=300,
+        )
+
+    if root is not None:
+        return _run_in(root)
+    with tempfile.TemporaryDirectory(prefix="mathagent-frontend-copy-") as directory:
+        return _run_in(Path(os.path.realpath(directory)))
+
+
 class FrontendCopyOfflineTests(unittest.TestCase):
     def _run_child(
         self,
         body: str,
-        root: Path,
+        root: Path | None = None,
         *,
         env: dict[str, str] | None = None,
     ) -> dict:
-        environment = {
-            "PATH": os.environ["PATH"],
-            "HOME": str(root),
-            "TMPDIR": str(root / "tmp"),
-            "LANG": "C.UTF-8",
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "FRONTEND_COPY_TEST_ROOT": str(root),
-            "FRONTEND_COPY_TEST_REPO": str(ROOT),
-        }
-        if env:
-            environment.update(env)
-        (root / "tmp").mkdir(mode=0o700, exist_ok=True)
-        from tests.offline_fork_runner import run_isolated_python
-
-        completed = run_isolated_python(
-            PRELUDE + body,
-            cwd=str(root),
-            env=environment,
-            timeout=300,
+        extra = tuple(sorted((env or {}).items()))
+        completed = _FRONTEND_COPY_PREFETCHER.run_cached(
+            ("ok", body, extra),
+            lambda: _execute_frontend_copy_child(body, root, extra),
         )
         self.assertEqual(
             completed.returncode,
@@ -1452,25 +1478,10 @@ class FrontendCopyOfflineTests(unittest.TestCase):
         return payload
 
     def _run_child_failure(self, body: str) -> dict:
-        with tempfile.TemporaryDirectory(prefix="mathagent-frontend-copy-") as directory:
-            root = Path(os.path.realpath(directory))
-            (root / "tmp").mkdir(mode=0o700, exist_ok=True)
-            from tests.offline_fork_runner import run_isolated_python
-
-            completed = run_isolated_python(
-                PRELUDE + body,
-                cwd=str(root),
-                env={
-                    "PATH": os.environ["PATH"],
-                    "HOME": str(root),
-                    "TMPDIR": str(root / "tmp"),
-                    "LANG": "C.UTF-8",
-                    "PYTHONDONTWRITEBYTECODE": "1",
-                    "FRONTEND_COPY_TEST_ROOT": str(root),
-                    "FRONTEND_COPY_TEST_REPO": str(ROOT),
-                },
-                timeout=300,
-            )
+        completed = _FRONTEND_COPY_PREFETCHER.run_cached(
+            ("fail", body),
+            lambda: _execute_frontend_copy_child(body, None, ()),
+        )
         self.assertNotEqual(completed.returncode, 0)
         return _failure_report(completed)
 

@@ -13,7 +13,6 @@ import json
 import os
 from pathlib import Path
 import stat
-import subprocess
 import sys
 import tempfile
 
@@ -194,10 +193,27 @@ def _validate_probe_value(scenario: str, value: dict) -> dict:
     return value
 
 
+_MAX_WORKERS = min(4, max(1, os.cpu_count() or 1))
+_PROBE_BOOTSTRAP = (
+    "import pathlib, sys\n"
+    "_probe = pathlib.Path(sys.argv[1]).resolve(strict=True)\n"
+    "sys.argv = [str(_probe), *sys.argv[2:]]\n"
+    "exec(compile(_probe.read_bytes(), str(_probe), 'exec'), "
+    "{'__name__': '__main__', '__file__': str(_probe)})\n"
+)
+
+
 def _run_probe_subprocess(argv: list[str], fixture: Path, *, timeout: int = 45) -> dict:
-    result = subprocess.run(
-        [sys.executable, '-I', '-B', str(PROBE), *argv],
-        cwd=fixture, env=_probe_env(fixture), capture_output=True, text=True, timeout=timeout,
+    if str(ROOT.parent) not in sys.path:
+        sys.path.insert(0, str(ROOT.parent))
+    from tests.offline_fork_runner import run_isolated_python
+
+    result = run_isolated_python(
+        _PROBE_BOOTSTRAP,
+        cwd=fixture,
+        env=_probe_env(fixture),
+        argv=[str(PROBE), *argv],
+        timeout=timeout,
     )
     if result.returncode:
         safe_error = result.stderr.replace('STUB_PRIVATE_VALUE_password_do_not_serialize', '[fixture-value]')
@@ -234,6 +250,40 @@ def _run_probe_batch(scenarios: tuple[str, ...], *, original: bool = False) -> d
         assert set(results) == set(scenarios)
         assert len(set(roots.values())) == len(scenarios)
         return {name: _validate_probe_value(name, results[name]) for name in scenarios}
+
+
+@pytest.fixture(scope='module', autouse=True)
+def _prefetch_selected_postrun_batches(request):
+    from concurrent.futures import ThreadPoolExecutor
+
+    this_file = Path(__file__).resolve()
+    selected = {
+        item.originalname
+        for item in request.session.items
+        if Path(item.path).resolve() == this_file
+    }
+    need_original = bool(selected & {
+        'test_real_red_green_original_loses_site_repository_preserves_it',
+        'test_gate_failure_red_on_original_source_green_on_repository',
+    })
+    need_current = len(selected) > 1
+    tasks: list[tuple[bool, tuple[str, ...]]] = []
+    if need_current and False not in _BATCH_CACHE:
+        tasks.append((False, CURRENT_BATCH_SCENARIOS))
+    if need_original and True not in _BATCH_CACHE:
+        tasks.append((True, ORIGINAL_BATCH_SCENARIOS))
+    if len(tasks) > 1:
+        with ThreadPoolExecutor(max_workers=min(len(tasks), _MAX_WORKERS)) as pool:
+            futures = [
+                (orig, pool.submit(_run_probe_batch, scenarios, original=orig))
+                for orig, scenarios in tasks
+            ]
+            for orig, future in futures:
+                _BATCH_CACHE[orig] = future.result()
+    try:
+        yield
+    finally:
+        _BATCH_CACHE.clear()
 
 
 def probe(scenario, *, original=False):

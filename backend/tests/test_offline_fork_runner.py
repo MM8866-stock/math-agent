@@ -77,3 +77,33 @@ def test_fork_runner_enforces_nonzero_exit_and_timeout(tmp_path: Path):
     finally:
         server.close()
         assert sys.executable
+
+
+def test_module_child_prefetcher_deduplicates_concurrent_calls_and_cleans_up():
+    from tests.offline_fork_runner import ModuleChildPrefetcher
+
+    prefetcher = ModuleChildPrefetcher(__file__)
+    calls = []
+
+    def build():
+        calls.append(1)
+        return {"items": [1, 2]}
+
+    # Inactive window passes straight through without caching.
+    first = prefetcher.run_cached(("k",), build)
+    first["items"].append(99)
+    second = prefetcher.run_cached(("k",), build)
+    assert len(calls) == 2 and second == {"items": [1, 2]}
+
+    # Active window deduplicates concurrent identical keys and returns deep copies.
+    prefetcher._active = True
+    try:
+        calls.clear()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: prefetcher.run_cached(("same",), build), range(6)))
+        assert len(calls) == 1
+        results[0]["items"].append(42)
+        assert results[1] == {"items": [1, 2]}
+    finally:
+        prefetcher._active = False
+        prefetcher._results.clear()

@@ -1,15 +1,23 @@
 """离线评分工具的无数据库契约测试；仅使用合成数据及临时目录。"""
 
+import contextlib
 import copy
 import hashlib
+import importlib.util
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "interview_score_offline.py"
+_SPEC = importlib.util.spec_from_file_location("interview_score_offline_cli", SCRIPT)
+assert _SPEC is not None and _SPEC.loader is not None
+_CLI_MODULE = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_CLI_MODULE)
 FIELDS = {"stem": "correct", "options": "unknown", "answer": "incorrect", "explanation": "unknown", "figures": "unknown"}
 
 
@@ -40,15 +48,38 @@ class OfflineScoreTest(unittest.TestCase):
         for name, value in zip(("manifest", "expected", "review"), documents, strict=True):
             self.paths[name].write_text(json.dumps(value), encoding="utf-8")
 
-    def run_cli(self):
-        args = [sys.executable, str(SCRIPT)]
+    def run_cli(self, *, subprocess_mode: bool = False):
+        cli_args = [str(SCRIPT)]
         for name, path in self.paths.items():
-            args.extend([f"--{name}", str(path)])
-        return subprocess.run(args, capture_output=True, text=True, check=False)
+            cli_args.extend([f"--{name}", str(path)])
+        if subprocess_mode:
+            return subprocess.run(
+                [sys.executable, *cli_args],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with (
+            patch.object(sys, "argv", cli_args),
+            contextlib.redirect_stdout(out_buf),
+            contextlib.redirect_stderr(err_buf),
+        ):
+            try:
+                rc = int(_CLI_MODULE.main())
+            except SystemExit as exc:
+                rc = 0 if exc.code is None else (exc.code if isinstance(exc.code, int) else 1)
+        return subprocess.CompletedProcess(
+            args=[sys.executable, *cli_args],
+            returncode=rc,
+            stdout=out_buf.getvalue(),
+            stderr=err_buf.getvalue(),
+        )
 
     def test_counts_unknowns_and_input_hashes(self):
         self.write_inputs(inputs())
-        result = self.run_cli()
+        result = self.run_cli(subprocess_mode=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         output = json.loads(self.paths["output"].read_text(encoding="utf-8"))
         self.assertEqual(output["segmentation"], {"tp": 1, "fp": 1, "fn": 2, "precision": 0.5, "recall": 1 / 3})

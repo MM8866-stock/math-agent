@@ -31,10 +31,10 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -81,7 +81,16 @@ _ALL_SCENARIOS = (
     "cancel_with_invalid_recovery_hash",
     "cancel_with_invalid_recovery_candidates",
 )
+_ISOLATION_ORDER = (
+    "successor_stage_advanced",
+    "baseline",
+    "duplicate_dispatch",
+    "model_error_control",
+    "claim_binding_error",
+)
 _BATCH_CACHE: dict[str, dict] | None = None
+_PREFETCHED_BATCHES: dict[tuple[str, ...], dict[str, dict]] = {}
+_PREFETCHED_FRESH: dict[str, dict] = {}
 
 
 def _child_env() -> dict[str, str]:
@@ -105,15 +114,31 @@ def _validate_payload(name: str, payload: dict) -> dict:
     return payload
 
 
-def _run_probe_batch(scenarios: tuple[str, ...]) -> dict[str, dict]:
-    completed = subprocess.run(
-        [sys.executable, "-I", "-B", str(CHILD), "--batch", *scenarios],
+_PROBE_BOOTSTRAP = (
+    "import pathlib, sys\n"
+    "_probe = pathlib.Path(sys.argv[1]).resolve(strict=True)\n"
+    "sys.argv = [str(_probe), *sys.argv[2:]]\n"
+    "exec(compile(_probe.read_bytes(), str(_probe), 'exec'), "
+    "{'__name__': '__main__', '__file__': str(_probe)})\n"
+)
+
+
+def _exec_probe(argv: list[str]):
+    if str(BACKEND) not in sys.path:
+        sys.path.insert(0, str(BACKEND))
+    from tests.offline_fork_runner import run_isolated_python
+
+    return run_isolated_python(
+        _PROBE_BOOTSTRAP,
         cwd=str(BACKEND),
         env=_child_env(),
-        capture_output=True,
-        text=True,
+        argv=[str(CHILD), *argv],
         timeout=TIMEOUT_SECONDS,
     )
+
+
+def _execute_probe_batch(scenarios: tuple[str, ...]) -> dict[str, dict]:
+    completed = _exec_probe(["--batch", *scenarios])
     assert completed.returncode == 0, (
         f"probe batch child failed (exit {completed.returncode})\n"
         f"stderr:\n{completed.stderr[-4000:]}"
@@ -125,25 +150,62 @@ def _run_probe_batch(scenarios: tuple[str, ...]) -> dict[str, dict]:
     return {name: _validate_payload(name, results[name]) for name in scenarios}
 
 
+def _run_probe_batch(scenarios: tuple[str, ...]) -> dict[str, dict]:
+    prefetched = _PREFETCHED_BATCHES.pop(scenarios, None)
+    if prefetched is not None:
+        return prefetched
+    return _execute_probe_batch(scenarios)
+
+
+def _execute_probe_single(name: str) -> dict:
+    completed = _exec_probe([name])
+    assert completed.returncode == 0, (
+        f"probe child failed (exit {completed.returncode})\n"
+        f"stderr:\n{completed.stderr[-4000:]}"
+    )
+    return _validate_payload(name, json.loads(completed.stdout))
+
+
 def run_payload(name: str, *, fresh: bool = False) -> dict:
     global _BATCH_CACHE
     if fresh or name not in _ALL_SCENARIOS:
-        completed = subprocess.run(
-            [sys.executable, "-I", "-B", str(CHILD), name],
-            cwd=str(BACKEND),
-            env=_child_env(),
-            capture_output=True,
-            text=True,
-            timeout=TIMEOUT_SECONDS,
-        )
-        assert completed.returncode == 0, (
-            f"probe child failed (exit {completed.returncode})\n"
-            f"stderr:\n{completed.stderr[-4000:]}"
-        )
-        return _validate_payload(name, json.loads(completed.stdout))
+        prefetched = _PREFETCHED_FRESH.pop(name, None) if fresh else None
+        if prefetched is not None:
+            return prefetched
+        return _execute_probe_single(name)
     if _BATCH_CACHE is None:
         _BATCH_CACHE = _run_probe_batch(_ALL_SCENARIOS)
     return copy.deepcopy(_BATCH_CACHE[name])
+
+
+if "pytest" in sys.modules:
+    import pytest as _pytest
+
+    @_pytest.fixture(scope="module", autouse=True)
+    def _prefetch_embedding_ownership_probes(request):
+        global _BATCH_CACHE
+        this_file = Path(__file__).resolve()
+        selected = {
+            item.originalname
+            for item in request.session.items
+            if Path(item.path).resolve() == this_file
+        }
+        need_isolation = "test_probe_isolation_between_scenarios" in selected
+        need_all = bool(selected - {"test_probe_isolation_between_scenarios"})
+        if need_all and need_isolation and _BATCH_CACHE is None:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                fut_all = pool.submit(_execute_probe_batch, _ALL_SCENARIOS)
+                fut_iso = pool.submit(_execute_probe_batch, _ISOLATION_ORDER)
+                fut_fresh = pool.submit(_execute_probe_single, "terminal_job")
+                _BATCH_CACHE = fut_all.result()
+                _PREFETCHED_BATCHES[_ISOLATION_ORDER] = fut_iso.result()
+                _PREFETCHED_FRESH["terminal_job"] = fut_fresh.result()
+        try:
+            yield
+        finally:
+            _BATCH_CACHE = None
+            _PREFETCHED_BATCHES.clear()
+            _PREFETCHED_FRESH.clear()
 
 
 def run_scenario(name: str) -> dict:

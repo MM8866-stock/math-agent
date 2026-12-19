@@ -21,11 +21,19 @@ hook that forbids sockets, subprocesses and file writes.
 import ast
 import os
 from pathlib import Path
+import sys
 import tempfile
 import textwrap
 import unittest
 
-from tests.offline_fork_runner import run_isolated_python
+from tests.offline_fork_runner import ModuleChildPrefetcher, run_isolated_python
+
+_PREFETCHER = ModuleChildPrefetcher(
+    __file__,
+    skip_methods=("test_seed_source_has_no_commit_engine_or_import_result_paths",),
+)
+if "pytest" in sys.modules:
+    _prefetch_seed_children = _PREFETCHER.pytest_fixture()
 
 ROOT = Path(__file__).resolve().parents[2]
 SEED = ROOT / 'scripts' / 'e2e_import_seed.py'
@@ -149,26 +157,34 @@ _ARM = '''
 '''
 
 
+def _execute_seed_child(code: str):
+    with tempfile.TemporaryDirectory(prefix='mathagent-import-seed-unit-') as directory:
+        cwd = Path(directory)
+        (cwd / '.env').write_text(
+            'MINERU_TOKEN=HOST_POISON\nENV=production\nAUTH_BYPASS_FOR_TEST=1\n',
+            encoding='utf-8')
+        result = run_isolated_python(
+            _CHILD + '\n' + textwrap.dedent(code),
+            cwd=cwd,
+            argv=[str(ROOT / 'scripts'), str(ROOT / 'backend')],
+            env={'PATH': os.defpath, 'HOME': directory, 'TMPDIR': directory,
+                'PYTHONDONTWRITEBYTECODE': '1', 'ENV': 'production',
+                'AUTH_BYPASS_FOR_TEST': '1', 'MINERU_TOKEN': 'HOST_POISON',
+                'MODEL_SECRET_ENCRYPTION_KEY': 'HOST_POISON'},
+            timeout=60,
+        )
+        return result, tuple(sorted(item.name for item in cwd.iterdir()))
+
+
 class ImportSeedOfflineTests(unittest.TestCase):
     def run_child(self, code):
-        with tempfile.TemporaryDirectory(prefix='mathagent-import-seed-unit-') as directory:
-            cwd = Path(directory)
-            (cwd / '.env').write_text(
-                'MINERU_TOKEN=HOST_POISON\nENV=production\nAUTH_BYPASS_FOR_TEST=1\n',
-                encoding='utf-8')
-            result = run_isolated_python(
-                _CHILD + '\n' + textwrap.dedent(code),
-                cwd=cwd,
-                argv=[str(ROOT / 'scripts'), str(ROOT / 'backend')],
-                env={'PATH': os.defpath, 'HOME': directory, 'TMPDIR': directory,
-                    'PYTHONDONTWRITEBYTECODE': '1', 'ENV': 'production',
-                    'AUTH_BYPASS_FOR_TEST': '1', 'MINERU_TOKEN': 'HOST_POISON',
-                    'MODEL_SECRET_ENCRYPTION_KEY': 'HOST_POISON'},
-                timeout=60,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual({item.name for item in cwd.iterdir()}, {'.env'})
-            return result.stdout
+        result, entries = _PREFETCHER.run_cached(
+            (code,),
+            lambda: _execute_seed_child(code),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(set(entries), {'.env'})
+        return result.stdout
 
     def test_setup_scope_gates_reject_before_app_config_or_session(self):
         self.run_child('''

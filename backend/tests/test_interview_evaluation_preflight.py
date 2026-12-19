@@ -1,6 +1,9 @@
 """Local preflight checks. This suite never contacts a database or a model."""
 
+import contextlib
 import hashlib
+import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -10,6 +13,10 @@ from pathlib import Path
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "evaluate_interview_samples.py"
+_SPEC = importlib.util.spec_from_file_location("evaluate_interview_samples_cli", SCRIPT)
+assert _SPEC is not None and _SPEC.loader is not None
+_CLI_MODULE = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_CLI_MODULE)
 
 
 class EvaluationPreflightTests(unittest.TestCase):
@@ -32,15 +39,21 @@ class EvaluationPreflightTests(unittest.TestCase):
     def save(self):
         self.manifest.write_text(json.dumps(self.data), encoding="utf-8")
 
-    def invoke(self, *extra):
-        completed = subprocess.run(
-            [sys.executable, str(SCRIPT), "--manifest", str(self.manifest), "--output-dir", str(self.out), *extra],
-            text=True, capture_output=True, check=False,
-        )
-        return completed.returncode, json.loads(completed.stdout)
+    def invoke(self, *extra, subprocess_mode: bool = False):
+        argv = ["--manifest", str(self.manifest), "--output-dir", str(self.out), *extra]
+        if subprocess_mode:
+            completed = subprocess.run(
+                [sys.executable, str(SCRIPT), *argv],
+                text=True, capture_output=True, check=False,
+            )
+            return completed.returncode, json.loads(completed.stdout)
+        out_buf = io.StringIO()
+        with contextlib.redirect_stdout(out_buf):
+            rc = int(_CLI_MODULE.main(argv))
+        return rc, json.loads(out_buf.getvalue())
 
     def test_valid_preflight_is_read_only_and_not_a_quality_claim(self):
-        code, result = self.invoke("--dry-run")
+        code, result = self.invoke("--dry-run", subprocess_mode=True)
         self.assertEqual(code, 0)
         self.assertEqual(result["sample_count"], 1)
         self.assertEqual(result["declared_question_count"], 1)
