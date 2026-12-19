@@ -70,6 +70,20 @@ function isDifficultyOptions(value: unknown): value is ComposerDifficultyOptions
       && COMPOSER_DIFFICULTIES.every((difficulty, index) => value[index] === difficulty))
 }
 
+function isQuestionIdList(value: unknown, expectedTotal: number): value is string[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 200 || value.length !== expectedTotal) {
+    return false
+  }
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (!isUuid(item)) return false
+    const lower = item.toLowerCase()
+    if (seen.has(lower)) return false
+    seen.add(lower)
+  }
+  return true
+}
+
 export function isComposerConditions(value: unknown): value is ComposerConditions {
   if (!isRecord(value) || !isCounts(value.counts) || !isComposerDifficulty(value.difficulty)) return false
   if (value.subject !== undefined && !isComposerSubject(value.subject)) return false
@@ -79,14 +93,18 @@ export function isComposerConditions(value: unknown): value is ComposerCondition
     return false
   }
   if (subject === 'english') {
-    return isEnglishGrade(value.grade)
-      && value.knowledge_mode === 'all'
-      && value.taxonomy_version_id === null
-      && value.knowledge_ids.length === 0
-      && value.difficulty === 'any'
-      && value.counts.proof === 0
+    if (!isEnglishGrade(value.grade)
+      || value.knowledge_mode !== 'all'
+      || value.taxonomy_version_id !== null
+      || value.knowledge_ids.length !== 0
+      || value.difficulty !== 'any'
+      || value.counts.proof !== 0) return false
+    if (value.question_ids === undefined || value.question_ids === null) return true
+    const expectedTotal = value.counts.choice + value.counts.fill_blank + value.counts.subjective
+    return isQuestionIdList(value.question_ids, expectedTotal)
   }
   if (value.grade !== undefined && value.grade !== null) return false
+  if (value.question_ids !== undefined && value.question_ids !== null) return false
   if (value.knowledge_mode === 'all') {
     return value.taxonomy_version_id === null && value.knowledge_ids.length === 0
   }
@@ -108,14 +126,19 @@ export function copyConditions(value: ComposerConditions): ComposerConditions {
       proof: value.counts.proof,
     },
   }
+  const hasQuestionIds = value.question_ids !== undefined && value.question_ids !== null
   if ((value.subject === undefined || value.subject === 'math')
-    && (value.grade === undefined || value.grade === null)) {
+    && (value.grade === undefined || value.grade === null)
+    && !hasQuestionIds) {
     return base
   }
   return {
     ...(value.subject !== undefined ? { subject: value.subject } : {}),
     ...(value.grade !== undefined ? { grade: value.grade } : {}),
     ...base,
+    ...(hasQuestionIds
+      ? { question_ids: Array.isArray(value.question_ids) ? [...value.question_ids] : value.question_ids }
+      : {}),
   }
 }
 
@@ -196,6 +219,13 @@ export function isPaperView(value: unknown): value is PaperView {
     || !Array.isArray(value.items) || value.items.length === 0 || value.items.length > 200) return false
 
   const paperSubject = conditionsSubject(value.conditions)
+  const manualQuestionIds = paperSubject === 'english' && Array.isArray(value.conditions.question_ids)
+    ? value.conditions.question_ids
+    : null
+  if (manualQuestionIds !== null
+    && (value.result_status !== 'complete' || value.items.length !== manualQuestionIds.length)) {
+    return false
+  }
   const actual = { choice: 0, fill_blank: 0, subjective: 0, proof: 0 }
   const ids = new Set<string>()
   const snapshotIds = new Set<string>()
@@ -209,6 +239,10 @@ export function isPaperView(value: unknown): value is PaperView {
       || !isUuid(item.source_question_id)
       || typeof item.source_available !== 'boolean'
       || !isRecord(item.snapshot)) return false
+    if (manualQuestionIds !== null
+      && item.source_question_id.toLowerCase() !== manualQuestionIds[index].toLowerCase()) {
+      return false
+    }
     const snapshot = item.snapshot
     if (paperSubject === 'english') {
       if (snapshot.subject !== 'english') return false
@@ -302,6 +336,7 @@ export function isGenerationResult(
   if (!isRecord(value) || !isCountRows(value.counts, conditions)) return false
   const rows = value.counts
   const actual = QUESTION_KINDS.reduce((total, kind) => total + rows[kind].actual, 0)
+  if (Array.isArray(conditions.question_ids) && value.result_status !== 'complete') return false
   if (value.result_status === 'empty') return value.preview === null && actual === 0
   return actual > 0
     && isPaperView(value.preview)

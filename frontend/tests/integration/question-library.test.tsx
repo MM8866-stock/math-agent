@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { QuestionDetail } from '@/features/questions/QuestionDetail'
 import QuestionPage from '@/app/questions/[questionId]/page'
 import { QuestionLibrary } from '@/features/questions/QuestionLibrary'
+import { previewB } from '../paper-composer-fixtures'
 import { server } from '../msw/server'
 
 
@@ -114,6 +115,56 @@ beforeEach(() => {
 })
 
 describe('question library listing', () => {
+  it('submits English questions in click order and saves the same preview from the library', async () => {
+    const original = window.location.href
+    const user = userEvent.setup()
+    const ids = previewB.items.map(item => item.source_question_id)
+    const selected = [...ids].reverse()
+    const conditions = { ...previewB.conditions, grade: '高二', subject: 'english', question_ids: selected }
+    const preview = {
+      ...previewB, conditions, expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      items: previewB.items.map((item, i) => ({
+        ...item, source_question_id: selected[i],
+        snapshot: { ...item.snapshot, subject: 'english', stem_text: 'Chosen ' + selected[i] },
+      })),
+    }
+    const posts: unknown[] = []
+    trackListRequests(() => pageOf(ids.map((id, i) => ({
+      ...question, id, subject: 'english', grade: '高二', question_number: 100 + i,
+    }))))
+    server.use(
+      http.post(BASE + '/paper-composer/previews', async ({ request }) => {
+        posts.push(await request.json())
+        return HttpResponse.json({ preview, counts: preview.counts, result_status: 'complete' })
+      }),
+      http.post(BASE + '/paper-composer/previews/' + preview.id + '/save', async ({ request }) => {
+        posts.push(await request.json())
+        return HttpResponse.json({
+          ...preview, title: '高二练习', state: 'saved', saved_at: new Date().toISOString(), expires_at: null,
+        })
+      }),
+    )
+    try {
+      window.history.replaceState(null, '', '/questions?subject=english&grade=高二')
+      render(<QuestionLibrary />)
+      await waitForListReady('题目列表')
+      await user.click(screen.getByRole('button', { name: '多选' }))
+      const compose = screen.getByRole('button', { name: '用所选题组卷' })
+      expect(compose).toBeDisabled()
+      for (const n of [101, 100]) await user.click(screen.getByRole('checkbox', { name: '选择题目 ' + n }))
+      await user.click(compose)
+      const panel = within(await screen.findByRole('region', { name: '英语手选组卷面板' }))
+      expect(await panel.findByText('Chosen ' + selected[0])).toBeVisible()
+      expect(posts).toEqual([{ request_key: expect.any(String), conditions }])
+      await user.type(panel.getByPlaceholderText('请输入保存后的试卷标题'), '高二练习')
+      await user.click(panel.getByRole('button', { name: '保存试卷' }))
+      expect(await panel.findByRole('link', { name: '打开保存卷详情' })).toHaveAttribute('href', '/paper-composer/' + preview.id)
+      expect(posts[1]).toEqual({ title: '高二练习', preview_hash: preview.preview_hash })
+    } finally {
+      window.history.replaceState(null, '', original)
+    }
+  })
+
   it('restores English and grade together when returning to the library', async () => {
     const original = window.location.href
     const requests = trackListRequests(() => pageOf([]))

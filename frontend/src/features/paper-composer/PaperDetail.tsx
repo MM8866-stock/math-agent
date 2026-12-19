@@ -73,6 +73,7 @@ export function PaperDetail({ paperId }: { paperId: string }): ReactElement {
             <div data-paper-print-hide className="flex flex-wrap items-center gap-2 text-xs">
               <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-800">已保存</span>
               {paperSubject === 'math' ? <span className="rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-slate-700">{paperScopeBadge(paper.conditions)}</span> : null}
+              {Array.isArray(paper.conditions.question_ids) ? <span className="rounded-full bg-indigo-50 px-2.5 py-1 font-semibold text-indigo-700">手选题</span> : null}
               <span className="text-slate-500">仅创建者可见 · 独立持久快照</span>
             </div>
             <div className={`flex flex-wrap items-start justify-between gap-3 ${styles.paperTitle}`}>

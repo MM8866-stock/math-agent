@@ -30,6 +30,7 @@ export interface ComposerConditions {
   knowledge_ids: string[]
   difficulty: ComposerDifficulty
   counts: Counts
+  question_ids?: string[]
 }
 
 export interface GenerateInput {

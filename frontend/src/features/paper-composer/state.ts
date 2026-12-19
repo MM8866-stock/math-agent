@@ -28,13 +28,22 @@ export function conditionKey(conditions: ComposerConditions): string {
       proof: conditions.counts.proof,
     },
   }
+  const hasQuestionIds = conditions.question_ids !== undefined && conditions.question_ids !== null
   const isLegacyMath = (conditions.subject === undefined || conditions.subject === 'math')
     && (conditions.grade === undefined || conditions.grade === null)
+    && !hasQuestionIds
   if (isLegacyMath) return JSON.stringify(base)
   return JSON.stringify({
     subject: conditions.subject ?? 'math',
     grade: conditions.grade ?? null,
     ...base,
+    ...(hasQuestionIds
+      ? {
+          question_ids: Array.isArray(conditions.question_ids)
+            ? conditions.question_ids.map((id) => (typeof id === 'string' ? id.toLowerCase() : id))
+            : conditions.question_ids,
+        }
+      : {}),
   })
 }
 

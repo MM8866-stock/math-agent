@@ -4,12 +4,15 @@
 
 import { CheckSquare, HelpCircle, Search, Trash2 } from 'lucide-react'
 import Link from 'next/link'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Pagination } from '@/components/Pagination'
 import { TableSkeleton } from '@/components/Skeleton'
 import { ZujuanFilterRow, ZujuanSchoolRow, ZujuanStandardFilterRows } from '@/components/ZujuanFilterPills'
+import { EnglishManualComposerPanel } from '@/features/paper-composer/EnglishManualComposerPanel'
+import { useEnglishManualComposer } from '@/features/paper-composer/useEnglishManualComposer'
+import { isEnglishGrade } from '@/features/paper-composer/validation'
 import type { ProcessingStatus, QuestionDto, QuestionListParams, QuestionMetadataState, QuestionTextStatus } from '@/lib/api'
 import { deleteQuestion, listQuestions } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
@@ -256,7 +259,21 @@ export function QuestionLibrary() {
   const busy = loading || searching || deleting || pendingDelete.length > 0
   const selected = new Set(selectedIds)
   const selectedQuestions = questions.filter((question) => selected.has(question.id))
+  const orderedSelectedQuestions = useMemo(() => {
+    const byId = new Map(questions.map((question) => [question.id, question]))
+    return selectedIds
+      .map((id) => byId.get(id))
+      .filter((question): question is QuestionDto => question !== undefined)
+  }, [questions, selectedIds])
   const allOnPageSelected = questions.length > 0 && selectedQuestions.length === questions.length
+  const appliedEnglish = isEnglishSubject(appliedFilters.subject)
+  const appliedEnglishGrade = appliedEnglish && isEnglishGrade(appliedFilters.grade) ? appliedFilters.grade : null
+  const manualComposer = useEnglishManualComposer({
+    userId: user.id ?? (user.name ? `${user.role}:${user.name}` : user.role),
+    appliedEnglish,
+    grade: appliedEnglishGrade,
+    selectedQuestions: orderedSelectedQuestions,
+  })
 
   const hasDraftChanges = DRAFT_FILTER_KEYS.some(
     (key) => draftFilterValue(filters, key) !== draftFilterValue(appliedFilters, key),
@@ -385,7 +402,6 @@ export function QuestionLibrary() {
     ? 'earlier'
     : (filters.exam_year !== undefined ? String(filters.exam_year) : '')
   const englishFilter = isEnglishSubject(filters.subject)
-  const appliedEnglish = isEnglishSubject(appliedFilters.subject)
 
   return (
     <main className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6 lg:p-8">
@@ -628,6 +644,23 @@ export function QuestionLibrary() {
           >
             清空选择
           </button>
+          {appliedEnglish ? (
+            <>
+              {appliedEnglishGrade !== null ? (
+                <span className="rounded-full bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-800">
+                  上海高中英语 · {appliedEnglishGrade} · 可组卷 {manualComposer.selection.eligible.length} 题
+                </span>
+              ) : null}
+              <button
+                type="button"
+                disabled={busy || !manualComposer.canTriggerCompose}
+                onClick={manualComposer.compose}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:bg-slate-300"
+              >
+                {manualComposer.state.generation !== null ? '正在组卷…' : '用所选题组卷'}
+              </button>
+            </>
+          ) : null}
           {admin ? (
             <button
               type="button"
@@ -639,8 +672,23 @@ export function QuestionLibrary() {
               {deleting ? '删除中' : `删除所选（${selectedQuestions.length}）`}
             </button>
           ) : null}
+          {appliedEnglish && appliedEnglishGrade === null ? (
+            <p role="status" className="basis-full text-xs text-amber-800">
+              请先在上方选择并应用高一、高二或高三年级，再用所选题组卷。
+            </p>
+          ) : appliedEnglish && manualComposer.selection.eligible.length > 200 ? (
+            <p role="status" className="basis-full text-xs text-amber-800">
+              单卷最多手选 200 道题目，请减少勾选数量。
+            </p>
+          ) : appliedEnglish && manualComposer.selection.excluded.length > 0 ? (
+            <p role="status" className="basis-full text-xs text-amber-800">
+              已排除 {manualComposer.selection.excluded.length} 道不符合条件的题目（仅支持英语正式主记录的选择题、填空题、综合题（含整组语篇），不含非英语、证明题、非正式或合并题）。
+            </p>
+          ) : null}
         </section>
       ) : null}
+
+      <EnglishManualComposerPanel composer={manualComposer} />
 
       <GenerationBatchActions
         questions={selectedQuestions}

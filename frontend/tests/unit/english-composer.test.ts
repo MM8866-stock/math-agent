@@ -1,12 +1,31 @@
 import { describe, expect, it } from 'vitest'
 
 import { loadRecovery, storeRecovery } from '@/features/paper-composer/recovery'
-import { isComposerConditions, isComposerOptions } from '@/features/paper-composer/validation'
-import { composerOptions, conditionsA, ownerA, requestKeyA } from '../paper-composer-fixtures'
+import { copyConditions, isComposerConditions, isComposerOptions, isPaperView } from '@/features/paper-composer/validation'
+import { composerOptions, conditionsA, ownerA, previewA, requestKeyA } from '../paper-composer-fixtures'
 
 const english = { ...conditionsA, subject: 'english', grade: '高二' } as const
 
 describe('上海高中英语组卷', () => {
+  it('keeps the selected ID and rejects duplicate IDs, count mismatches and substituted snapshots', () => {
+    const item = previewA.items[0]
+    const manual = { ...english, question_ids: [item.source_question_id] }
+    expect(isComposerConditions(manual)).toBe(true)
+    expect(copyConditions(manual)).toEqual(manual)
+    expect(isComposerConditions({ ...manual, question_ids: [] })).toBe(false)
+    expect(isComposerConditions({ ...manual, counts: { ...manual.counts, choice: 2 } })).toBe(false)
+    expect(isComposerConditions({
+      ...manual, question_ids: [item.source_question_id, item.source_question_id],
+      counts: { ...manual.counts, choice: 2 },
+    })).toBe(false)
+    expect(isComposerConditions({ ...conditionsA, question_ids: manual.question_ids })).toBe(false)
+    const chosen = { ...item, snapshot: { ...item.snapshot, subject: 'english' } }
+    const preview = { ...previewA, conditions: manual, items: [chosen] }
+    expect(isPaperView(preview)).toBe(true)
+    expect(isPaperView({ ...preview, items: [{ ...chosen, source_question_id: requestKeyA }] })).toBe(false)
+    expect(isPaperView({ ...preview, items: [item] })).toBe(false)
+  })
+
   it('keeps grade and subject when recovering a pending request without changing old math requests', () => {
     for (const draft of [conditionsA, english]) {
       const generation = { request_key: requestKeyA, conditions: draft }

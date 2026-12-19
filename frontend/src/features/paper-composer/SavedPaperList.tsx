@@ -73,6 +73,9 @@ export function SavedPaperList({ ownerId, onAccessError }: SavedPaperListProps):
                       <span className={isEnglish ? 'rounded-full bg-sky-50 px-2.5 py-0.5 text-xs font-medium text-sky-800' : 'rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700'}>
                         {paperScopeBadge(paper.conditions)}
                       </span>
+                      {Array.isArray(paper.conditions.question_ids) ? (
+                        <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">手选题</span>
+                      ) : null}
                     </div>
                     <p className="mt-2 text-sm text-slate-600">实际 {totalActual(paper.counts)} 题 · 缺口 {totalShortfall(paper.counts)} 题</p>
                     <p className="mt-1 text-xs text-slate-500">保存于 {paperDate(paper.saved_at)}</p>
