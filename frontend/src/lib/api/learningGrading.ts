@@ -60,16 +60,29 @@ export async function getGrading(studentId: string, id: string, signal?: AbortSi
   return (await api.get<GradingRun>(record(studentId, id), { signal })).data
 }
 
+function sheetUpload(file: File | null) {
+  if (!file) return { extension: undefined, headers: undefined }
+  const extension = file.name.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase() ?? 'invalid'
+  const mime = extension === 'pdf' ? 'application/pdf' : extension === 'png' ? 'image/png' : 'image/jpeg'
+  return { extension, headers: { 'Content-Type': file.type || mime } }
+}
+
 // 原始文件直接传输，避免把学生姓名等原文件名写进请求地址或日志。
 export async function startGrading(
   studentId: string, { requestId, file, paperId }: { requestId: string, file: File | null, paperId: string | null },
 ) {
-  const suffix = file?.name.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase()
-  const mime = suffix === 'pdf' ? 'application/pdf' : suffix === 'png' ? 'image/png' : 'image/jpeg'
+  const { extension, headers } = sheetUpload(file)
   return (await api.post<GradingRun>(collection(studentId), file, {
-    params: { request_id: requestId, paper_id: paperId ?? undefined, extension: file ? suffix ?? 'invalid' : undefined },
-    headers: file ? { 'Content-Type': file.type || mime } : undefined,
+    params: { request_id: requestId, paper_id: paperId ?? undefined, extension },
+    headers,
     timeout: 120_000,
+  })).data
+}
+
+export async function previewGrading(studentId: string, id: string, file: File, signal: AbortSignal) {
+  const { extension, headers } = sheetUpload(file)
+  return (await api.post<string[]>(`${record(studentId, id)}/preview`, file, {
+    params: { extension }, headers, signal, timeout: 120_000,
   })).data
 }
 

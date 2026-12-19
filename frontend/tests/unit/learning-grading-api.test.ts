@@ -1,7 +1,7 @@
 import { http, HttpResponse } from 'msw'
 import { expect, it } from 'vitest'
 import { api } from '@/lib/api/client'
-import { confirmGrading, reviseGrading, startGrading } from '@/lib/api/learningGrading'
+import { confirmGrading, previewGrading, reviseGrading, startGrading } from '@/lib/api/learningGrading'
 import { server } from '../msw/server'
 
 const url = 'http://localhost:3000/api/v1/learning/students/student/gradings'
@@ -66,6 +66,24 @@ it('浏览器未提供图片 MIME 时按扩展名声明格式，由服务端核�
   }
   try {
     await startGrading('student', { requestId: 'once', file: new File(['png'], '答卷.PNG'), paperId: null })
+  } finally {
+    api.defaults.adapter = original
+  }
+})
+
+it('原卷预览只走当前批改的校验接口，不发送姓名、批改参数或请求编号', async () => {
+  const file = new File(['pdf'], '姓名-学校.pdf', { type: 'application/pdf' })
+  const original = api.defaults.adapter
+  const controller = new AbortController()
+  api.defaults.adapter = async config => {
+    expect(new URL(api.getUri(config), location.href).href).toBe(url + '/run/preview?extension=pdf')
+    expect(config.headers.get('X-CSRF-Request')).toBe('1')
+    expect(config.data).toBe(file)
+    expect(config.signal).toBe(controller.signal)
+    return { data: ['page'], config, status: 200, statusText: 'OK', headers: {} }
+  }
+  try {
+    expect(await previewGrading('student', 'run', file, controller.signal)).toEqual(['page'])
   } finally {
     api.defaults.adapter = original
   }

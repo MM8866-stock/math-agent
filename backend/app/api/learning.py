@@ -96,12 +96,14 @@ async def list_gradings(student_id: UUID, actor: Actor, db: Db) -> list[GradingS
     return await learning_grading.list_runs(db, actor.user_id, student_id)
 
 
-@router.post("/students/{student_id}/gradings", status_code=202, openapi_extra={
-    "requestBody": {"required": False, "content": {
-        media_type: {"schema": {"type": "string", "format": "binary"}}
-        for media_type in ("application/pdf", "image/png", "image/jpeg")
-    }},
-})
+def _sheet_body(*, required: bool) -> dict:
+    return {"requestBody": {"required": required, "content": {
+        mime: {"schema": {"type": "string", "format": "binary"}}
+        for mime in sorted(set(learning_grading.SHEET_MEDIA.values()))
+    }}}
+
+
+@router.post("/students/{student_id}/gradings", status_code=202, openapi_extra=_sheet_body(required=False))
 async def start_grading(
     student_id: UUID, request_id: UUID, actor: Actor, db: Db, request: Request, background: BackgroundTasks,
     paper_id: UUID | None = None, extension: str | None = Query(None, max_length=8),
@@ -115,6 +117,15 @@ async def start_grading(
 @router.get("/students/{student_id}/gradings/{run_id}")
 async def get_grading(student_id: UUID, run_id: UUID, actor: Actor, db: Db) -> GradingRun:
     return await learning_grading.get_run(db, actor.user_id, student_id, run_id)
+
+
+@router.post("/students/{student_id}/gradings/{run_id}/preview", openapi_extra=_sheet_body(required=True))
+async def preview_grading(
+    student_id: UUID, run_id: UUID, actor: Actor, db: Db, request: Request,
+    extension: str = Query(max_length=8),
+) -> list[str]:
+    """只临时渲染本次批改对应的原文件，不进入识别流程。"""
+    return await learning_grading.preview(db, actor.user_id, student_id, run_id, request, extension)
 
 
 @router.patch("/students/{student_id}/gradings/{run_id}")

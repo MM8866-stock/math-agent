@@ -25,7 +25,7 @@ from app.services.settings.usage_accounting import model_task
 from app.utils.errors import BusinessError, ErrorCode
 
 logger = logging.getLogger(__name__)
-_MEDIA = {"pdf": "application/pdf", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg"}
+SHEET_MEDIA = {"pdf": "application/pdf", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg"}
 # 尚未返回模型结果时进程意外退出，原图不可恢复。到期明确提示重新上传，不自动再次计费。
 _INTERRUPTED = "识别已中断或超时。原件未保留，未自动重试，请核对调用记录后重新上传。"
 
@@ -74,9 +74,9 @@ async def get_run(db: AsyncSession, owner_id: UUID, student_id: UUID, run_id: UU
 async def _read_file(request: Request, extension: str | None) -> tuple[bytes, str]:
     mime = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     if extension is not None:
-        if extension not in _MEDIA:
+        if extension not in SHEET_MEDIA:
             raise BusinessError(ErrorCode.UNSUPPORTED_FORMAT, "请选择 PDF、PNG 或 JPEG 答卷")
-        if mime != _MEDIA[extension]:
+        if mime != SHEET_MEDIA[extension]:
             raise BusinessError(ErrorCode.MIME_MISMATCH, "文件类型与扩展名不符，请检查答卷格式")
     data = bytearray()
     async for chunk in request.stream():
@@ -90,6 +90,36 @@ async def _read_file(request: Request, extension: str | None) -> tuple[bytes, st
     if extension is not None and not data:
         raise _invalid("上传的答卷为空")
     return bytes(data), mime
+
+
+def _sheet_digest(paper_id: UUID | None, raw: bytes) -> str:
+    return hashlib.sha256(str(paper_id).encode() + b"\0" + raw).hexdigest()
+
+
+async def preview(
+    db: AsyncSession, owner_id: UUID, student_id: UUID, run_id: UUID, request: Request, extension: str,
+) -> list[str]:
+    # 不接受其他作答，即使学生、页数和标准卷均相同。原件与页图只存在于当前请求。
+    sheet = (await db.execute(
+        select(LearningGrading.paper_id, LearningGrading.paper_fingerprint, LearningGrading.request_hash,
+               LearningGrading.page_count, LearningGrading.status)
+        .join(LearningStudent, LearningGrading.student_id == LearningStudent.id)
+        .where(LearningStudent.owner_id == owner_id, LearningStudent.id == student_id, LearningGrading.id == run_id)
+    )).one_or_none()
+    if sheet is None:
+        raise learning._missing()
+    if not sheet.page_count or sheet.status not in ("ready", "confirmed"):
+        raise _invalid("此记录没有可核对的已批改答卷")
+    if sheet.paper_fingerprint and sheet.paper_id is None:
+        raise _invalid("关联标准卷已删除，无法验证原答卷")
+    await db.commit()
+    raw, mime = await _read_file(request, extension)
+    if _sheet_digest(sheet.paper_id, raw) != sheet.request_hash:
+        raise _invalid("文件和本次批改的原件不一致，请选择提交时的同一份答卷")
+    pages = await asyncio.to_thread(learning_vision.render_pages, raw, mime)
+    if len(pages) != sheet.page_count:
+        raise _invalid("原卷页数与识别记录不符，无法预览")
+    return pages
 
 
 def _fingerprint(questions: list[dict]) -> str:
@@ -119,7 +149,7 @@ async def start(
         raise learning._missing()
     await db.commit()
     raw, mime = await _read_file(request, extension)
-    digest = hashlib.sha256(str(paper_id).encode() + b"\0" + raw).hexdigest()
+    digest = _sheet_digest(paper_id, raw)
     pages = await asyncio.to_thread(learning_vision.render_pages, raw, mime) if raw else []
     student = await learning._owned_student(db, owner_id, student_id)
     existing = (await db.execute(_query(student_id).where(LearningGrading.request_id == request_id))).one_or_none()

@@ -196,3 +196,32 @@ async def test_uploaded_sheet_uses_published_answer_and_conflicting_key_needs_re
     assert saved["items"][0]["source"] == "manual"
     confirmed = await client.post(url + "/confirm", json={**EXAM, "version": saved["version"]})
     assert confirmed.status_code == 200 and confirmed.json()["paper_id"] == paper_id
+
+
+async def test_preview_requires_matching_original_and_owner_without_regrading(client, offline, monkeypatch):
+    student = f"{ROOT}/{(await create(client, ROOT, STUDENT))['id']}"
+    other = f"{ROOT}/{(await create(client, ROOT, STUDENT))['id']}"
+    upload_data = upload()
+    created = (await client.post(student + "/gradings", **upload_data)).json()
+    path = f"/gradings/{created['id']}"
+    before = (await client.get(student + path)).json()
+    original = {**upload_data, "params": {"extension": "pdf"}}
+    with monkeypatch.context() as context:
+        stranger = Identity(user_id=uuid4(), role=UserRole.admin)
+        context.setitem(app.dependency_overrides, get_current_identity, lambda: stranger)
+        assert (await client.post(student + path + "/preview", **original)).status_code == 404
+    assert (await client.post(other + path + "/preview", **original)).status_code == 404
+    url = student + path + "/preview"
+    assert (await client.post(url, **{**original, "content": b"not-the-original"})).status_code == 400
+    assert (await client.post(url, **{**original, "headers": {"Content-Type": "image/jpeg"}})).status_code == 415
+    for stage in ("ready", "confirmed"):
+        if stage == "confirmed":
+            confirmed = await client.post(student + path + "/confirm", json={**EXAM, "version": before["version"]})
+            before = confirmed.json()
+        result = await client.post(url, **original)
+        assert result.status_code == 200 and "no-store" in result.headers["cache-control"]
+        page, = result.json()
+        assert page.startswith("data:image/jpeg;base64,/9j/")
+        after = (await client.get(student + path)).json()
+        assert after == before and after["status"] == stage
+        assert page not in str(after) and offline == [1]
