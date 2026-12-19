@@ -7,7 +7,8 @@ from uuid import uuid4
 import pytest
 
 from app.services.questions.merge_identity import (
-    answer_key, compatibility_issue, formal_display_key, formal_identity, formula_key,
+    answer_key, choice_option_letter, compatibility_issue, effective_formula_key,
+    extended_compatibility_issue, formal_display_key, formal_identity, formula_key,
 )
 from scripts.merge_questions import (
     RULE, aliases_match, approved_stages, complete_winner, digest, group_digests, group_issue,
@@ -22,6 +23,9 @@ pytestmark = pytest.mark.unit
     (r"$\dfrac{1}{2}\ge\sqrt{a}$", r"$\frac12≥\sqrt a$"),
     (r"$x_{1}\in A\cap B$", r"$x_1∈A∩B$"),
     (r"$\lvert x\rvert\ne 0$", r"$|x|≠0$"),
+    (r"集合 $A=\left\{x\middle| x>0,\ x\in\mathbb{R}\right\}$。", r"集合 $A=\{x\mid x>0, x∈\mathbb{R}\}$."),
+    (r"双曲线 $\Gamma\colon x^2-y^2=1$，且 $\angle BAD=\theta$。", r"双曲线 $Γ: x^2-y^2=1$，且 $∠BAD=θ$。"),
+    (r"求 $\lim\limits_{n\to\infty}\frac{1}{n}$ = \underline{\hspace{2em}}。", r"求 $\lim_{n→∞}\frac1n$ = ______"),
 ])
 def test_provable_layout(left, right):
     assert formal_display_key(left) == formal_display_key(right)
@@ -165,3 +169,34 @@ def test_rehearsal_is_bound_to_each_whole_group_and_protection_list(tmp_path):
     approved.write_text(json.dumps(data) + " ")
     with pytest.raises(RuntimeError):
         approved_stages(approved, database, set(), stages, groups)
+
+
+def test_effective_formula_and_choice_option_compatibility():
+    stem = r"已知函数 $f(x)=x^2+1$，且 $x\ge 0$。"
+    row_with_redundant = dict(stem_text=stem, options_json=None, formulas={"items": [r"$f(x)=x^2+1$", r"x\geqslant 0"]}, answer_text="$1$")
+    row_without = dict(stem_text=stem, options_json=None, formulas=[], answer_text="1")
+    row_with_extra = dict(stem_text=stem, options_json=None, formulas={"items": [r"x\ne 2"]}, answer_text="1")
+    assert effective_formula_key(row_with_redundant) == ()
+    assert extended_compatibility_issue([row_with_redundant, row_without]) is None
+    assert extended_compatibility_issue([row_with_extra, row_without]) == "formula_conflict"
+
+    opts = {"options": [{"label": "A", "text": "2个"}, {"label": "B", "text": "3个"}]}
+    assert choice_option_letter("B（3个）", opts) == "B"
+    assert choice_option_letter("B", opts) == "B"
+    assert choice_option_letter("C（p假q真）", opts) is None
+    assert extended_compatibility_issue(
+        [
+            dict(stem_text="选出正确项", options_json=opts, answer_text="B", formulas=None),
+            dict(stem_text="选出正确项", options_json=opts, answer_text="B（3个）", formulas=None),
+        ],
+        question_type="choice",
+        options_json=opts,
+    ) is None
+    assert extended_compatibility_issue(
+        [
+            dict(stem_text="选出正确项", options_json=opts, answer_text="A（2个）", formulas=None),
+            dict(stem_text="选出正确项", options_json=opts, answer_text="B（3个）", formulas=None),
+        ],
+        question_type="choice",
+        options_json=opts,
+    ) == "answer_conflict"

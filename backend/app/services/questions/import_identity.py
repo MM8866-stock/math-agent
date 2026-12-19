@@ -22,8 +22,8 @@ from app.services.composer_snapshots.storage import read_storage_bytes, validate
 from app.services.imports.limits import MAX_ASSET_BYTES
 from app.services.paper_composer.eligibility import explicit_high_school_math
 from app.services.questions.merge_identity import (
-    compatibility_issue,
     display_key,
+    extended_compatibility_issue,
     formal_display_key,
     formal_identity,
 )
@@ -197,8 +197,21 @@ def find_exact_target(db: Session, question: Question) -> tuple[Question, str] |
     if math:
         if any(_key(db, alias) != key for alias in aliases):
             return None
-        records = (dict(answer_text=q.answer_text, formulas=q.formulas) for q in (target, question, *aliases))
-        if compatibility_issue(records):
+        records = (
+            dict(
+                question_type=q.question_type,
+                stem_text=q.stem_text,
+                options_json=q.options_json,
+                answer_text=q.answer_text,
+                formulas=q.formulas,
+            )
+            for q in (target, question, *aliases)
+        )
+        if extended_compatibility_issue(
+            records,
+            question_type=target.question_type,
+            options_json=target.options_json,
+        ):
             return None
     else:
         if question.formulas != target.formulas and (question.formulas or target.formulas):

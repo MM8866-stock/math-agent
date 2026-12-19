@@ -14,8 +14,19 @@ _TEXT_SPACES = re.compile(r'(?<=[\u3400-\u9fff，。；：？！、（）]) +| +
 _LEVEL = {'简单': 1, '中等': 2, '较难': 3, '极难': 4}
 
 
+_BLANK_SPACE = r'(?:\s|\\(?:q?quad(?![a-zA-Z])|[,;:! ]|hspace\*?\s*\{[^{}]*\}))'
+_UNDERLINE_BLANK = re.compile(r'\\underline\s*\{' + _BLANK_SPACE + r'+\}')
+_PAREN_BLANK = re.compile(r'\(' + _BLANK_SPACE + r'+\)')
+_DROP_MATH_TOKENS = frozenset({
+    r'\left', r'\right', r'\middle', r'\limits', r'\displaystyle', r'\textstyle',
+    r'\,', r'\;', r'\:', r'\!', r'\ ', r'\quad', r'\qquad',
+})
+
+
 def _plain(text: str, *, formal: bool = False) -> str:
-    text = text.translate(str.maketrans('，；：！？（）．', ',;:!?().'))
+    text = text.translate(str.maketrans('，；：！？（）．、\u3000【】', ',;:!?()., []'))
+    text = _UNDERLINE_BLANK.sub('___', text)
+    text = _PAREN_BLANK.sub('()', text)
     text = re.sub(r'\s+', ' ', text)
     text = _TEXT_SPACES.sub('', text)
     # 标识符和转义下划线可能是原题的一部分，不能仅凭长度当作答题位。
@@ -38,15 +49,32 @@ _SYMBOLS = {
     r'\vert': '|', r'\lvert': '|', r'\rvert': '|', r'\mid': '|',
     r'\Vert': '‖', r'\lVert': '‖', r'\rVert': '‖', r'\|': '‖',
     r'\lbrace': r'\{', r'\rbrace': r'\}',
+    r'\colon': ':', r'\cdot': '·', r'\cdots': '…', r'\ldots': '…', r'\dots': '…',
+    r'\to': '→', r'\rightarrow': '→', r'\leftarrow': '←', r'\leftrightarrow': '↔',
+    r'\Rightarrow': '⇒', r'\Leftarrow': '⇐', r'\iff': '⇔', r'\Leftrightarrow': '⇔',
+    r'\forall': '∀', r'\exists': '∃', r'\approx': '≈', r'\equiv': '≡',
+    r'\angle': '∠', r'\triangle': '△', r'\div': '÷',
+    r'\land': '∧', r'\wedge': '∧', r'\lor': '∨', r'\vee': '∨',
+    r'\alpha': 'α', r'\beta': 'β', r'\gamma': 'γ', r'\delta': 'δ',
+    r'\epsilon': 'ε', r'\varepsilon': 'ε', r'\zeta': 'ζ', r'\eta': 'η',
+    r'\theta': 'θ', r'\iota': 'ι', r'\kappa': 'κ', r'\lambda': 'λ',
+    r'\mu': 'μ', r'\nu': 'ν', r'\xi': 'ξ', r'\rho': 'ρ', r'\sigma': 'σ',
+    r'\tau': 'τ', r'\upsilon': 'υ', r'\phi': 'φ', r'\varphi': 'φ',
+    r'\chi': 'χ', r'\psi': 'ψ', r'\omega': 'ω',
+    r'\Gamma': 'Γ', r'\Delta': 'Δ', r'\Theta': 'Θ', r'\Lambda': 'Λ',
+    r'\Xi': 'Ξ', r'\Pi': 'Π', r'\Sigma': 'Σ', r'\Phi': 'Φ', r'\Psi': 'Ψ', r'\Omega': 'Ω',
 }
 _ARGUMENTS = {'^': 1, '_': 1, r'\sqrt': 1, r'\frac': 2}
-_OPAQUE = re.compile(r'(?<=\d)\s+(?=\d)|\\(?:text\w*|mbox|verb|operatorname|begin|hbox)\b|%')
+_OPAQUE = re.compile(
+    r'(?<=\d)(?:\s|\\[,;:! ]|\\q?quad)+(?=\d)|\\(?:text\w*|mbox|verb|operatorname|begin|hbox)\b|%'
+)
 
 
 def _math_key(math: str) -> tuple:
     # 空元组标记无效数学段，正式归并不会接受含此标记的题面。
     if _DELIMITER.search(math):
         return ()
+    math = _UNDERLINE_BLANK.sub(r'\blank', math)
     tokens = [_SYMBOLS.get(t, t) for t in _TEX.findall(math)]
     depth = 0
     for token in tokens:
@@ -60,9 +88,10 @@ def _math_key(math: str) -> tuple:
         return ()
     if _OPAQUE.search(math):
         return ('verbatim', math)
-    # 只去公式首部的样式声明，不能把中间分开的数字、命令参数拼接起来。
-    if tokens and tokens[0] == r'\displaystyle':
-        tokens = tokens[1:]
+    # 去除纯排版/伸缩定界符与非数字间显式微距（数字间间隔已由 _OPAQUE 保护）。
+    tokens = [t for t in tokens if t not in _DROP_MATH_TOKENS]
+    if not tokens:
+        return ()
     # 仅在明确的参数位置省略单一字符的花括号。不能全局删除分组，
     # 也不能将 \sqrt[3]{x}、\frac{12}{3} 等拆成若干单字符参数。
     result = []
@@ -246,6 +275,125 @@ def compatibility_issue(rows: Iterable[Mapping]) -> str | None:
                 return 'answer_conflict'
             answers.add(answer)
         independent = formula_key(row['formulas'])
+        if any(isinstance(item, tuple) and not all(item[1::2]) for item in independent):
+            return 'formula_conflict'
+        formulas.add(independent)
+    if len(answers) > 1:
+        return 'answer_conflict'
+    if len(formulas) > 1:
+        return 'formula_conflict'
+    return None
+
+
+def _option_text_map(options_json) -> dict[str, str]:
+    options = options_json
+    if isinstance(options, dict):
+        if set(options) != {'options'} or not isinstance(options['options'], list):
+            return {}
+        options = options['options']
+    if not isinstance(options, list):
+        return {}
+    mapping: dict[str, str] = {}
+    for index, item in enumerate(options):
+        if isinstance(item, str) and index < 8:
+            mapping[chr(65 + index)] = item
+        elif isinstance(item, dict) and isinstance(item.get('label'), str) and isinstance(item.get('text'), str):
+            mapping[item['label']] = item['text']
+    return mapping
+
+
+def stem_option_math_keys(row: Mapping) -> set[tuple]:
+    """提取题干与选项中所有有效完整数学段的规范键，仅用于识别纯冗余独立公式。"""
+    keys: set[tuple] = set()
+    texts: list[str] = []
+    stem = row.get('stem_text')
+    if isinstance(stem, str) and stem:
+        texts.append(stem)
+    texts.extend(_option_text_map(row.get('options_json')).values())
+    for text in texts:
+        parsed = formal_display_key(text)
+        for seg in parsed[1::2]:
+            if seg:
+                keys.add(seg)
+    return keys
+
+
+def effective_formula_key(row: Mapping) -> tuple:
+    """过滤仅重复题干/选项完整数学段的独立公式项；未完整命中或附带额外字段的公式原样保留。"""
+    formulas = row.get('formulas')
+    if formulas is None or formulas == {} or formulas == []:
+        return ()
+    is_wrapped = isinstance(formulas, dict) and set(formulas) == {'items'}
+    items = formulas['items'] if is_wrapped else formulas
+    if not (isinstance(items, list) and all(isinstance(item, str) and item.strip() for item in items)):
+        return formula_key(formulas)
+    present = stem_option_math_keys(row)
+    if not present:
+        return formula_key(formulas)
+    remaining: list[str] = []
+    for item in items:
+        parsed = (
+            formal_display_key(item)
+            if re.search(r'\$|\\[()\[\]]', item)
+            else ('', _math_key(item), '')
+        )
+        if len(parsed) == 3 and not parsed[0] and not parsed[2] and parsed[1] and parsed[1] in present:
+            continue
+        remaining.append(item)
+    return formula_key(remaining)
+
+
+_CHOICE_ANSWER_RE = re.compile(
+    r'^\s*\$?\s*([A-H])\s*\$?\s*(?:[.．。、:：]\s*)?(?:[（(](.+?)[）)]\s*)?[.．。]?\s*$',
+    re.S,
+)
+
+
+def choice_option_letter(answer_text: str | None, options_json) -> str | None:
+    """选择题答案仅含选项字母，或选项字母后附带该选项原文括注时，归约为单字母。"""
+    if not answer_text or not answer_text.strip():
+        return None
+    match = _CHOICE_ANSWER_RE.fullmatch(answer_text.strip())
+    if not match:
+        return None
+    letter, note = match.group(1), match.group(2)
+    if note is None:
+        return letter
+    opt_map = _option_text_map(options_json)
+    opt_text = opt_map.get(letter)
+    if opt_text is None:
+        return None
+    note_key = formal_display_key(note)
+    opt_key = formal_display_key(opt_text)
+    if note_key == opt_key and all(note_key[1::2]):
+        return letter
+    return None
+
+
+def extended_compatibility_issue(
+    rows: Iterable[Mapping],
+    *,
+    question_type: object = None,
+    options_json: object = None,
+) -> str | None:
+    """升级版兼容校验：忽略题干内完整数学段的冗余公式，并识别选择题选项原文括注。"""
+    qtype = getattr(question_type, 'value', question_type)
+    answers, formulas = set(), set()
+    for row in rows:
+        raw_answer = row.get('answer_text')
+        if raw_answer and str(raw_answer).strip():
+            eff_qtype = qtype or getattr(row.get('question_type'), 'value', row.get('question_type'))
+            eff_opts = options_json if options_json is not None else row.get('options_json')
+            letter = choice_option_letter(str(raw_answer), eff_opts) if eff_qtype == 'choice' else None
+            if letter is not None:
+                answers.add(('choice', letter))
+            else:
+                answer = answer_key(str(raw_answer))
+                if answer is not None:
+                    if not all(answer[1::2]):
+                        return 'answer_conflict'
+                    answers.add(answer)
+        independent = effective_formula_key(row)
         if any(isinstance(item, tuple) and not all(item[1::2]) for item in independent):
             return 'formula_conflict'
         formulas.add(independent)
