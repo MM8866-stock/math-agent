@@ -284,7 +284,7 @@ def test_llm_adjudication_cache_and_conflict_case_resolution(sync_session_factor
                 display_name="Mock Math Judge",
                 is_configured=True,
                 supports_chat=True,
-                max_output_tokens=1024,
+                max_output_tokens=4096,
             )
         )
         binding = ModelBinding(
