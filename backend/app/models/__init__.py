@@ -26,6 +26,7 @@ from app.models.file import File
 from app.models.import_batch import ImportBatch, ImportBatchDiscoveryStatus, ImportBatchExecutionStatus
 from app.models.import_batch_item import ImportBatchItem, ImportBatchItemStatus
 from app.models.import_job import ImportJob, ImportJobStage, ImportJobStatus, ImportJobType
+from app.models.learning import LearningExam, LearningStudent, LearningTask
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_binding_fallback import ModelBindingFallback
 from app.models.model_binding_reference import ModelBindingReference
@@ -96,6 +97,9 @@ __all__ = [
     "ImportJobStage",
     "ImportJobStatus",
     "ImportJobType",
+    "LearningExam",
+    "LearningStudent",
+    "LearningTask",
     "MetadataCallReservation",
     "MetadataTaxonomyEntry",
     "MetadataTaxonomyVersion",

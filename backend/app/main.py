@@ -15,6 +15,7 @@ from starlette.types import ASGIApp
 from app.api import browser_auth as browser_auth_api
 from app.api import difficulty_calibration as difficulty_calibration_api
 from app.api import imports as imports_api
+from app.api import learning as learning_api
 from app.api import papers as papers_api
 from app.api import paper_composer as paper_composer_api
 from app.api import question_metadata as question_metadata_api
@@ -68,6 +69,7 @@ app.include_router(browser_auth_api.router, prefix="/api/v1")
 app.include_router(settings_api.router, prefix="/api/v1")
 app.include_router(imports_api.router, prefix="/api/v1")
 app.include_router(imports_api.result_router, prefix="/api/v1")
+app.include_router(learning_api.router, prefix="/api/v1")
 app.include_router(papers_api.router, prefix="/api/v1")
 app.include_router(paper_composer_api.router, prefix="/api/v1")
 app.include_router(difficulty_calibration_api.router, prefix="/api/v1")
@@ -109,6 +111,12 @@ def _numbered_error_response(request: Request, response: JSONResponse) -> JSONRe
 
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith("/api/v1/learning/"):
+        # FastAPI 原始校验错误会带上学生姓名、分数等输入内容。
+        return error_response(
+            request, ErrorCode.VALIDATION_ERROR,
+            "请检查必填项、日期、分数、名次和复查题数", status_code=422,
+        )
     if (
         request.url.path.startswith("/api/v1/auth/")
         or request.url.path == "/api/v1/settings/zjw-session/credentials"
