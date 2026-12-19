@@ -7,6 +7,8 @@ export interface GradeItem {
   kind: 'choice' | 'fill_blank' | 'subjective' | 'proof' | 'unknown'
   answer: string | null
   reference: string | null
+  reference_source: 'paper' | 'model' | 'none'
+  knowledge_source: 'paper' | 'model' | 'none'
   full_score: number | null
   score: number | null
   status: 'correct' | 'partial' | 'incorrect' | 'blank' | 'uncertain'
@@ -63,9 +65,10 @@ export async function startGrading(
   studentId: string, { requestId, file, paperId }: { requestId: string, file: File | null, paperId: string | null },
 ) {
   const suffix = file?.name.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase()
+  const mime = suffix === 'pdf' ? 'application/pdf' : suffix === 'png' ? 'image/png' : 'image/jpeg'
   return (await api.post<GradingRun>(collection(studentId), file, {
     params: { request_id: requestId, paper_id: paperId ?? undefined, extension: file ? suffix ?? 'invalid' : undefined },
-    headers: file ? { 'Content-Type': file.type || 'application/octet-stream' } : undefined,
+    headers: file ? { 'Content-Type': file.type || mime } : undefined,
     timeout: 120_000,
   })).data
 }

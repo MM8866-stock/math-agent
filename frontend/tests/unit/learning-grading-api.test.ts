@@ -57,3 +57,16 @@ it('手填试卷不上传文件，复核与确认分开且确认不接受浏览�
   await confirmGrading('student', 'run', 2, exam)
   expect(requests).toEqual([[url + '?request_id=once&paper_id=paper', ''], { version: 1, edits }, { version: 2, ...exam }])
 })
+
+it('浏览器未提供图片 MIME 时按扩展名声明格式，由服务端核验真实字节', async () => {
+  const original = api.defaults.adapter
+  api.defaults.adapter = async config => {
+    expect(config.headers.get('Content-Type')).toBe('image/png')
+    return { data: { status: 'processing' }, config, status: 202, statusText: 'Accepted', headers: {} }
+  }
+  try {
+    await startGrading('student', { requestId: 'once', file: new File(['png'], '答卷.PNG'), paperId: null })
+  } finally {
+    api.defaults.adapter = original
+  }
+})
