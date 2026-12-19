@@ -547,6 +547,30 @@ async def test_approve_provisional_candidate_upgrades_existing_question(
 
 
 @pytest.mark.asyncio
+async def test_english_candidate_cannot_link_duplicate_to_math(client, db_session):
+    paper, _, candidate = await _make_candidate(db_session, stem_text="Choose the best answer.")
+    paper.subject = "english"
+    target = Question(
+        subject="math", question_type=QuestionType.choice, stem_text=candidate.stem_text,
+        content_fingerprint=candidate.content_fingerprint, quality_status=QuestionQuality.active,
+    )
+    db_session.add(target)
+    await db_session.commit()
+    candidate_id = candidate.id
+    response = await client.post(
+        f"/api/v1/question-candidates/{candidate_id}/link-duplicate",
+        json={"version": candidate.version, "question_id": str(target.id)},
+    )
+    assert response.status_code in (400, 409), response.text
+    assert await db_session.scalar(
+        select(PaperQuestion).where(PaperQuestion.candidate_id == candidate_id)
+    ) is None
+    await db_session.refresh(candidate)
+    assert candidate.status == CandidateStatus.review_required
+    assert candidate.duplicate_of_question_id is None
+
+
+@pytest.mark.asyncio
 async def test_link_duplicate_keeps_candidate_and_links_paper_to_target(
     client, db_session
 ):

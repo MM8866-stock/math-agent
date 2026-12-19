@@ -42,6 +42,15 @@ from app.services.questions.source_review import (
     option_figure_gate_applies,
     published_source,
 )
+from app.services.subjects import (
+    ENGLISH_SUBJECT,
+    frozen_job_subject,
+    is_english_subject,
+    normalize_english_grade,
+    normalize_english_stage,
+    normalize_subject_code,
+    same_subject,
+)
 from app.utils.errors import BusinessError
 from app.utils.tracing import get_trace_id, new_trace_id, normalize_trace_id
 
@@ -111,6 +120,17 @@ def publish_candidate(
     if system_approval is not None and requires_human_review(candidate):
         raise PublishingError("regenerated candidates require human review")
     job = _publish_job(db, job_id)
+    source_paper = db.get(Paper, paper_id, with_for_update=True, populate_existing=True)
+    job_subject = frozen_job_subject(getattr(job, "stage_inputs", None))
+    if job_subject is not None and source_paper is not None and not same_subject(
+        source_paper.subject, job_subject
+    ):
+        raise PublishingError("source paper subject conflicts with frozen import subject")
+    expected_subject = (
+        normalize_subject_code(source_paper.subject)
+        if source_paper is not None
+        else (job_subject or "math")
+    )
     ai_review = ai_review_enabled(getattr(job, "stage_inputs", None))
     if has_relations(getattr(candidate, "figures", None)) and kind != "review_required":
         if not is_mineru_region_job(getattr(job, "stage_inputs", None)):
@@ -161,6 +181,13 @@ def publish_candidate(
     if kind == "duplicate":
         if duplicate_question_id is None:
             raise PublishingError("duplicate target is required")
+        duplicate_target = db.get(
+            Question, duplicate_question_id, with_for_update=True, populate_existing=True
+        )
+        if duplicate_target is None:
+            raise PublishingError("duplicate target is unavailable")
+        if not same_subject(expected_subject, duplicate_target.subject):
+            raise PublishingError("duplicate target subject conflict")
         candidate.status = CandidateStatus.duplicate
         candidate.duplicate_of_question_id = duplicate_question_id
         candidate.duplicate_similarity = (duplicate_evidence or {}).get("similarity")
@@ -195,6 +222,8 @@ def publish_candidate(
         question = db.get(Question, target_id, with_for_update=True, populate_existing=True)
         if question is None:
             raise PublishingError("published question is unavailable")
+        if not same_subject(expected_subject, question.subject):
+            raise PublishingError("published question subject conflict")
         if comparable_content_hash(original or question, source=candidate) != comparable_content_hash(candidate):
             raise PublishingError("published question content hash conflict")
         candidate.status = CandidateStatus.approved
@@ -210,7 +239,26 @@ def publish_candidate(
         require_option_figure_binding(candidate.options_json, figures)
     except BusinessError as exc:
         raise PublishingError(exc.message) from exc
-    source_paper = db.get(Paper, paper_id)
+    if is_english_subject(expected_subject):
+        raw_grade = (
+            source_paper.grade
+            if source_paper is not None and source_paper.grade
+            else ((getattr(job, "stage_inputs", None) or {}).get("grade") if job is not None else None)
+        )
+        try:
+            question_subject = ENGLISH_SUBJECT
+            question_stage = normalize_english_stage(
+                source_paper.stage if source_paper is not None else None
+            )
+            question_grade = normalize_english_grade(
+                raw_grade if isinstance(raw_grade, str) else None
+            )
+        except BusinessError as exc:
+            raise PublishingError(exc.message) from exc
+    else:
+        question_subject = source_paper.subject if source_paper is not None else (job_subject or "math")
+        question_stage = source_paper.stage if source_paper is not None else None
+        question_grade = source_paper.grade if source_paper is not None else None
     question = Question(
         question_type=candidate.question_type,
         stem_text=candidate.stem_text,
@@ -224,9 +272,9 @@ def publish_candidate(
         formulas=candidate.formulas,
         figures=figures,
         content_fingerprint=candidate.content_fingerprint,
-        subject=source_paper.subject if source_paper is not None else "math",
-        stage=source_paper.stage if source_paper is not None else None,
-        grade=source_paper.grade if source_paper is not None else None,
+        subject=question_subject,
+        stage=question_stage,
+        grade=question_grade,
         # 复制已有向量时保留其来源；需要新生成时沿当前发布执行的 trace。
         embedding_trace_id=(
             normalize_trace_id(getattr(candidate, "embedding_trace_id", None))
@@ -237,6 +285,8 @@ def publish_candidate(
     )
     # 只有完整通过原有门禁的正式题才能归档。保留本卷原题及配图，供原解回读和重入核验。
     match = find_exact_target(db, question) if kind == "active" else None
+    if match is not None and not same_subject(match[0].subject, question.subject):
+        match = None
     route = {"route": kind}
     if match is not None:
         shared, method = match
@@ -250,15 +300,18 @@ def publish_candidate(
         figures=figures,
     )
     if match is None:
-        from app.services.question_processing.jobs import enqueue_on_publish_sync
-        from app.services.metadata.import_queue import enqueue_import_metadata_sync
+        if not is_english_subject(question.subject):
+            from app.services.question_processing.jobs import enqueue_on_publish_sync
 
-        enqueue_on_publish_sync(db, question)
+            enqueue_on_publish_sync(db, question)
         if copy_embedding:
             if embedding_version is None:
                 raise PublishingError("candidate embedding is unavailable")
             _copy_embedding(db, candidate.id, question.id, embedding_version)
-        enqueue_import_metadata_sync(db, question=question, job=job)
+        if not is_english_subject(question.subject):
+            from app.services.metadata.import_queue import enqueue_import_metadata_sync
+
+            enqueue_import_metadata_sync(db, question=question, job=job)
     target_id = question.merged_into_id or question.id
     candidate.status = CandidateStatus.approved
     if (duplicate_evidence or {}).get("publication_snapshot"):

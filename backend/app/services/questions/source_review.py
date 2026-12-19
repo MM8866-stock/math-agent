@@ -54,6 +54,7 @@ from app.services.questions.figure_roles import figures_with_source_roles, sourc
 from app.services.questions.import_identity import lock_import_identity
 from app.services.questions.option_figures import unbound_option_labels
 from app.services.imports.job_ownership import job_creator_id, initial_job_creator_clause
+from app.services.subjects import frozen_job_subject, same_subject
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.tracing import ensure_entity_trace
 from app.services.questions.embeddings import ensure_embedding_trace, mark_embedding_content_changed
@@ -1010,6 +1011,10 @@ def finalize_reviewed_import(
     )
     if paper is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
+    if (job_subject := frozen_job_subject(job.stage_inputs)) and not same_subject(
+        paper.subject, job_subject
+    ):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "试卷学科与导入任务冻结学科不一致")
     review = dict(((job.stage_outputs or {}).get("question_review") or {}))
     from app.services.imports.crop_recovery import is_recovery
     manual_recovery = is_recovery(job)
@@ -1143,6 +1148,11 @@ def finalize_reviewed_import(
                     question = published_source(
                         db, candidate.id, job.id, paper.id, merged_into=shared.id,
                     ) or shared
+                resolved_target = shared if question.merged_into_id else question
+                if not same_subject(paper.subject, question.subject) or not same_subject(
+                    paper.subject, resolved_target.subject
+                ):
+                    raise BusinessError(ErrorCode.VERSION_CONFLICT, "终审挂接题目与试卷学科不一致")
                 if ai_review and system_decision and (
                     (
                         (candidate.split_evidence or {}).get("published_question_id") not in (None, str(question.id))
@@ -1250,6 +1260,9 @@ def _replace_paper_questions(db, job, paper, accepted) -> None:
     """按原题序登记正式关系并切换当前试卷结果；只写关系，不改题库里的题目内容。"""
     from app.services.questions.automatic_review import valid_system_decision
 
+    for _candidate, question in accepted:
+        if not same_subject(paper.subject, question.subject):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "终审挂接题目与试卷学科不一致")
     existing = list(
         db.scalars(
             select(PaperQuestion).where(PaperQuestion.paper_id == paper.id).with_for_update()
@@ -1286,6 +1299,9 @@ def _finalize_zjw_import(db, job, paper, review, accepted, rejected):
     """组卷网定稿：全部通过才登记 PaperQuestion，否则保持仅发布题目。"""
     from app.services.questions.solution_sources import bind_solution_source
 
+    for _candidate, question in accepted:
+        if not same_subject(paper.subject, question.subject):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "终审挂接题目与试卷学科不一致")
     for candidate, question in accepted:
         bind_solution_source(db, job, candidate, question.id)
 
@@ -1317,6 +1333,10 @@ def finalize_repaired_import(db, job, paper, candidates, review):
     """定稿卷的补题只追加原题序空位，绝不删除或更新此前通过的题。"""
     if paper.current_result_job_id != job.id:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "原卷发布结果已变更")
+    if (job_subject := frozen_job_subject(job.stage_inputs)) and not same_subject(
+        paper.subject, job_subject
+    ):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "试卷学科与导入任务冻结学科不一致")
     from app.services.imports.question_source_bundle_io import SourceMaterialReadContext
 
     lock_import_identity(db, candidates)
@@ -1333,7 +1353,11 @@ def finalize_repaired_import(db, job, paper, candidates, review):
                     or approval.get("content_hash") != evidence.get("content_hash")):
                 raise BusinessError(ErrorCode.VERSION_CONFLICT, "修复题审核摘要冲突")
             question_id = candidate.duplicate_of_question_id if decision == "duplicate" else None
-            question = db.get(Question, uuid.UUID(str(question_id))) if question_id else None
+            question = (
+                db.get(Question, uuid.UUID(str(question_id)), with_for_update=True, populate_existing=True)
+                if question_id
+                else None
+            )
             if question is None and decision != "duplicate":
                 # 补题也只在此刻建正式题，之前单题通过没有提前入库。
                 try:
@@ -1342,6 +1366,8 @@ def finalize_repaired_import(db, job, paper, candidates, review):
                     _clear_candidate_bytes(read_context)
             if question is None:
                 raise BusinessError(ErrorCode.VERSION_CONFLICT, "修复题发布内容冲突")
+            if not same_subject(paper.subject, question.subject):
+                raise BusinessError(ErrorCode.VERSION_CONFLICT, "修复题与原卷学科不一致")
             if decision == "approve" and comparable_content_hash(
                 published_source(db, candidate.id, job.id, paper.id, merged_into=question.id) or question,
                 source=candidate,

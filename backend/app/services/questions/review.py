@@ -60,6 +60,7 @@ from app.services.questions.source_review import (
     revoke_content_approval,
     structural_fields,
 )
+from app.services.subjects import frozen_job_subject, same_subject
 from app.utils.errors import BusinessError, ErrorCode, coerce_enum
 from app.utils.tracing import ensure_entity_trace
 from app.services.questions.regeneration import rejection_advice
@@ -368,6 +369,18 @@ async def approve_candidate(
     )
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    paper = locked.paper if locked is not None else await db.scalar(
+        select(Paper)
+        .where(Paper.id == job.paper_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if paper is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
+    if (job_subject := frozen_job_subject(job.stage_inputs)) and not same_subject(
+        paper.subject, job_subject
+    ):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "试卷学科与导入任务冻结学科不一致")
     if is_mineru_region_candidate(candidate):
         return await _approve_mineru_candidate(
             db,
@@ -380,6 +393,8 @@ async def approve_candidate(
         )
     existing = await linked_question(db, candidate.id, for_update=True)
     if existing is not None:
+        if not same_subject(paper.subject, existing.subject):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "已关联正式题与试卷学科不一致")
         if await db.scalar(Question.has_merged_sources(existing.id)) is not None:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "该题已由多份试卷共享，不能用单卷候选覆盖")
         if question_version is None or existing.version != question_version:
@@ -526,12 +541,36 @@ async def link_duplicate(
             bundle_hash=bundle_hash,
             content_hash=content_hash,
         )
-    question = await db.get(Question, question_id)
-    if question is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
-    job = await db.get(ImportJob, candidate.import_job_id)
+    job = await db.scalar(
+        select(ImportJob)
+        .where(ImportJob.id == candidate.import_job_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    paper = await db.scalar(
+        select(Paper)
+        .where(Paper.id == job.paper_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if paper is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
+    question = await db.scalar(
+        select(Question)
+        .where(Question.id == question_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if question is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
+    if (job_subject := frozen_job_subject(job.stage_inputs)) and not same_subject(
+        paper.subject, job_subject
+    ):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "试卷学科与导入任务冻结学科不一致")
+    if not same_subject(paper.subject, question.subject):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "不能将候选题关联到其他学科的正式题")
     relation = await db.scalar(
         select(PaperQuestion)
         .where(PaperQuestion.candidate_id == candidate.id)
@@ -773,6 +812,9 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
         published_id = evidence.get("published_question_id")
         if published_id:
             question = await db.get(Question, uuid.UUID(str(published_id)))
+            paper_row = locked.paper if locked is not None else await db.get(Paper, job.paper_id)
+            if question is not None and paper_row is not None and not same_subject(paper_row.subject, question.subject):
+                raise BusinessError(ErrorCode.VERSION_CONFLICT, "已发布正式题与试卷学科不一致")
             if question is not None and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate):
                 raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
         await db.run_sync(lambda sync: finalize_reviewed_import(sync, job.id, _locked=locked))
@@ -832,9 +874,21 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
 
 async def _link_mineru_duplicate(db, *, candidate, question_id, identity, bundle_hash, content_hash):
     assert_review_tokens(candidate, bundle_hash, content_hash)
-    question = await db.get(Question, question_id)
+    question = await db.get(Question, question_id, populate_existing=True)
     if question is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
+    job = await db.get(ImportJob, candidate.import_job_id, populate_existing=True)
+    if job is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    paper = await db.get(Paper, job.paper_id, populate_existing=True)
+    if paper is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
+    if (job_subject := frozen_job_subject(job.stage_inputs)) and not same_subject(
+        paper.subject, job_subject
+    ):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "试卷学科与导入任务冻结学科不一致")
+    if not same_subject(paper.subject, question.subject):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "不能将候选题关联到其他学科的正式题")
     await db.run_sync(
         lambda sync: _load_bundle_with_context(
             sync, sync.get(ImportJob, candidate.import_job_id, populate_existing=True), candidate, expected_hash=bundle_hash
@@ -857,12 +911,23 @@ async def _link_mineru_duplicate(db, *, candidate, question_id, identity, bundle
         bundle_hash=bundle_hash,
         content_hash=content_hash,
     )
-    job = await db.get(ImportJob, candidate.import_job_id, populate_existing=True)
 
     def _link(sync):
         from app.services.imports.question_source_bundle_io import SourceMaterialReadContext
 
         fresh = locked_review_job(sync, job.id)
+        locked_paper = sync.get(Paper, fresh.paper_id, with_for_update=True, populate_existing=True)
+        if locked_paper is None:
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
+        locked_question = sync.get(Question, question.id, with_for_update=True, populate_existing=True)
+        if locked_question is None:
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
+        if (locked_job_subject := frozen_job_subject(fresh.stage_inputs)) and not same_subject(
+            locked_paper.subject, locked_job_subject
+        ):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "试卷学科与导入任务冻结学科不一致")
+        if not same_subject(locked_paper.subject, locked_question.subject):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "不能将候选题关联到其他学科的正式题")
         read_context = SourceMaterialReadContext()
         try:
             try:

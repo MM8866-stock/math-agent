@@ -1,10 +1,18 @@
 """共享正式题编辑事务。"""
 
 from app.api.dependencies import Identity
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
-from app.models import Question, QuestionEmbedding, QuestionType
+from app.models import PaperQuestion, Question, QuestionCandidate, QuestionEmbedding, QuestionType
 from app.services.audit import append_audit_event
+from app.services.subjects import (
+    ENGLISH_HIGH_SCHOOL_GRADES,
+    ENGLISH_SUBJECT,
+    HIGH_SCHOOL_STAGE,
+    is_english_subject,
+    normalize_subject_code,
+    same_subject,
+)
 from app.services.metadata.application import (
     apply_legacy_metadata_write,
     assert_legacy_write_allowed,
@@ -71,6 +79,55 @@ async def update_question(
             values["question_type"],
             "question_type",
         )
+    if "subject" in values:
+        if values["subject"] is None or not str(values["subject"]).strip():
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "subject must not be blank")
+        normalized_subject = normalize_subject_code(values["subject"])
+        if is_english_subject(normalized_subject):
+            values["subject"] = ENGLISH_SUBJECT
+        if not same_subject(question.subject, values["subject"]):
+            has_paper_link = (
+                await db.scalar(
+                    select(PaperQuestion.id)
+                    .where(PaperQuestion.question_id == question.id)
+                    .limit(1)
+                )
+                is not None
+            )
+            has_merged_aliases = (
+                await db.scalar(Question.has_merged_sources(question.id)) is not None
+            )
+            has_duplicate_candidates = (
+                await db.scalar(
+                    select(QuestionCandidate.id)
+                    .where(QuestionCandidate.duplicate_of_question_id == question.id)
+                    .limit(1)
+                )
+                is not None
+            )
+            if has_paper_link or has_merged_aliases or has_duplicate_candidates:
+                raise BusinessError(
+                    ErrorCode.VERSION_CONFLICT,
+                    "已关联来源试卷或共享引用的题目不能单边修改学科",
+                )
+    effective_subject = values.get("subject", question.subject)
+    if is_english_subject(effective_subject):
+        if "grade" in values and values["grade"] is not None:
+            cleaned_grade = str(values["grade"]).strip()
+            if cleaned_grade not in ENGLISH_HIGH_SCHOOL_GRADES:
+                raise BusinessError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "上海高中英语题目年级必须为高一、高二或高三",
+                )
+            values["grade"] = cleaned_grade
+        if "stage" in values and values["stage"] is not None:
+            cleaned_stage = str(values["stage"]).strip()
+            if cleaned_stage not in {"high_school", "高中"} and cleaned_stage.casefold() != "high_school":
+                raise BusinessError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "上海高中英语题目学段必须为 high_school",
+                )
+            values["stage"] = HIGH_SCHOOL_STAGE
     changes = {}
     for field, value in values.items():
         old_value = getattr(question, field)
