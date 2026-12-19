@@ -45,6 +45,12 @@ from app.models.production_split_budget import (
 from app.models.import_split_window import ImportSplitWindow as ImportSplitWindow
 from app.models.question import Question, QuestionQuality, QuestionType
 from app.models.question_candidate import CandidateStatus, QuestionCandidate
+from app.models.question_dedup import (
+    QuestionDedupCase,
+    QuestionDedupConfig,
+    QuestionDedupRun,
+    QuestionDedupVerdict,
+)
 from app.models.question_embedding import QuestionEmbedding
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult, QuestionProcessingIdempotencyKey
 from app.models.question_figure_reference import QuestionFigureReference
@@ -122,6 +128,10 @@ __all__ = [
     "ProductionSplitRuntimeReservation",
     "Question",
     "QuestionCandidate",
+    "QuestionDedupCase",
+    "QuestionDedupConfig",
+    "QuestionDedupRun",
+    "QuestionDedupVerdict",
     "QuestionEmbedding",
     "QuestionProcessingRun",
     "QuestionProcessingResult",

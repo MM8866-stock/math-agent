@@ -160,6 +160,7 @@ celery_app = Celery(
         "app.tasks.paper_composer_tasks",
         "app.tasks.zjw_cookie_tasks",
         "app.tasks.zjw_solution_backfill_tasks",
+        "app.tasks.question_dedup_tasks",
     ],
 )
 
@@ -216,6 +217,10 @@ def build_beat_schedule(
         "tick-zjw-solution-backfill": {
             "task": "app.tasks.tick_zjw_solution_backfill",
             "schedule": 30.0,
+        },
+        "tick-question-dedup-patrol": {
+            "task": "app.tasks.tick_question_dedup_patrol",
+            "schedule": 120.0,
         },
     }
     if auto_check:
