@@ -4,33 +4,51 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from typing import Any, cast
+from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
     MetadataTaxonomyEntry,
     MetadataTaxonomyVersion,
+    Paper,
+    PaperQuestion,
     Question,
     QuestionMetadataAssessment,
     QuestionMetadataRun,
+    QuestionQuality,
+    QuestionType,
 )
 from app.schemas.difficulty_reference import CourseScope
 from app.schemas.paper_composer import ComposerConditions
 from app.services.metadata.snapshot import current_snapshot_hash
 from app.services.paper_composer.eligibility import (
+    ENGLISH_GRADE_ALIASES,
     base_exclusion_reason,
+    english_question_exclusion_reason,
     has_verified_stem,
+    is_eligible_english_source_paper,
     normalized_text,
     valid_digest,
 )
 from app.services.paper_composer.estimated_difficulty import estimated_difficulty_basis, estimated_rubric
-from app.services.paper_composer.types import Candidate, CandidatePool, QuestionKind
+from app.services.paper_composer.types import Candidate, CandidatePool, EnglishGrade, QuestionKind
 from app.utils.errors import BusinessError, ErrorCode
 
 _COURSE_SCOPES = frozenset({"hs_required", "hs_required_plus_selective"})
 _ENTRY_SCOPES = _COURSE_SCOPES | {"tool_prerequisite"}
 _KNOWLEDGE_ROLES = frozenset({"core", "tool", "auxiliary"})
+_ENGLISH_DB_QUESTION_TYPES = (
+    QuestionType.choice,
+    QuestionType.fill_blank,
+    QuestionType.subjective,
+)
+_TEXT_WHITESPACE = (
+    "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
 
 
 def _invalid_scope() -> BusinessError:
@@ -267,8 +285,266 @@ async def reference_knowledge_basis(
     }
 
 
+def _trimmed(column: Any) -> Any:
+    return func.btrim(column, _TEXT_WHITESPACE)
+
+
+def _trimmed_lower(column: Any) -> Any:
+    return func.lower(_trimmed(column))
+
+
+def _english_source_paper_predicates(grade: EnglishGrade) -> tuple[Any, ...]:
+    return (
+        Paper.subject.is_not(None),
+        _trimmed_lower(Paper.subject) == "english",
+        Paper.stage.is_not(None),
+        _trimmed_lower(Paper.stage).in_(("high_school", "高中")),
+        Paper.grade.is_not(None),
+        _trimmed_lower(Paper.grade).in_(ENGLISH_GRADE_ALIASES[grade]),
+        Paper.region.is_not(None),
+        _trimmed(Paper.region).startswith("上海"),
+    )
+
+
+def _english_matching_basis(
+    question_kind: QuestionKind,
+    *,
+    grade: EnglishGrade,
+    matched_sources: list[tuple[Paper, PaperQuestion]],
+) -> dict[str, Any]:
+    return {
+        "subject": "english",
+        "stage": "high_school",
+        "region": "上海",
+        "grade": grade,
+        "quality_status": "active",
+        "question_type": question_kind,
+        "knowledge_mode": "all",
+        "matched_sources": [
+            {
+                "paper_id": paper.id,
+                "paper_version": paper.version,
+                "subject": paper.subject,
+                "stage": paper.stage,
+                "grade": paper.grade,
+                "region": paper.region,
+                "source_order": occurrence.source_order,
+                "question_no": occurrence.question_no,
+            }
+            for paper, occurrence in matched_sources
+        ],
+    }
+
+
+async def _load_english_sources(
+    db: AsyncSession,
+    question_ids: list[UUID],
+    *,
+    grade: EnglishGrade,
+    populate_existing: bool = False,
+) -> dict[UUID, list[tuple[Paper, PaperQuestion]]]:
+    if not question_ids:
+        return {}
+    statement = (
+        select(Paper, PaperQuestion)
+        .join(PaperQuestion, PaperQuestion.paper_id == Paper.id)
+        .where(
+            PaperQuestion.question_id.in_(question_ids),
+            *_english_source_paper_predicates(grade),
+        )
+        .order_by(
+            PaperQuestion.question_id,
+            Paper.id,
+            PaperQuestion.source_order,
+            PaperQuestion.id,
+        )
+    )
+    if populate_existing:
+        statement = statement.execution_options(populate_existing=True)
+    rows = (await db.execute(statement)).all()
+    grouped: dict[UUID, list[tuple[Paper, PaperQuestion]]] = defaultdict(list)
+    for paper, occurrence in rows:
+        if is_eligible_english_source_paper(paper, grade=grade):
+            grouped[occurrence.question_id].append((paper, occurrence))
+    return grouped
+
+
+async def verify_locked_english_sources(
+    db: AsyncSession,
+    *,
+    questions: list[Question],
+    conditions: ComposerConditions,
+    matching_basis_by_question: dict[UUID, dict[str, Any]],
+) -> None:
+    """在持有 Paper、Question、PaperQuestion 行锁后复核同一上海来源卷资格未变。"""
+    if conditions.grade not in ENGLISH_GRADE_ALIASES:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "英语组卷年级无效")
+    grade = conditions.grade
+    sources_by_qid = await _load_english_sources(
+        db, [question.id for question in questions], grade=grade, populate_existing=True,
+    )
+    for question in questions:
+        if english_question_exclusion_reason(question) is not None:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "组卷来源发生变化，未生成不完整试卷")
+        matched = sources_by_qid.get(question.id, [])
+        if not matched:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "组卷来源发生变化，未生成不完整试卷")
+        question_kind = cast(QuestionKind, question.question_type.value)
+        expected = matching_basis_by_question.get(question.id)
+        recomputed = _english_matching_basis(question_kind, grade=grade, matched_sources=matched)
+        if expected != recomputed:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "组卷来源发生变化，未生成不完整试卷")
+
+
+async def _english_eligible_candidates(
+    db: AsyncSession, conditions: ComposerConditions,
+) -> CandidatePool:
+    """数据库直接过滤上海高中指定年级的英语正式题，避免加载全库数学题。"""
+    if (
+        conditions.grade not in ENGLISH_GRADE_ALIASES
+        or conditions.knowledge_mode != "all"
+        or conditions.taxonomy_version_id is not None
+        or conditions.knowledge_ids
+        or conditions.difficulty != "any"
+        or conditions.counts.proof != 0
+    ):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "英语组卷条件不受支持")
+    grade = conditions.grade
+    expanded_scope: dict[str, Any] = {
+        "subject": "english",
+        "stage": "high_school",
+        "region": "上海",
+        "grade": grade,
+        "knowledge_mode": "all",
+    }
+    if conditions.question_ids is not None:
+        expanded_scope["question_ids"] = [str(qid) for qid in conditions.question_ids]
+
+    diagnostics: Counter[str] = Counter()
+    candidates: list[Candidate] = []
+    matching_basis: dict[UUID, dict[str, Any]] = {}
+    with db.no_autoflush:
+        if conditions.question_ids is not None:
+            requested_ids = list(conditions.question_ids)
+            if not 1 <= len(requested_ids) <= 200 or len(set(requested_ids)) != len(requested_ids):
+                raise BusinessError(ErrorCode.VALIDATION_ERROR, "手选题目ID列表无效")
+            rows = (await db.scalars(
+                select(Question)
+                .where(
+                    Question.id.in_(requested_ids),
+                    Question.merged_into_id.is_(None),
+                )
+                .order_by(Question.id)
+            )).all()
+            by_id = {question.id: question for question in rows}
+            if set(by_id) != set(requested_ids):
+                raise BusinessError(ErrorCode.VALIDATION_ERROR, "手选题目不存在或已合并，无法组卷")
+            sources_by_qid = await _load_english_sources(db, requested_ids, grade=grade)
+            seen_fingerprints: set[str] = set()
+            actual_counts: Counter[str] = Counter()
+            for question_id in requested_ids:
+                question = by_id[question_id]
+                if english_question_exclusion_reason(question) is not None:
+                    raise BusinessError(
+                        ErrorCode.VALIDATION_ERROR, "手选题目不符合上海高中英语正式题条件",
+                    )
+                matched_sources = sources_by_qid.get(question_id, [])
+                if not matched_sources:
+                    raise BusinessError(
+                        ErrorCode.VALIDATION_ERROR,
+                        f"手选题目缺少匹配的上海{grade}高中英语来源卷",
+                    )
+                if not await has_verified_stem(db, question):
+                    raise BusinessError(
+                        ErrorCode.VALIDATION_ERROR, "手选题目缺少完整题干或题图",
+                    )
+                fingerprint = question.content_fingerprint
+                if fingerprint:
+                    if fingerprint in seen_fingerprints:
+                        raise BusinessError(
+                            ErrorCode.VALIDATION_ERROR,
+                            "手选题目存在重复内容指纹，无法同时入卷",
+                        )
+                    seen_fingerprints.add(fingerprint)
+                question_kind = cast(QuestionKind, question.question_type.value)
+                actual_counts[question_kind] += 1
+                candidates.append(Candidate(
+                    question_id=question.id,
+                    question_type=question_kind,
+                    content_fingerprint=question.content_fingerprint,
+                ))
+                matching_basis[question.id] = _english_matching_basis(
+                    question_kind, grade=grade, matched_sources=matched_sources,
+                )
+            for kind in ("choice", "fill_blank", "subjective", "proof"):
+                if actual_counts[kind] != getattr(conditions.counts, kind):
+                    raise BusinessError(
+                        ErrorCode.VALIDATION_ERROR, "手选题目题型数量与题量配额不一致",
+                    )
+            return CandidatePool(
+                candidates=tuple(candidates),
+                expanded_scope=expanded_scope,
+                matching_basis_by_question=matching_basis,
+                diagnostics={},
+            )
+
+        questions = (await db.scalars(
+            select(Question)
+            .where(
+                Question.merged_into_id.is_(None),
+                Question.subject.is_not(None),
+                _trimmed_lower(Question.subject) == "english",
+                Question.quality_status == QuestionQuality.active,
+                Question.question_type.in_(_ENGLISH_DB_QUESTION_TYPES),
+                exists(
+                    select(PaperQuestion.id)
+                    .join(Paper, Paper.id == PaperQuestion.paper_id)
+                    .where(
+                        PaperQuestion.question_id == Question.id,
+                        *_english_source_paper_predicates(grade),
+                    )
+                ),
+            )
+            .order_by(Question.id)
+        )).all()
+        sources_by_qid = await _load_english_sources(
+            db, [question.id for question in questions], grade=grade,
+        )
+        for question in questions:
+            reason = english_question_exclusion_reason(question)
+            if reason is not None:
+                diagnostics[reason] += 1
+                continue
+            matched_sources = sources_by_qid.get(question.id, [])
+            if not matched_sources:
+                diagnostics["source_paper_not_matched"] += 1
+                continue
+            if not await has_verified_stem(db, question):
+                diagnostics["stem_missing"] += 1
+                continue
+            question_kind = cast(QuestionKind, question.question_type.value)
+            candidates.append(Candidate(
+                question_id=question.id,
+                question_type=question_kind,
+                content_fingerprint=question.content_fingerprint,
+            ))
+            matching_basis[question.id] = _english_matching_basis(
+                question_kind, grade=grade, matched_sources=matched_sources,
+            )
+    return CandidatePool(
+        candidates=tuple(candidates),
+        expanded_scope=expanded_scope,
+        matching_basis_by_question=matching_basis,
+        diagnostics=dict(sorted(diagnostics.items())),
+    )
+
+
 async def eligible_candidates(db: AsyncSession, conditions: ComposerConditions) -> CandidatePool:
     """只读完整池；只在显式估计模式下复核已存评估，不调用模型。"""
+    if conditions.subject == "english":
+        return await _english_eligible_candidates(db, conditions)
+    if conditions.subject != "math":
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "不支持的组卷学科")
     diagnostics: Counter[str] = Counter()
     candidates: list[Candidate] = []
     matching_basis: dict = {}

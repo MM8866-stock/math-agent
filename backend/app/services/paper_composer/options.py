@@ -17,11 +17,29 @@ from app.services.paper_composer.repository import (
     is_eligible_knowledge_entry,
     is_eligible_taxonomy,
 )
-from app.services.paper_composer.types import QUESTION_KINDS
+from app.services.paper_composer.types import (
+    ENGLISH_QUESTION_KINDS,
+    QUESTION_KINDS,
+    ComposerSubject,
+)
+from app.utils.errors import BusinessError, ErrorCode
 
 
-async def composer_options(db: AsyncSession) -> OptionsDTO:
+async def composer_options(
+    db: AsyncSession, *, subject: ComposerSubject = "math",
+) -> OptionsDTO:
     """返回真实发布目录，不从未校准分数推导可用难度选项。"""
+    if subject == "english":
+        return OptionsDTO(
+            subject="english",
+            stage="high_school",
+            question_types=list(ENGLISH_QUESTION_KINDS),
+            difficulty_options=["any"],
+            taxonomies=[],
+            scales=[],
+        )
+    if subject != "math":
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "不支持的组卷学科")
     with db.no_autoflush:
         versions = (await db.scalars(
             select(MetadataTaxonomyVersion)

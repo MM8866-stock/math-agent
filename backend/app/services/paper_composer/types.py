@@ -4,10 +4,15 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
 
+ComposerSubject = Literal["math", "english"]
+EnglishGrade = Literal["高一", "高二", "高三"]
 QuestionKind = Literal["choice", "fill_blank", "subjective", "proof"]
 ResultStatus = Literal["complete", "partial", "empty"]
 EstimatedDifficulty = Literal["estimated_easy", "estimated_medium", "estimated_hard"]
 DifficultyOption = Literal["any", "estimated_easy", "estimated_medium", "estimated_hard"]
+
+COMPOSER_SUBJECTS: tuple[ComposerSubject, ...] = ("math", "english")
+ENGLISH_GRADES: tuple[EnglishGrade, ...] = ("高一", "高二", "高三")
 
 DIFFICULTY_OPTIONS: tuple[DifficultyOption, ...] = (
     "any", "estimated_easy", "estimated_medium", "estimated_hard",
@@ -18,6 +23,12 @@ QUESTION_KINDS: tuple[QuestionKind, ...] = (
     "fill_blank",
     "subjective",
     "proof",
+)
+
+ENGLISH_QUESTION_KINDS: tuple[QuestionKind, ...] = (
+    "choice",
+    "fill_blank",
+    "subjective",
 )
 
 

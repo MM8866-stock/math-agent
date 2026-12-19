@@ -18,18 +18,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.identity import Identity
 from app.models import (
     ComposedPaper, ComposedPaperItem, ComposerGenerationRequest, ComposerSnapshot,
-    Question,
+    PaperQuestion, Question,
 )
 from app.schemas.paper_composer import (
     ComposerConditions, GenerateInput, GenerationResult, PaperItemView, PaperView,
 )
 from app.services.audit import append_audit_event
 from app.services.composer_snapshots.capture import capture_question
+from app.services.composer_snapshots.source_locks import lock_source_papers
 from app.services.composer_snapshots.storage import check_paper_image_budget
 from app.services.composer_snapshots.types import CapturedQuestion
 from app.services.metadata.snapshot import canonical_hash
-from app.services.paper_composer.repository import eligible_candidates
-from app.services.paper_composer.selection import select_candidates
+from app.services.paper_composer.repository import (
+    eligible_candidates,
+    verify_locked_english_sources,
+)
+from app.services.paper_composer.selection import (
+    select_candidates,
+    select_locked_candidates,
+)
 from app.services.paper_composer.session import begin_composer_transaction, database_error_chain
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -162,7 +169,12 @@ async def _new_generation(
 ) -> GenerationResult:
     pool = await eligible_candidates(db, conditions)
     seed = uuid4().hex
-    selection = select_candidates(pool.candidates, conditions.counts, seed)
+    if conditions.question_ids is not None:
+        selection = select_locked_candidates(
+            pool.candidates, conditions.question_ids, conditions.counts,
+        )
+    else:
+        selection = select_candidates(pool.candidates, conditions.counts, seed)
     counts = {kind: asdict(row) for kind, row in selection.counts.items()}
     receipt = ComposerGenerationRequest(
         id=uuid4(), owner_id=actor.user_id, request_key=body.request_key,
@@ -170,6 +182,8 @@ async def _new_generation(
     )
     preview = None
     if selection.question_ids:
+        if conditions.subject == "english":
+            await lock_source_papers(db, list(selection.question_ids))
         # Lock source rows in a global UUID order before the resource namespace.
         # A concurrent source edit under RR raises 40001 rather than mixing versions.
         questions = (await db.scalars(
@@ -181,6 +195,18 @@ async def _new_generation(
         candidates = {candidate.question_id: candidate for candidate in pool.candidates}
         if set(by_id) != set(selection.question_ids):
             raise _invalid_source()
+        if conditions.subject == "english":
+            await db.scalars(
+                select(PaperQuestion).where(PaperQuestion.question_id.in_(selection.question_ids))
+                .order_by(PaperQuestion.paper_id, PaperQuestion.source_order, PaperQuestion.id)
+                .with_for_update().execution_options(populate_existing=True),
+            )
+            await verify_locked_english_sources(
+                db,
+                questions=[by_id[question_id] for question_id in selection.question_ids],
+                conditions=conditions,
+                matching_basis_by_question=pool.matching_basis_by_question,
+            )
         await lock_composer_resources(db)
         captures: list[tuple[UUID, CapturedQuestion, str | None]] = []
         total_image_bytes = 0

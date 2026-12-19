@@ -1,4 +1,4 @@
-"""明确的高中数学资格及只读配图完整性检查，不从题文推断学段或归属。"""
+"""明确的学科、学段与上海来源卷资格及只读配图完整性检查，不从题文推断学段或归属。"""
 
 from __future__ import annotations
 
@@ -6,13 +6,21 @@ import re
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import File, ProcessingArtifact, Question
+from app.models import File, Paper, ProcessingArtifact, Question
 from app.services.composer_snapshots.capture import checked_figure_references
 from app.services.composer_snapshots.storage import IMAGE_SUFFIXES, MAX_IMAGE_BYTES
+from app.services.paper_composer.types import EnglishGrade
 from app.utils.errors import BusinessError, ErrorCode
 
+_EXPLICIT_HIGH_SCHOOL_STAGES = frozenset({"high_school", "高中"})
 _HIGH_SCHOOL_GRADES = frozenset({"grade_10", "grade_11", "grade_12", "高一", "高二", "高三"})
 _QUESTION_TYPES = frozenset({"choice", "fill_blank", "subjective", "proof"})
+_ENGLISH_QUESTION_TYPES = frozenset({"choice", "fill_blank", "subjective"})
+ENGLISH_GRADE_ALIASES: dict[EnglishGrade, tuple[str, ...]] = {
+    "高一": ("高一", "grade_10"),
+    "高二": ("高二", "grade_11"),
+    "高三": ("高三", "grade_12"),
+}
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
 
@@ -24,11 +32,49 @@ def valid_digest(value: object) -> bool:
     return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
 
 
+def is_shanghai_region(value: object) -> bool:
+    return isinstance(value, str) and value.strip().startswith("上海")
+
+
+def is_eligible_english_source_paper(paper: Paper, *, grade: EnglishGrade) -> bool:
+    """同一条来源卷必须同时满足英语学科、明确高中学段、所选年级与上海地区。"""
+    aliases = ENGLISH_GRADE_ALIASES.get(grade)
+    if aliases is None:
+        return False
+    return (
+        normalized_text(paper.subject) == "english"
+        and normalized_text(paper.stage) in _EXPLICIT_HIGH_SCHOOL_STAGES
+        and normalized_text(paper.grade) in aliases
+        and is_shanghai_region(paper.region)
+    )
+
+
+def english_question_exclusion_reason(question: Question) -> str | None:
+    """英语主记录资格检查：须为未合并的英语正式题，且主记录学段或年级不冲突。"""
+    if getattr(question, "merged_into_id", None) is not None:
+        return "question_merged"
+    if normalized_text(question.subject) != "english":
+        return "subject_not_english"
+    if question.stage is not None:
+        stage = normalized_text(question.stage)
+        if stage is None or (stage and stage not in _EXPLICIT_HIGH_SCHOOL_STAGES):
+            return "stage_not_high_school"
+    if question.grade is not None:
+        grade = normalized_text(question.grade)
+        if grade is None or (grade and grade not in _HIGH_SCHOOL_GRADES):
+            return "grade_not_high_school"
+    if question.quality_status != "active":
+        return "quality_not_active"
+    if question.question_type not in _ENGLISH_QUESTION_TYPES:
+        return "question_type_unsupported"
+    return None
+
+
 def base_exclusion_reason(question: Question) -> str | None:
     """每题只记一个基础排除原因，便于不含题文的计数诊断。"""
     if normalized_text(question.subject) != "math":
         return "subject_not_math"
-    if normalized_text(question.stage) not in {"high_school", "高中"}:
+    if normalized_text(question.stage) not in _EXPLICIT_HIGH_SCHOOL_STAGES:
         return "stage_not_explicit_high_school"
     if question.grade is not None:
         grade = normalized_text(question.grade)
@@ -99,4 +145,10 @@ async def has_verified_stem(db: AsyncSession, question: Question) -> bool:
     ) or has_stem_figure
 
 
-__all__ = ["explicit_high_school_math"]
+__all__ = [
+    "ENGLISH_GRADE_ALIASES",
+    "english_question_exclusion_reason",
+    "explicit_high_school_math",
+    "is_eligible_english_source_paper",
+    "is_shanghai_region",
+]

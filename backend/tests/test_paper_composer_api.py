@@ -150,6 +150,125 @@ async def _saved_paper(client: AsyncClient) -> dict:
 # --- 生成 -----------------------------------------------------------------
 
 
+@pytest.mark.parametrize("grade", ["高一", "高二", "高三"])
+async def test_english_composer_uses_one_shanghai_source_and_preserves_passage(
+    composer_client: AsyncClient, grade: str,
+) -> None:
+    from app.models import Paper, PaperQuestion
+    from tests.conftest import TestSessionLocal
+
+    options = await composer_client.get("/api/v1/paper-composer/options?subject=english")
+    assert options.status_code == 200, options.text
+    assert options.json()["subject"] == "english"
+    assert set(options.json()["question_types"]) == {"choice", "fill_blank", "subjective"}
+    assert options.json()["difficulty_options"] == ["any"]
+    assert options.json()["taxonomies"] == []
+
+    passage = "A. adapt   I. rely   J. search   K. rely on\n21. We ___ it.\n22. We ___ for it."
+    selected = await seed_question(subject="english", grade=grade, question_type="subjective", stem=passage)
+    excluded = await seed_question(subject="english", grade=grade, question_type="subjective")
+    other_grade = "高三" if grade != "高三" else "高一"
+    math = await seed_question(grade=grade, question_type="subjective")
+    async with TestSessionLocal() as db:
+        for subject, source_grade, region, question in (
+            ("english", grade, "上海徐汇区", selected),
+            ("english", other_grade, "上海浦东新区", excluded),
+            ("english", grade, "北京", excluded),
+            ("math", grade, "上海", math),
+        ):
+            paper = Paper(
+                paper_title=f"{region}{source_grade}试卷", source_provider="local_upload",
+                subject=subject, stage="high_school", grade=source_grade, region=region,
+            )
+            db.add(paper)
+            await db.flush()
+            db.add(PaperQuestion(paper_id=paper.id, question_id=question, source_order=1))
+        await db.commit()
+
+    body = build_body(subjective=2)
+    body["conditions"].update(subject="english", grade=grade)
+    response = await generate(composer_client, body)
+    assert response.status_code == 200, response.text
+    outcome = response.json()
+    assert outcome["result_status"] == "partial"
+    assert outcome["counts"]["subjective"]["shortfall"] == 1
+    preview = outcome["preview"]
+    assert [row["source_question_id"] for row in preview["items"]] == [str(selected)]
+    assert preview["items"][0]["snapshot"]["stem_text"] == passage
+    assert (await generate(composer_client, body)).json()["preview"]["id"] == preview["id"]
+    body["conditions"]["grade"] = other_grade
+    assert (await generate(composer_client, body)).status_code == 409
+    saved = await save(composer_client, preview["id"], preview["preview_hash"])
+    assert saved.status_code == 200, saved.text
+    reopened = await composer_client.get(f"/api/v1/composed-papers/{preview['id']}")
+    assert reopened.status_code == 200
+    assert reopened.json()["conditions"]["grade"] == grade
+    assert reopened.json()["conditions"]["subject"] == "english"
+    assert reopened.json()["items"][0]["snapshot"] == preview["items"][0]["snapshot"]
+
+
+async def test_english_handpicked_paper_preserves_order_and_never_substitutes(composer_client):
+    from app.models import Paper, PaperQuestion
+    from tests.conftest import TestSessionLocal
+
+    choice = await seed_question(subject="english", grade="高二", stem="Which sentence is correct?")
+    passage = await seed_question(
+        subject="english", grade="高一", question_type="subjective",
+        stem="Read the following passage.\n1. Who is speaking?\n2. What does she want?",
+    )
+    foreign = await seed_question(subject="math")
+    async with TestSessionLocal() as db:
+        paper = Paper(
+            paper_title="高二英语", source_provider="local_upload", subject="english",
+            stage="high_school", grade="高二", region="上海",
+        )
+        db.add(paper)
+        await db.flush()
+        for order, question_id in enumerate((choice, passage), 1):
+            db.add(PaperQuestion(paper_id=paper.id, question_id=question_id, source_order=order))
+        await db.commit()
+
+    def request(*ids, grade="高二"):
+        body = build_body(choice=1, subjective=1)
+        body["conditions"].update(subject="english", grade=grade, question_ids=list(map(str, ids)))
+        return body
+
+    body = request(passage, choice)
+    response = await generate(composer_client, body)
+    assert response.status_code == 200, response.text
+    preview = response.json()["preview"]
+    ordered = [str(passage), str(choice)]
+    assert preview["conditions"]["question_ids"] == ordered
+    assert [item["source_question_id"] for item in preview["items"]] == ordered
+    assert (await generate(composer_client, body)).json()["preview"]["id"] == preview["id"]
+    body["conditions"]["question_ids"].reverse()
+    assert (await generate(composer_client, body)).status_code == 409
+    saved = await save(composer_client, preview["id"], preview["preview_hash"])
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["conditions"]["question_ids"] == ordered
+    for invalid in (
+        request(passage, foreign),
+        request(passage, choice, grade="高一"),
+        request(passage, uuid.uuid4()),
+        request(passage, passage),
+    ):
+        response = await generate(composer_client, invalid)
+        assert response.status_code in (400, 409, 422), response.text
+        assert "preview" not in response.json()
+
+
+@pytest.mark.parametrize("extra", [
+    {"grade": None}, {"grade": "初三"}, {"difficulty": "estimated_easy"},
+    {"question_ids": []}, {"question_ids": [str(uuid.uuid4()), str(uuid.uuid4())]},
+    {"counts": {"choice": 0, "fill_blank": 0, "subjective": 0, "proof": 1}},
+    {"knowledge_mode": "selected", "taxonomy_version_id": str(uuid.uuid4()), "knowledge_ids": ["math"]},
+])
+async def test_english_composer_rejects_unsupported_conditions(no_db_composer_client, extra):
+    body = build_body(choice=1)
+    body["conditions"].update({"subject": "english", "grade": "高一"} | extra)
+    assert (await generate(no_db_composer_client, body)).status_code == 422
+
+
 async def test_generate_complete_returns_private_preview(composer_client: AsyncClient) -> None:
     await seed_question()
     response = await generate(composer_client, build_body(choice=1))

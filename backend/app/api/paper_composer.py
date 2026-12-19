@@ -20,6 +20,7 @@ from app.services.paper_composer import papers, previews
 from app.services.paper_composer.options import composer_options
 from app.services.paper_composer.papers import PaperState
 from app.services.paper_composer.session import get_composer_session
+from app.services.paper_composer.types import ComposerSubject
 
 router = APIRouter(tags=["paper-composer"])
 _PRIVATE_CACHE = "private, no-store"
@@ -73,12 +74,15 @@ async def save_preview(
 @router.get("/composed-papers", response_model=PaperListView)
 async def list_composed_papers(
     response: Response,
+    subject: ComposerSubject | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     actor: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_composer_session),
 ) -> PaperListView:
-    result = await papers.list_papers(db, actor=actor, page=page, page_size=page_size)
+    result = await papers.list_papers(
+        db, actor=actor, page=page, page_size=page_size, subject=subject,
+    )
     _private_json(response)
     return result
 
@@ -138,10 +142,11 @@ async def get_composed_paper_figure(
 @router.get("/paper-composer/options", response_model=OptionsDTO)
 async def get_options(
     response: Response,
+    subject: ComposerSubject = Query(default="math"),
     actor: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_composer_session),
 ) -> OptionsDTO:
-    result = await composer_options(db)
+    result = await composer_options(db, subject=subject)
     _private_json(response)
     return result
 

@@ -33,6 +33,7 @@ from app.services.paper_composer.previews import (
 )
 from app.services.paper_composer.repository import eligible_candidates
 from app.services.paper_composer.session import begin_composer_transaction, database_error_chain
+from app.services.paper_composer.types import ComposerSubject
 from app.utils.errors import BusinessError, ErrorCode
 
 PaperState = Literal["preview", "saved"]
@@ -108,6 +109,7 @@ async def _fixed_items(
         if (
             not rows or actual_total != len(rows)
             or len(sources) != len(set(sources))
+            or (conditions.question_ids is not None and sources != list(conditions.question_ids))
             or len(fingerprints) != len(set(fingerprints))
             or paper.result_status != ("partial" if shortfall_total else "complete")
             or any(
@@ -279,13 +281,22 @@ async def save_preview(
 
 async def list_papers(
     db: AsyncSession, *, actor: Identity, page: int, page_size: int,
+    subject: ComposerSubject | None = None,
 ) -> PaperListView:
     if type(page) is not int or page < 1 or type(page_size) is not int or not 1 <= page_size <= 100:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "分页参数无效")
-    predicate = (ComposedPaper.owner_id == actor.user_id, ComposedPaper.state == "saved")
-    total = await db.scalar(select(func.count()).select_from(ComposedPaper).where(*predicate))
+    if subject is not None and subject not in {"math", "english"}:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "不支持的组卷学科")
+    predicates = [ComposedPaper.owner_id == actor.user_id, ComposedPaper.state == "saved"]
+    if subject == "english":
+        predicates.append(ComposedPaper.conditions["subject"].astext == "english")
+    elif subject == "math":
+        predicates.append(
+            func.coalesce(ComposedPaper.conditions["subject"].astext, "math") == "math",
+        )
+    total = await db.scalar(select(func.count()).select_from(ComposedPaper).where(*predicates))
     papers = (await db.scalars(
-        select(ComposedPaper).where(*predicate)
+        select(ComposedPaper).where(*predicates)
         .order_by(ComposedPaper.saved_at.desc(), ComposedPaper.id.desc())
         .offset((page - 1) * page_size).limit(page_size),
     )).all()

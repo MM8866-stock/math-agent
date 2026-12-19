@@ -8,13 +8,21 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     StrictInt,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
 from app.services.paper_composer.types import (
-    DIFFICULTY_OPTIONS, CountRow, DifficultyOption, QuestionKind, ResultStatus,
+    DIFFICULTY_OPTIONS,
+    ComposerSubject,
+    CountRow,
+    DifficultyOption,
+    EnglishGrade,
+    QuestionKind,
+    ResultStatus,
 )
 
 
@@ -37,11 +45,25 @@ class Counts(_ComposerInput):
 
 
 class ComposerConditions(_ComposerInput):
+    subject: ComposerSubject = "math"
+    grade: EnglishGrade | None = None
     knowledge_mode: Literal["all", "selected"] = "all"
     taxonomy_version_id: UUID | None = None
     knowledge_ids: list[str] = Field(default_factory=list)
     difficulty: DifficultyOption = "any"
     counts: Counts = Field(default_factory=Counts)
+    question_ids: list[UUID] | None = None
+
+    @field_validator("question_ids", mode="before")
+    @classmethod
+    def validate_question_id_items(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if not isinstance(value, (list, tuple)):
+            raise ValueError("手选题目ID必须为列表")
+        if any(not isinstance(item, (str, UUID)) for item in value):
+            raise ValueError("手选题目ID必须为UUID")
+        return list(value)
 
     @model_validator(mode="after")
     def validate_knowledge_scope(self) -> Self:
@@ -50,7 +72,49 @@ class ComposerConditions(_ComposerInput):
                 raise ValueError("全范围不接受目录或知识ID")
         elif self.taxonomy_version_id is None or not self.knowledge_ids:
             raise ValueError("指定范围必须选择目录与知识ID")
+
+        if self.subject == "math":
+            if self.grade is not None:
+                raise ValueError("数学组卷不支持按来源年级筛选")
+            if self.question_ids is not None:
+                raise ValueError("数学组卷暂不支持手选题目锁定")
+            return self
+
+        if self.grade is None:
+            raise ValueError("英语组卷必须指定年级（高一、高二或高三）")
+        if self.knowledge_mode != "all" or self.taxonomy_version_id is not None or self.knowledge_ids:
+            raise ValueError("英语组卷暂不支持知识点筛选")
+        if self.difficulty != "any":
+            raise ValueError("英语组卷暂不支持难度筛选")
+        if self.counts.proof != 0:
+            raise ValueError("英语组卷不支持证明题")
+        if self.question_ids is not None:
+            if "counts" not in self.model_fields_set:
+                raise ValueError("指定手选题目时必须显式提供匹配的题量配额")
+            if not 1 <= len(self.question_ids) <= 200:
+                raise ValueError("手选题目数量必须为1～200")
+            if len(set(self.question_ids)) != len(self.question_ids):
+                raise ValueError("手选题目ID不能重复")
+            expected_total = (
+                self.counts.choice + self.counts.fill_blank + self.counts.subjective
+            )
+            if len(self.question_ids) != expected_total:
+                raise ValueError("手选题目数量必须与题量配额总数一致")
         return self
+
+    @model_serializer(mode="wrap")
+    def _serialize_conditions(
+        self, handler: SerializerFunctionWrapHandler,
+    ) -> dict[str, Any]:
+        data = handler(self)
+        if self.subject == "math":
+            data.pop("subject", None)
+            data.pop("grade", None)
+            data.pop("question_ids", None)
+            return data
+        if self.question_ids is None:
+            data.pop("question_ids", None)
+        return data
 
 
 class GenerateInput(_ComposerInput):
@@ -143,7 +207,7 @@ class ComposerLimits(BaseModel):
 
 
 class OptionsDTO(BaseModel):
-    subject: Literal["math"] = "math"
+    subject: ComposerSubject = "math"
     stage: Literal["high_school"] = "high_school"
     question_types: list[QuestionKind]
     limits: ComposerLimits = Field(default_factory=ComposerLimits)
