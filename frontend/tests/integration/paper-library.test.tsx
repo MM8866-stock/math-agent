@@ -137,6 +137,20 @@ beforeEach(() => {
 })
 
 describe('paper library listing', () => {
+  it('applies the subject and grade encoded in an English library link together', async () => {
+    const initial = window.location.href
+    const requests = trackListRequests(() => pageOf([]))
+    try {
+      window.history.replaceState(null, '', '/papers?subject=english&grade=高三')
+      render(<PaperLibrary />)
+      await waitForListReady()
+      expect(requests.at(-1)?.get('subject')).toBe('english')
+      expect(requests.at(-1)?.get('grade')).toBe('高三')
+    } finally {
+      window.history.replaceState(null, '', initial)
+    }
+  })
+
   it('renders one detailed row per paper with source, metadata, question count and Shanghai entry time', async () => {
     render(<PaperLibrary />)
 

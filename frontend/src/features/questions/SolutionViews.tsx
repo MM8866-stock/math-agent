@@ -8,6 +8,7 @@ import { QuestionFigures, questionFigures } from '@/components/QuestionContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
 import { API_BASE_URL, getQuestionSolutionSources, type ProcessingFeatureCardDto, type QuestionDto, type QuestionSolutionSourcesDto } from '@/lib/api'
 import { useAuth } from '@/lib/auth/AuthProvider'
+import { supportsAiSolution } from '@/lib/subjects'
 import { ImportedPilotSolution } from './ImportedPilotSolution'
 import { QuestionProcessingPanel } from './QuestionProcessingPanel'
 
@@ -27,6 +28,7 @@ type ActiveSolutionView = NonNullable<SolutionEntry['solutionView']> | 'compare'
 type Sources = QuestionSolutionSourcesDto['items']
 
 interface SolutionViewsProps {
+  allowAiSolution?: boolean
   onDecidingChange?: (deciding: boolean) => void
   onFeatureCard?: (card: ProcessingFeatureCardDto | undefined) => void
   metadataActive: boolean
@@ -63,12 +65,13 @@ export function SolutionViews(props: SolutionViewsProps) {
   return <SolutionViewsSession key={scopeKey} {...props} />
 }
 
-function SolutionViewsSession({ question, entry, onQuestionChanged, metadataActive, onActiveChange, onFeatureCard, onDecidingChange }: SolutionViewsProps) {
+function SolutionViewsSession({ allowAiSolution, question, entry, onQuestionChanged, metadataActive, onActiveChange, onFeatureCard, onDecidingChange }: SolutionViewsProps) {
+  const allowAi = allowAiSolution ?? supportsAiSolution(question.subject)
   const [selection, setSelection] = useState<ActiveSolutionView>()
-  const view: ActiveSolutionView = selection ?? entry.solutionView ?? 'ai'
-  const showAi = view === 'ai' || view === 'compare'
-  const showOriginal = view === 'original' || view === 'compare'
-  const isCompare = view === 'compare'
+  const view: ActiveSolutionView = allowAi ? (selection ?? entry.solutionView ?? 'ai') : 'original'
+  const showAi = allowAi && (view === 'ai' || view === 'compare')
+  const showOriginal = !allowAi || view === 'original' || view === 'compare'
+  const isCompare = allowAi && view === 'compare'
   const [headerAction, setHeaderAction] = useState<HTMLDivElement | null>(null)
   const [sources, setSources] = useState<QuestionSolutionSourcesDto | null>(null)
   const [failed, setFailed] = useState(false)
@@ -97,31 +100,39 @@ function SolutionViewsSession({ question, entry, onQuestionChanged, metadataActi
   return (
     <section aria-label="解答与解析" className="@container min-w-0 rounded-[15px] border border-[#dee6e9] bg-white shadow-[0_2px_4px_rgba(23,58,71,0.02)]">
       <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-[#dee6e9] px-5 text-[#627585] sm:gap-x-6 sm:px-6">
-        <button
-          type="button"
-          aria-pressed={view === 'ai'}
-          onClick={() => setSelection('ai')}
-          className={tabButtonClass(view === 'ai')}
-        >
-          <Sparkles size={16} />AI 解答
-        </button>
-        <button
-          type="button"
-          aria-pressed={view === 'original'}
-          onClick={() => setSelection('original')}
-          className={tabButtonClass(view === 'original')}
-        >
-          <BookOpen size={16} />{originalTabLabel}
-        </button>
-        <button
-          type="button"
-          aria-pressed={isCompare}
-          onClick={() => setSelection('compare')}
-          className={tabButtonClass(isCompare)}
-        >
-          <Columns2 size={16} />对照
-        </button>
-        <div ref={setHeaderAction} className="ml-auto flex items-center py-2" />
+        {allowAi ? (
+          <>
+            <button
+              type="button"
+              aria-pressed={view === 'ai'}
+              onClick={() => setSelection('ai')}
+              className={tabButtonClass(view === 'ai')}
+            >
+              <Sparkles size={16} />AI 解答
+            </button>
+            <button
+              type="button"
+              aria-pressed={view === 'original'}
+              onClick={() => setSelection('original')}
+              className={tabButtonClass(view === 'original')}
+            >
+              <BookOpen size={16} />{originalTabLabel}
+            </button>
+            <button
+              type="button"
+              aria-pressed={isCompare}
+              onClick={() => setSelection('compare')}
+              className={tabButtonClass(isCompare)}
+            >
+              <Columns2 size={16} />对照
+            </button>
+            <div ref={setHeaderAction} className="ml-auto flex items-center py-2" />
+          </>
+        ) : (
+          <h2 className="-mb-px inline-flex min-h-[54px] items-center gap-1.5 whitespace-nowrap border-b-[3px] border-[#00786c] text-[15px] font-semibold text-[#00786c] sm:min-h-[58px] sm:text-base">
+            <BookOpen size={16} />{originalTabLabel}
+          </h2>
+        )}
       </div>
 
       <div
@@ -129,31 +140,33 @@ function SolutionViewsSession({ question, entry, onQuestionChanged, metadataActi
           ? 'grid min-w-0 grid-cols-1 items-start gap-5 p-5 sm:p-6 @min-[640px]:grid-cols-2 @min-[640px]:gap-6'
           : 'min-w-0 p-5 sm:p-6'}
       >
-        <div className="min-w-0">
-          {isCompare ? (
-            <h2 className="mb-3 flex items-center gap-1.5 text-sm font-semibold text-[#00786c]">
-              <Sparkles size={15} />AI 解答
-            </h2>
-          ) : null}
-          <QuestionProcessingPanel
-            question={question}
-            onQuestionChanged={onQuestionChanged}
-            expanded={showAi}
-            onExpand={() => setSelection((current) => (current ?? entry.solutionView ?? 'ai') === 'compare' ? 'compare' : 'ai')}
-            metadataActive={metadataActive}
-            onActiveChange={onActiveChange}
-            onDecidingChange={onDecidingChange}
-            onFeatureCard={onFeatureCard}
-            headerActionTarget={headerAction}
-          >
-            {(appliedFields, hasFormalCard) => showAi && (
-              <>
-                {!hasFormalCard && question.pilot_solution ? <ImportedPilotSolution pilot={question.pilot_solution} /> : null}
-                <StructuredSolution question={question} view="ai" sources={sources} exclude={appliedFields} />
-              </>
-            )}
-          </QuestionProcessingPanel>
-        </div>
+        {allowAi ? (
+          <div className="min-w-0">
+            {isCompare ? (
+              <h2 className="mb-3 flex items-center gap-1.5 text-sm font-semibold text-[#00786c]">
+                <Sparkles size={15} />AI 解答
+              </h2>
+            ) : null}
+            <QuestionProcessingPanel
+              question={question}
+              onQuestionChanged={onQuestionChanged}
+              expanded={showAi}
+              onExpand={() => setSelection((current) => (current ?? entry.solutionView ?? 'ai') === 'compare' ? 'compare' : 'ai')}
+              metadataActive={metadataActive}
+              onActiveChange={onActiveChange}
+              onDecidingChange={onDecidingChange}
+              onFeatureCard={onFeatureCard}
+              headerActionTarget={headerAction}
+            >
+              {(appliedFields, hasFormalCard) => showAi && (
+                <>
+                  {!hasFormalCard && question.pilot_solution ? <ImportedPilotSolution pilot={question.pilot_solution} /> : null}
+                  <StructuredSolution question={question} view="ai" sources={sources} exclude={appliedFields} />
+                </>
+              )}
+            </QuestionProcessingPanel>
+          </div>
+        ) : null}
 
         {showOriginal && (
           <section

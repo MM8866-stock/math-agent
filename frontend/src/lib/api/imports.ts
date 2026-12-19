@@ -127,11 +127,18 @@ export async function uploadPdf(
 
 /** 创建组卷网采集批次；默认数学学科并开启自动翻页。 */
 export async function createZjwBatch(payload: ZjwBatchRequest) {
-  const { data } = await api.post<ZjwBatchDto>('/imports/zjw-batches', {
+  const body: ZjwBatchRequest = {
     subject: 'math',
     auto_paginate: true,
     ...payload,
-  })
+  }
+  if (!body.grade) {
+    delete body.grade
+  }
+  if (body.metadata_course_scope === undefined) {
+    delete body.metadata_course_scope
+  }
+  const { data } = await api.post<ZjwBatchDto>('/imports/zjw-batches', body)
   return data
 }
 

@@ -26,6 +26,7 @@ import {
   updateQuestion,
 } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
+import { subjectLabel, supportsAiSolution, supportsMathTextbook, supportsQuestionMetadata } from '@/lib/subjects'
 import { CopyQuestion, MoreQuestionActions } from './QuestionActions'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toQuestionView } from '@/lib/view-models/questions'
@@ -41,6 +42,7 @@ interface QuestionDetailProps extends SolutionEntry {
   questionId: string
   paperRow?: PaperQuestionDto
   paperTitle?: string
+  paperSubject?: string | null
   onNavigationLockChange?: (editing: boolean) => void
   onQuestionEdited?: () => Promise<void>
   /** 路由层检测到空值或重复数组等非法来源参数时显式标明，避免降级为宽泛匹配。 */
@@ -112,6 +114,7 @@ function QuestionDetailContent({
   questionId,
   paperRow,
   paperTitle,
+  paperSubject,
   onNavigationLockChange,
   onQuestionEdited,
   fromPaperId,
@@ -269,6 +272,10 @@ function QuestionDetailContent({
   }
 
   const view = toQuestionView(question)
+  const effectiveSubject = question.subject ?? paperSubject
+  const showMetadata = supportsQuestionMetadata(effectiveSubject)
+  const showTextbook = supportsMathTextbook(effectiveSubject)
+  const showAiSolution = supportsAiSolution(effectiveSubject)
   const { figures, stemFigures, unbound, unclassified } = splitFigures(question)
   const resolveUrl = ({ artifactId }: { artifactId: string }) =>
     `${API_BASE_URL}/questions/${encodeURIComponent(questionId)}/figures/${encodeURIComponent(artifactId)}`
@@ -302,13 +309,16 @@ function QuestionDetailContent({
         <QuestionEditor question={editing} saving={saving} onCancel={() => setEditing(null)} onSave={(payload) => void save(payload)} />
       )}
 
-      <div hidden={Boolean(editing)} className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_330px]">
+      <div
+        hidden={Boolean(editing)}
+        className={showMetadata ? 'grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_330px]' : 'grid grid-cols-1 items-start gap-5'}
+      >
         <div className="min-w-0 space-y-4">
           <section ref={questionRef} aria-label={embedded ? '题目' : '题目内容'} className="min-w-0 rounded-[15px] border border-[#dee6e9] bg-white px-5 py-5 text-[#192d3d] shadow-[0_2px_4px_rgba(23,58,71,0.02)] sm:px-6 sm:py-6">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-2.5 text-sm font-medium text-[#627585]">
                 <span className="rounded-md bg-[#ecf2fd] px-2.5 py-1 text-xs font-medium text-[#305b9e]">{view.typeLabel}</span>
-                <span>{subjectLabel(question.subject)}</span>
+                <span>{subjectLabel(effectiveSubject)}</span>
                 <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs ${view.status.tone === 'success' ? 'bg-[#ecf7f4] text-[#00786c]' : 'bg-[#fff3e3] text-[#965317]'}`}>
                   {view.status.tone === 'success' && <Check size={13} />}{view.status.label}
                 </span>
@@ -376,10 +386,12 @@ function QuestionDetailContent({
                 </div>
               ) : null}
             </div>
-            <nav aria-label="本题快捷跳转" className="mt-4 flex gap-4 text-sm text-teal-700 lg:hidden">
-              <a href={`#${anchorId}-topics`}>知识点与方法 ↓</a>
-              <a href={`#${anchorId}-difficulty`}>三维难度 ↓</a>
-            </nav>
+            {showMetadata ? (
+              <nav aria-label="本题快捷跳转" className="mt-4 flex gap-4 text-sm text-teal-700 lg:hidden">
+                <a href={`#${anchorId}-topics`}>知识点与方法 ↓</a>
+                <a href={`#${anchorId}-difficulty`}>三维难度 ↓</a>
+              </nav>
+            ) : null}
           </section>
           <dialog ref={dialog} aria-label="查看大图" className="m-auto max-h-[90dvh] w-[min(92vw,1100px)] rounded-xl p-4 backdrop:bg-slate-900/60" onClose={() => setZoom(undefined)}>
             <button type="button" className="sticky top-0 ml-auto block rounded-lg border bg-white px-3 py-2 text-sm" onClick={() => dialog.current?.close()}>关闭</button>
@@ -389,6 +401,7 @@ function QuestionDetailContent({
           {!editing && <SimilarQuestions {...similar} />}
 
           <SolutionViews
+            allowAiSolution={showAiSolution}
             onDecidingChange={setDeciding}
             onFeatureCard={setFeatureCard}
             question={question}
@@ -398,12 +411,12 @@ function QuestionDetailContent({
             onActiveChange={setProcessingActive}
           />
 
-          {question.subject === 'math' && question.quality_status === 'active' && question.textbook && (
+          {showTextbook && question.quality_status === 'active' && question.textbook && (
             <TextbookSummary view={question.textbook} />
           )}
         </div>
 
-        {question.id === questionId && (
+        {showMetadata && question.id === questionId && (
           <div className="min-w-0">
             <QuestionMetadataPanel
               featureCard={featureCard}
@@ -464,9 +477,4 @@ function QuestionSources({ papers, current }: { papers: QuestionPaperDto[]; curr
       )}
     </div>
   )
-}
-
-function subjectLabel(subject: string | null) {
-  const labels: Record<string, string> = { math: '数学', physics: '物理', chemistry: '化学' }
-  return subject ? labels[subject] || subject : '学科未填写'
 }

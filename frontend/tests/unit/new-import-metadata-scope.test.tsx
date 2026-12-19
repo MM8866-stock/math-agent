@@ -67,6 +67,60 @@ function pdfFile(name = '试卷.pdf') {
 beforeEach(() => localStorage.clear())
 
 describe('NewImportDialog metadata analysis scope', () => {
+  it('keeps an English PDF batch in one grade without carrying over math analysis', async () => {
+    serveMetadata(AVAILABLE_METADATA)
+    const requests: string[] = []
+    server.use(
+      http.post(`${BASE}/imports/file`, async ({ request }) => {
+        requests.push(await request.text())
+        return HttpResponse.json({
+          job_id: `job-${requests.length}`, paper_id: `paper-${requests.length}`,
+          batch_id: `batch-${requests.length}`, job_status: 'queued',
+        })
+      }),
+    )
+    const user = userEvent.setup()
+    render(<NewImportDialog open />)
+    await user.click(await screen.findByRole('radio', { name: '高中必修' }))
+    await user.click(screen.getByRole('button', { name: 'PDF 文件' }))
+    await user.selectOptions(screen.getByRole('combobox', { name: /学科/ }), 'english')
+    await user.upload(screen.getByLabelText('选择 PDF 文件'), [pdfFile('A.pdf'), pdfFile('B.pdf')])
+    const submit = screen.getByRole('button', { name: '开始导入' })
+    expect(submit).toBeDisabled()
+    await user.selectOptions(screen.getByRole('combobox', { name: /年级/ }), '高一')
+    await user.click(submit)
+    await waitFor(() => expect(requests).toHaveLength(2))
+    for (const body of requests) {
+      expect(pdfBodyField(body, 'subject')).toBe('english')
+      expect(pdfBodyField(body, 'grade')).toBe('高一')
+      expect(pdfBodyField(body, 'stage')).toBe('high_school')
+      expect(pdfBodyField(body, 'region')).toBe('上海')
+      expect(pdfBodyField(body, 'review_mode')).toBe('automatic')
+      expect(pdfBodyField(body, 'metadata_course_scope')).toBeUndefined()
+    }
+  })
+
+  it('requires grade on English ZJW submissions and drops an earlier math course scope', async () => {
+    serveMetadata(AVAILABLE_METADATA)
+    const posts: Array<Record<string, unknown>> = []
+    server.use(http.post(`${BASE}/imports/zjw-batches`, async ({ request }) => {
+      posts.push(await request.json() as Record<string, unknown>)
+      return HttpResponse.json({ batch_id: 'batch-en', status: 'pending' })
+    }))
+    const user = userEvent.setup()
+    render(<NewImportDialog open />)
+    await user.click(await screen.findByRole('radio', { name: '高中必修' }))
+    await user.selectOptions(screen.getByRole('combobox', { name: /学科/ }), 'english')
+    await user.type(screen.getByLabelText('组卷网链接'), 'https://zujuan.xkw.com/gzyy/shijuan/123p1.html')
+    const submit = screen.getByRole('button', { name: '开始导入' })
+    expect(submit).toBeDisabled()
+    await user.selectOptions(screen.getByRole('combobox', { name: /年级/ }), '高三')
+    await user.click(submit)
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({ subject: 'english', grade: '高三', review_mode: 'automatic' })
+    expect(posts[0].metadata_course_scope ?? null).toBeNull()
+  })
+
   it('defaults to no automatic analysis and omits the field from both submission sources', async () => {
     serveMetadata(AVAILABLE_METADATA)
     const pdfBodies: string[] = []

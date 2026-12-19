@@ -11,12 +11,13 @@ interface Props {
   items: ReaderRow[]
   paperId: string
   paperTitle: string
+  paperSubject?: string | null
   onRefresh?: () => Promise<void>
 }
 
 const button = 'inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 enabled:hover:border-teal-600 enabled:hover:text-teal-800 disabled:opacity-40'
 
-export function PaperReader({ items, paperId, paperTitle, onRefresh }: Props) {
+export function PaperReader({ items, paperId, paperTitle, paperSubject, onRefresh }: Props) {
   const [navigationLocked, setNavigationLocked] = useState(false)
   const [index, setIndex] = useState(() => {
     const order = new URLSearchParams(window.location.search).get('order')
@@ -101,6 +102,7 @@ export function PaperReader({ items, paperId, paperTitle, onRefresh }: Props) {
       solutionSourceId={row.has_zjw_annotated_source ? row.solution_source_id ?? undefined : undefined}
       paperRow={row}
       paperTitle={paperTitle}
+      paperSubject={paperSubject}
       onNavigationLockChange={setNavigationLocked}
       onQuestionEdited={async () => {
         try { await onRefresh?.() }

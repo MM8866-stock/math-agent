@@ -10,11 +10,12 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { FloatingBatchBar } from '@/components/FloatingBatchBar'
 import { Pagination } from '@/components/Pagination'
 import { TableSkeleton } from '@/components/Skeleton'
-import { ZujuanSchoolRow, ZujuanStandardFilterRows } from '@/components/ZujuanFilterPills'
+import { ZujuanFilterRow, ZujuanSchoolRow, ZujuanStandardFilterRows } from '@/components/ZujuanFilterPills'
 import type { PaperDeletionResultDto, PaperDto, PaperListParams } from '@/lib/api'
 import { deletePapers, listPapers } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { replaceQueryParams } from '@/lib/browser-url'
+import { normalizeSubjectParam, SUBJECT_OPTIONS, subjectLabel } from '@/lib/subjects'
 import { describeErrorCode, toErrorView } from '@/lib/view-models/errors'
 import { DEFAULT_LIBRARY_SORT, toLibrarySort, type LibrarySort } from '@/lib/view-models/library'
 import { buildPaperFilters, describePaperFilters, EMPTY_PAPER_FILTERS, type PaperFilters } from '@/lib/view-models/paper-filters'
@@ -44,16 +45,41 @@ interface DeleteOutcome {
 const filterInputClass =
   'min-w-0 w-full rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-1.5 text-sm text-slate-900 outline-none transition-colors focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/20 disabled:opacity-50'
 
-function parsePaperLibraryInitial(): { filters: PaperFilters; params: PaperListParams; sort: LibrarySort } {
-  if (typeof window === 'undefined') {
-    return { filters: EMPTY_PAPER_FILTERS, params: { ...DEFAULT_LIBRARY_SORT, page: 1 }, sort: DEFAULT_LIBRARY_SORT }
+type PaperLibraryFilters = PaperFilters & { subject: string }
+
+const EMPTY_LIBRARY_FILTERS: PaperLibraryFilters = {
+  ...EMPTY_PAPER_FILTERS,
+  subject: '',
+}
+
+function buildPaperLibraryFilters(
+  filters: PaperLibraryFilters,
+): { params: PaperListParams; error: null } | { params: null; error: string } {
+  const built = buildPaperFilters(filters)
+  if (built.error !== null) return built
+  const params: PaperListParams = { ...built.params }
+  if (filters.subject) params.subject = filters.subject
+  return { params, error: null }
+}
+
+function describePaperLibraryFilters(params: PaperListParams): string {
+  const base = describePaperFilters(params)
+  if (!params.subject) return base
+  const subjectText = subjectLabel(params.subject)
+  return base === '全部试卷' ? subjectText : `${subjectText} · ${base}`
+}
+
+function parsePaperLibraryInitial(query?: string): { filters: PaperLibraryFilters; params: PaperListParams; sort: LibrarySort } {
+  if (query === undefined && typeof window === 'undefined') {
+    return { filters: EMPTY_LIBRARY_FILTERS, params: { ...DEFAULT_LIBRARY_SORT, page: 1 }, sort: DEFAULT_LIBRARY_SORT }
   }
-  const sp = new URLSearchParams(window.location.search)
+  const sp = new URLSearchParams(query ?? window.location.search)
   const rawSource = sp.get('source')
   const rawYear = sp.get('exam_year') ?? ''
   const rawYearMax = sp.get('exam_year_max')
   const yearFilter = rawYearMax === '2019' ? 'earlier' : (/^\d{4}$/.test(rawYear) ? rawYear : '')
-  const filters: PaperFilters = {
+  const filters: PaperLibraryFilters = {
+    subject: normalizeSubjectParam(sp.get('subject')) ?? '',
     q: sp.get('q') ?? '',
     source: rawSource === 'zjw' || rawSource === 'local_upload' ? rawSource : '',
     grade: sp.get('grade') ?? '',
@@ -65,7 +91,7 @@ function parsePaperLibraryInitial(): { filters: PaperFilters; params: PaperListP
     createdFrom: sp.get('created_from') ?? '',
     createdTo: sp.get('created_to') ?? '',
   }
-  const built = buildPaperFilters(filters)
+  const built = buildPaperLibraryFilters(filters)
   const sort = toLibrarySort({
     sort_by: sp.get('sort_by') === 'name' ? 'name' : 'created_at',
     sort_order: sp.get('sort_order') === 'asc' ? 'asc' : 'desc',
@@ -73,7 +99,7 @@ function parsePaperLibraryInitial(): { filters: PaperFilters; params: PaperListP
   const rawPage = Number(sp.get('page'))
   const page = Number.isInteger(rawPage) && rawPage > 1 ? rawPage : 1
   return {
-    filters: built.error === null ? filters : EMPTY_PAPER_FILTERS,
+    filters: built.error === null ? filters : EMPTY_LIBRARY_FILTERS,
     params: { ...(built.error === null ? built.params : {}), ...sort, page },
     sort,
   }
@@ -81,6 +107,7 @@ function parsePaperLibraryInitial(): { filters: PaperFilters; params: PaperListP
 
 function syncPaperLibraryUrl(params: PaperListParams) {
   replaceQueryParams({
+    subject: params.subject,
     q: params.q?.trim(),
     source: params.source,
     grade: params.grade,
@@ -98,12 +125,12 @@ function syncPaperLibraryUrl(params: PaperListParams) {
   })
 }
 
-export function PaperLibrary() {
-  const [initialState] = useState(parsePaperLibraryInitial)
+export function PaperLibrary({ initialQuery }: { initialQuery?: string } = {}) {
+  const [initialState] = useState(() => parsePaperLibraryInitial(initialQuery))
   const currentUser = useCurrentUser()
   const isAdmin = currentUser.role === 'admin'
   const [papers, setPapers] = useState<PaperDto[]>([])
-  const [filters, setFilters] = useState<PaperFilters>(initialState.filters)
+  const [filters, setFilters] = useState<PaperLibraryFilters>(initialState.filters)
   const [activeSection, setActiveSection] = useState<ZujuanSectionKey>(() =>
     sectionForExamType(initialState.filters.examType),
   )
@@ -165,21 +192,21 @@ export function PaperLibrary() {
   const selected = new Set(selectedIds)
   const selectedPapers = papers.filter((paper) => selected.has(paper.id))
   const allOnPageSelected = papers.length > 0 && selectedPapers.length === papers.length
-  const draft = buildPaperFilters(filters)
+  const draft = buildPaperLibraryFilters(filters)
   const applied = appliedFilters
   const hasDraftChanges =
     draft.error !== null
     || (['q', 'school', 'source', 'created_from', 'created_to'] as const).some((key) => draft.params?.[key] !== applied[key])
   const hasAppliedFilters = Boolean(
-    applied.q || applied.source || applied.grade || applied.semester || applied.exam_year !== undefined
+    applied.subject || applied.q || applied.source || applied.grade || applied.semester || applied.exam_year !== undefined
     || applied.exam_year_max !== undefined || applied.region || applied.school || applied.exam_type || applied.created_from || applied.created_to,
   )
 
-  const applyImmediate = (patch: Partial<PaperFilters>) => {
+  const applyImmediate = (patch: Partial<PaperLibraryFilters>) => {
     if (busy) return
     const nextFilters = { ...filters, ...patch }
     setFilters(nextFilters)
-    const built = buildPaperFilters(nextFilters)
+    const built = buildPaperLibraryFilters(nextFilters)
     if (built.error !== null) {
       setFilterError(built.error)
       return
@@ -202,7 +229,7 @@ export function PaperLibrary() {
 
   const resetFilters = () => {
     if (busy) return
-    setFilters({ ...EMPTY_PAPER_FILTERS })
+    setFilters({ ...EMPTY_LIBRARY_FILTERS })
     setActiveSection('all')
     setFilterError(null)
     setOutcome(null)
@@ -216,7 +243,7 @@ export function PaperLibrary() {
     void load({ ...appliedFiltersRef.current, ...nextSort, page: 1 })
   }
 
-  const updateFilter = (key: keyof PaperFilters, value: string) => {
+  const updateFilter = (key: keyof PaperLibraryFilters, value: string) => {
     if (busy) return
     setFilters((current) => ({ ...current, [key]: value }))
     setFilterError(null)
@@ -379,6 +406,16 @@ export function PaperLibrary() {
               yearValue={filters.yearFilter ?? ''}
               region={filters.region ?? ''}
               disabled={busy}
+              extraTopRows={
+                <ZujuanFilterRow
+                  label="学科"
+                  value={filters.subject}
+                  options={SUBJECT_OPTIONS}
+                  allLabel="全部学科"
+                  disabled={busy}
+                  onChange={(subject) => applyImmediate({ subject })}
+                />
+              }
               onGradeChange={({ grade, semester }) => applyImmediate({ grade, semester })}
               onYearChange={(yearFilter) => applyImmediate({ yearFilter })}
               onRegionChange={(region) => applyImmediate({ region })}
@@ -477,7 +514,7 @@ export function PaperLibrary() {
             <div className="text-xs text-slate-500">
               {hasLoaded ? (
                 <>
-                  {describePaperFilters(applied)} · 共 <span className="font-semibold text-rose-600">{pagination.total}</span> 份试卷
+                  {describePaperLibraryFilters(applied)} · 共 <span className="font-semibold text-rose-600">{pagination.total}</span> 份试卷
                 </>
               ) : loading || searching ? '正在获取试卷列表' : '尚未加载试卷列表'}
             </div>

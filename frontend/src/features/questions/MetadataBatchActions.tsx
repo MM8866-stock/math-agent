@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { QuestionDto } from '@/lib/api'
 import { api } from '@/lib/api/client'
 import { type MetadataCourseScope } from '@/lib/api/question-metadata'
+import { supportsQuestionMetadata } from '@/lib/subjects'
 import { metadataErrorMessage } from '@/lib/view-models/question-metadata'
 
 interface Outcome { id: string; message: string }
@@ -11,10 +12,19 @@ const button = 'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm di
 
 /** 所选题目变化即重建批次，不携带隐藏选择或旧评估。 */
 export function MetadataBatchActions({ questions, disabled }: { questions: QuestionDto[]; disabled: boolean }) {
-  return <BatchSession key={questions.map((q) => `${q.id}:${q.version}`).join(',')} questions={questions} disabled={disabled} />
+  const supported = questions.filter((q) => supportsQuestionMetadata(q.subject))
+  if (questions.length > 0 && supported.length === 0) return null
+  return (
+    <BatchSession
+      key={supported.map((q) => `${q.id}:${q.version}`).join(',')}
+      questions={supported}
+      excludedCount={questions.length - supported.length}
+      disabled={disabled}
+    />
+  )
 }
 
-function BatchSession({ questions, disabled }: { questions: QuestionDto[]; disabled: boolean }) {
+function BatchSession({ questions, excludedCount, disabled }: { questions: QuestionDto[]; excludedCount: number; disabled: boolean }) {
   const [scope, setScope] = useState<MetadataCourseScope | ''>('')
   const [busy, setBusy] = useState(false)
   const [outcomes, setOutcomes] = useState<Outcome[]>([])
@@ -48,6 +58,7 @@ function BatchSession({ questions, disabled }: { questions: QuestionDto[]; disab
   return <section aria-label="批量元数据分析" className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
     <h2 className="font-semibold">批量元数据分析</h2>
     <p className="text-sm text-slate-600">每次最多 20 题。AI 生成的知识点、方法和难度自动入库，保留已有人工决定。分析可能产生费用。</p>
+    {excludedCount > 0 ? <p className="text-xs text-slate-500">已自动排除 {excludedCount} 道暂不支持数学知识点与三维难度分析的英语题目。</p> : null}
     {questions.length > 20 ? <p role="alert">最多选择 20 题。</p> : null}
     <div className="flex flex-wrap items-center gap-2">
       <label>批量课程范围 <select className={button} value={scope} disabled={blocked} onChange={(event) => { setScope(event.target.value as MetadataCourseScope | ''); requestKey.current = null }}>

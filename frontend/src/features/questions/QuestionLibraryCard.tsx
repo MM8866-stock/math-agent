@@ -9,6 +9,7 @@ import { toast } from 'sonner'
 
 import { QuestionContent } from '@/components/QuestionContent'
 import type { QuestionDto } from '@/lib/api'
+import { subjectLabel, subjectQuestionTypeLabel, supportsAiSolution } from '@/lib/subjects'
 import { toQuestionView, type QuestionSourceView } from '@/lib/view-models/questions'
 import type { StatusTone } from '@/lib/view-models/status'
 import { processingLabel } from '@/lib/view-models/question-processing'
@@ -43,6 +44,8 @@ export function QuestionLibraryCard({
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const view = toQuestionView(question)
+  const subjectText = subjectLabel(question.subject, '')
+  const showProcessing = supportsAiSolution(question.subject)
   const primarySource = view.sources[0]
 
   useEffect(() => () => {
@@ -88,8 +91,13 @@ export function QuestionLibraryCard({
     >
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-1.5">
+          {subjectText ? (
+            <span className="rounded bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">
+              {subjectText}
+            </span>
+          ) : null}
           <span className="rounded bg-blue-50 px-2 py-0.5 font-medium text-blue-700">
-            {view.typeLabel}
+            {subjectQuestionTypeLabel(question.subject, question.question_type, view.typeLabel)}
           </span>
           {metaTags.map((tag) => (
             <span key={tag} className="rounded bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
@@ -99,9 +107,11 @@ export function QuestionLibraryCard({
           <span className={`rounded-full border px-2 py-0.5 font-medium ${statusClasses[view.status.tone]}`}>
             {view.status.label}
           </span>
-          <span className="rounded-full border border-slate-200 px-2 py-0.5 text-slate-600">
-            初加工：{processingLabel(question.processing_status || 'pending')}
-          </span>
+          {showProcessing ? (
+            <span className="rounded-full border border-slate-200 px-2 py-0.5 text-slate-600">
+              初加工：{processingLabel(question.processing_status || 'pending')}
+            </span>
+          ) : null}
           <TextPresenceBadge label="答案" hasText={question.has_answer_text} />
           <TextPresenceBadge label="解析" hasText={question.has_solution_text} />
         </div>

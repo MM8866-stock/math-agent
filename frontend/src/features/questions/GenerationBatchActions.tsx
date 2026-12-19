@@ -7,6 +7,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { FloatingBatchBar } from '@/components/FloatingBatchBar'
 import { getQuestionProcessing, requestQuestionProcessing, type QuestionDto, type QuestionProcessingDto } from '@/lib/api'
 import { usePolling } from '@/lib/hooks/usePolling'
+import { supportsAiSolution } from '@/lib/subjects'
 import { toErrorView } from '@/lib/view-models/errors'
 
 type Target = Pick<QuestionDto, 'id' | 'question_number' | 'version'>
@@ -28,6 +29,7 @@ function progress(state: QuestionProcessingDto): Progress {
 interface Props {
   questions: QuestionDto[]
   disabled: boolean
+  hideAiGeneration?: boolean
   onClearSelection: () => void
   onComplete: () => void
   children: ReactNode
@@ -39,7 +41,7 @@ function hasAiAnswerOrSolution(question: QuestionDto) {
     || provenance?.solution?.source === 'ai_generated'
 }
 
-export function GenerationBatchActions({ questions, disabled, onClearSelection, onComplete, children }: Props) {
+export function GenerationBatchActions({ questions, disabled, hideAiGeneration = false, onClearSelection, onComplete, children }: Props) {
   const [confirmation, setConfirmation] = useState<Target[]>([])
   const [rows, setRows] = useState<Row[]>([])
   const controller = useRef<AbortController | null>(null)
@@ -48,10 +50,13 @@ export function GenerationBatchActions({ questions, disabled, onClearSelection, 
   const submitting = rows.filter((row) => row.phase === 'submitting').length
   const tracking = rows.filter((row) => row.phase === 'tracking')
   const active = submitting > 0 || tracking.length > 0
-  // 原始答案与解析不计入 AI 内容；已有 AI 答案或解析时留给单题预览处理。
-  const eligible = questions.filter((question) => !hasAiAnswerOrSolution(question))
-  const skipped = questions.length - eligible.length
-  const blocked = active || disabled || !eligible.length
+  // 英语等暂不支持 AI 解题的学科不参与批量生成；原始答案与解析不计入 AI 内容。
+  const supported = questions.filter((question) => supportsAiSolution(question.subject))
+  const unsupportedCount = questions.length - supported.length
+  const eligible = supported.filter((question) => !hasAiAnswerOrSolution(question))
+  const skippedExisting = supported.length - eligible.length
+  const showAiAction = !hideAiGeneration && (questions.length === 0 || supported.length > 0)
+  const blocked = active || disabled || !showAiAction || !eligible.length
   const selectionChanged = confirmation.length !== eligible.length
     || confirmation.some((q, i) => eligible[i]?.id !== q.id || eligible[i]?.version !== q.version)
   useEffect(() => () => controller.current?.abort(), [])
@@ -139,21 +144,30 @@ export function GenerationBatchActions({ questions, disabled, onClearSelection, 
     return ok
   })
 
+  const skipReasons = [
+    unsupportedCount ? `${unsupportedCount} 道暂不支持 AI 解答的英语题目` : null,
+    skippedExisting ? `${skippedExisting} 道已有 AI 答案或解析的题目` : null,
+  ].filter(Boolean).join('、')
+
   return (
     <>
       <FloatingBatchBar selectedCount={questions.length} itemLabel="道题目" onClearSelection={onClearSelection} disabled={disabled || !!confirmation.length}>
-        <button type="button" disabled={blocked} className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-          title={!eligible.length ? '所选题目均已有 AI 答案或解析' : undefined}
-          onClick={() => setConfirmation(eligible.map(({ id, version, question_number }) => ({ id, version, question_number })))}>
-          批量 AI 生成答案与解析
-        </button>
-        {!!questions.length && !eligible.length && !active && (
-          <span className="text-xs text-slate-300">所选题目已有 AI 答案或解析，无需重复生成</span>
-        )}
+        {showAiAction ? (
+          <>
+            <button type="button" disabled={blocked} className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+              title={!eligible.length ? '所选题目均已有 AI 答案或解析' : undefined}
+              onClick={() => setConfirmation(eligible.map(({ id, version, question_number }) => ({ id, version, question_number })))}>
+              批量 AI 生成答案与解析
+            </button>
+            {!!supported.length && !eligible.length && !active && (
+              <span className="text-xs text-slate-300">所选题目已有 AI 答案或解析，无需重复生成</span>
+            )}
+          </>
+        ) : null}
         {children}
       </FloatingBatchBar>
       <ConfirmDialog open={confirmation.length > 0} title="确认批量 AI 生成答案与解析"
-        description={`本次选择 ${questions.length} 道题目，其中 ${confirmation.length} 道尚无 AI 解答，将只提交这些题目${skipped ? `（已跳过 ${skipped} 道已有 AI 答案或解析的题目）` : ''}。生成结果自动保存，保留原卷和人工编辑。已有 AI 解答或预览的题目自动跳过。可能产生模型和索引费用，提交期间请勿离开题库。`}
+        description={`本次选择 ${questions.length} 道题目，其中 ${confirmation.length} 道尚无 AI 解答，将只提交这些题目${skipReasons ? `（已跳过 ${skipReasons}）` : ''}。生成结果自动保存，保留原卷和人工编辑。已有 AI 解答或预览的题目自动跳过。可能产生模型和索引费用，提交期间请勿离开题库。`}
         confirmLabel="确认批量生成" confirmDisabled={blocked || selectionChanged} onCancel={() => setConfirmation([])} onConfirm={submit}>
         {selectionChanged && <p role="alert" className="mt-2 text-sm text-amber-800">所选题目已变化，请返回后重新确认。</p>}
       </ConfirmDialog>

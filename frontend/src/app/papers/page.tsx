@@ -11,7 +11,16 @@ export const metadata: Metadata = {
 }
 
 
-/** 渲染试卷库页面。 */
-export default function PapersPage() {
-  return <PaperLibrary />
+/** 渲染试卷库页面，服务端与客户端首屏共享 URL 查询参数。 */
+export default async function PapersPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>
+}) {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(await searchParams)) {
+    if (typeof value === 'string') query.append(key, value)
+    else value?.forEach((item) => query.append(key, item))
+  }
+  return <PaperLibrary initialQuery={query.toString()} />
 }

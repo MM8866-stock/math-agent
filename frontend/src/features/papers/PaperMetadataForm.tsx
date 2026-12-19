@@ -6,6 +6,7 @@
 'use client'
 
 import type { PaperPatchDto } from '@/lib/api'
+import { isKnownSubject, SUBJECT_OPTIONS } from '@/lib/subjects'
 import { SHANGHAI_DISTRICT_VALUES } from '@/lib/view-models/zujuan-filters'
 
 const regions = [
@@ -117,9 +118,12 @@ export function PaperMetadataForm({ value, saving, onChange, onSave }: PaperMeta
             className="rounded-lg border border-slate-300 px-3 py-2 font-normal text-slate-950"
           >
             <option value="">未填写</option>
-            <option value="math">数学</option>
-            <option value="physics">物理</option>
-            <option value="chemistry">化学</option>
+            {value.subject && !isKnownSubject(value.subject) ? (
+              <option value={value.subject}>{value.subject}（当前值）</option>
+            ) : null}
+            {SUBJECT_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
           </select>
         </label>
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">

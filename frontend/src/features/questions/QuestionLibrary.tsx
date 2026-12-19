@@ -14,6 +14,7 @@ import type { ProcessingStatus, QuestionDto, QuestionListParams, QuestionMetadat
 import { deleteQuestion, listQuestions } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { replaceQueryParams } from '@/lib/browser-url'
+import { isEnglishSubject, normalizeSubjectParam, questionTypeOptionsForSubject, SUBJECT_OPTIONS } from '@/lib/subjects'
 import { toErrorView } from '@/lib/view-models/errors'
 import { DEFAULT_LIBRARY_SORT, toLibrarySort, type LibrarySort } from '@/lib/view-models/library'
 import { PROCESSING_LABELS } from '@/lib/view-models/question-processing'
@@ -27,7 +28,7 @@ import { GenerationBatchActions } from './GenerationBatchActions'
 import { MetadataBatchActions } from './MetadataBatchActions'
 
 const DRAFT_FILTER_KEYS = [
-  'q', 'question_type', 'grade', 'semester', 'exam_year', 'exam_year_max', 'region', 'school', 'exam_type',
+  'subject', 'q', 'question_type', 'grade', 'semester', 'exam_year', 'exam_year_max', 'region', 'school', 'exam_type',
   'quality_status', 'processing_status', 'search_mode', 'source_title',
   'answer_text_status', 'solution_text_status', 'knowledge_state', 'difficulty_state',
 ] as const
@@ -36,13 +37,6 @@ interface FineFilterOption<Value extends string> {
   value: Value
   label: string
 }
-
-const QUESTION_TYPE_OPTIONS: readonly FilterChipOption[] = [
-  { value: 'choice', label: '选择题' },
-  { value: 'fill_blank', label: '填空题' },
-  { value: 'subjective', label: '解答题' },
-  { value: 'proof', label: '证明题' },
-]
 
 const EXAM_TYPE_CHIP_OPTIONS: readonly FilterChipOption[] = ZUJUAN_SECTIONS[0].examTypes.map((name) => ({
   label: name,
@@ -79,12 +73,42 @@ interface DeleteOutcome {
   failures: { id: string; number: number; reason: string }[]
 }
 
+function hasUnsupportedEnglishFilters(filters: QuestionListParams) {
+  return Boolean(
+    filters.question_type === 'proof'
+    || filters.processing_status
+    || filters.knowledge_state
+    || filters.difficulty_state
+    || filters.textbook_node?.length
+    || (filters.textbook_scope && filters.textbook_scope !== 'primary')
+    || filters.textbook_state
+    || filters.search_mode === 'semantic',
+  )
+}
+
+function sanitizeFiltersForSubject(filters: QuestionListParams): QuestionListParams {
+  if (!isEnglishSubject(filters.subject)) return filters
+  const next: QuestionListParams = { ...filters }
+  if (next.question_type === 'proof') delete next.question_type
+  delete next.processing_status
+  delete next.knowledge_state
+  delete next.difficulty_state
+  delete next.textbook_node
+  delete next.textbook_scope
+  delete next.textbook_state
+  delete next.include_textbook_counts
+  if (next.search_mode === 'semantic') delete next.search_mode
+  return next
+}
+
 function parseQuestionLibraryInitial(): { filters: QuestionListParams; params: QuestionListParams; sort: LibrarySort } {
   if (typeof window === 'undefined') {
     return { filters: {}, params: { ...DEFAULT_LIBRARY_SORT, page: 1 }, sort: DEFAULT_LIBRARY_SORT }
   }
   const sp = new URLSearchParams(window.location.search)
   const filters: QuestionListParams = {}
+  const subject = normalizeSubjectParam(sp.get('subject'))
+  if (subject) filters.subject = subject
   const q = sp.get('q')?.trim()
   if (q) filters.q = q
   const sourceTitle = sp.get('source_title')?.trim()
@@ -129,15 +153,17 @@ function parseQuestionLibraryInitial(): { filters: QuestionListParams; params: Q
   })
   const rawPage = Number(sp.get('page'))
   const page = Number.isInteger(rawPage) && rawPage > 1 ? rawPage : 1
+  const cleaned = sanitizeFiltersForSubject(filters)
   return {
-    filters,
-    params: { ...filters, ...sort, page },
+    filters: cleaned,
+    params: { ...cleaned, ...sort, page },
     sort,
   }
 }
 
 function syncQuestionLibraryUrl(params: QuestionListParams) {
   replaceQueryParams({
+    subject: params.subject,
     q: params.q?.trim(),
     source_title: params.source_title?.trim(),
     question_type: params.question_type,
@@ -184,6 +210,7 @@ export function QuestionLibrary() {
   const requestRef = useRef(0)
   const appliedFiltersRef = useRef<QuestionListParams>(initialState.params)
   const fineFilterHintId = useId()
+  const [subjectSwitchNotice, setSubjectSwitchNotice] = useState<string | null>(null)
 
   const load = useCallback(async (params: QuestionListParams, mode: 'initial' | 'search' | 'refresh' = 'search') => {
     const request = ++requestRef.current
@@ -192,9 +219,10 @@ export function QuestionLibrary() {
     setListError(null)
     if (mode !== 'refresh') setSelectedIds([])
     try {
-      const result = await listQuestions(params)
+      const cleaned = sanitizeFiltersForSubject(params)
+      const result = await listQuestions(cleaned)
       if (request !== requestRef.current) return
-      const nextApplied = { ...params, page: result.page, page_size: result.page_size }
+      const nextApplied = { ...cleaned, page: result.page, page_size: result.page_size }
       appliedFiltersRef.current = nextApplied
       setAppliedFilters(nextApplied)
       setSort(toLibrarySort(params))
@@ -239,8 +267,30 @@ export function QuestionLibrary() {
 
   const applyImmediate = (patch: Partial<QuestionListParams>) => {
     if (busy) return
-    const nextFilters: QuestionListParams = { ...filters, ...patch }
+    const nextFilters = sanitizeFiltersForSubject({ ...filters, ...patch })
     setFilters(nextFilters)
+    setSubjectSwitchNotice(null)
+    setOutcome(null)
+    void load({
+      ...nextFilters,
+      school: nextFilters.school?.trim() || undefined,
+      source_title: nextFilters.source_title?.trim() || undefined,
+      ...toLibrarySort(appliedFiltersRef.current),
+      page: 1,
+    })
+  }
+
+  const handleSubjectChange = (nextSubject: string) => {
+    if (busy) return
+    const normalized = nextSubject || undefined
+    const clearedUnsupported = isEnglishSubject(normalized) && hasUnsupportedEnglishFilters(filters)
+    const nextFilters = sanitizeFiltersForSubject({ ...filters, subject: normalized })
+    setFilters(nextFilters)
+    setSubjectSwitchNotice(
+      clearedUnsupported
+        ? '已切换至英语，并清除英语暂不支持的证明题、数学教材、知识/难度及初加工/语义筛选条件。'
+        : null,
+    )
     setOutcome(null)
     void load({
       ...nextFilters,
@@ -253,11 +303,14 @@ export function QuestionLibrary() {
 
   const search = async () => {
     if (busy) return
+    const cleaned = sanitizeFiltersForSubject(filters)
+    setFilters(cleaned)
+    setSubjectSwitchNotice(null)
     setOutcome(null)
     await load({
-      ...filters,
-      school: filters.school?.trim() || undefined,
-      source_title: filters.source_title?.trim() || undefined,
+      ...cleaned,
+      school: cleaned.school?.trim() || undefined,
+      source_title: cleaned.source_title?.trim() || undefined,
       ...toLibrarySort(appliedFiltersRef.current),
       page: 1,
     })
@@ -266,6 +319,7 @@ export function QuestionLibrary() {
   const resetFilters = () => {
     if (busy) return
     setFilters({})
+    setSubjectSwitchNotice(null)
     if (!hasAppliedFilters && pagination.page === 1) return
     setOutcome(null)
     void load({ ...toLibrarySort(appliedFiltersRef.current), page: 1 })
@@ -330,6 +384,8 @@ export function QuestionLibrary() {
   const yearChipValue = filters.exam_year_max === ZUJUAN_EARLIER_YEAR_MAX
     ? 'earlier'
     : (filters.exam_year !== undefined ? String(filters.exam_year) : '')
+  const englishFilter = isEnglishSubject(filters.subject)
+  const appliedEnglish = isEnglishSubject(appliedFilters.subject)
 
   return (
     <main className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6 lg:p-8">
@@ -372,13 +428,23 @@ export function QuestionLibrary() {
           region={filters.region ?? ''}
           disabled={busy}
           extraTopRows={
-            <ZujuanFilterRow
-              label="题型"
-              value={filters.question_type || ''}
-              options={QUESTION_TYPE_OPTIONS}
-              disabled={busy}
-              onChange={(questionType) => applyImmediate({ question_type: questionType || undefined })}
-            />
+            <>
+              <ZujuanFilterRow
+                label="学科"
+                value={filters.subject || ''}
+                options={SUBJECT_OPTIONS}
+                allLabel="全部学科"
+                disabled={busy}
+                onChange={handleSubjectChange}
+              />
+              <ZujuanFilterRow
+                label="题型"
+                value={filters.question_type || ''}
+                options={questionTypeOptionsForSubject(filters.subject)}
+                disabled={busy}
+                onChange={(questionType) => applyImmediate({ question_type: questionType || undefined })}
+              />
+            </>
           }
           extraBottomRows={
             <ZujuanFilterRow
@@ -409,9 +475,13 @@ export function QuestionLibrary() {
           onClear={() => applyImmediate({ school: undefined })}
         />
 
-        <div className="grid min-w-0 gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,2fr)_8rem_8.5rem_8rem]">
+        <div
+          className={`grid min-w-0 gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2 ${
+            englishFilter ? 'xl:grid-cols-[minmax(0,2fr)_8rem]' : 'xl:grid-cols-[minmax(0,2fr)_8rem_8.5rem_8rem]'
+          }`}
+        >
           <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
-            题干、知识与方法
+            {englishFilter ? '题干关键词' : '题干、知识与方法'}
             <div className="relative min-w-0">
               <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
               <input
@@ -419,22 +489,28 @@ export function QuestionLibrary() {
                 disabled={busy}
                 onChange={(event) => setFilters({ ...filters, q: event.target.value })}
                 className="w-full rounded-lg border border-slate-300 bg-slate-50/50 py-1.5 pl-9 pr-3 text-sm text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/20"
-                placeholder={filters.search_mode === 'semantic' ? '描述要找的题意或解题方法' : '输入题干、知识点或方法关键词'}
+                placeholder={englishFilter
+                  ? '输入题干、语篇或选项关键词'
+                  : filters.search_mode === 'semantic' ? '描述要找的题意或解题方法' : '输入题干、知识点或方法关键词'}
               />
             </div>
           </label>
-          <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
-            检索模式
-            <select aria-label="检索模式" value={filters.search_mode || 'keyword'} disabled={busy} onChange={(event) => setFilters({ ...filters, search_mode: event.target.value as 'keyword' | 'semantic' })} className={FILTER_CONTROL_CLASS}>
-              <option value="keyword">关键词</option><option value="semantic">语义（独立向量）</option>
-            </select>
-          </label>
-          <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
-            初加工状态
-            <select aria-label="初加工状态" value={filters.processing_status || ''} disabled={busy} onChange={(event) => setFilters({ ...filters, processing_status: event.target.value as ProcessingStatus | '' })} className={FILTER_CONTROL_CLASS}>
-              <option value="">全部加工状态</option>{Object.entries(PROCESSING_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>
+          {!englishFilter ? (
+            <>
+              <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
+                检索模式
+                <select aria-label="检索模式" value={filters.search_mode || 'keyword'} disabled={busy} onChange={(event) => setFilters({ ...filters, search_mode: event.target.value as 'keyword' | 'semantic' })} className={FILTER_CONTROL_CLASS}>
+                  <option value="keyword">关键词</option><option value="semantic">语义（独立向量）</option>
+                </select>
+              </label>
+              <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
+                初加工状态
+                <select aria-label="初加工状态" value={filters.processing_status || ''} disabled={busy} onChange={(event) => setFilters({ ...filters, processing_status: event.target.value as ProcessingStatus | '' })} className={FILTER_CONTROL_CLASS}>
+                  <option value="">全部加工状态</option>{Object.entries(PROCESSING_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+              </label>
+            </>
+          ) : null}
           <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
             状态
             <select
@@ -453,7 +529,11 @@ export function QuestionLibrary() {
         <fieldset className="min-w-0 border-t border-slate-100 pt-2.5" aria-describedby={fineFilterHintId} disabled={busy}>
           <legend className="pr-2 text-xs font-semibold text-slate-700">细筛选</legend>
           <p id={fineFilterHintId} className="mt-1 text-xs leading-5 text-slate-500">答案与解析仅检查库内正文是否有非空白文字，不检查配图，也不判断原卷是否提供答案或解析。</p>
-          <div className="mt-2 grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))]">
+          <div
+            className={`mt-2 grid min-w-0 gap-3 sm:grid-cols-2 ${
+              englishFilter ? 'xl:grid-cols-[minmax(0,2fr)_repeat(2,minmax(0,1fr))]' : 'xl:grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))]'
+            }`}
+          >
             <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
               来源标题
               <input
@@ -466,10 +546,15 @@ export function QuestionLibrary() {
             </label>
             <FineFilterSelect label="答案正文" options={TEXT_STATUS_OPTIONS} value={filters.answer_text_status} onChange={(answer_text_status) => setFilters({ ...filters, answer_text_status })} />
             <FineFilterSelect label="解析正文" options={TEXT_STATUS_OPTIONS} value={filters.solution_text_status} onChange={(solution_text_status) => setFilters({ ...filters, solution_text_status })} />
-            <FineFilterSelect label="知识点状态" options={METADATA_STATE_OPTIONS} value={filters.knowledge_state} onChange={(knowledge_state) => setFilters({ ...filters, knowledge_state })} />
-            <FineFilterSelect label="难度状态" options={METADATA_STATE_OPTIONS} value={filters.difficulty_state} onChange={(difficulty_state) => setFilters({ ...filters, difficulty_state })} />
+            {!englishFilter ? (
+              <>
+                <FineFilterSelect label="知识点状态" options={METADATA_STATE_OPTIONS} value={filters.knowledge_state} onChange={(knowledge_state) => setFilters({ ...filters, knowledge_state })} />
+                <FineFilterSelect label="难度状态" options={METADATA_STATE_OPTIONS} value={filters.difficulty_state} onChange={(difficulty_state) => setFilters({ ...filters, difficulty_state })} />
+              </>
+            ) : null}
           </div>
         </fieldset>
+        {subjectSwitchNotice ? <p role="status" className="text-xs text-blue-700">{subjectSwitchNotice}</p> : null}
 
         <div className="flex flex-wrap items-center justify-end gap-2">
           <button
@@ -560,6 +645,7 @@ export function QuestionLibrary() {
       <GenerationBatchActions
         questions={selectedQuestions}
         disabled={busy}
+        hideAiGeneration={appliedEnglish}
         onClearSelection={clearSelection}
         onComplete={() => {
           if (appliedFiltersRef.current.search_mode !== 'semantic') void load(appliedFiltersRef.current, 'refresh')
@@ -578,7 +664,7 @@ export function QuestionLibrary() {
           </button>
         ) : null}
       </GenerationBatchActions>
-      {selecting ? <MetadataBatchActions questions={selectedQuestions} disabled={busy} /> : null}
+      {selecting && !appliedEnglish ? <MetadataBatchActions questions={selectedQuestions} disabled={busy} /> : null}
 
       {outcome ? (
         <section role="status" aria-label="删除结果" className={`rounded-xl border px-4 py-3 text-sm shadow-2xs ${outcome.failures.length ? 'border-amber-200 bg-amber-50/80 text-amber-900' : 'border-emerald-200 bg-emerald-50/80 text-emerald-800'}`}>

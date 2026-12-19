@@ -114,6 +114,26 @@ beforeEach(() => {
 })
 
 describe('question library listing', () => {
+  it('restores English and grade together when returning to the library', async () => {
+    const original = window.location.href
+    const requests = trackListRequests(() => pageOf([]))
+    try {
+      window.history.replaceState(null, '', '/questions?subject=english&grade=高二&question_type=proof&search_mode=semantic&knowledge_state=missing')
+      render(<QuestionLibrary />)
+      await waitForListReady('题目列表')
+      expect(requests.at(-1)?.get('subject')).toBe('english')
+      expect(requests.at(-1)?.get('grade')).toBe('高二')
+      expect(requests.at(-1)?.has('knowledge_state')).toBe(false)
+      expect(requests.at(-1)?.has('question_type')).toBe(false)
+      expect(screen.queryByRole('button', { name: '证明题' })).toBeNull()
+      expect(screen.getByText('综合题（含整组语篇）')).toBeVisible()
+      expect(requests.at(-1)?.get('search_mode')).not.toBe('semantic')
+      expect(screen.queryByText('高中数学必修')).not.toBeInTheDocument()
+    } finally {
+      window.history.replaceState(null, '', original)
+    }
+  })
+
   it('renders one compact row with type, quality, citations and Shanghai entry time', async () => {
     render(<QuestionLibrary />)
 

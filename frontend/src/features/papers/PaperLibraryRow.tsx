@@ -4,6 +4,7 @@ import { FileText } from 'lucide-react'
 import Link from 'next/link'
 
 import type { PaperDto } from '@/lib/api'
+import { subjectLabel } from '@/lib/subjects'
 import { toPaperView } from '@/lib/view-models/papers'
 
 interface PaperLibraryRowProps {
@@ -17,6 +18,7 @@ interface PaperLibraryRowProps {
 export function PaperLibraryRow({ paper, selecting, selected, disabled, onToggle }: PaperLibraryRowProps) {
   const view = toPaperView(paper)
   const badgeTitle = view.examTypeLabel || '试卷'
+  const subjectText = subjectLabel(paper.subject, '')
   const pills = [
     view.gradeLabel,
     view.yearLabel,
@@ -71,6 +73,11 @@ export function PaperLibraryRow({ paper, selecting, selected, disabled, onToggle
           </Link>
 
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+            {subjectText ? (
+              <span className="rounded bg-blue-50 px-2 py-0.5 font-medium text-blue-700">
+                {subjectText}
+              </span>
+            ) : null}
             {pills.map((pill) => (
               <span
                 key={pill}

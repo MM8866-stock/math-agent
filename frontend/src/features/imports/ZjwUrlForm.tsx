@@ -8,17 +8,20 @@
 import { Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 
+import { HIGH_SCHOOL_GRADE_OPTIONS, isEnglishSubject, isHighSchoolGrade, SUBJECT_OPTIONS } from '@/lib/subjects'
 import type { UrlClassificationResult } from './classifyUrls'
 
 
 interface ZjwUrlFormProps {
   urls: string
   subject: string
+  grade?: string
   autoPaginate: boolean
   classification: UrlClassificationResult
   disabled: boolean
   onUrlsChange: (value: string) => void
   onSubjectChange: (value: string) => void
+  onGradeChange?: (value: string) => void
   onAutoPaginateChange: (value: boolean) => void
 }
 
@@ -26,13 +29,16 @@ interface ZjwUrlFormProps {
 export function ZjwUrlForm({
   urls,
   subject,
+  grade = '',
   autoPaginate,
   classification,
   disabled,
   onUrlsChange,
   onSubjectChange,
+  onGradeChange,
   onAutoPaginateChange,
 }: ZjwUrlFormProps) {
+  const english = isEnglishSubject(subject)
   const handleExtractUrls = () => {
     if (!urls.trim()) return
     const matches = urls.match(/https?:\/\/[^\s"'<>\u4e00-\u9fa5]+/gi)
@@ -86,14 +92,32 @@ export function ZjwUrlForm({
             value={subject}
             disabled={disabled}
             onChange={(event) => onSubjectChange(event.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 font-normal text-slate-900"
+            className="rounded-lg border border-slate-300 px-3 py-2 font-normal text-slate-900 disabled:bg-slate-50"
           >
-            <option value="math">数学</option>
-            <option value="physics">物理</option>
-            <option value="chemistry">化学</option>
+            {SUBJECT_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
           </select>
         </label>
-        <label className="flex items-center gap-2 self-end rounded-lg border border-slate-200 px-3 py-2.5 text-sm text-slate-700">
+        {english ? (
+          <label className="grid gap-1.5 text-sm font-medium text-slate-700">
+            年级（必选）
+            <select
+              value={grade}
+              required
+              aria-required="true"
+              disabled={disabled}
+              onChange={(event) => onGradeChange?.(event.target.value)}
+              className="rounded-lg border border-slate-300 px-3 py-2 font-normal text-slate-900 disabled:bg-slate-50"
+            >
+              <option value="">请选择高一、高二或高三</option>
+              {HIGH_SCHOOL_GRADE_OPTIONS.map((option) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        <label className={`flex items-center gap-2 self-end rounded-lg border border-slate-200 px-3 py-2.5 text-sm text-slate-700 ${english ? 'sm:col-span-2' : ''}`}>
           <input
             type="checkbox"
             checked={autoPaginate}
@@ -103,6 +127,11 @@ export function ZjwUrlForm({
           自动翻页直到没有下一页
         </label>
       </div>
+      {english && !isHighSchoolGrade(grade) ? (
+        <p className="text-xs leading-5 text-amber-800">
+          上海高中英语采集必须明确选择高一、高二或高三后才能开始导入。
+        </p>
+      ) : null}
       <p className="rounded-lg bg-blue-50 px-3 py-2 text-xs leading-5 text-blue-800">
         自动采集不限制列表页数和新试卷数量，遇到无下一页时正常结束；重复试卷会跳过，可在导入中心提前取消。
       </p>

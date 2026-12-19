@@ -10,6 +10,7 @@ import { useMemo, useState } from 'react'
 import type { QuestionDto, QuestionFigureDto, QuestionPatchDto } from '@/lib/api'
 import { ContentProvenance } from '@/components/ContentProvenance'
 import { isOptionLabel, storedOptions } from '@/lib/question-options'
+import { questionTypeOptionsForSubject, supportsQuestionMetadata } from '@/lib/subjects'
 
 
 interface QuestionEditorProps {
@@ -83,14 +84,15 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
   return (
 
     <section aria-label="编辑题目" className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
-      <p className="text-sm text-amber-800">修改题干、答案、解析或配图后，已人工确认的知识点与难度会标记为过期并需要重新分析确认；本表单不会改写元数据字段。</p>
+      {supportsQuestionMetadata(question.subject) ? (
+        <p className="text-sm text-amber-800">修改题干、答案、解析或配图后，已人工确认的知识点与难度会标记为过期并需要重新分析确认；本表单不会改写元数据字段。</p>
+      ) : null}
       <label className="grid gap-1.5 text-sm font-medium text-slate-700">
         题型
         <select value={questionType} disabled={saving} onChange={(event) => setQuestionType(event.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 font-normal">
-          <option value="choice">选择题</option>
-          <option value="fill_blank">填空题</option>
-          <option value="subjective">解答题</option>
-          <option value="proof">证明题</option>
+          {questionTypeOptionsForSubject(question.subject).map((option) => (
+            <option key={option.value} value={option.value}>{option.label}</option>
+          ))}
           <option value="unknown">题型待确认</option>
         </select>
       </label>

@@ -3,8 +3,16 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
-import type { FileImportDto, MetadataCourseScope, RecognitionOptionsDto, SourceEdition, ZjwBatchDto } from '@/lib/api'
+import type { FileImportDto, LocalPdfMetadata, MetadataCourseScope, RecognitionOptionsDto, SourceEdition, ZjwBatchDto, ZjwBatchRequest } from '@/lib/api'
 import { createZjwBatch, getRecognitionOptions } from '@/lib/api'
+import {
+  HIGH_SCHOOL_STAGE,
+  isEnglishSubject,
+  isHighSchoolGrade,
+  isKnownSubject,
+  normalizeSubjectParam,
+  SHANGHAI_REGION,
+} from '@/lib/subjects'
 import { toErrorView } from '@/lib/view-models/errors'
 import { classifyUrls } from './classifyUrls'
 import { PdfUploadForm } from './PdfUploadForm'
@@ -42,6 +50,7 @@ function NewImportDialogContent({
   const [urls, setUrls] = useState('')
   const [autoPaginate, setAutoPaginate] = useState(true)
   const [subject, setSubject] = useState(lastSubject)
+  const [grade, setGrade] = useState('')
   const [paperTitle, setPaperTitle] = useState('')
   const [sourceEdition, setSourceEdition] = useState<SourceEdition>('annotated')
   const [metadataScope, setMetadataScope] = useState<MetadataCourseScope | null>(null)
@@ -86,7 +95,11 @@ function NewImportDialogContent({
   }, [optionsAttempt])
 
   const updateSubject = (value: string) => {
+    if (!isKnownSubject(value)) return
     setSubject(value)
+    setGrade('')
+    setSubmitError(null)
+    if (isEnglishSubject(value)) setMetadataScope(null)
     if (typeof window !== 'undefined') {
       try { localStorage.setItem('question-bank:last-subject', value) } catch { /* ignore storage restrictions */ }
     }
@@ -99,11 +112,15 @@ function NewImportDialogContent({
   }
   const zjwOption = recognitionOptions?.zjw_question
   const regionOption = recognitionOptions?.mineru_region
+  const displayedSubject = mode === 'pdf' && pdf.submission ? pdf.submission.metadata.subject ?? subject : subject
+  const displayedGrade = mode === 'pdf' && pdf.submission ? pdf.submission.metadata.grade ?? '' : grade
   const displayedEdition = mode === 'pdf' ? pdf.submission?.metadata.source_edition ?? sourceEdition : sourceEdition
   const metadataOption = recognitionOptions?.metadata_analysis
   const displayedMetadataScope = mode === 'pdf' && pdf.submission
     ? pdf.submission.metadata.metadata_course_scope ?? null
     : metadataScope
+  const isEnglish = isEnglishSubject(displayedSubject)
+  const gradeReady = !isEnglish || isHighSchoolGrade(displayedGrade)
   const busy = submitting || pdf.busy
 
   useEffect(() => {
@@ -119,9 +136,9 @@ function NewImportDialogContent({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [busy, onClose, pdf])
   const modeReady = mode === 'zjw'
-    ? zjwQuestionAvailable(zjwOption) && (sourceEdition === 'student' || zjwOption?.cookie_available === true)
+    ? zjwQuestionAvailable(zjwOption) && (displayedEdition === 'student' || zjwOption?.cookie_available === true)
     : mineruRegionAvailable(regionOption)
-  const canSubmit = modeReady && (mode === 'zjw'
+  const canSubmit = modeReady && gradeReady && (mode === 'zjw'
     ? acceptedZjw === null && classification.acceptedUrls.length > 0 && classification.invalidCount === 0
     : pdf.canSubmit)
 
@@ -142,6 +159,7 @@ function NewImportDialogContent({
       if (!mountedRef.current || closedRef.current || generation !== generationRef.current) return
       setUrls('')
       setAutoPaginate(true)
+      setGrade('')
       setSourceEdition('annotated')
       setAcceptedZjw(null)
       closeDialog()
@@ -156,14 +174,26 @@ function NewImportDialogContent({
     if (!canSubmit || busy || submittingRef.current || closedRef.current) return
     setSubmitError(null)
     if (mode === 'pdf') {
-      await pdf.submit({
-        paper_title: paperTitle.trim() || undefined,
-        subject,
-        source_edition: sourceEdition,
-        metadata_course_scope: metadataScope,
-        ...MINERU_REGION_SELECTION,
-        review_mode: 'automatic',
-      }, notifyPdfImported)
+      const pdfMetadata: LocalPdfMetadata = isEnglishSubject(subject)
+        ? {
+            paper_title: paperTitle.trim() || undefined,
+            subject,
+            grade,
+            region: SHANGHAI_REGION,
+            stage: HIGH_SCHOOL_STAGE,
+            source_edition: sourceEdition,
+            ...MINERU_REGION_SELECTION,
+            review_mode: 'automatic',
+          }
+        : {
+            paper_title: paperTitle.trim() || undefined,
+            subject,
+            source_edition: sourceEdition,
+            metadata_course_scope: metadataScope,
+            ...MINERU_REGION_SELECTION,
+            review_mode: 'automatic',
+          }
+      await pdf.submit(pdfMetadata, notifyPdfImported)
       return
     }
     submittingRef.current = true
@@ -171,15 +201,26 @@ function NewImportDialogContent({
     setZjwRefreshError(null)
     const generation = generationRef.current
     try {
-      const result = await createZjwBatch({
-        urls: classification.acceptedUrls,
-        subject,
-        auto_paginate: autoPaginate,
-        source_edition: sourceEdition,
-        metadata_course_scope: metadataScope,
-        ...ZJW_QUESTION_SELECTION,
-        review_mode: 'automatic',
-      })
+      const zjwPayload: ZjwBatchRequest = isEnglishSubject(subject)
+        ? {
+            urls: classification.acceptedUrls,
+            subject,
+            grade,
+            auto_paginate: autoPaginate,
+            source_edition: sourceEdition,
+            ...ZJW_QUESTION_SELECTION,
+            review_mode: 'automatic',
+          }
+        : {
+            urls: classification.acceptedUrls,
+            subject,
+            auto_paginate: autoPaginate,
+            source_edition: sourceEdition,
+            metadata_course_scope: metadataScope,
+            ...ZJW_QUESTION_SELECTION,
+            review_mode: 'automatic',
+          }
+      const result = await createZjwBatch(zjwPayload)
       if (!mountedRef.current || closedRef.current || generation !== generationRef.current) return
       setAcceptedZjw(result)
       await notifyZjwImported(result, generation)
@@ -215,7 +256,7 @@ function NewImportDialogContent({
             <h2 id={titleId} className="text-xl font-semibold text-slate-950">新建导入</h2>
             <p className="mt-1 text-sm text-slate-500">支持组卷网链接、多份 PDF 或文件夹，提交后后台处理。</p>
           </div>
-          <button type="button" disabled={submitting} onClick={closeDialog} className="rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50">关闭</button>
+          <button type="button" disabled={submitting} onClick={closeDialog} className="shrink-0 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50">关闭</button>
         </header>
 
         <div className="space-y-5 px-6 py-5">
@@ -229,7 +270,8 @@ function NewImportDialogContent({
               items={pdf.items}
               skippedCount={pdf.skippedCount}
               paperTitle={pdf.submission ? pdf.submission.metadata.paper_title ?? '' : paperTitle}
-              subject={pdf.submission?.metadata.subject ?? subject}
+              subject={displayedSubject}
+              grade={displayedGrade}
               disabled={busy}
               started={pdf.started}
               limits={uploadLimits}
@@ -238,13 +280,20 @@ function NewImportDialogContent({
               onClear={() => { pdf.clear(); setPaperTitle('') }}
               onPaperTitleChange={setPaperTitle}
               onSubjectChange={updateSubject}
+              onGradeChange={(value) => { setGrade(value); setSubmitError(null) }}
             />
           ) : (
             <ZjwUrlForm
-              urls={urls} subject={subject} autoPaginate={autoPaginate} classification={classification}
+              urls={urls}
+              subject={subject}
+              grade={grade}
+              autoPaginate={autoPaginate}
+              classification={classification}
               disabled={busy || acceptedZjw !== null}
               onUrlsChange={(value) => { setUrls(value); setSubmitError(null) }}
-              onSubjectChange={updateSubject} onAutoPaginateChange={setAutoPaginate}
+              onSubjectChange={updateSubject}
+              onGradeChange={(value) => { setGrade(value); setSubmitError(null) }}
+              onAutoPaginateChange={setAutoPaginate}
             />
           )}
 
@@ -257,22 +306,28 @@ function NewImportDialogContent({
             <p className="text-xs text-slate-500">按原文件选择；答案与解析仅转录，不自动生成。</p>
           </fieldset>
 
-          <fieldset disabled={busy || (mode === 'pdf' ? pdf.started : acceptedZjw !== null)} className="space-y-2 rounded-xl border border-slate-200 p-3">
-            <legend className="px-1 text-sm font-semibold text-slate-900">发布后知识点与难度建议（可选）</legend>
-            <div className="flex flex-wrap gap-x-5 gap-y-2">
-              <label className="flex items-center gap-2 text-sm text-slate-700"><input type="radio" name={metadataName} value="off" checked={displayedMetadataScope === null} onChange={() => setMetadataScope(null)} />不自动分析（默认）</label>
-              {(metadataOption?.scopes ?? [
-                { value: 'hs_required' as const, label: '高中必修' },
-                { value: 'hs_required_plus_selective' as const, label: '高中必修＋选择性必修' },
-              ]).map((scope) => (
-                <label key={scope.value} className="flex items-center gap-2 text-sm text-slate-700"><input type="radio" name={metadataName} value={scope.value} disabled={metadataOption?.available !== true} checked={displayedMetadataScope === scope.value} onChange={() => setMetadataScope(scope.value)} />{scope.label}</label>
-              ))}
-            </div>
-            <p className="text-xs leading-5 text-slate-500">启用会新增付费模型调用；只在新正式题发布后异步生成建议，不阻断入库。知识点与难度须在题目详情人工确认；不对重复关联的旧题补跑。</p>
-            {metadataOption?.available !== true ? <p className="text-xs text-amber-800">{metadataOption?.reason || '暂未取得可用的元数据分析配置；仍可选择不分析并正常导入。'}</p> : (
-              <p className="text-xs text-slate-500">分析模型：{metadataOption.model_name}；定向复核模型：{metadataOption.review_model_name}。提交时冻结所选配置，重试不自动换模型。</p>
-            )}
-          </fieldset>
+          {isEnglish ? (
+            <section aria-label="发布后知识点与难度建议" className="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs leading-5 text-slate-600">
+              英语暂不启用数学知识点与三维难度建议；本次导入不选择也不发送课程范围参数，入库后保留原题与原解。
+            </section>
+          ) : (
+            <fieldset disabled={busy || (mode === 'pdf' ? pdf.started : acceptedZjw !== null)} className="space-y-2 rounded-xl border border-slate-200 p-3">
+              <legend className="px-1 text-sm font-semibold text-slate-900">发布后知识点与难度建议（可选）</legend>
+              <div className="flex flex-wrap gap-x-5 gap-y-2">
+                <label className="flex items-center gap-2 text-sm text-slate-700"><input type="radio" name={metadataName} value="off" checked={displayedMetadataScope === null} onChange={() => setMetadataScope(null)} />不自动分析（默认）</label>
+                {(metadataOption?.scopes ?? [
+                  { value: 'hs_required' as const, label: '高中必修' },
+                  { value: 'hs_required_plus_selective' as const, label: '高中必修＋选择性必修' },
+                ]).map((scope) => (
+                  <label key={scope.value} className="flex items-center gap-2 text-sm text-slate-700"><input type="radio" name={metadataName} value={scope.value} disabled={metadataOption?.available !== true} checked={displayedMetadataScope === scope.value} onChange={() => setMetadataScope(scope.value)} />{scope.label}</label>
+                ))}
+              </div>
+              <p className="text-xs leading-5 text-slate-500">启用会新增付费模型调用；只在新正式题发布后异步生成建议，不阻断入库。知识点与难度须在题目详情人工确认；不对重复关联的旧题补跑。</p>
+              {metadataOption?.available !== true ? <p className="text-xs text-amber-800">{metadataOption?.reason || '暂未取得可用的元数据分析配置；仍可选择不分析并正常导入。'}</p> : (
+                <p className="text-xs text-slate-500">分析模型：{metadataOption.model_name}；定向复核模型：{metadataOption.review_model_name}。提交时冻结所选配置，重试不自动换模型。</p>
+              )}
+            </fieldset>
+          )}
 
           {recognitionOptions === null && !recognitionOptionsFailed ? <p role="status" className="text-xs text-slate-500">正在读取导入流程、识别模型和导入容量…</p> : null}
           {mode === 'pdf' && recognitionOptions !== null ? <MineruRegionRoute option={regionOption} /> : null}
@@ -346,7 +401,7 @@ function NewImportDialogContent({
 function lastSubject() {
   if (typeof window === 'undefined') return 'math'
   try {
-    return localStorage.getItem('question-bank:last-subject') || 'math'
+    return normalizeSubjectParam(localStorage.getItem('question-bank:last-subject')) ?? 'math'
   } catch {
     return 'math'
   }

@@ -32,6 +32,7 @@ import {
 } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { useAuth } from '@/lib/auth/AuthProvider'
+import { subjectLabel, supportsAiSolution } from '@/lib/subjects'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toPaperView } from '@/lib/view-models/papers'
 import { questionPreview } from '@/lib/view-models/question-preview'
@@ -188,7 +189,16 @@ export function PaperDetail({ paperId, initialTab = 'questions' }: { paperId: st
         <div className="min-w-0 flex-1 basis-64">
         <Link href="/papers" className="text-sm text-slate-500 hover:text-slate-900">← 返回试卷库</Link>
         <h1 className="mt-1 text-base font-semibold text-slate-900 [overflow-wrap:anywhere] sm:text-xl">{view.title}</h1>
-        {view.sourceLabel ? <p className="mt-1 text-xs text-slate-600">{view.sourceLabel}</p> : null}
+        {paper.subject || view.sourceLabel ? (
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+            {paper.subject ? (
+              <span className="rounded bg-blue-50 px-2 py-0.5 font-medium text-blue-700">
+                {subjectLabel(paper.subject)}
+              </span>
+            ) : null}
+            {view.sourceLabel ? <p>{view.sourceLabel}</p> : null}
+          </div>
+        ) : null}
         </div>
         <button type="button" aria-expanded={editing} onClick={() => setEditing(!editing)}
           className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 hover:bg-slate-50">
@@ -237,12 +247,12 @@ export function PaperDetail({ paperId, initialTab = 'questions' }: { paperId: st
         </div>
         <div role="tabpanel" className={tab === 'reader' ? 'min-w-0' : 'mt-4 rounded-xl border border-slate-200 bg-white p-4'}>
           {tab === 'reader' ? (
-            <PaperReader items={questions} paperId={paper.id} paperTitle={view.title} onRefresh={async () => {
+            <PaperReader items={questions} paperId={paper.id} paperTitle={view.title} paperSubject={paper.subject} onRefresh={async () => {
               const result = await getPaperQuestions(paper.id)
               setQuestions(result.items)
             }} />
           ) : null}
-          {tab === 'questions' ? <QuestionRelations key={paper.id} items={questions} paperId={paper.id} /> : null}
+          {tab === 'questions' ? <QuestionRelations key={paper.id} items={questions} paperId={paper.id} subject={paper.subject} /> : null}
           {tab === 'source' ? <SourceInformation paper={paper} /> : null}
           {tab === 'history' ? (
             <div className="space-y-4">
@@ -298,10 +308,13 @@ function questionLink(paperId: string, item: PaperQuestionDto, solutionView?: st
   }
 }
 
-function QuestionRelations({ items, paperId }: { items: PaperQuestionDto[]; paperId: string }) {
+function QuestionRelations({ items, paperId, subject }: { items: PaperQuestionDto[]; paperId: string; subject: string | null }) {
   if (items.length === 0) return <p className="py-8 text-center text-sm text-slate-500">暂无题目</p>
+  const allowAi = supportsAiSolution(subject)
+  const displayItems = allowAi ? items : items.map((item) => (item.pilot_solution ? { ...item, pilot_solution: null } : item))
+  const visibleViews = allowAi ? solutionViews : solutionViews.filter((item) => item.value === 'original')
   return (
-    <PaperPilotList items={items}>
+    <PaperPilotList items={displayItems}>
       {(item) => {
         return (
           <>
@@ -318,7 +331,7 @@ function QuestionRelations({ items, paperId }: { items: PaperQuestionDto[]; pape
             </Link>
             {item.has_zjw_annotated_source ? (
               <div className="mt-3 flex flex-wrap gap-2">
-                {solutionViews.map(({ value, label }) => (
+                {visibleViews.map(({ value, label }) => (
                   <Link
                     key={value}
                     href={questionLink(paperId, item, value)}
