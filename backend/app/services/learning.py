@@ -1,5 +1,6 @@
 """按记录者隔离学情。档案行是读快照与写事务的共同锁点。"""
 
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import TypeVar
 from uuid import UUID
@@ -7,7 +8,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.learning import LearningExam, LearningStudent, LearningTask
+from app.models.learning import LearningExam, LearningGrading, LearningStudent, LearningTask
 from app.models.paper import Paper
 from app.schemas.learning import (
     Exam, ExamInput, ExamUpdate, Student, StudentDetail, StudentInput, StudentUpdate,
@@ -15,6 +16,7 @@ from app.schemas.learning import (
 )
 from app.utils.errors import BusinessError, ErrorCode
 
+GRADING_MAX_AGE = timedelta(minutes=15)
 _Child = TypeVar("_Child", LearningExam, LearningTask)
 
 
@@ -63,17 +65,19 @@ async def list_students(db: AsyncSession, owner_id: UUID) -> list[Student]:
     return [Student.model_validate(row) for row in rows]
 
 
-def _exam_view(record: LearningExam, title: str | None) -> Exam:
+def _exam_view(record: LearningExam, title: str | None, grading_id: UUID | None = None) -> Exam:
     result = Exam.model_validate(record)
     result.paper_title = title
+    result.grading_id = grading_id
     return result
 
 
 async def detail(db: AsyncSession, owner_id: UUID, student_id: UUID) -> StudentDetail:
     student = await _owned_student(db, owner_id, student_id, read=True)
     exams = await db.execute(
-        select(LearningExam, Paper.paper_title)
+        select(LearningExam, Paper.paper_title, LearningGrading.id)
         .outerjoin(Paper, Paper.id == LearningExam.paper_id)
+        .outerjoin(LearningGrading, LearningGrading.exam_id == LearningExam.id)
         .where(LearningExam.student_id == student.id)
         .order_by(LearningExam.exam_date.desc(), LearningExam.created_at.desc(), LearningExam.id)
     )
@@ -83,7 +87,7 @@ async def detail(db: AsyncSession, owner_id: UUID, student_id: UUID) -> StudentD
     )
     return StudentDetail(
         student=Student.model_validate(student),
-        exams=[_exam_view(exam, title) for exam, title in exams],
+        exams=[_exam_view(*row) for row in exams],
         tasks=[Task.model_validate(task) for task in tasks],
     )
 
@@ -116,6 +120,11 @@ async def save_student(
 async def delete_student(db: AsyncSession, owner_id: UUID, student_id: UUID, version: int) -> None:
     student = await _owned_student(db, owner_id, student_id)
     _check_version(student, version)
+    if await db.scalar(select(LearningGrading.id).where(
+        LearningGrading.student_id == student_id, LearningGrading.status == "processing",
+        LearningGrading.created_at > datetime.now(timezone.utc) - GRADING_MAX_AGE,
+    )):
+        raise BusinessError(ErrorCode.RESOURCE_IN_USE, "答卷正在识别，请在识别结束后再删除学生")
     await db.delete(student)
     await db.flush()
 
@@ -124,8 +133,15 @@ async def save_exam(
     db: AsyncSession, owner_id: UUID, student_id: UUID, body: ExamInput, exam_id: UUID | None = None,
 ) -> Exam:
     student = await _owned_student(db, owner_id, student_id)
+    grading_id = None
     if isinstance(body, ExamUpdate):
         exam = await _child(db, student, LearningExam, exam_id, body.version)
+        grading_id = await db.scalar(select(LearningGrading.id).where(LearningGrading.exam_id == exam.id))
+        if grading_id:
+            scores = [{key: item[key] for key in ("subject", "score", "full_score")} for item in exam.scores]
+            incoming = [item.model_dump(include={"subject", "score", "full_score"}) for item in body.scores]
+            if incoming != scores or body.paper_id != exam.paper_id:
+                raise BusinessError(ErrorCode.RESOURCE_IN_USE, "本次成绩来自逐题批改，不能直接修改分数、学科或标准卷")
     else:
         exam = LearningExam(student_id=student.id)
 
@@ -151,7 +167,7 @@ async def save_exam(
     # 旧页面删除档案前必须看到这次子记录变更。
     student.version += 1
     await db.flush()
-    return _exam_view(exam, title)
+    return _exam_view(exam, title, grading_id)
 
 
 async def save_task(

@@ -5,7 +5,7 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
-    CheckConstraint, DateTime, ForeignKey, Index, Numeric, String, UniqueConstraint, func,
+    CheckConstraint, DateTime, ForeignKey, Index, Numeric, String, UniqueConstraint, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -73,3 +73,42 @@ class LearningTask(_Record, Base):
     status: Mapped[str] = mapped_column(String(12))
     review_correct: Mapped[int | None]
     review_total: Mapped[int | None]
+
+
+class LearningGrading(_Record, Base):
+    """私有批改快照。只保存结构化题目，不保存学生原件或图像。"""
+
+    __tablename__ = "learning_gradings"
+    __table_args__ = (
+        UniqueConstraint("student_id", "request_id", name="uq_learning_grading_request"),
+        UniqueConstraint("exam_id", name="uq_learning_grading_exam"),
+        CheckConstraint("status IN ('processing','ready','failed','confirmed')", name="ck_learning_grading_status"),
+        CheckConstraint("(status = 'confirmed') = (exam_id IS NOT NULL)", name="ck_learning_grading_exam"),
+        CheckConstraint("(status = 'failed') = (error IS NOT NULL)", name="ck_learning_grading_error"),
+        CheckConstraint("jsonb_typeof(items) = 'array' AND (jsonb_array_length(items) > 0) = "
+                        "(status IN ('ready', 'confirmed'))", name="ck_learning_grading_items"),
+        Index("idx_learning_grading_student", "student_id", "created_at"),
+        Index("uq_learning_grading_active", "student_id", unique=True, postgresql_where=text("status = 'processing'")),
+        Index("idx_learning_grading_paper", "paper_id"),
+    )
+
+    student_id: Mapped[UUID] = mapped_column(ForeignKey("learning_students.id", ondelete="CASCADE"))
+    exam_id: Mapped[UUID | None] = mapped_column(ForeignKey("learning_exams.id", ondelete="CASCADE"))
+    paper_id: Mapped[UUID | None] = mapped_column(ForeignKey("papers.id", ondelete="SET NULL"))
+    paper_title: Mapped[str | None] = mapped_column(String(512))
+    paper_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    request_id: Mapped[UUID]
+    request_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(12))
+    page_count: Mapped[int]
+    error: Mapped[str | None] = mapped_column(String(512))
+    items: Mapped[list[dict]] = mapped_column(JSONB)
+
+
+class GradingReceipt(Base):
+    """删除答卷或考试后，仅保留已使用的提交编号，随学生档案一起清理。"""
+
+    __tablename__ = "learning_grading_receipts"
+
+    student_id: Mapped[UUID] = mapped_column(ForeignKey("learning_students.id", ondelete="CASCADE"), primary_key=True)
+    request_id: Mapped[UUID] = mapped_column(primary_key=True)

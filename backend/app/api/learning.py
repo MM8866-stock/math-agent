@@ -3,7 +3,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, get_current_identity
@@ -13,7 +13,8 @@ from app.schemas.learning import (
     Exam, ExamInput, ExamUpdate, Student, StudentDetail, StudentInput, StudentUpdate,
     Task, TaskInput, TaskUpdate,
 )
-from app.services import learning
+from app.schemas.learning_grading import Confirmation, GradingRun, GradingSummary, Revision
+from app.services import learning, learning_grading
 
 
 def _private(response: Response) -> None:
@@ -88,3 +89,44 @@ async def remove_task(
     student_id: UUID, task_id: UUID, version: DeleteVersion, actor: Actor, db: Db,
 ) -> None:
     await learning.delete_child(db, actor.user_id, student_id, LearningTask, task_id, version)
+
+
+@router.get("/students/{student_id}/gradings")
+async def list_gradings(student_id: UUID, actor: Actor, db: Db) -> list[GradingSummary]:
+    return await learning_grading.list_runs(db, actor.user_id, student_id)
+
+
+@router.post("/students/{student_id}/gradings", status_code=202, openapi_extra={
+    "requestBody": {"required": False, "content": {
+        media_type: {"schema": {"type": "string", "format": "binary"}}
+        for media_type in ("application/pdf", "image/png", "image/jpeg")
+    }},
+})
+async def start_grading(
+    student_id: UUID, request_id: UUID, actor: Actor, db: Db, request: Request, background: BackgroundTasks,
+    paper_id: UUID | None = None, extension: str | None = Query(None, max_length=8),
+) -> GradingRun:
+    """可直接发送私有答卷原始字节。只传标准卷编号则创建手填草稿，不调用视觉模型。"""
+    return await learning_grading.start(
+        db, actor.user_id, student_id, request_id, paper_id, request, extension, background,
+    )
+
+
+@router.get("/students/{student_id}/gradings/{run_id}")
+async def get_grading(student_id: UUID, run_id: UUID, actor: Actor, db: Db) -> GradingRun:
+    return await learning_grading.get_run(db, actor.user_id, student_id, run_id)
+
+
+@router.patch("/students/{student_id}/gradings/{run_id}")
+async def revise_grading(student_id: UUID, run_id: UUID, body: Revision, actor: Actor, db: Db) -> GradingRun:
+    return await learning_grading.revise(db, actor.user_id, student_id, run_id, body)
+
+
+@router.post("/students/{student_id}/gradings/{run_id}/confirm")
+async def confirm_grading(student_id: UUID, run_id: UUID, body: Confirmation, actor: Actor, db: Db) -> GradingRun:
+    return await learning_grading.confirm(db, actor.user_id, student_id, run_id, body)
+
+
+@router.delete("/students/{student_id}/gradings/{run_id}", status_code=204)
+async def discard_grading(student_id: UUID, run_id: UUID, version: DeleteVersion, actor: Actor, db: Db) -> None:
+    await learning_grading.discard(db, actor.user_id, student_id, run_id, version)

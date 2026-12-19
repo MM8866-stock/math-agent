@@ -1,0 +1,62 @@
+"""学情答卷的私有工作区。编辑只允许作答、分值与教师意见，禁止客户端回传题目或总分。"""
+
+from datetime import datetime
+from typing import Annotated, Literal, Self
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from app.schemas.learning import Amount, Day, Label, Subject, Version
+from app.schemas.learning_grading_items import MAX_ITEMS, GradeItem
+
+
+class GradingSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    version: int
+    status: Literal["processing", "ready", "failed", "confirmed"]
+    paper_id: UUID | None
+    paper_title: str | None
+    exam_id: UUID | None
+    exam_name: str | None = None
+    created_at: datetime
+    error: str | None
+    page_count: int
+
+
+class GradingRun(GradingSummary):
+    items: list[GradeItem]
+
+
+class GradeEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    index: int = Field(strict=True, ge=0, lt=MAX_ITEMS)
+    answer: Annotated[str, StringConstraints(strip_whitespace=True, max_length=12_000, pattern=r"^[^\x00]*$")] | None
+    full_score: Annotated[Amount, Field(gt=0)] | None
+    manual_score: Amount | None
+    note: Annotated[Label, Field(max_length=4000)] | None
+
+    @model_validator(mode="after")
+    def validate_score(self) -> Self:
+        if self.manual_score is not None and (self.full_score is None or self.manual_score > self.full_score):
+            raise ValueError("人工给分需在本题满分以内")
+        return self
+
+
+class Revision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: Version
+    edits: list[GradeEdit] = Field(min_length=1, max_length=MAX_ITEMS)
+
+
+class Confirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: Version
+    name: Label = Field(max_length=120)
+    subject: Subject
+    category: Label = Field(max_length=40)
+    exam_date: Day

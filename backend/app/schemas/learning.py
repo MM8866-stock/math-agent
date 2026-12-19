@@ -99,6 +99,7 @@ class ExamUpdate(ExamInput):
 class Exam(ExamUpdate):
     id: UUID
     paper_title: str | None = None
+    grading_id: UUID | None = None
 
 
 class TaskInput(_Fields):
