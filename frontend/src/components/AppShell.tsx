@@ -9,6 +9,7 @@ import {
   BookOpenCheck,
   ClipboardCheck,
   FileStack,
+  GraduationCap,
   Layers,
   ListChecks,
   LogOut,
@@ -58,6 +59,7 @@ const navigationGroups: ReadonlyArray<NavigationGroup> = [
     title: '教学应用',
     items: [
       { href: '/paper-composer', label: '智能组卷', icon: ListChecks },
+      { href: '/learning', label: '学情分析', icon: GraduationCap },
     ],
   },
   {
@@ -214,7 +216,7 @@ function AuthenticatedShell({ children }: AppShellProps) {
 
   return (
     <div className="min-h-screen bg-slate-50/70 md:flex">
-      <header className="border-b border-slate-800/80 bg-slate-900 text-slate-100 shadow-xl md:sticky md:top-0 md:flex md:h-screen md:w-64 md:flex-col md:border-b-0 md:border-r md:border-slate-800">
+      <header className={`border-b border-slate-800/80 bg-slate-900 text-slate-100 shadow-xl md:sticky md:top-0 md:flex md:h-screen md:w-64 md:flex-col md:border-b-0 md:border-r md:border-slate-800 ${pathname === '/learning' ? 'print:hidden' : ''}`}>
         <div className="flex items-center justify-between px-5 py-4 md:block md:px-6 md:py-6">
           <Link href="/imports" className="group flex items-center gap-3">
             <div className="flex size-9 items-center justify-center rounded-xl bg-gradient-to-tr from-indigo-600 via-blue-600 to-sky-400 text-white shadow-md shadow-indigo-500/20 transition-transform group-hover:scale-105">

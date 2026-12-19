@@ -1,4 +1,9 @@
-import type { Exam, Profile } from '@/lib/api/learning'
+import type { Exam, Profile, Student } from '@/lib/api/learning'
+
+// 按录入精度先转为整数再求百分比，避免 58 / 100 * 100 被判成未达到 58%。
+export function scoreRate(score: number | null, full: number) {
+  return score === null || full <= 0 ? null : Math.round(score * 100) * 100 / Math.round(full * 100)
+}
 
 // 输入至多两位小数。以百分之一分求和，避免 0.1 + 0.2 显示为长小数。
 export function examTotal(exam: Exam) {
@@ -13,7 +18,7 @@ export function examTotal(exam: Exam) {
   return {
     score: missing ? null : points / 100,
     full: possible / 100,
-    rate: missing || !possible ? null : points / possible * 100,
+    rate: missing || !possible ? null : points * 100 / possible,
     missing,
   }
 }
@@ -41,7 +46,7 @@ export function trend(exams: Exam[], subject: string, category: string) {
     if (!subject && !sameSubjects(exam, anchor)) return []
     const { score, full, rate } = item ? {
       score: item.score, full: item.full_score,
-      rate: item.score === null ? null : item.score / item.full_score * 100,
+      rate: scoreRate(item.score, item.full_score),
     } : examTotal(exam)
     return [{
       exam, score, full, rate,
@@ -75,19 +80,18 @@ export function summarize({ student, exams: records, tasks }: Profile, today = l
   const praise: string[] = []
   if (overdue.length) focus.push(`「${overdue[0].title}」已过截止日期 ${overdue[0].due_date}，请确认完成进度。`)
   if (latest) {
-    const results = latest.scores.flatMap(row => row.score === null ? [] : [{
-      subject: row.subject, rate: row.score / row.full_score * 100,
-      meetsGoal: Math.round(row.score * 100) * 10000 >=
-        Math.round(row.full_score * 100) * Math.round(student.target_rate * 100),
-    }]).sort((a, b) => a.rate - b.rate)
+    const results = latest.scores.flatMap(row => {
+      const rate = scoreRate(row.score, row.full_score)
+      return rate === null ? [] : [{ subject: row.subject, rate }]
+    }).sort((a, b) => a.rate - b.rate)
     const weakest = results[0]
-    if (!weakest.meetsGoal) {
+    if (weakest.rate < student.target_rate) {
       const gap = student.target_rate - weakest.rate
       const margin = gap < 0.1 ? '不足 0.1' : gap.toFixed(1)
       focus.push(`${latest.name}中，${weakest.subject}得分率为 ${weakest.rate.toFixed(1)}%，距目标还差${margin} 个百分点。可先复盘这科的失分题。`)
     }
     const best = results[results.length - 1]
-    if (best.meetsGoal) {
+    if (best.rate >= student.target_rate) {
       praise.push(`${latest.name}中，${best.subject}得分率达到 ${best.rate.toFixed(1)}%，已达到 ${student.target_rate}% 的目标。`)
     }
     const latestRate = examTotal(latest).rate
@@ -110,4 +114,17 @@ export function summarize({ student, exams: records, tasks }: Profile, today = l
     exams, latest, previous, subjects, pending, overdue, awaiting, reviewCorrect, reviewTotal,
     verifiedCount: verified.length, focus, praise,
   }
+}
+
+/** 生成历史报告时，只引用本次及此前的考试，避免用后来的成绩评价当时的表现。 */
+export function reportSummary(student: Student, selected: Exam, exams: Exam[]) {
+  const history = exams.filter(exam => exam.id === selected.id || exam.exam_date < selected.exam_date)
+  const summary = summarize({ student, exams: history, tasks: [] })
+  if (!hasScore(selected)) {
+    return {
+      exams: [selected], previous: null, focus: ['本场考试尚无有效成绩，暂不评价得分和进退。'],
+      praise: [],
+    }
+  }
+  return summary
 }

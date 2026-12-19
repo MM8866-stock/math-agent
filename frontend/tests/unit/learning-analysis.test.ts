@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { examTotal, summarize, trend } from '@/features/learning/analysis'
+import { examTotal, reportSummary, scoreRate, summarize, trend } from '@/features/learning/analysis'
 import { exampleProfile } from '@/features/learning/demo'
+import { formatScore } from '@/features/learning/formatters'
 import type { Exam, Score } from '@/lib/api/learning'
 
 const profile = exampleProfile(new Date(2026, 11, 19))
@@ -45,6 +46,8 @@ describe('学情统计口径', () => {
   })
 
   it('小数按录入精度求和，恰好达标不误报，差值不足 0.1 时明确提示', () => {
+    expect(formatScore(102.25)).toBe('102.25')
+    expect(scoreRate(58, 100)).toBe(58)
     expect(examTotal(exam('2026-10-01', [math(0.1), subject('英语', 0.2)])).score).toBe(0.3)
     const sample = { ...profile, tasks: [], student: { ...profile.student, target_rate: 58 } }
     const achieved = summarize({ ...sample, exams: [exam('2026-11-01', [math(58)])] })
@@ -52,6 +55,20 @@ describe('学情统计口径', () => {
     expect(achieved.praise[0]).toContain('已达到')
     const close = summarize({ ...sample, exams: [exam('2026-11-01', [math(57.99)])] })
     expect(close.focus[0]).toContain('不足 0.1')
+  })
+
+  it('回看旧考试只采用当时的记录，不把后续成绩或任务带入历史结论', () => {
+    const [latest, selected, prior] = profile.exams
+    const report = reportSummary(profile.student, selected, profile.exams)
+    expect(report.exams).toEqual([selected, prior])
+    expect(report.previous).toBe(prior)
+    expect(report.focus.join('')).not.toContain('已过截止日期')
+    expect(report.praise.join('')).not.toContain(latest.name)
+    const absent = exam('2026-12-25', [math(null)])
+    const waiting = reportSummary(profile.student, absent, [absent, ...profile.exams])
+    expect(waiting.previous).toBeNull()
+    expect(waiting.praise).toEqual([])
+    expect(waiting.focus[0]).toContain('尚无有效成绩')
   })
 
   it('按本地日历判断逾期，将完成与复查分开，复查正确率按题量汇总', () => {

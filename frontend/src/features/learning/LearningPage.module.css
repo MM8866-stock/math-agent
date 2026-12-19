@@ -1,0 +1,70 @@
+.shell {
+  min-height: 100dvh;
+  background: #f5f2ec;
+  color: #19283a;
+  font-variant-numeric: tabular-nums;
+}
+.toolbar, .identity, .controls, .controls button, .switcher, .notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.toolbar {
+  min-height: 64px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 12px clamp(16px, 3vw, 48px);
+  border-bottom: 1px solid #e5ded4;
+}
+.identity { min-width: 0; flex: 1; }
+.identity > svg { flex: none; color: #cf542f; }
+.title { white-space: nowrap; font-size: 14px; font-weight: 700; }
+.switcher { position: relative; min-width: 100px; max-width: 320px; }
+.switcher select {
+  background: #fff;
+  border: 1px solid #e2dbd0;
+  border-radius: 8px;
+  appearance: none;
+  padding: 7px 28px 7px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  min-width: 0;
+  width: 100%;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.switcher svg { position: absolute; right: 8px; pointer-events: none; }
+.school, .hint { color: #657185; font-size: 12px; }
+.school { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hint { color: #95531c; }
+.controls button, .notice button {
+  border: 1px solid #e2dbd0;
+  background: #fff;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-weight: 600;
+  font-size: 13px;
+  gap: 6px;
+  cursor: pointer;
+}
+.controls .primary { background: #1c3045; color: white; border-color: #1c3045; }
+.controls button:disabled { cursor: wait; opacity: 0.6; }
+.controls button:enabled:hover, .notice button:hover { border-color: #c95933; color: #ae4322; }
+.controls .primary:enabled:hover { background: #2e4661; color: white; border-color: #2e4661; }
+.toolbar :focus-visible, .notice button:focus-visible { outline: 3px solid #be542c; outline-offset: 3px; }
+.content { margin-inline: auto; max-width: 1740px; padding: 24px clamp(16px, 3vw, 48px) 48px; }
+.notice { min-height: 35vh; justify-content: center; font-size: 14px; }
+@media (max-width: 1180px) {
+  .school { display: none; }
+}
+@media (max-width: 960px) {
+  .identity { flex-basis: 100%; }
+  .controls { flex-wrap: wrap; gap: 8px; }
+  .switcher { flex: 1; }
+  .toolbar { gap: 12px; }
+  .content { padding-top: 18px; }
+}
+@media print {
+  .toolbar { display: none; }
+  .shell, .content { background: white; min-height: 0; padding: 0; }
+}
