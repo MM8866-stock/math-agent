@@ -4,6 +4,11 @@ from __future__ import annotations
 import math
 import re
 
+from app.services.imports.english_recognition import (
+    ENGLISH_SUBJECT,
+    GROUP_OR_NON_TOP_OPTION_KINDS,
+    bundle_english_meta,
+)
 from app.services.imports.layout_text_semantics import PROTECTED_MARKDOWN
 from app.services.imports.option_prefixes import (
     OPTION_MARKER_PATTERN, PREFIX_PROBLEM, leading_markers, prefix_conflicts, source_body_markers,
@@ -12,6 +17,9 @@ from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
 
 _STEM_ROLES = {"question_start", "question_body", "subquestion", "material"}
 _OPTION = re.compile(r"(?<!\S)" + OPTION_MARKER_PATTERN)
+_EXTENDED_OPTION = re.compile(
+    r"(?<!\S)(?:[([（]\s*([I-Z])\s*[)）]|[([（]?\b([I-Z])\s*[.．、)）])"
+)
 _BOUNDARY = re.compile(r"【(答案|解析|解答|备注|标注)】")
 
 
@@ -113,19 +121,26 @@ def _segments(content, *, explicit_graphics=False):
     return segments
 
 
-def _mixed_option_segments(segments, problems):
+def _mixed_option_segments(segments, problems, *, allow_extended_bank_guard=False):
     """MinerU 可把题面和整组选项合为一块；仅按连续显式标签切原字符范围。"""
     candidates, labels = {}, []
+    has_extended_bank_label = False
     for index, (field, piece) in enumerate(segments):
         block = piece["block"]
         mixed = field == "stem_markdown" and block["role"] in {"question_start", "question_body"} and not block.get("role_locked")
         if field != "options" and not mixed:
             continue
-        markers = list(_OPTION.finditer(_mask(block)[piece["start"]:piece["end"]]))
+        masked_slice = _mask(block)[piece["start"]:piece["end"]]
+        markers = list(_OPTION.finditer(masked_slice))
         labels.extend(marker.group(1) or marker.group(2) for marker in markers)
+        if allow_extended_bank_guard and _EXTENDED_OPTION.search(masked_slice):
+            has_extended_bank_label = True
         if mixed and markers:
             candidates[index] = markers[0].start() + piece["start"]
     if not candidates:
+        return segments
+    if has_extended_bank_label:
+        # 英语共享词库（如 A—K）含超出 H 的标签，必须保留在题干原文，严禁按顶层 A—H 拆分截断。
         return segments
     # 不猜缺项、不重排重复标签；不可靠的混排原文继续留在原字段供审核。
     if len(labels) < 2 or labels != [chr(ord("A") + index) for index in range(len(labels))]:
@@ -198,14 +213,14 @@ def _graphic_option_segments(segments, problems, *, unresolved=None):
     return result
 
 
-def _split_options(stream, problems, unassigned):
+def _split_options(stream, problems, unassigned, *, forbid_extended_bank=False):
     text = _join(stream)
     masked = "\n".join(_mask(p["block"])[p["start"]:p["end"]] for p in stream)
     markers = list(_OPTION.finditer(masked))
     labels = [m.group(1) or m.group(2) for m in markers]
     if not stream:
         return {}, {}
-    if not markers or labels != sorted(set(labels)):
+    if not markers or labels != sorted(set(labels)) or (forbid_extended_bank and _EXTENDED_OPTION.search(masked)):
         unassigned.extend(stream)
         problems.append("option_labels_unresolved")
         return {}, {}
@@ -619,12 +634,19 @@ def _explicit_text_segments(bundle, content, problems, *, skip):
     return result, choices, anchors
 
 
-def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict:
+def assemble_fields(bundle: dict, content: dict, *, source_edition=None, subject: str | None = None) -> dict:
     from app.services.imports.explicit_graphic_semantics import GRAPHIC_SEMANTICS_VERSION, graphic_channel
+
+    english_meta = bundle_english_meta(bundle)
+    is_english = subject == ENGLISH_SUBJECT or english_meta is not None
+    english_kind = english_meta.get("english_question_kind") if english_meta else None
+    non_top_option_group = is_english and english_kind in GROUP_OR_NON_TOP_OPTION_KINDS
 
     explicit = graphic_channel(bundle, content)
     fields = {key: [] for key in ("stem_markdown", "answer", "solution", "notes_text")}
     unassigned, problems = [], []
+    if english_meta:
+        problems.extend(english_meta.get("english_problems") or [])
     mappings, figure_targets, hidden_figures = [], {}, set()
     student = source_edition == "student"
     graphic_problems, unresolved_graphics = [], []
@@ -636,13 +658,35 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
         from app.services.imports.reprint_review import assembly_decisions
         reprints, skip = assembly_decisions(bundle, content, student=student)
         segments, choices, anchors = _explicit_text_segments(bundle, content, problems, skip=skip)
+    elif non_top_option_group:
+        # 英语题组/填空/主观题（含共享词库 A—K 与多小题选项）整体保留在题干，严禁切入顶层 options。
+        raw_segments = _segments(content, explicit_graphics=explicit)
+        segments = []
+        for seg_field, piece in raw_segments:
+            if seg_field == "options":
+                option_unassigned.append(piece)
+                option_problems.append("option_labels_unresolved")
+            else:
+                segments.append((seg_field, piece))
+        choices, anchors = {}, {}
     else:
         # 冻结 v4/v5 数据仍保留原行为；v6 绝不进入文字归属推断。
-        segments = _mixed_option_segments(_segments(content, explicit_graphics=explicit), problems)
+        mixed_kwargs = {"allow_extended_bank_guard": True} if is_english else {}
+        segments = _mixed_option_segments(
+            _segments(content, explicit_graphics=explicit),
+            problems,
+            **mixed_kwargs,
+        )
         if not explicit:
             segments = _graphic_option_segments(segments, graphic_problems, unresolved=unresolved_graphics)
         option_stream = [piece for field, piece in segments if field == "options"]
-        choices, anchors = _split_options(option_stream, option_problems, option_unassigned)
+        split_kwargs = {"forbid_extended_bank": True} if is_english else {}
+        choices, anchors = _split_options(
+            option_stream,
+            option_problems,
+            option_unassigned,
+            **split_kwargs,
+        )
     graphic_problem_offset = len(problems)
     problems.extend(graphic_problems)
     if explicit:

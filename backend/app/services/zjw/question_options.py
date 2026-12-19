@@ -4,6 +4,17 @@ from __future__ import annotations
 
 import re
 
+from app.services.imports.english_recognition import validate_english_extract_fields
+
+
+def english_option_scope_error(raw: object) -> str | None:
+    """校验英语逐题识别的题型与选项作用域契约，阻断题组选项拆入顶层或共享词库 A—K 在 H 处截断。"""
+    try:
+        validate_english_extract_fields(raw)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
 
 def has_duplicate_option_table(raw: object) -> bool:
     """Only flag a whole table matching all labelled options, not arbitrary data tables.

@@ -17,6 +17,12 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
+from app.services.imports.english_recognition import (
+    ENGLISH_SUBJECT,
+    ENGLISH_WINDOWED_V6_LAYOUT_SUPPLEMENT,
+    LAYOUT_EXTRA_QUESTION_KEYS,
+    validate_english_layout_owner,
+)
 from app.services.imports.layout_graphic_semantics import graphic_binding_error
 from app.services.imports.layout_label_diagnostics import (
     OWNER_ROLE_ERRORS, label_result_diagnostics, owner_role_issues,
@@ -278,6 +284,11 @@ def build_prior_context(
                 "has_answer": bool(groups.get("answer")),
                 "has_solution": bool(groups.get("solution")),
                 "stem_preview": stem_preview,
+                **(
+                    {"english_question_kind": q["english_question_kind"]}
+                    if isinstance(q.get("english_question_kind"), str)
+                    else {}
+                ),
             }
         )
 
@@ -365,6 +376,11 @@ def build_window_request_text(
                     "question_no": q.get("question_no"),
                     "section_key": q.get("section_key"),
                     "stem_preview": _truncate_preview(str(q.get("stem_preview") or ""), 28),
+                    **(
+                        {"english_question_kind": q["english_question_kind"]}
+                        if isinstance(q.get("english_question_kind"), str)
+                        else {}
+                    ),
                 }
                 for q in prior_context.get("prior_questions") or []
             ],
@@ -383,7 +399,15 @@ def build_window_request_text(
         }
         minimal_ctx = {
             "prior_questions": [
-                {"question_key": q["question_key"], "question_no": q.get("question_no")}
+                {
+                    "question_key": q["question_key"],
+                    "question_no": q.get("question_no"),
+                    **(
+                        {"english_question_kind": q["english_question_kind"]}
+                        if isinstance(q.get("english_question_kind"), str)
+                        else {}
+                    ),
+                }
                 for q in prior_context.get("prior_questions") or []
             ],
             "prior_shared_materials": [
@@ -438,6 +462,7 @@ def validate_window_payload_v6(
     prior_material_keys: set[str],
     is_final_window: bool = False,
     label_contract_version: str | None = LABEL_CONTRACT_SOURCE_COMPLETE_V1,
+    subject: str | None = None,
 ) -> tuple[bool, str | None, dict]:
     """严格校验单个分页窗口的 V6 source_complete 响应。
 
@@ -495,7 +520,7 @@ def validate_window_payload_v6(
             previous = prior.get(question["question_key"])
             if previous and any(
                 question.get(key) and previous.get(key) and question[key] != previous[key]
-                for key in ("question_no", "section_key")
+                for key in ("question_no", "section_key", "english_question_kind")
             ):
                 return fail("续题编号或章节与前窗冲突，须重新定位", code="PRIOR_QUESTION_IDENTITY_CONFLICT")
             groups = question.get("blocks")
@@ -644,7 +669,7 @@ def validate_window_payload_v6(
 
     question_keys = _V6_QUESTION_KEYS
     if label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE:
-        question_keys = question_keys | {"reprint_block_ids"}
+        question_keys = question_keys | {"reprint_block_ids", *LAYOUT_EXTRA_QUESTION_KEYS}
     seen_window_qkeys: set[str] = set()
     for q_idx, q in enumerate(raw_questions):
         q_path = f"$.questions[{q_idx}]"
@@ -713,6 +738,18 @@ def validate_window_payload_v6(
         )
         if binding_err:
             return fail(binding_err, code="OWNER_BINDINGS_INCOMPLETE_OR_INVALID")
+        _ekind, _eprobs, english_err = validate_english_layout_owner(
+            q,
+            require_kind=(subject == ENGLISH_SUBJECT),
+            is_continuation_window=(qkey in prior_question_keys),
+            check_complete_choice_options=False,
+        )
+        if english_err:
+            return fail(
+                english_err,
+                code="ENGLISH_LAYOUT_CONTRACT_INVALID",
+                extra_issues=[{"code": "ENGLISH_LAYOUT_CONTRACT_INVALID", "count": 1}],
+            )
 
     for m_idx, mat in enumerate(raw_materials):
         m_path = f"$.shared_materials[{m_idx}]"
@@ -799,6 +836,16 @@ def merge_window_payloads_v6(payloads: list[dict]) -> dict:
                     "blocks": {role: list(ids) for role, ids in (raw_q.get("blocks") or {}).items()},
                     "graphic_bindings": deepcopy(raw_q.get("graphic_bindings") or []),
                     "text_bindings": deepcopy(raw_q.get("text_bindings") or []),
+                    **(
+                        {"english_question_kind": raw_q["english_question_kind"]}
+                        if isinstance(raw_q.get("english_question_kind"), str)
+                        else {}
+                    ),
+                    **(
+                        {"english_problems": list(dict.fromkeys(raw_q["english_problems"]))}
+                        if raw_q.get("english_problems")
+                        else {}
+                    ),
                 }
             else:
                 target = questions_by_key[qkey]
@@ -806,6 +853,12 @@ def merge_window_payloads_v6(payloads: list[dict]) -> dict:
                     target["question_no"] = raw_q["question_no"]
                 if not target.get("section_key") and raw_q.get("section_key"):
                     target["section_key"] = raw_q["section_key"]
+                if not target.get("english_question_kind") and isinstance(raw_q.get("english_question_kind"), str):
+                    target["english_question_kind"] = raw_q["english_question_kind"]
+                for prob in raw_q.get("english_problems") or []:
+                    target.setdefault("english_problems", [])
+                    if prob not in target["english_problems"]:
+                        target["english_problems"].append(prob)
                 for mkey in raw_q.get("shared_material_keys") or []:
                     if mkey not in target["shared_material_keys"]:
                         target["shared_material_keys"].append(mkey)
@@ -879,6 +932,11 @@ def restore_graphic_groups(payload, blocks, observation):
             restored.append(bid)
     if restored:
         observation["graphic_group_repairs"] = {"count": len(restored), "block_ids": restored[:12]}
+
+
+def english_windowed_v6_instruction(base_instruction: str) -> str:
+    """在标准分页滑窗 V6 提示词末尾追加上海高中英语专用题组与跨窗规则。"""
+    return base_instruction + ENGLISH_WINDOWED_V6_LAYOUT_SUPPLEMENT
 
 
 def nominate_continued_material(payload, prior_keys):

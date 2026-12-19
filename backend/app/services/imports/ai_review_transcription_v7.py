@@ -10,6 +10,11 @@ from pydantic import Field, JsonValue, ValidationInfo, field_validator, model_va
 from app.services.imports.ai_review_config import pdf_consistency
 from app.services.imports.ai_review_display import Action, IssueType, REPAIR_RULES, validate_repair_kind
 from app.services.imports.ai_review_text import structural_problem
+from app.services.imports.english_recognition import (
+    ENGLISH_AI_REVIEW_SUPPLEMENT,
+    ENGLISH_PROBLEM_FLAGS,
+    is_english_subject,
+)
 from app.services.questions.review_consistency import PDF_ISSUES, automatic_content_issues
 from app.services.questions.pdf_presentation import FigureAnchor, TeachingSection
 from app.services.imports.ai_review_compact import Evidence, _has_content
@@ -201,10 +206,19 @@ def validate_zjw_observation_scope(raw: dict, request: dict) -> bool:
     return correctable
 
 
+_ENGLISH_STRUCTURAL_MESSAGES: dict[str, str] = {
+    "listening_audio_missing": "听力题目缺少必需音频材料，请人工核对",
+    "shared_material_missing": "题目缺少所依赖的共享语篇或词库材料，请人工核对",
+    "cross_source_ownership_unresolved": "跨来源片段归属无法唯一证明，请人工核对",
+    "english_question_kind_unverified": "人工调整区域后英语题型待确认，请人工核对",
+}
+
+
 def _protected_state_codes(source_context):
-    return {"answer_source_state_conflict", "solution_source_state_conflict"} if (
-        source_context or {}
-    ).get("source_edition") == "student" else set()
+    codes = set(ENGLISH_PROBLEM_FLAGS) | {"english_question_kind_unverified"}
+    if (source_context or {}).get("source_edition") == "student":
+        codes |= {"answer_source_state_conflict", "solution_source_state_conflict"}
+    return codes
 
 
 def resolved_problem_codes(result, candidate, corrections, *, bundle, images, source_context):
@@ -404,7 +418,10 @@ def evaluate_transcription_v7_response(response: TranscriptionV7Response, reques
     remaining = list(decision.issues)
     context = request.get("source_context")
     for code in sorted(set(blockers) & _protected_state_codes(context)):
-        issue = {"code": "ai_review_structural_gate", "message": structural_problem(code)}
+        issue = {
+            "code": "ai_review_structural_gate",
+            "message": _ENGLISH_STRUCTURAL_MESSAGES.get(code) or structural_problem(code),
+        }
         if issue not in remaining:
             remaining.append(issue)
     final = {**candidate, **decision.corrections}
@@ -463,3 +480,10 @@ SYSTEM_PROMPT = BASE_SYSTEM_PROMPT + """
 逐项核实小问是否合并解答、是否新增标注，不以小问编号、页码、图片张数或相似度直接判错。
 
 原有非空 formulas 是已抽取公式的逐项核对索引，和正文中的内嵌公式不是重复；{"items":[...]} 与字符串数组形式均有效，准确无误直接填 match。不得为转换包装格式、排版空格或等价 LaTeX 改写，不得因已内嵌而清空非空索引，也不要把正文已清晰写出的未加定界符普通字母/记号（如 y轴中的 y、AB=2、AC）补入索引或对同形复用重数删重。仅当原公式本身残缺、乱码、关系符/数字/向量/绝对值等有误，或你在正文修正了公式内容时，才同步修正 formulas，保留不同步骤的合法复用。遇到叠印、疑似乱码须逐个核实关系符及两端所有数字与正负号；无法读清即报 problem，禁止由后文推断。"""
+
+
+def transcription_v7_system_prompt(*, pdf_mode: bool, source_context: dict) -> str:
+    """仅依据任务冻结的学科追加英语初审规则，保留历史数学提示词。"""
+    base = SYSTEM_PROMPT if pdf_mode else BASE_SYSTEM_PROMPT
+    is_english = is_english_subject(source_context)
+    return base + ENGLISH_AI_REVIEW_SUPPLEMENT if is_english else base

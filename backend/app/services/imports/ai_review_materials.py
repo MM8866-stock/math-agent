@@ -14,13 +14,13 @@ from app.services.imports.ai_review_config import (
 from app.services.imports.ai_review_safeguards import ZJW_ANSWER_LAYOUT
 from app.services.imports.ai_review_transcription_v6 import SYSTEM_PROMPT as V6_PROMPT
 from app.services.imports.ai_review_transcription_v7 import (
-    BASE_SYSTEM_PROMPT, SYSTEM_PROMPT as V7_PROMPT, TRANSCRIPTION_V7_SCHEMA,
-    ZJW_OBSERVATION_PROMPT, zjw_observation_limits,
+    TRANSCRIPTION_V7_SCHEMA, ZJW_OBSERVATION_PROMPT, transcription_v7_system_prompt, zjw_observation_limits,
 )
 from app.services.imports.ai_review_figure_safety import VERIFIED_FORMULA_IMAGES, FigureBindingError, figure_mapping
 from app.services.imports.ai_review_reprints import (
     REPRINT_PROMPT, REPRINT_TEXT_PROMPT, exclusion_pairs, review_hints, supports_exclusions,
 )
+from app.services.imports.english_recognition import ENGLISH_SUBJECT, is_english_subject
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES
 from app.services.imports.option_prefixes import option_display_preview, prefix_conflicts, source_body_markers
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
@@ -121,6 +121,8 @@ def source_context(job) -> dict:
     """来自任务冻结输入，不由模型猜测版本或获取范围。"""
     inputs = job.stage_inputs or {}
     context = {"pipeline_version": inputs.get("pipeline_version"), "source_edition": inputs.get("source_edition")}
+    if is_english_subject(inputs):
+        context["subject"] = ENGLISH_SUBJECT
     review = inputs.get("ai_review") or {}
     if (inputs.get("pipeline_version") == "mineru-region-v1" and inputs.get("source_type") != "pdf_manual"
             and "recognition_review" not in inputs):
@@ -328,7 +330,10 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
     prompt = V6_PROMPT
     if schema == TRANSCRIPTION_V7_SCHEMA:
         from app.services.questions.pdf_presentation import PDF_LINK_PROMPT, PDF_LINKS
-        prompt = V7_PROMPT if pdf_consistency({"source_context": context, "bundle": public_bundle}) else BASE_SYSTEM_PROMPT
+        prompt = transcription_v7_system_prompt(
+            pdf_mode=pdf_consistency({"source_context": context, "bundle": public_bundle}),
+            source_context=context,
+        )
         if context.get("presentation_policy") == PDF_LINKS:
             prompt += PDF_LINK_PROMPT
     if context.get("pipeline_version") == "mineru-region-v1" and (hints := review_hints(evidence)):

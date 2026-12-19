@@ -1,6 +1,12 @@
 """v6：保留块归题与图片绑定，在定位阶段明确全部文字字段与原文。"""
 from __future__ import annotations
 
+from app.services.imports.english_recognition import (
+    ENGLISH_SUBJECT,
+    ENGLISH_V6_LAYOUT_SUPPLEMENT,
+    LAYOUT_EXTRA_QUESTION_KEYS,
+    validate_english_layout_owner,
+)
 from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
 from app.services.imports.layout_label_diagnostics import OWNER_ROLE_ERRORS, owner_role_issues
 from app.services.imports.layout_labels_v5 import V5_INSTRUCTION, validate_block_labels_v5
@@ -88,9 +94,14 @@ V6_SOURCE_COMPLETE_V2_INSTRUCTION = V6_SOURCE_COMPLETE_V1_INSTRUCTION + notes_bi
 V6_SOURCE_COMPLETE_INSTRUCTION = V6_SOURCE_COMPLETE_V2_INSTRUCTION + reprint_instruction(LABEL_CONTRACT_SOURCE_COMPLETE)
 
 
+def english_v6_instruction(base_instruction: str) -> str:
+    """在标准 V6 定位提示词末尾追加上海高中英语专用题组与选项作用域规则。"""
+    return base_instruction + ENGLISH_V6_LAYOUT_SUPPLEMENT
+
+
 def validate_block_labels_v6(
     payload: object, blocks: list[dict], *, label_contract_version: str | None = None,
-    replay_verified_artifact: bool = False,
+    replay_verified_artifact: bool = False, subject: str | None = None,
 ):
     def invalid(message):
         return None, None, None, message
@@ -106,6 +117,7 @@ def validate_block_labels_v6(
     legacy = {**payload, "schema_version": LABEL_SCHEMA_VERSION_V5}
     owners = []
     suspects = []
+    require_english_kind = subject == ENGLISH_SUBJECT and not replay_verified_artifact
     for collection, owner_type, key_name in (
         ("questions", "question", "question_key"), ("shared_materials", "shared_material", "material_key"),
     ):
@@ -121,7 +133,23 @@ def validate_block_labels_v6(
                 if owner_type != "question" or label_contract_version != LABEL_CONTRACT_SOURCE_COMPLETE:
                     return invalid("该定位契约或归属不支持复印标记")
                 suspects.append((owner.get(key_name), owner["reprint_block_ids"]))
-            stripped.append({k: v for k, v in owner.items() if k not in {"text_bindings", "reprint_block_ids"}})
+            has_english_extra = any(k in owner for k in LAYOUT_EXTRA_QUESTION_KEYS)
+            if has_english_extra and owner_type != "question":
+                return invalid("共享材料不支持英语题目扩展字段")
+            if owner_type == "question" and (require_english_kind or has_english_extra):
+                if has_english_extra and not replay_verified_artifact and label_contract_version != LABEL_CONTRACT_SOURCE_COMPLETE:
+                    return invalid("该定位契约不支持英语题目扩展字段")
+                _ekind, _eprobs, english_err = validate_english_layout_owner(
+                    owner,
+                    require_kind=require_english_kind,
+                    check_complete_choice_options=not replay_verified_artifact,
+                )
+                if english_err:
+                    return invalid(english_err)
+            strip_keys = {"text_bindings", "reprint_block_ids"}
+            if owner_type == "question":
+                strip_keys |= LAYOUT_EXTRA_QUESTION_KEYS
+            stripped.append({k: v for k, v in owner.items() if k not in strip_keys})
         legacy[collection] = stripped
     labels, questions, shared, error = validate_block_labels_v5(legacy, blocks)
     if labels is None:

@@ -40,12 +40,19 @@ from app.models import AuditEvent, File, ImportJob, ImportJobStage, ImportJobSta
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
 from app.services.imports.layout_config import CROP_PROFILE
 from app.services.imports.layout_geometry import content_diagnostics
+from app.services.imports.english_recognition import (
+    ENGLISH_LAYOUT_PATCH_SUPPLEMENT,
+    ENGLISH_SUBJECT,
+    extract_english_layout_metadata,
+    is_english_subject,
+    validate_english_layout_payload,
+)
 from app.services.imports.layout_labels import LABEL_SCHEMA_VERSION_V4, V4_INSTRUCTION, manifest_from_block_labels
 from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
 from app.services.imports.layout_labels_v5 import V5_INSTRUCTION
 from app.services.imports.layout_labels_v6 import (
     V6_INSTRUCTION, V6_SOURCE_COMPLETE_INSTRUCTION, V6_SOURCE_COMPLETE_V1_INSTRUCTION,
-    V6_SOURCE_COMPLETE_V2_INSTRUCTION, reprint_instruction,
+    V6_SOURCE_COMPLETE_V2_INSTRUCTION, english_v6_instruction, reprint_instruction,
 )
 from app.services.imports.layout_label_diagnostics import correction_feedback
 from app.services.imports.layout_text_semantics import (
@@ -56,6 +63,7 @@ from app.services.imports.layout_windowing import (
     WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION,
     build_prior_context,
     build_window_request_text,
+    english_windowed_v6_instruction,
     merge_window_payloads_v6,
     nominate_continued_material,
     plan_layout_windows,
@@ -918,6 +926,9 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
             _route_result(attempt, "mineru_block_labels", "unavailable", f"参考图不可用：{_safe_error(exc)}")
     else:
         _route_result(attempt, "mineru_block_labels", "unavailable", images_reason or "冻结的模型不能接收图片")
+    is_english = is_english_subject(attempt.get("stage_inputs"))
+    subject = ENGLISH_SUBJECT if is_english else None
+    subject_kwargs = {"subject": subject} if is_english else {}
     last_error: Exception | None = None
     feedback = None
     last_payload: dict | None = None
@@ -949,13 +960,13 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                 observation.update({
                     "input_sha256": hashlib.sha256(patch_text.encode()).hexdigest(),
                     "input_chars": len(patch_text),
-                    "prompt_sha256": hashlib.sha256(_patch_instruction(patch_text).encode()).hexdigest(),
+                    "prompt_sha256": hashlib.sha256(_patch_instruction(patch_text, **subject_kwargs).encode()).hexdigest(),
                     "reference_images": 0,
                     "repair_mode": "targeted_patch",
                 })
                 patch_response = _call(
                     attempt,
-                    lambda: _request_label_patch(model, patch_text),
+                    lambda: _request_label_patch(model, patch_text, **subject_kwargs),
                     db=db,
                 )
                 payload = _apply_label_patch(last_payload, patch_response, current_plan["owners"], patch_text=patch_text)
@@ -967,13 +978,15 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                     leaves, max_chars=min(max_chars, model.max_input_chars),
                     text_bindings=label_schema_version == LABEL_SCHEMA_VERSION_V6, feedback=feedback,
                 )
-                instruction = _label_instruction(label_schema_version, contract)
+                instruction = _label_instruction(label_schema_version, contract, **subject_kwargs)
                 observation.update({
                     "input_sha256": hashlib.sha256(request_text.encode()).hexdigest(),
                     "input_chars": len(request_text), "prompt_sha256": hashlib.sha256(instruction.encode()).hexdigest(),
                     "reference_images": len(pages) if use_images else 0,
                 })
-                request_options = {"label_contract_version": contract, "feedback": feedback} if source_complete else {}
+                request_options: dict = {"label_contract_version": contract, "feedback": feedback} if source_complete else {}
+                if is_english:
+                    request_options["subject"] = ENGLISH_SUBJECT
                 payload = _call(
                     attempt,
                     lambda: _request_labels(
@@ -991,6 +1004,18 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
             )
             if manifest is None:
                 raise ImportStageError("REGION_LABELS_INVALID", stats.get("invalid_reason") or "标签结果无法用于切题")
+            if is_english:
+                english_err = validate_english_layout_payload(payload)
+                if english_err:
+                    stats["invalid_reason"] = english_err
+                    base_diag = stats.get("label_diagnostic") or {}
+                    stats["label_diagnostic"] = {
+                        **base_diag,
+                        "code": "ENGLISH_LAYOUT_CONTRACT_INVALID",
+                        "valid": False,
+                        "issues": [*(base_diag.get("issues") or []), {"code": "ENGLISH_LAYOUT_CONTRACT_INVALID"}],
+                    }
+                    raise ImportStageError("REGION_LABELS_INVALID", english_err)
         except ImportStageSuperseded:
             raise
         except Exception as exc:
@@ -1262,6 +1287,11 @@ def _targeted_patch_prompt(payload: dict, leaves: list[dict], plan: dict, *, con
             "blocks": owner.get("blocks"),
             "graphic_bindings": owner.get("graphic_bindings"),
             "text_bindings": owner.get("text_bindings"),
+            **(
+                {"english_question_kind": owner["english_question_kind"]}
+                if "english_question_kind" in owner
+                else {}
+            ),
         })
         groups = owner.get("blocks")
         if isinstance(groups, dict):
@@ -1289,12 +1319,23 @@ def _targeted_patch_prompt(payload: dict, leaves: list[dict], plan: dict, *, con
     }, ensure_ascii=False, separators=(",", ":"))
 
 
-def _patch_instruction(patch_text: str) -> str:
-    return layout_block_patch.INSTRUCTION if "block_conflicts" in json.loads(patch_text) else _TARGETED_PATCH_INSTRUCTION
+def _patch_instruction(patch_text: str, *, subject: str | None = None) -> str:
+    if "block_conflicts" in json.loads(patch_text):
+        return layout_block_patch.INSTRUCTION
+    if subject == ENGLISH_SUBJECT:
+        return _TARGETED_PATCH_INSTRUCTION + ENGLISH_LAYOUT_PATCH_SUPPLEMENT
+    return _TARGETED_PATCH_INSTRUCTION
 
 
-async def _request_label_patch(model, patch_text: str) -> dict:
-    return await _chat(model, _patch_instruction(patch_text), patch_text, reject_duplicate_keys=True, label_call=True)
+async def _request_label_patch(model, patch_text: str, *, subject: str | None = None) -> dict:
+    patch_inst_kwargs = {"subject": subject} if subject == ENGLISH_SUBJECT else {}
+    return await _chat(
+        model,
+        _patch_instruction(patch_text, **patch_inst_kwargs),
+        patch_text,
+        reject_duplicate_keys=True,
+        label_call=True,
+    )
 
 
 def _apply_label_patch(base_payload: dict, patch_response: object, allowed_owners: list[tuple[str, int]], *, patch_text: str) -> dict:
@@ -1330,23 +1371,32 @@ def _apply_label_patch(base_payload: dict, patch_response: object, allowed_owner
     return merged
 
 
-def _label_instruction(label_schema_version: str, label_contract_version: str | None) -> str:
+def _label_instruction(
+    label_schema_version: str,
+    label_contract_version: str | None,
+    *,
+    subject: str | None = None,
+) -> str:
     if not label_contract_supported(label_schema_version, label_contract_version):
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的定位契约不受支持", retryable=False)
     if label_schema_version == LABEL_SCHEMA_VERSION_V6 and label_contract_version is not None:
-        return (
+        base = (
             V6_SOURCE_COMPLETE_INSTRUCTION if label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE
             else V6_SOURCE_COMPLETE_V2_INSTRUCTION if label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE_V2
             else V6_SOURCE_COMPLETE_V1_INSTRUCTION
         )
+        return english_v6_instruction(base) if subject == ENGLISH_SUBJECT else base
     instructions = {LABEL_SCHEMA_VERSION_V4: V4_INSTRUCTION, LABEL_SCHEMA_VERSION_V5: V5_INSTRUCTION,
                     LABEL_SCHEMA_VERSION_V6: V6_INSTRUCTION}
     if label_schema_version not in instructions:
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的标签协议不受支持", retryable=False)
-    return instructions[label_schema_version]
+    base = instructions[label_schema_version]
+    if subject == ENGLISH_SUBJECT and label_schema_version == LABEL_SCHEMA_VERSION_V6:
+        return english_v6_instruction(base)
+    return base
 
 
-def _window_instruction(contract: str | None) -> str:
+def _window_instruction(contract: str | None, *, subject: str | None = None) -> str:
     """实际请求与续跑摘要共用一份窗口提示，旧协议保留原提示。"""
     base = WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION
     if contract == LABEL_CONTRACT_SOURCE_COMPLETE:
@@ -1354,7 +1404,10 @@ def _window_instruction(contract: str | None) -> str:
             "每道自动题恰好一个 question_start",
             "全卷每题共一个 question_start；prior_questions 已有的题目在本窗必须为零个",
         )
-    return base + notes_binding_instruction(contract) + reprint_instruction(contract)
+    instruction = base + notes_binding_instruction(contract) + reprint_instruction(contract)
+    if subject == ENGLISH_SUBJECT:
+        return english_windowed_v6_instruction(instruction)
+    return instruction
 
 
 async def _request_window_labels(
@@ -1366,6 +1419,7 @@ async def _request_window_labels(
     prior_context: dict | None = None,
     feedback: dict | None = None,
     label_contract_version: str | None = None,
+    subject: str | None = None,
 ) -> dict:
     """发送单个分页窗口的块清单、可选只读前序索引与本窗参考图。"""
     text = build_window_request_text(
@@ -1379,9 +1433,10 @@ async def _request_window_labels(
         if pages
         else text
     )
+    win_inst_kwargs = {"subject": subject} if subject == ENGLISH_SUBJECT else {}
     return await _chat(
         model,
-        _window_instruction(label_contract_version),
+        _window_instruction(label_contract_version, **win_inst_kwargs),
         content,
         reject_duplicate_keys=True,
         label_call=True,
@@ -1407,10 +1462,13 @@ def _locate_mineru_windowed(
     if not images_ok:
         _route_result(attempt, "mineru_block_labels", "unavailable", images_reason or "冻结的模型不能接收图片")
 
+    is_english = is_english_subject(attempt.get("stage_inputs"))
+    subject = ENGLISH_SUBJECT if is_english else None
+    subject_kwargs = {"subject": subject} if is_english else {}
     per_window_budget = _attempt_budget(attempt)
     total_call_budget = min(len(windows) * per_window_budget, _MAX_WINDOWED_CALLS)
     max_ref_bytes = int(budgets.get("max_reference_bytes", _MAX_REFERENCE_BYTES))
-    window_instruction = _window_instruction(contract)
+    window_instruction = _window_instruction(contract, **subject_kwargs)
 
     window_payloads: list[dict] = []
     accumulated_payload: dict | None = None
@@ -1468,6 +1526,7 @@ def _locate_mineru_windowed(
                     saved, window_blocks_list, prior_question_keys=prior_question_keys, prior_material_keys=prior_material_keys,
                     prior_context=prior_context,
                     is_final_window=(window.index == window.total - 1), label_contract_version=contract,
+                    **subject_kwargs,
                 )
                 if not ok:
                     raise ImportStageError("REGION_LABELS_INVALID", "已验收单窗重新校验未通过，不复用或自动重发", retryable=False)
@@ -1508,13 +1567,13 @@ def _locate_mineru_windowed(
                     observation.update({
                         "input_sha256": hashlib.sha256(patch_text.encode()).hexdigest(),
                         "input_chars": len(patch_text),
-                        "prompt_sha256": hashlib.sha256(_patch_instruction(patch_text).encode()).hexdigest(),
+                        "prompt_sha256": hashlib.sha256(_patch_instruction(patch_text, **subject_kwargs).encode()).hexdigest(),
                         "reference_images": 0,
                         "repair_mode": "targeted_patch",
                     })
                     patch_response = _call(
                         attempt,
-                        lambda: _request_label_patch(model, patch_text),
+                        lambda: _request_label_patch(model, patch_text, **subject_kwargs),
                         db=db,
                         call_budget=total_call_budget,
                     )
@@ -1544,6 +1603,7 @@ def _locate_mineru_windowed(
                             prior_context=prior_context,
                             feedback=feedback,
                             label_contract_version=contract,
+                            **subject_kwargs,
                         ),
                         db=db,
                         call_budget=total_call_budget,
@@ -1560,6 +1620,7 @@ def _locate_mineru_windowed(
                     prior_material_keys=prior_material_keys,
                     is_final_window=(window.index == window.total - 1),
                     label_contract_version=contract,
+                    **subject_kwargs,
                 )
                 stats["label_diagnostic"] = win_diag
                 if not ok:
@@ -1684,6 +1745,14 @@ def _locate_mineru_windowed(
             f"分页窗口合并后整卷校验未通过：{final_stats.get('invalid_reason') or '标签结果无法用于切题'}",
             retryable=False,
         )
+    if is_english:
+        english_err = validate_english_layout_payload(accumulated_payload)
+        if english_err:
+            raise ImportStageError(
+                "REGION_LABELS_INVALID",
+                f"分页窗口合并后英语协议校验未通过：{english_err}",
+                retryable=False,
+            )
     final_observation = {
         "windowed": True,
         "window_count": len(windows),
@@ -1712,10 +1781,11 @@ def _locate_mineru_windowed(
 
 async def _request_labels(
     model, blocks: list[dict], pages: list[bytes], *, max_chars: int, label_schema_version: str,
-    label_contract_version: str | None = None, feedback: dict | None = None,
+    label_contract_version: str | None = None, feedback: dict | None = None, subject: str | None = None,
 ) -> dict:
     """仅执行冻结协议/契约；纠错仍重发同一完整块清单与参考图。"""
-    instruction = _label_instruction(label_schema_version, label_contract_version)
+    label_inst_kwargs = {"subject": subject} if subject == ENGLISH_SUBJECT else {}
+    instruction = _label_instruction(label_schema_version, label_contract_version, **label_inst_kwargs)
     text = _label_request_text(
         blocks, max_chars=min(max_chars, model.max_input_chars),
         text_bindings=label_schema_version == LABEL_SCHEMA_VERSION_V6, feedback=feedback,
@@ -1770,6 +1840,8 @@ def _attach_mineru_evidence(db, job, attempt: dict, manifest: dict, source_sha: 
         "block_overrides": manifest.get("block_overrides") or [],
         "manual_regions": manifest.get("manual_regions") or [],
     })
+    if is_english_subject(job.stage_inputs):
+        regions["english_questions"] = extract_english_layout_metadata(attempt.get("raw_labels"), manifest)
 
 
 def _store_payload(db, job, payload: dict, source_sha: str, *, artifact_type: str, filename: str, prefix: str):

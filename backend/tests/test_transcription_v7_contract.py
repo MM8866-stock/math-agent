@@ -263,6 +263,22 @@ def test_new_job_freezes_wire_and_historical_job_keeps_v6_prompt(monkeypatch, ve
     from app.services.questions.pdf_presentation import PDF_LINK_PROMPT, PDF_LINKS
     assert frozen["ai_review"]["presentation_policy"] == PDF_LINKS
     assert req["messages"][0]["content"] == (new_prompt + PDF_LINK_PROMPT if version else old_prompt)
+    if version:
+        from app.services.imports.ai_review_safeguards import build_verification_request
+        from app.services.imports.english_recognition import ENGLISH_AI_REVIEW_SUPPLEMENT, ENGLISH_VERIFY_SUPPLEMENT
+
+        assert "subject" not in req["source_context"]
+        assert ENGLISH_AI_REVIEW_SUPPLEMENT not in req["messages"][0]["content"]
+        job.stage_inputs["subject"] = "english"
+        english = materials.prepare_request(None, job, candidate, binding=binding)
+        assert english["source_context"]["subject"] == "english"
+        assert ENGLISH_AI_REVIEW_SUPPLEMENT in english["messages"][0]["content"]
+        for request, is_english in ((req, False), (english, True)):
+            verification = build_verification_request(
+                request, original=request["candidate"], corrections={"stem_text": "Read the text."},
+                reasons=["stem_modified"],
+            )
+            assert (ENGLISH_VERIFY_SUPPLEMENT in verification["messages"][0]["content"]) is is_english
     job.stage_inputs["ai_review"]["response_schema"] = "unknown"
     with pytest.raises(BusinessError):
         ai_review_enabled(job.stage_inputs)

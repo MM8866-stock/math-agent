@@ -150,6 +150,49 @@ def assembly_sample(wire_data=None, *, contract=None):
     return bundle, content
 
 
+def test_english_cross_page_word_bank_stays_with_both_gaps():
+    from types import SimpleNamespace
+
+    from app.services.imports.english_recognition import (
+        english_pdf_input_fingerprint,
+        extract_english_layout_metadata,
+        resolve_bundle_english_meta,
+    )
+    from app.services.imports.stages.extract import validate_visual_result
+
+    blocks, payload = wire()
+    owner = payload["questions"][0]
+    owner.update(english_question_kind="vocabulary_bank", english_problems=[])
+    contract = LABEL_CONTRACT_SOURCE_COMPLETE
+    error = validate_block_labels_v6(payload, blocks, subject="english", label_contract_version=contract)[-1]
+    assert "禁止使用 blocks.option" in error
+    blocks[0]["text"] = "11. A. do B. go C. try D. set E. run F. see G. act H. get I. take J. adapt K. insist"
+    blocks[1]["text"] = "21. We ___ to change. 22. We ___ on it."
+    owner["blocks"] = {"question_start": ["start"], "question_body": ["mixed"]}
+    owner["text_bindings"] = [
+        {"block_id": row["id"], "segments": [{"field": "stem", "source_text": row["text"]}]}
+        for row in blocks
+    ]
+    assert validate_block_labels_v6(payload, blocks, subject="english", label_contract_version=contract)[-1] is None
+    bundle, content = assembly_sample((blocks, payload), contract=contract)
+    manifest = {"questions": [{**owner, "parts": bundle["parts"]}]}
+    metadata = extract_english_layout_metadata(payload, manifest)
+    job = SimpleNamespace(stage_outputs={"regions": {"english_questions": metadata}})
+    meta = resolve_bundle_english_meta(job, bundle)
+    assert meta["verified"] is True
+    bundle["_english_meta"] = meta
+    raw = assemble_fields(bundle, content, subject="english")
+    assert not raw["options"]
+    assert "I. take J. adapt K. insist" in raw["stem_markdown"]
+    assert blocks[1]["text"] in raw["stem_markdown"]
+    result = validate_visual_result(bundle, raw, source_order=1, subject="english", preserve_source_text=True)
+    assert result["resolved_question_type"] == "fill_blank"
+    assert english_pdf_input_fingerprint("original", {"subject": "math"}) == "original"
+    assert english_pdf_input_fingerprint("original", {"subject": "english"}, english_meta=meta) != "original"
+    bundle["parts"][1]["source"] = "manual"
+    assert resolve_bundle_english_meta(job, bundle)["verified"] is False
+
+
 def test_v6_real_question_tail_and_tightly_packed_a_bypass_all_text_guesses(
     monkeypatch,
 ):
