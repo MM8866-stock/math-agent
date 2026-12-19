@@ -1,0 +1,59 @@
+import { http, HttpResponse } from 'msw'
+import { expect, it } from 'vitest'
+import { api } from '@/lib/api/client'
+import { confirmGrading, reviseGrading, startGrading } from '@/lib/api/learningGrading'
+import { server } from '../msw/server'
+
+const url = 'http://localhost:3000/api/v1/learning/students/student/gradings'
+
+it('答卷原始字节只发往私有入口，不发送原文件名，重试保留请求编号', async () => {
+  const uploads: unknown[] = []
+  const file = new File(['%PDF-1.7'], '张同学姓名.PDF', { type: 'application/pdf' })
+  const params = { requestId: 'once', file, paperId: 'paper' }
+  // jsdom 的 File 无法由 MSW 的 Node Request 直接读取，在 Axios 传输边界核对字节。
+  const original = api.defaults.adapter
+  api.defaults.adapter = async config => {
+    expect(config.data).toBe(file)
+    const bytes = await new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result)
+      reader.onerror = () => reject(reader.error)
+      reader.readAsText(config.data)
+    })
+    uploads.push([new URL(api.getUri(config), location.href).href, config.headers.get('Content-Type'),
+      config.headers.get('X-CSRF-Request'), bytes])
+    return { data: { status: 'processing' }, config, status: 202, statusText: 'Accepted', headers: {} }
+  }
+  try {
+    await startGrading('student', params)
+    await startGrading('student', params)
+  } finally {
+    api.defaults.adapter = original
+  }
+  const expected = [url + '?request_id=once&paper_id=paper&extension=pdf', 'application/pdf', '1', '%PDF-1.7']
+  expect(uploads).toEqual([expected, expected])
+})
+
+it('手填试卷不上传文件，复核与确认分开且确认不接受浏览器计算的成绩', async () => {
+  const requests: unknown[] = []
+  server.use(
+    http.post(url, async ({ request }) => {
+      requests.push([request.url, await request.text()])
+      return HttpResponse.json({ status: 'ready' })
+    }),
+    http.patch(url + '/run', async ({ request }) => {
+      requests.push(await request.json())
+      return HttpResponse.json({ status: 'ready' })
+    }),
+    http.post(url + '/run/confirm', async ({ request }) => {
+      requests.push(await request.json())
+      return HttpResponse.json({ status: 'confirmed' })
+    }),
+  )
+  await startGrading('student', { requestId: 'once', file: null, paperId: 'paper' })
+  const edits = [{ index: 0, answer: 'C', full_score: 5, manual_score: 0, note: '审题有误' }]
+  await reviseGrading('student', 'run', 1, edits)
+  const exam = { name: '月考', subject: '数学', category: '月考', exam_date: '2026-12-10' }
+  await confirmGrading('student', 'run', 2, exam)
+  expect(requests).toEqual([[url + '?request_id=once&paper_id=paper', ''], { version: 1, edits }, { version: 2, ...exam }])
+})

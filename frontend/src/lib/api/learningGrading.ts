@@ -1,0 +1,83 @@
+import { api } from './client'
+
+export interface GradeItem {
+  key: string | null
+  number: string
+  stem: string
+  kind: 'choice' | 'fill_blank' | 'subjective' | 'proof' | 'unknown'
+  answer: string | null
+  reference: string | null
+  full_score: number | null
+  score: number | null
+  status: 'correct' | 'partial' | 'incorrect' | 'blank' | 'uncertain'
+  diagnosis: string
+  advice: string
+  knowledge: string[]
+  page: number | null
+  source: 'rule' | 'model' | 'review' | 'manual'
+}
+
+export interface GradingSummary {
+  id: string
+  version: number
+  status: 'processing' | 'ready' | 'failed' | 'confirmed'
+  paper_id: string | null
+  paper_title: string | null
+  exam_id: string | null
+  exam_name: string | null
+  created_at: string
+  error: string | null
+  page_count: number
+}
+
+export type GradingRun = GradingSummary & { items: GradeItem[] }
+
+export interface GradeEdit {
+  index: number
+  answer: string | null
+  full_score: number | null
+  manual_score: number | null
+  note: string | null
+}
+
+export interface GradeExamInput {
+  name: string
+  subject: string
+  category: string
+  exam_date: string
+}
+
+const collection = (studentId: string) => `/learning/students/${encodeURIComponent(studentId)}/gradings`
+const record = (studentId: string, id: string) => `${collection(studentId)}/${encodeURIComponent(id)}`
+
+export async function listGradings(studentId: string, signal?: AbortSignal) {
+  return (await api.get<GradingSummary[]>(collection(studentId), { signal })).data
+}
+
+export async function getGrading(studentId: string, id: string, signal?: AbortSignal) {
+  return (await api.get<GradingRun>(record(studentId, id), { signal })).data
+}
+
+// 原始文件直接传输，避免把学生姓名等原文件名写进请求地址或日志。
+export async function startGrading(
+  studentId: string, { requestId, file, paperId }: { requestId: string, file: File | null, paperId: string | null },
+) {
+  const suffix = file?.name.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase()
+  return (await api.post<GradingRun>(collection(studentId), file, {
+    params: { request_id: requestId, paper_id: paperId ?? undefined, extension: file ? suffix ?? 'invalid' : undefined },
+    headers: file ? { 'Content-Type': file.type || 'application/octet-stream' } : undefined,
+    timeout: 120_000,
+  })).data
+}
+
+export async function reviseGrading(studentId: string, id: string, version: number, edits: GradeEdit[]) {
+  return (await api.patch<GradingRun>(record(studentId, id), { version, edits })).data
+}
+
+export async function confirmGrading(studentId: string, id: string, version: number, exam: GradeExamInput) {
+  return (await api.post<GradingRun>(`${record(studentId, id)}/confirm`, { version, ...exam })).data
+}
+
+export async function discardGrading(studentId: string, id: string, version: number) {
+  await api.delete(record(studentId, id), { params: { version } })
+}

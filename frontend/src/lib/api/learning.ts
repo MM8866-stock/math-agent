@@ -37,7 +37,7 @@ export interface ExamInput extends Ranks {
   paper_id: string | null
 }
 
-export type Exam = ExamInput & Versioned & { paper_title: string | null }
+export type Exam = ExamInput & Versioned & { paper_title: string | null, grading_id?: string | null }
 
 export interface TaskInput {
   title: string
