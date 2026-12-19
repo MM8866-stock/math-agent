@@ -3,6 +3,7 @@
 import type {
   ComposerIdentity,
   ComposerOptions,
+  ComposerSubject,
   GenerateInput,
   GenerationResult,
   PaperListView,
@@ -38,8 +39,16 @@ export async function listPapers(page: number, pageSize: number, signal?: AbortS
   })).data
 }
 
-export async function getComposerOptions(signal?: AbortSignal): Promise<ComposerOptions> {
-  return (await api.get<ComposerOptions>('/paper-composer/options', { signal })).data
+export async function getComposerOptions(signal?: AbortSignal): Promise<ComposerOptions>
+export async function getComposerOptions(subject: ComposerSubject, signal?: AbortSignal): Promise<ComposerOptions>
+export async function getComposerOptions(
+  subjectOrSignal?: ComposerSubject | AbortSignal,
+  maybeSignal?: AbortSignal,
+): Promise<ComposerOptions> {
+  const subject = typeof subjectOrSignal === 'string' ? subjectOrSignal : undefined
+  const signal = typeof subjectOrSignal === 'string' ? maybeSignal : subjectOrSignal
+  const config = subject === 'english' ? { params: { subject: 'english' }, signal } : { signal }
+  return (await api.get<ComposerOptions>('/paper-composer/options', config)).data
 }
 
 export async function getComposerIdentity(signal?: AbortSignal): Promise<ComposerIdentity> {

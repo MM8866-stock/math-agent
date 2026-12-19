@@ -16,7 +16,7 @@ import {
 export type { ComposerEvent, ComposerState } from './types'
 
 export function conditionKey(conditions: ComposerConditions): string {
-  return JSON.stringify({
+  const base = {
     knowledge_mode: conditions.knowledge_mode,
     taxonomy_version_id: conditions.taxonomy_version_id?.toLowerCase() ?? null,
     knowledge_ids: [...new Set(conditions.knowledge_ids)].sort(),
@@ -27,7 +27,25 @@ export function conditionKey(conditions: ComposerConditions): string {
       subjective: conditions.counts.subjective,
       proof: conditions.counts.proof,
     },
+  }
+  const isLegacyMath = (conditions.subject === undefined || conditions.subject === 'math')
+    && (conditions.grade === undefined || conditions.grade === null)
+  if (isLegacyMath) return JSON.stringify(base)
+  return JSON.stringify({
+    subject: conditions.subject ?? 'math',
+    grade: conditions.grade ?? null,
+    ...base,
   })
+}
+
+export function conditionsFromKey(key: string | null): ComposerConditions | null {
+  if (key === null) return null
+  try {
+    const value: unknown = JSON.parse(key)
+    return isComposerConditions(value) ? value : null
+  } catch {
+    return null
+  }
 }
 
 export function initialComposerState(): ComposerState {
@@ -46,6 +64,7 @@ export function initialComposerState(): ComposerState {
     lastGeneration: null,
     preview: null,
     previewConditionKey: null,
+    resultConditionKey: null,
     resultStatus: null,
     counts: null,
     saveSeq: 0,
@@ -57,13 +76,8 @@ export function initialComposerState(): ComposerState {
 }
 
 function conditionsFor(operation: GenerationOperation): ComposerConditions | null {
-  try {
-    // 条件键由本模块生成，保留发起时的条件；草稿后续修改不能改变响应的计数依据。
-    const value: unknown = JSON.parse(operation.conditionKey)
-    return isComposerConditions(value) ? value : null
-  } catch {
-    return null
-  }
+  // 条件键由本模块生成，保留发起时的条件；草稿后续修改不能改变响应的计数依据。
+  return conditionsFromKey(operation.conditionKey)
 }
 
 function nextSequence(seq: number, previous: number): boolean {
@@ -104,6 +118,22 @@ export function composerReducer(state: ComposerState, event: ComposerEvent): Com
       const draft = copyConditions(event.conditions)
       return { ...state, draft, draftConditionKey: conditionKey(draft), error: null }
     }
+    case 'subjectChanged': {
+      if (state.generation !== null || state.save !== null || state.pendingSave !== null) return state
+      const draft = copyConditions(event.conditions)
+      return {
+        ...state,
+        draft,
+        draftConditionKey: conditionKey(draft),
+        preview: null,
+        previewConditionKey: null,
+        resultConditionKey: null,
+        resultStatus: null,
+        counts: null,
+        invalidPreviewId: null,
+        error: null,
+      }
+    }
     case 'generationStarted': {
       if (state.save !== null
         || state.pendingSave !== null
@@ -140,6 +170,7 @@ export function composerReducer(state: ComposerState, event: ComposerEvent): Com
         generation: null,
         preview: paper,
         previewConditionKey: paper === null ? null : operation.conditionKey,
+        resultConditionKey: operation.conditionKey,
         resultStatus: event.result.result_status,
         counts: event.result.counts,
         pendingSave: null,
@@ -236,6 +267,7 @@ export function composerReducer(state: ComposerState, event: ComposerEvent): Com
         draftConditionKey: event.conditionKey,
         preview: event.paper,
         previewConditionKey: event.conditionKey,
+        resultConditionKey: event.conditionKey,
         resultStatus: event.paper.result_status,
         counts: event.paper.counts,
         pendingSave,

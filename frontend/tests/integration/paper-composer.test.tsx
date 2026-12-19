@@ -78,6 +78,49 @@ afterEach(() => {
 })
 
 describe('ComposerPage form', () => {
+  it('only generates English for the chosen grade and keeps open answers out of the student print area', async () => {
+    const submissions: GenerateInput[] = []
+    const englishConditions = { ...conditionsA, subject: 'english', grade: '高二' }
+    const item = previewA.items[0]
+    const englishItem = {
+      ...item,
+      snapshot: { ...item.snapshot, subject: 'english', stem_text: 'Choose the best title.', answer_text: 'Unique answer key' },
+    }
+    server.use(
+      http.get(OPTIONS, ({ request }) => {
+        if (new URL(request.url).searchParams.get('subject') !== 'english') return HttpResponse.json(composerOptions)
+        return HttpResponse.json({
+          ...composerOptions, subject: 'english', question_types: ['choice', 'fill_blank', 'subjective'], taxonomies: [],
+        })
+      }),
+      http.post(GENERATE, async ({ request }) => {
+        submissions.push(await request.json() as GenerateInput)
+        return HttpResponse.json({
+          ...generationResultA, preview: { ...previewA, conditions: englishConditions, items: [englishItem] },
+        })
+      }),
+    )
+    render(<ComposerPage />)
+    await screen.findByRole('spinbutton', { name: '证明题题量' })
+    click('英语')
+    const grade = await screen.findByRole('combobox', { name: '上海高中年级' })
+    expect(screen.queryByRole('spinbutton', { name: '证明题题量' })).toBeNull()
+    expect(screen.queryByRole('radio', { name: '指定知识点' })).toBeNull()
+    click('自动生成')
+    expect(submissions).toHaveLength(0)
+    fireEvent.change(grade, { target: { value: '高二' } })
+    setCount('选择题题量', '1')
+    setCount('填空题题量', '0')
+    setCount('综合题（含整组语篇）题量', '0')
+    click('自动生成')
+    expect(await screen.findByText('Choose the best title.')).toBeVisible()
+    expect(submissions.map(({ conditions }) => conditions)).toEqual([englishConditions])
+    expect(screen.queryByText('Unique answer key')).toBeNull()
+    click('答案与解析')
+    expect(screen.getByText('Unique answer key').closest('[data-paper-print-hide]')).not.toBeNull()
+    expect(screen.getByText('Choose the best title.').closest('[data-paper-print-hide]')).toBeNull()
+  })
+
   it('starts with the documented defaults and no question or save action', async () => {
     render(<ComposerPage />)
 

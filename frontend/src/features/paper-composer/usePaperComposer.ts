@@ -5,13 +5,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { generatePreview, getComposerIdentity, getComposerOptions, getPaper, getPreview, savePreview } from '@/lib/api/paper-composer'
+import { replaceQueryParams } from '@/lib/browser-url'
 
 import { canRetryComposerRequest, composerErrorMessage, ComposerProtocolError, isComposerAccessError, isComposerMissingPreview } from './errors'
-import { clearRecovery, recoverPreview, storeRecovery } from './recovery'
+import { clearRecovery, loadRecovery, recoverPreview, storeRecovery } from './recovery'
 import { hasCompleteSnapshots } from './snapshot'
 import { canSave, composerReducer, conditionKey, initialComposerState } from './state'
-import type { ComposerConditions, ComposerEvent, ComposerOptions, ComposerRecovery, GenerateInput, SaveInput } from './types'
-import { copyConditions, copySaveInput, isComposerConditions, isComposerOptions, isFreshPreview, isGenerationResult, isPaperView, isSaveInput, sameCountRows } from './validation'
+import { conditionsSubject, initialDraftForSubject } from './subject'
+import type { ComposerConditions, ComposerEvent, ComposerOptions, ComposerRecovery, ComposerSubject, GenerateInput, SaveInput } from './types'
+import { copyConditions, copySaveInput, isComposerConditions, isComposerOptions, isEnglishGrade, isFreshPreview, isGenerationResult, isPaperView, isSaveInput, sameCountRows } from './validation'
 
 function browserStorage(): Storage | null {
   try {
@@ -19,6 +21,17 @@ function browserStorage(): Storage | null {
   } catch {
     return null
   }
+}
+
+function urlSubject(): ComposerSubject {
+  if (typeof window === 'undefined') return 'math'
+  return new URLSearchParams(window.location.search).get('subject') === 'english' ? 'english' : 'math'
+}
+
+function optionsProtocolMessage(subject: ComposerSubject): string {
+  return subject === 'english'
+    ? '上海高中英语组卷条件响应格式异常，请重新加载。'
+    : '知识目录响应格式异常，请重新加载。'
 }
 
 function selectedScopeExists(conditions: ComposerConditions, options: ComposerOptions): boolean {
@@ -32,8 +45,12 @@ export function usePaperComposer() {
   const stateRef = useRef(initialComposerState())
   const [ownerId, setOwnerId] = useState<string | null>(null)
   const ownerRef = useRef<string | null>(null)
+  const [subject, setSubject] = useState<ComposerSubject>('math')
+  const subjectRef = useRef<ComposerSubject>('math')
   const [options, setOptions] = useState<ComposerOptions | null>(null)
   const optionsRef = useRef<ComposerOptions | null>(null)
+  const [optionsLoading, setOptionsLoading] = useState(false)
+  const [optionsError, setOptionsError] = useState<string | null>(null)
   const [ready, setReady] = useState(false)
   const readyRef = useRef(false)
   const [bootstrapError, setBootstrapError] = useState<string | null>(null)
@@ -45,6 +62,8 @@ export function usePaperComposer() {
   const storageRef = useRef<Storage | null>(null)
   const recordRef = useRef<ComposerRecovery | null>(null)
   const requestRef = useRef<AbortController | null>(null)
+  const optionsAbortRef = useRef<AbortController | null>(null)
+  const optionsSeqRef = useRef(0)
 
   // 同步 ref 与 reducer 转移，单次事件循环内的双击也不能排入第二个 POST。
   const apply = useCallback((event: ComposerEvent) => {
@@ -74,9 +93,16 @@ export function usePaperComposer() {
     forgetRecord()
     requestRef.current?.abort()
     requestRef.current = null
+    optionsAbortRef.current?.abort()
+    optionsAbortRef.current = null
+    optionsSeqRef.current += 1
     ownerRef.current = null
+    optionsRef.current = null
     readyRef.current = false
     setOwnerId(null)
+    setOptions(null)
+    setOptionsLoading(false)
+    setOptionsError(null)
     setReady(false)
     const empty = initialComposerState()
     stateRef.current = empty
@@ -87,6 +113,9 @@ export function usePaperComposer() {
   useEffect(() => {
     const controller = new AbortController()
     let active = true
+    optionsAbortRef.current?.abort()
+    optionsAbortRef.current = null
+    optionsSeqRef.current += 1
     readyRef.current = false
     ownerRef.current = null
     optionsRef.current = null
@@ -99,6 +128,8 @@ export function usePaperComposer() {
       setReady(false)
       setOwnerId(null)
       setOptions(null)
+      setOptionsLoading(false)
+      setOptionsError(null)
       setBootstrapError(null)
       setNotice(null)
       setRetryGenerationInput(null)
@@ -110,10 +141,19 @@ export function usePaperComposer() {
         // 只有 API 已验签的 user_id 可作为本页存储分区，不使用导航显示角色。
         ownerRef.current = identity.user_id
         storageRef.current = browserStorage()
-        const response: unknown = await getComposerOptions(controller.signal)
-        if (!active || controller.signal.aborted) return
-        if (!isComposerOptions(response)) throw new ComposerProtocolError('知识目录响应格式异常，请重新加载。')
         const storage = storageRef.current
+        const stored = storage === null ? null : loadRecovery(storage, identity.user_id)
+        const initialSubject: ComposerSubject = stored !== null ? conditionsSubject(stored.draft) : urlSubject()
+        subjectRef.current = initialSubject
+        setSubject(initialSubject)
+        if (stored !== null && urlSubject() !== initialSubject) {
+          replaceQueryParams({ subject: initialSubject === 'english' ? 'english' : undefined })
+        }
+        const response: unknown = await getComposerOptions(initialSubject, controller.signal)
+        if (!active || controller.signal.aborted) return
+        if (!isComposerOptions(response, initialSubject)) {
+          throw new ComposerProtocolError(optionsProtocolMessage(initialSubject))
+        }
         const result = storage === null ? null : await recoverPreview(storage, identity.user_id, { getPaper, getPreview }, controller.signal)
         if (!active || controller.signal.aborted) return
         optionsRef.current = response
@@ -139,9 +179,14 @@ export function usePaperComposer() {
               : '恢复失败，原请求已保留，请重试恢复；不会自动重新组卷。')
             return
           }
-        } else if (result?.status === 'invalid') {
-          setNotice(result.reason === 'expired' ? '预览已过期，恢复记录已清理，请明确重新组卷。' : '原预览不存在或无权访问，恢复记录已清理。')
-          if (result.reason === 'forbidden') throw { response: { status: 401, data: { error: { code: 'INVALID_TOKEN' } } } }
+        } else {
+          if (result?.status === 'invalid') {
+            setNotice(result.reason === 'expired' ? '预览已过期，恢复记录已清理，请明确重新组卷。' : '原预览不存在或无权访问，恢复记录已清理。')
+            if (result.reason === 'forbidden') throw { response: { status: 401, data: { error: { code: 'INVALID_TOKEN' } } } }
+          }
+          if (initialSubject === 'english') {
+            apply({ type: 'subjectChanged', conditions: initialDraftForSubject('english') })
+          }
         }
         readyRef.current = true
         setReady(true)
@@ -168,6 +213,8 @@ export function usePaperComposer() {
       controller.abort()
       requestRef.current?.abort()
       requestRef.current = null
+      optionsAbortRef.current?.abort()
+      optionsAbortRef.current = null
       readyRef.current = false
     }
   }, [bootstrapAttempt, apply])
@@ -185,6 +232,70 @@ export function usePaperComposer() {
     }, Math.min(remaining, 2_147_483_647))
     return () => window.clearTimeout(timer)
   }, [state.preview, apply])
+
+  async function loadSubjectOptions(targetSubject: ComposerSubject) {
+    const owner = ownerRef.current
+    if (!readyRef.current || owner === null) return
+    optionsAbortRef.current?.abort()
+    const controller = new AbortController()
+    optionsAbortRef.current = controller
+    const seq = optionsSeqRef.current + 1
+    optionsSeqRef.current = seq
+    optionsRef.current = null
+    setOptions(null)
+    setOptionsLoading(true)
+    setOptionsError(null)
+    try {
+      const response: unknown = await getComposerOptions(targetSubject, controller.signal)
+      if (optionsAbortRef.current !== controller || optionsSeqRef.current !== seq
+        || controller.signal.aborted || subjectRef.current !== targetSubject
+        || ownerRef.current !== owner || !readyRef.current) return
+      if (!isComposerOptions(response, targetSubject)) {
+        throw new ComposerProtocolError(optionsProtocolMessage(targetSubject))
+      }
+      optionsRef.current = response
+      setOptions(response)
+      setOptionsLoading(false)
+      setOptionsError(null)
+    } catch (error: unknown) {
+      if (optionsAbortRef.current !== controller || optionsSeqRef.current !== seq
+        || controller.signal.aborted || subjectRef.current !== targetSubject
+        || ownerRef.current !== owner || !readyRef.current) return
+      if (isComposerAccessError(error)) {
+        accessLost(error)
+        return
+      }
+      setOptionsLoading(false)
+      setOptionsError(composerErrorMessage(error, '加载组卷条件失败，请稍后重试。'))
+    } finally {
+      if (optionsAbortRef.current === controller) optionsAbortRef.current = null
+    }
+  }
+
+  function switchSubject(nextSubject: ComposerSubject) {
+    if (!readyRef.current || ownerRef.current === null || requestRef.current !== null) return
+    if (stateRef.current.generation !== null || stateRef.current.save !== null
+      || stateRef.current.pendingSave !== null || recordRef.current?.pendingSave) return
+    if (subjectRef.current === nextSubject && optionsRef.current?.subject === nextSubject && optionsError === null) return
+    subjectRef.current = nextSubject
+    setSubject(nextSubject)
+    replaceQueryParams({ subject: nextSubject === 'english' ? 'english' : undefined })
+    const nextDraft = initialDraftForSubject(nextSubject)
+    apply({ type: 'subjectChanged', conditions: nextDraft })
+    setNotice(null)
+    setTitle('')
+    forgetRecord()
+    if (isComposerConditions(nextDraft)) {
+      persist({
+        version: 1,
+        draft: copyConditions(nextDraft),
+        generation: null,
+        previewId: null,
+        pendingSave: null,
+      })
+    }
+    void loadSubjectOptions(nextSubject)
+  }
 
   function changeDraft(conditions: ComposerConditions) {
     if (!readyRef.current || stateRef.current.save !== null || recordRef.current?.pendingSave) return
@@ -208,12 +319,21 @@ export function usePaperComposer() {
     if (!readyRef.current || owner === null || availableOptions === null || requestRef.current !== null
       || current.save !== null || recordRef.current?.pendingSave) return
     const conditions = original?.conditions ?? current.draft
-    if (original === undefined && !availableOptions.difficulty_options.some((difficulty) => difficulty === conditions.difficulty)) {
+    const condSubject = conditionsSubject(conditions)
+    if (original === undefined && availableOptions.subject !== condSubject) return
+    if (original === undefined && condSubject === 'math'
+      && !availableOptions.difficulty_options.some((difficulty) => difficulty === conditions.difficulty)) {
       setNotice('当前服务不提供所选估计难度，请明确选择可用难度后再生成；不会自动改为难度不限。')
       return
     }
     if (!isComposerConditions(conditions) || (original === undefined && !selectedScopeExists(conditions, availableOptions))) {
-      setNotice('请检查题量：每型必须为 0–200 的整数，总题量 1–200；指定范围需选择知识目录和知识点。')
+      if (condSubject === 'english') {
+        setNotice(!isEnglishGrade(conditions.grade)
+          ? '请先选择上海高中英语年级（高一、高二或高三）。'
+          : '请检查题量：每型必须为 0–200 的整数，总题量 1–200。')
+      } else {
+        setNotice('请检查题量：每型必须为 0–200 的整数，总题量 1–200；指定范围需选择知识目录和知识点。')
+      }
       return
     }
     const body: GenerateInput = { request_key: original?.request_key ?? crypto.randomUUID(), conditions: copyConditions(conditions) }
@@ -322,12 +442,18 @@ export function usePaperComposer() {
     [state.preview],
   )
 
+  const draftLocked = state.save !== null || state.pendingSave !== null
+  const optionsReady = !optionsLoading && options !== null && options.subject === subject
+
   return {
-    state, ownerId, options, ready, bootstrapError, notice, title,
+    state, ownerId, subject, options, optionsLoading, optionsError, ready, bootstrapError, notice, title,
     retryGenerationInput, retrySaveInput,
-    draftLocked: state.save !== null || state.pendingSave !== null,
-    canGenerate: ready && state.generation === null && state.save === null && state.pendingSave === null,
-    canSave: ready && canSave(state) && snapshotsReady,
+    draftLocked,
+    subjectSwitchDisabled: draftLocked || state.generation !== null,
+    canGenerate: ready && optionsReady && state.generation === null && !draftLocked,
+    canSave: ready && optionsReady && canSave(state) && snapshotsReady,
+    switchSubject,
+    retryOptions: () => { void loadSubjectOptions(subjectRef.current) },
     changeDraft, editTitle, accessLost,
     generate: () => { void runGeneration() },
     retryGeneration: () => { if (retryGenerationInput !== null) void runGeneration(retryGenerationInput) },

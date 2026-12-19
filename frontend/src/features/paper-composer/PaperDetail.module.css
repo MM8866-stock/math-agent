@@ -1,3 +1,7 @@
+.printOnlyTitle {
+  display: none;
+}
+
 @page mathagent-student-paper {
   size: A4 portrait;
   margin: 14mm 17mm;
@@ -45,11 +49,32 @@
     box-shadow: none;
   }
 
+  .paperHeader > .printOnlyTitle,
+  .paperHeader > .savedPaperSummary,
+  .paperHeader > .paperMeta {
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+  }
+
+  .printOnlyTitle {
+    display: block;
+  }
+
+  .printHeading,
   .paperTitle h1 {
-    margin: 0 0 5mm;
+    margin: 0 0 3mm !important;
     font-size: 18pt;
+    font-weight: 700;
     line-height: 1.25;
     color: inherit;
+  }
+
+  .paperMeta {
+    margin: 0 0 4mm !important;
+    font-size: 10.5pt;
+    line-height: 1.4;
+    color: #333;
   }
 
   .paperQuestions > article {
@@ -60,6 +85,10 @@
     border-top: 0.5pt solid #aaa;
     border-radius: 0;
     box-shadow: none;
+  }
+
+  .paperQuestions > article[data-allow-page-break='true'] {
+    break-inside: auto;
   }
 
   .paperQuestions > article > header {

@@ -13,6 +13,7 @@ import { difficultyConditionText } from './difficulty'
 import { composerErrorMessage, ComposerProtocolError } from './errors'
 import { SnapshotQuestion } from './SnapshotQuestion'
 import { hasCompleteSnapshots } from './snapshot'
+import { conditionsSubject, paperScopeBadge } from './subject'
 import type { PaperView } from './types'
 import { isPaperView, isUuid } from './validation'
 import styles from './PaperDetail.module.css'
@@ -50,10 +51,12 @@ export function PaperDetail({ paperId }: { paperId: string }): ReactElement {
 
   const current = result?.paperId === paperId && result.attempt === attempt ? result : null
   const paper = current?.paper ?? null
+  const paperSubject = paper !== null ? conditionsSubject(paper.conditions) : 'math'
+  const backHref = paperSubject === 'english' ? '/paper-composer?subject=english' : '/paper-composer'
 
   return (
     <main className={`mx-auto min-w-0 max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8 ${paper ? styles.studentPaper : ''}`}>
-      <Link href="/paper-composer" data-paper-print-hide className="inline-block text-sm font-medium text-indigo-700 underline underline-offset-4">返回智能组卷</Link>
+      <Link href={backHref} data-paper-print-hide className="inline-block text-sm font-medium text-indigo-700 underline underline-offset-4">返回智能组卷</Link>
       {paper === null ? (
         <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-6">
           <h1 className="text-xl font-bold text-slate-900">保存卷详情</h1>
@@ -69,22 +72,26 @@ export function PaperDetail({ paperId }: { paperId: string }): ReactElement {
           <header className={`min-w-0 space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 ${styles.paperHeader}`}>
             <div data-paper-print-hide className="flex flex-wrap items-center gap-2 text-xs">
               <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-800">已保存</span>
+              {paperSubject === 'math' ? <span className="rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-slate-700">{paperScopeBadge(paper.conditions)}</span> : null}
               <span className="text-slate-500">仅创建者可见 · 独立持久快照</span>
             </div>
             <div className={`flex flex-wrap items-start justify-between gap-3 ${styles.paperTitle}`}>
-              <h1 className="min-w-0 break-words text-2xl font-bold tracking-tight text-slate-900">{paper.title}</h1>
+              <div className="min-w-0">
+                <h1 className="min-w-0 break-words text-2xl font-bold tracking-tight text-slate-900">{paper.title}</h1>
+                {paperSubject === 'english' ? <p className={`mt-1 text-sm text-slate-600 ${styles.paperMeta}`}>{paperScopeBadge(paper.conditions)}</p> : null}
+              </div>
               <StudentPrintButton contentRef={questionsRef} label="打印试卷" />
             </div>
             <div data-paper-print-hide className="space-y-3">
-              <p className="text-sm text-slate-600">难度条件：{difficultyConditionText(paper.conditions.difficulty)}</p>
+              {paperSubject === 'math' ? <p className="text-sm text-slate-600">难度条件：{difficultyConditionText(paper.conditions.difficulty)}</p> : null}
               <p className="text-sm text-slate-600">实际 {totalActual(paper.counts)} 题 · 缺口 {totalShortfall(paper.counts)} 题</p>
               <p className="text-xs text-slate-500">保存于 {paperDate(paper.saved_at)}</p>
               {paper.result_status === 'partial' ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">题量不足：已按原条件的实际匹配数量保存，未放宽范围。</p> : null}
-              <CountTable counts={paper.counts} />
+              <CountTable counts={paper.counts} subject={paperSubject} />
             </div>
           </header>
           <section ref={questionsRef} aria-label="已保存题目快照" className={`min-w-0 space-y-4 ${styles.paperQuestions}`}>
-            {paper.items.map((item) => <SnapshotQuestion key={`${paper.id}:${item.id}:saved`} paperId={paper.id} item={item} state="saved" />)}
+            {paper.items.map((item) => <SnapshotQuestion key={`${paper.id}:${item.id}:saved`} paperId={paper.id} item={item} state="saved" subject={paperSubject} />)}
           </section>
         </>
       )}

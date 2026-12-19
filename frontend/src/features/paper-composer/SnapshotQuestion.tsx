@@ -9,19 +9,19 @@ import { QuestionFigures, QuestionOptions, type QuestionFigure } from '@/compone
 import { questionPresentation } from '@/components/QuestionPresentation'
 
 import { hasSnapshotFormulas, parseQuestionSnapshot, snapshotFigureUrl, type QuestionSnapshot } from './snapshot'
-import type { SnapshotQuestionProps } from './types'
+import { MATH_QUESTION_KIND_LABELS, questionKindLabel } from './subject'
+import type { ComposerSubject, SnapshotQuestionProps } from './types'
 import { isUuid } from './validation'
 
-export const QUESTION_KIND_LABELS = {
-  choice: '选择题',
-  fill_blank: '填空题',
-  subjective: '解答题',
-  proof: '证明题',
-} as const
+export const QUESTION_KIND_LABELS = MATH_QUESTION_KIND_LABELS
 
-export function SnapshotQuestion({ paperId, item, state }: SnapshotQuestionProps): ReactElement {
+export function SnapshotQuestion({ paperId, item, state, subject }: SnapshotQuestionProps): ReactElement {
   const snapshot = parseQuestionSnapshot(item.snapshot)
-  if (snapshot === null || !isUuid(paperId) || !isUuid(item.id) || !isUuid(item.source_question_id)) {
+  const subjectInvalid = snapshot !== null && (
+    (subject === 'english' && (snapshot.subject !== 'english' || snapshot.questionType === 'proof'))
+    || (subject === 'math' && snapshot.subject !== null && snapshot.subject !== 'math')
+  )
+  if (snapshot === null || subjectInvalid || !isUuid(paperId) || !isUuid(item.id) || !isUuid(item.source_question_id)) {
     return (
       <article className="min-w-0 rounded-xl border border-rose-200 bg-rose-50 p-5">
         <p role="alert" className="text-sm text-rose-800">快照格式异常，未展示不完整题目，请重新加载确认。</p>
@@ -34,13 +34,14 @@ export function SnapshotQuestion({ paperId, item, state }: SnapshotQuestionProps
       paperId={paperId}
       item={item}
       state={state}
+      subject={subject}
       snapshot={snapshot}
     />
   )
 }
 
 function SnapshotContent({
-  paperId, item, state, snapshot,
+  paperId, item, state, subject, snapshot,
 }: SnapshotQuestionProps & { snapshot: QuestionSnapshot }): ReactElement {
   const [answerOpen, setAnswerOpen] = useState(false)
   // 同一题可有多张图加载失败；只有对应图片重试成功才移除该条提示。
@@ -56,11 +57,15 @@ function SnapshotContent({
     figures: snapshot.figures, content_provenance: { presentation: snapshot.presentation },
   }, { resolveUrl })
   const unboundFigures = layout.remaining.filter((figure) => figure.option_label === null)
+  const hasUnclassifiedFigures = unboundFigures.some((figure) => figure.role === null)
   const answerRegionId = `snapshot-answer-${item.id}`
+  const effectiveSubject: ComposerSubject = subject ?? (snapshot.subject === 'english' ? 'english' : 'math')
+  const allowPageBreak = effectiveSubject === 'english' && snapshot.questionType === 'subjective'
 
   return (
     <article
       aria-label={`第 ${item.position} 题`}
+      data-allow-page-break={allowPageBreak ? 'true' : undefined}
       className="min-w-0 space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6"
       onErrorCapture={(event) => {
         if (!(event.target instanceof HTMLImageElement)) return
@@ -77,7 +82,7 @@ function SnapshotContent({
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="font-semibold text-slate-900">第 {item.position} 题</h3>
           <span data-paper-print-hide className="rounded-md bg-indigo-50 px-2 py-1 text-xs font-medium text-indigo-700">
-            {QUESTION_KIND_LABELS[snapshot.questionType]}
+            {questionKindLabel(snapshot.questionType, effectiveSubject)}
           </span>
           {snapshot.questionNumber !== null ? <span data-paper-print-hide className="text-xs text-slate-500">原题号 {snapshot.questionNumber}</span> : null}
         </div>
@@ -91,8 +96,13 @@ function SnapshotContent({
         {snapshot.stem?.trim() ? layout.render('stem_text') : <p className="text-sm text-amber-800">题干缺失</p>}
         <QuestionOptions value={snapshot.options} figures={snapshot.figures} resolveUrl={resolveUrl} />
         <QuestionFigures value={unboundFigures} role="stem" label="题干配图" resolveUrl={resolveUrl} />
-        <QuestionFigures value={unboundFigures} role="unclassified" label="未分类配图" resolveUrl={resolveUrl} />
+        {effectiveSubject === 'math' ? <QuestionFigures value={unboundFigures} role="unclassified" label="未分类配图" resolveUrl={resolveUrl} /> : null}
       </div>
+      {effectiveSubject === 'english' && hasUnclassifiedFigures ? (
+        <div data-paper-print-hide>
+          <QuestionFigures value={unboundFigures} role="unclassified" label="未分类配图" resolveUrl={resolveUrl} />
+        </div>
+      ) : null}
 
       <div data-paper-print-hide className="border-t border-slate-100 pt-3">
         <button

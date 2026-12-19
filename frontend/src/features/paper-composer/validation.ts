@@ -2,11 +2,16 @@
 
 import {
   COMPOSER_DIFFICULTIES,
+  COMPOSER_SUBJECTS,
+  ENGLISH_GRADES,
+  ENGLISH_QUESTION_KINDS,
   QUESTION_KINDS,
   type ComposerConditions,
   type ComposerDifficulty,
   type ComposerDifficultyOptions,
   type ComposerOptions,
+  type ComposerSubject,
+  type EnglishGrade,
   type PaperListView,
   type PaperSummaryView,
   type CountRow,
@@ -16,6 +21,7 @@ import {
   type QuestionKind,
   type SaveInput,
 } from './types'
+import { conditionsSubject } from './subject'
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -44,6 +50,14 @@ function isCounts(value: unknown): value is Counts {
   return total >= 1 && total <= 200
 }
 
+export function isComposerSubject(value: unknown): value is ComposerSubject {
+  return COMPOSER_SUBJECTS.some((subject) => subject === value)
+}
+
+export function isEnglishGrade(value: unknown): value is EnglishGrade {
+  return ENGLISH_GRADES.some((grade) => grade === value)
+}
+
 export function isComposerDifficulty(value: unknown): value is ComposerDifficulty {
   return COMPOSER_DIFFICULTIES.some((difficulty) => difficulty === value)
 }
@@ -58,10 +72,21 @@ function isDifficultyOptions(value: unknown): value is ComposerDifficultyOptions
 
 export function isComposerConditions(value: unknown): value is ComposerConditions {
   if (!isRecord(value) || !isCounts(value.counts) || !isComposerDifficulty(value.difficulty)) return false
+  if (value.subject !== undefined && !isComposerSubject(value.subject)) return false
+  const subject: ComposerSubject = value.subject ?? 'math'
   if (!Array.isArray(value.knowledge_ids)) return false
   if (!value.knowledge_ids.every((id: unknown) => typeof id === 'string' && id.trim().length > 0)) {
     return false
   }
+  if (subject === 'english') {
+    return isEnglishGrade(value.grade)
+      && value.knowledge_mode === 'all'
+      && value.taxonomy_version_id === null
+      && value.knowledge_ids.length === 0
+      && value.difficulty === 'any'
+      && value.counts.proof === 0
+  }
+  if (value.grade !== undefined && value.grade !== null) return false
   if (value.knowledge_mode === 'all') {
     return value.taxonomy_version_id === null && value.knowledge_ids.length === 0
   }
@@ -71,7 +96,7 @@ export function isComposerConditions(value: unknown): value is ComposerCondition
 }
 
 export function copyConditions(value: ComposerConditions): ComposerConditions {
-  return {
+  const base: ComposerConditions = {
     knowledge_mode: value.knowledge_mode,
     taxonomy_version_id: value.taxonomy_version_id,
     knowledge_ids: [...value.knowledge_ids],
@@ -82,6 +107,15 @@ export function copyConditions(value: ComposerConditions): ComposerConditions {
       subjective: value.counts.subjective,
       proof: value.counts.proof,
     },
+  }
+  if ((value.subject === undefined || value.subject === 'math')
+    && (value.grade === undefined || value.grade === null)) {
+    return base
+  }
+  return {
+    ...(value.subject !== undefined ? { subject: value.subject } : {}),
+    ...(value.grade !== undefined ? { grade: value.grade } : {}),
+    ...base,
   }
 }
 
@@ -161,6 +195,7 @@ export function isPaperView(value: unknown): value is PaperView {
   if (!isPaperSummary(value) || !isRecord(value)
     || !Array.isArray(value.items) || value.items.length === 0 || value.items.length > 200) return false
 
+  const paperSubject = conditionsSubject(value.conditions)
   const actual = { choice: 0, fill_blank: 0, subjective: 0, proof: 0 }
   const ids = new Set<string>()
   const snapshotIds = new Set<string>()
@@ -175,6 +210,11 @@ export function isPaperView(value: unknown): value is PaperView {
       || typeof item.source_available !== 'boolean'
       || !isRecord(item.snapshot)) return false
     const snapshot = item.snapshot
+    if (paperSubject === 'english') {
+      if (snapshot.subject !== 'english') return false
+    } else if (snapshot.subject !== undefined && snapshot.subject !== null && snapshot.subject !== 'math') {
+      return false
+    }
     const kind = QUESTION_KINDS.find((candidate) => candidate === snapshot.question_type)
     if (!kind) return false
     const id = item.id.toLowerCase()
@@ -206,15 +246,28 @@ export function isPaperList(value: unknown, page: number, pageSize: number): val
   return true
 }
 
-export function isComposerOptions(value: unknown): value is ComposerOptions {
-  if (!isRecord(value) || value.subject !== 'math' || value.stage !== 'high_school'
-    || !Array.isArray(value.question_types) || value.question_types.length !== QUESTION_KINDS.length
+export function isComposerOptions(
+  value: unknown,
+  expectedSubject?: ComposerSubject,
+): value is ComposerOptions {
+  if (!isRecord(value) || !isComposerSubject(value.subject) || value.stage !== 'high_school'
+    || (expectedSubject !== undefined && value.subject !== expectedSubject)
+    || !Array.isArray(value.question_types)
     || !isRecord(value.limits) || value.limits.per_type_min !== 0 || value.limits.per_type_max !== 200
     || value.limits.total_min !== 1 || value.limits.total_max !== 200
-    || !isDifficultyOptions(value.difficulty_options)
     || !Array.isArray(value.scales) || value.scales.length !== 0 || !Array.isArray(value.taxonomies)) return false
   const questionTypes = value.question_types
-  if (!QUESTION_KINDS.every((kind, index) => questionTypes[index] === kind)) return false
+  if (value.subject === 'english') {
+    return questionTypes.length === ENGLISH_QUESTION_KINDS.length
+      && ENGLISH_QUESTION_KINDS.every((kind, index) => questionTypes[index] === kind)
+      && Array.isArray(value.difficulty_options)
+      && value.difficulty_options.length === 1
+      && value.difficulty_options[0] === 'any'
+      && value.taxonomies.length === 0
+  }
+  if (questionTypes.length !== QUESTION_KINDS.length
+    || !QUESTION_KINDS.every((kind, index) => questionTypes[index] === kind)
+    || !isDifficultyOptions(value.difficulty_options)) return false
   const versionIds = new Set<string>()
   for (const tree of value.taxonomies) {
     if (!isRecord(tree) || !isRecord(tree.taxonomy) || !Array.isArray(tree.entries)) return false

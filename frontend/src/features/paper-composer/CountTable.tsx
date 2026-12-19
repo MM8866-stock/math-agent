@@ -1,11 +1,18 @@
-// 模块职责：按服务端冻结计数展示四题型需求、可用量和缺口，不从草稿重新计算。
+// 模块职责：按服务端冻结计数展示对应学科题型的需求、可用量和缺口，不从草稿重新计算。
 
 import type { ReactElement } from 'react'
 
-import { QUESTION_KIND_LABELS } from './SnapshotQuestion'
-import { QUESTION_KINDS, type CountRow, type QuestionKind } from './types'
+import { questionKindLabel, questionKindsForSubject } from './subject'
+import { QUESTION_KINDS, type ComposerSubject, type CountRow, type QuestionKind } from './types'
 
-export function CountTable({ counts }: { counts: Record<QuestionKind, CountRow> }): ReactElement {
+export function CountTable({
+  counts,
+  subject = 'math',
+}: {
+  counts: Record<QuestionKind, CountRow>
+  subject?: ComposerSubject
+}): ReactElement {
+  const kinds = questionKindsForSubject(subject)
   return (
     <div className="max-w-full overflow-x-auto rounded-xl border border-slate-200" tabIndex={0} aria-label="组卷题量统计，窄屏可横向滚动">
       <table className="w-full min-w-[520px] border-collapse text-sm">
@@ -18,9 +25,9 @@ export function CountTable({ counts }: { counts: Record<QuestionKind, CountRow> 
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100 bg-white">
-          {QUESTION_KINDS.map((kind) => (
+          {kinds.map((kind) => (
             <tr key={kind}>
-              <th scope="row" className="whitespace-nowrap px-4 py-3 text-left font-medium text-slate-800">{QUESTION_KIND_LABELS[kind]}</th>
+              <th scope="row" className="whitespace-nowrap px-4 py-3 text-left font-medium text-slate-800">{questionKindLabel(kind, subject)}</th>
               <td className="px-4 py-3 tabular-nums text-slate-600">{counts[kind].requested}</td>
               <td className="px-4 py-3 tabular-nums text-slate-600">{counts[kind].available}</td>
               <td className="px-4 py-3 font-semibold tabular-nums text-indigo-700">{counts[kind].actual}</td>

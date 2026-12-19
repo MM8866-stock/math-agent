@@ -2,6 +2,12 @@
 
 import type { MetadataTaxonomyDto, MetadataTaxonomyEntryDto } from '@/lib/api/question-metadata'
 
+export const COMPOSER_SUBJECTS = ['math', 'english'] as const
+export type ComposerSubject = (typeof COMPOSER_SUBJECTS)[number]
+export const ENGLISH_GRADES = ['高一', '高二', '高三'] as const
+export type EnglishGrade = (typeof ENGLISH_GRADES)[number]
+export const ENGLISH_QUESTION_KINDS = ['choice', 'fill_blank', 'subjective'] as const
+export type EnglishQuestionKind = (typeof ENGLISH_QUESTION_KINDS)[number]
 export const QUESTION_KINDS = ['choice', 'fill_blank', 'subjective', 'proof'] as const
 export type QuestionKind = (typeof QUESTION_KINDS)[number]
 export const COMPOSER_DIFFICULTIES = ['any', 'estimated_easy', 'estimated_medium', 'estimated_hard'] as const
@@ -17,6 +23,8 @@ export interface Counts {
 }
 
 export interface ComposerConditions {
+  subject?: ComposerSubject
+  grade?: EnglishGrade | null
   knowledge_mode: 'all' | 'selected'
   taxonomy_version_id: string | null
   knowledge_ids: string[]
@@ -71,6 +79,7 @@ export interface SnapshotQuestionProps {
   paperId: string
   item: PaperItemView
   state: 'preview' | 'saved'
+  subject?: ComposerSubject
 }
 
 export interface GenerationResult {
@@ -87,7 +96,7 @@ export interface PaperListView {
 }
 
 export interface ComposerOptions {
-  subject: 'math'
+  subject: ComposerSubject
   stage: 'high_school'
   question_types: QuestionKind[]
   limits: { per_type_min: number; per_type_max: number; total_min: number; total_max: number }
@@ -124,6 +133,7 @@ export interface ComposerState {
   lastGeneration: GenerationOperation | null
   preview: PaperView | null
   previewConditionKey: string | null
+  resultConditionKey: string | null
   resultStatus: ResultStatus | null
   counts: GenerationResult['counts'] | null
   saveSeq: number
@@ -135,6 +145,7 @@ export interface ComposerState {
 
 export type ComposerEvent =
   | { type: 'draftChanged'; conditions: ComposerConditions }
+  | { type: 'subjectChanged'; conditions: ComposerConditions }
   | { type: 'generationStarted'; seq: number; conditionKey: string; requestKey: string }
   | { type: 'generationSucceeded'; seq: number; conditionKey: string; result: GenerationResult }
   | { type: 'generationFailed'; seq: number; error: string }

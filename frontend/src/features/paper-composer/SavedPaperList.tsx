@@ -9,6 +9,7 @@ import { listPapers } from '@/lib/api/paper-composer'
 
 import { paperDate, totalActual, totalShortfall } from './CountTable'
 import { composerErrorMessage, ComposerProtocolError, isComposerAccessError } from './errors'
+import { conditionsSubject, paperScopeBadge } from './subject'
 import type { PaperListView } from './types'
 import { isPaperList } from './validation'
 
@@ -63,13 +64,21 @@ export function SavedPaperList({ ownerId, onAccessError }: SavedPaperListProps):
         <>
           {view.items.length === 0 ? <p className="rounded-lg bg-slate-50 p-6 text-sm text-slate-500">暂无已保存的组卷。</p> : (
             <ul className="space-y-3" aria-label="已保存组卷">
-              {view.items.map((paper) => (
-                <li key={paper.id} className="min-w-0 rounded-lg border border-slate-200 p-4">
-                  <Link href={`/paper-composer/${encodeURIComponent(paper.id)}`} className="break-words font-semibold text-indigo-700 underline-offset-4 hover:underline">{paper.title}</Link>
-                  <p className="mt-2 text-sm text-slate-600">实际 {totalActual(paper.counts)} 题 · 缺口 {totalShortfall(paper.counts)} 题</p>
-                  <p className="mt-1 text-xs text-slate-500">保存于 {paperDate(paper.saved_at)}</p>
-                </li>
-              ))}
+              {view.items.map((paper) => {
+                const isEnglish = conditionsSubject(paper.conditions) === 'english'
+                return (
+                  <li key={paper.id} className="min-w-0 rounded-lg border border-slate-200 p-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link href={`/paper-composer/${encodeURIComponent(paper.id)}`} className="break-words font-semibold text-indigo-700 underline-offset-4 hover:underline">{paper.title}</Link>
+                      <span className={isEnglish ? 'rounded-full bg-sky-50 px-2.5 py-0.5 text-xs font-medium text-sky-800' : 'rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700'}>
+                        {paperScopeBadge(paper.conditions)}
+                      </span>
+                    </div>
+                    <p className="mt-2 text-sm text-slate-600">实际 {totalActual(paper.counts)} 题 · 缺口 {totalShortfall(paper.counts)} 题</p>
+                    <p className="mt-1 text-xs text-slate-500">保存于 {paperDate(paper.saved_at)}</p>
+                  </li>
+                )
+              })}
             </ul>
           )}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 text-sm">

@@ -2,6 +2,7 @@
 
 import { isOptionLabel, storedOptions } from '@/lib/question-options'
 
+import { conditionsSubject } from './subject'
 import { QUESTION_KINDS, type PaperView, type QuestionKind } from './types'
 import { isRecord, isUuid } from './validation'
 
@@ -158,7 +159,15 @@ export function parseQuestionSnapshot(value: unknown): QuestionSnapshot | null {
 }
 
 export function hasCompleteSnapshots(paper: PaperView): boolean {
-  return paper.items.every((item) => parseQuestionSnapshot(item.snapshot) !== null)
+  const paperSubject = conditionsSubject(paper.conditions)
+  return paper.items.every((item) => {
+    const snapshot = parseQuestionSnapshot(item.snapshot)
+    if (snapshot === null) return false
+    if (paperSubject === 'english') {
+      return snapshot.subject === 'english' && snapshot.questionType !== 'proof'
+    }
+    return snapshot.subject === null || snapshot.subject === 'math'
+  })
 }
 
 export function snapshotFigureUrl(
