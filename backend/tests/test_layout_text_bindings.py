@@ -158,7 +158,7 @@ def test_english_cross_page_word_bank_stays_with_both_gaps():
         extract_english_layout_metadata,
         resolve_bundle_english_meta,
     )
-    from app.services.imports.stages.extract import validate_visual_result
+    from app.services.imports.stages.extract import _split_evidence, validate_visual_result
 
     blocks, payload = wire()
     owner = payload["questions"][0]
@@ -177,7 +177,7 @@ def test_english_cross_page_word_bank_stays_with_both_gaps():
     bundle, content = assembly_sample((blocks, payload), contract=contract)
     manifest = {"questions": [{**owner, "parts": bundle["parts"]}]}
     metadata = extract_english_layout_metadata(payload, manifest)
-    job = SimpleNamespace(stage_outputs={"regions": {"english_questions": metadata}})
+    job = SimpleNamespace(id="test-job", stage_inputs={"subject": "english"}, stage_outputs={"regions": {"english_questions": metadata}})
     meta = resolve_bundle_english_meta(job, bundle)
     assert meta["verified"] is True
     bundle["_english_meta"] = meta
@@ -187,6 +187,13 @@ def test_english_cross_page_word_bank_stays_with_both_gaps():
     assert blocks[1]["text"] in raw["stem_markdown"]
     result = validate_visual_result(bundle, raw, source_order=1, subject="english", preserve_source_text=True)
     assert result["resolved_question_type"] == "fill_blank"
+    assert not result.get("requires_human_review")
+    evidence = _split_evidence(job, result, [], candidate_id="test")
+    assert evidence["english_question_kind"] == "vocabulary_bank"
+    assert not evidence.get("requires_human_review")
+    for problem in ("shared_material_missing", "cross_source_ownership_unresolved", "english_question_kind_unverified"):
+        flagged = _split_evidence(job, {**result, "problems": [problem]}, [], candidate_id="test")
+        assert flagged["requires_human_review"] is True
     assert english_pdf_input_fingerprint("original", {"subject": "math"}) == "original"
     assert english_pdf_input_fingerprint("original", {"subject": "english"}, english_meta=meta) != "original"
     bundle["parts"][1]["source"] = "manual"

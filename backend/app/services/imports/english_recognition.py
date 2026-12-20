@@ -9,7 +9,7 @@
    - 完整的独立普通单选（``single_choice`` / ``listening_choice``）保留顶层 ``options``（A—H）及纯图选项 ``option_label`` 绑定；
    - 答案逐号原样保留在 ``answer``，缺失留空，严禁解题或补写答案/解析；
    - 听力缺必需音频、跨来源缺少共享语篇或归属无法证明时，显式写入受控 ``problems`` 并标疑转人工；
-   - 英语新导入候选统一设置 ``requires_human_review=True``，AI 审核仅做原文图文一致性核对，不自动放行入库。
+   - 英语与数学共用自动审核和整卷发布规则，保留材料缺失、题型或归属不明等人工核对要求。
 """
 
 from __future__ import annotations
@@ -63,6 +63,24 @@ ENGLISH_PROBLEM_FLAGS: frozenset[str] = frozenset({
     "shared_material_missing",
     "cross_source_ownership_unresolved",
 })
+
+ENGLISH_REVIEW_PROBLEMS = ENGLISH_PROBLEM_FLAGS | {"english_question_kind_unverified"}
+
+
+def english_candidate_evidence(result: Mapping[str, Any]) -> dict[str, Any]:
+    """仅将英语特有的材料与题型风险标记为必须人工核对，其余沿用通用审核规则。"""
+    evidence: dict[str, Any] = {"subject": ENGLISH_SUBJECT}
+    kind = result.get("english_question_kind")
+    if isinstance(kind, str) and kind in ENGLISH_QUESTION_KINDS:
+        evidence["english_question_kind"] = kind
+    if (
+        "english_question_kind" not in evidence
+        or kind in LISTENING_ENGLISH_KINDS
+        or not ENGLISH_REVIEW_PROBLEMS.isdisjoint(result["problems"])
+    ):
+        evidence["requires_human_review"] = True
+    return evidence
+
 
 LAYOUT_EXTRA_QUESTION_KEYS: frozenset[str] = frozenset({
     "english_question_kind",

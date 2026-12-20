@@ -50,6 +50,7 @@ from app.services.imports.ai_review_config import ZJW_PERFORMANCE_POLICIES, ZJW_
 from app.services.imports.english_recognition import (
     ENGLISH_SUBJECT,
     build_english_zjw_vision_prompt,
+    english_candidate_evidence,
     english_zjw_fingerprint_fields,
     is_english_bundle,
     is_english_subject,
@@ -2105,12 +2106,7 @@ def _insert_candidate(db, job, result: dict, *, created_uploads: list[StoredUplo
         "asset_decisions": result.get("asset_decisions", []),
         "region_revision": None,
         "bound_region_revision": None,
-        **({"subject": ENGLISH_SUBJECT, "requires_human_review": True} if is_english else {}),
-        **(
-            {"english_question_kind": result["english_question_kind"]}
-            if is_english and isinstance(result.get("english_question_kind"), str)
-            else {}
-        ),
+        **(english_candidate_evidence(result) if is_english else {}),
     }
     provenance = {}
     if candidate.analysis_text or candidate.key_point_text or (include_notes and candidate.notes_text):

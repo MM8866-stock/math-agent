@@ -52,11 +52,18 @@ class Fetcher:
         pytest.fail("student source must not request answers")
 
 
-def source(monkeypatch, count=1):
+def source(monkeypatch, count=1, *, english=False):
     questions = [{"question_key": f"q{i:04}", "question_no": str(i), "source_order": i,
                   "content_html": f'<p>{i}. source</p><img src="https://staticzujuan.xkw.com/figure.png">',
                   "content_hash": str(i), "detail_url": DETAIL} for i in range(1, count + 1)]
-    monkeypatch.setattr(pipeline, "_questions", lambda *_: questions)
+    if english:
+        def english_questions(_html, _url, *, include_source_hints):
+            assert include_source_hints is True
+            return questions
+
+        monkeypatch.setattr(pipeline, "_questions", english_questions)
+    else:
+        monkeypatch.setattr(pipeline, "_questions", lambda *_: questions)
     return dict(fetcher=Fetcher(), renderer=lambda *_args, **_kw: png(), sleeper=lambda _: None)
 
 
@@ -70,6 +77,40 @@ def no_real_gateways(monkeypatch):
 
 def candidates(db, job):
     return list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id).order_by(QuestionCandidate.source_order)))
+
+
+def test_english_group_extraction_keeps_bank_and_flags_unavailable_audio(db, monkeypatch):
+    from app.services.questions.automatic_review import requires_human_review
+
+    job, paper = make_job(db)
+    paper.subject, paper.stage, paper.grade, paper.region = "english", "high_school", "高二", "上海"
+    job.stage_inputs = {**job.stage_inputs, "subject": "english", "grade": "高二"}
+    db.commit()
+    passage = "A. change  B. act  C. plan  D. run  E. do  F. see  G. come  H. go  I. take  J. adapt  K. insist\n21. We ___ to change.\n22. We ___ on it."
+    kinds = ["vocabulary_bank", "listening_group", "reading_comprehension"]
+    stems = [passage, "Listen and answer questions 1 and 2.", "Read the text.\n1. Why? A. Tea B. Coffee\n2. When? A. Today B. Tomorrow"]
+    calls = []
+
+    def extractor(bundle, _images):
+        index = int(bundle["question_key"][1:]) - 1
+        calls.append(index)
+        assert "english_question_kind" in pipeline._vision_prompt(bundle, subject="english")
+        return {
+            **valid(bundle), "english_question_kind": kinds[index], "options": [],
+            "stem_markdown": stems[index], "problems": [],
+        }
+
+    pipeline.run_zjw_question_extract(db, job.id, extractor=extractor, **source(monkeypatch, count=3, english=True))
+    db.refresh(job)
+    assert job.current_stage == ImportJobStage.embedding, job.error_detail
+    rows = candidates(db, job)
+    assert sorted(calls) == [0, 1, 2]
+    assert [row.stem_text for row in rows] == stems
+    assert [row.question_type.value for row in rows] == ["fill_blank", "subjective", "subjective"]
+    assert all(not row.options_json and not row.answer_text for row in rows)
+    assert [requires_human_review(row) for row in rows] == [False, True, False]
+    assert [row.hard_gate_failed for row in rows] == [False, True, False]
+    assert "listening_audio_missing" in str(rows[1].split_evidence)
 
 
 def test_one_invalid_question_keeps_siblings_materials_and_retry_cache(db, monkeypatch):

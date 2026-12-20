@@ -36,6 +36,7 @@ from app.services.imports.english_recognition import (
     build_english_pdf_text_prompt,
     build_english_pdf_visual_prompt,
     bundle_english_meta,
+    english_candidate_evidence,
     english_pdf_input_fingerprint,
     is_english_bundle,
     is_english_subject,
@@ -415,12 +416,7 @@ def _publish_candidates(db, attempt, results, mode, regions) -> None:
                 "preview_artifact_ids": result["crop"].get("preview_artifact_ids") or [],
                 "source_sha256": regions.get("source_sha256"),
                 "figure_refs": result["figure_refs"] or [],
-                **({"subject": ENGLISH_SUBJECT, "requires_human_review": True} if is_english else {}),
-                **(
-                    {"english_question_kind": result["english_question_kind"]}
-                    if is_english and result.get("english_question_kind")
-                    else {}
-                ),
+                **(english_candidate_evidence(result) if is_english else {}),
             },
             question_type=question_type,
             stem_text=stem,
@@ -432,7 +428,7 @@ def _publish_candidates(db, attempt, results, mode, regions) -> None:
             content_fingerprint=hashlib.sha256(f"{result['question_key']}\n{stem}".encode()).hexdigest(),
             confidence=Decimal("0.8000") if not problems else Decimal("0.4000"),
             hard_gate_failed=bool(problems),
-            status=CandidateStatus.review_required if (problems or is_english) else CandidateStatus.processing,
+            status=CandidateStatus.review_required if problems else CandidateStatus.processing,
             splitting_metrics={"recognition_mode": mode, "problems": problems},
         ))
     states = dict(job.stage_states or {})
@@ -891,7 +887,7 @@ def validate_visual_result(
                 problems.append("option_labels_unresolved")
             if english_kind in TOP_LEVEL_CHOICE_KINDS and not options and "missing_options" not in problems:
                 problems.append("missing_options")
-            if english_kind is None and not options and not is_placeholder and "english_question_kind_unverified" not in problems:
+            if english_kind is None and not is_placeholder and "english_question_kind_unverified" not in problems:
                 problems.append("english_question_kind_unverified")
         elif not is_placeholder:
             try:
@@ -981,10 +977,7 @@ def validate_visual_result(
         "solution_state": source_states["solution"],
         **({"english_question_kind": english_kind} if is_english and english_kind else {}),
         **(
-            {
-                "resolved_question_type": resolved_question_type.value,
-                "requires_human_review": True,
-            }
+            {"resolved_question_type": resolved_question_type.value}
             if is_english and resolved_question_type is not None
             else {}
         ),
@@ -1660,15 +1653,10 @@ def _split_evidence(job, result: dict, figures: list[dict[str, str]], *, candida
         "answer_state": result.get("answer_state"),
         "solution_state": result.get("solution_state"),
         "problems": result["problems"],
-        **({"subject": ENGLISH_SUBJECT} if is_english else {}),
-        **(
-            {"english_question_kind": result["english_question_kind"]}
-            if is_english and isinstance(result.get("english_question_kind"), str)
-            else {}
-        ),
+        **(english_candidate_evidence(result) if is_english else {}),
         **({"reuse": result["reuse"]} if is_reuse and "reuse" in result else {}),
-        # 新规则任务的正常复用不等于人工异常；英语新导入则一律走人工核对。
-        **({"requires_human_review": True} if is_english or (is_reuse and "reuse" in result and not rule_assembly) else {}),
+        # 仅旧流程复用需额外转人工。
+        **({"requires_human_review": True} if is_reuse and "reuse" in result and not rule_assembly else {}),
         **({"assembly": assembly, "extraction_method": "deterministic_block_roles"} if assembly else {}),
         **({"reprint_review": assembly["reprint_review"]} if assembly and assembly.get("reprint_review") else {}),
         "model": {"kind": "program", "name": "deterministic_block_roles", "version": assembly["version"]} if assembly else {

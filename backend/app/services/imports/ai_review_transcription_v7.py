@@ -12,7 +12,7 @@ from app.services.imports.ai_review_display import Action, IssueType, REPAIR_RUL
 from app.services.imports.ai_review_text import structural_problem
 from app.services.imports.english_recognition import (
     ENGLISH_AI_REVIEW_SUPPLEMENT,
-    ENGLISH_PROBLEM_FLAGS,
+    ENGLISH_REVIEW_PROBLEMS,
     is_english_subject,
 )
 from app.services.questions.review_consistency import PDF_ISSUES, automatic_content_issues
@@ -215,7 +215,7 @@ _ENGLISH_STRUCTURAL_MESSAGES: dict[str, str] = {
 
 
 def _protected_state_codes(source_context):
-    codes = set(ENGLISH_PROBLEM_FLAGS) | {"english_question_kind_unverified"}
+    codes = set(ENGLISH_REVIEW_PROBLEMS)
     if (source_context or {}).get("source_edition") == "student":
         codes |= {"answer_source_state_conflict", "solution_source_state_conflict"}
     return codes
