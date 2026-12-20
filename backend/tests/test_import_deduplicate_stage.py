@@ -22,6 +22,7 @@ from app.models import (
     Paper,
     Question,
     QuestionCandidate,
+    QuestionQuality,
     QuestionType,
 )
 from app.services.imports.stages.deduplicate import (
@@ -313,3 +314,170 @@ def test_import_deduplicating_semantic_linking_and_lock_version_guard(sync_sessi
         db.commit()
         assert res4.created_question is False
         assert res4.question_id == pub1.question_id
+
+
+def test_same_paper_duplicate_semantic_candidates_and_bucket_uniqueness_guard(sync_session_factory, monkeypatch):
+    """验证 Codex H-04：同卷两道相同语义候选均可关联唯一目标；若并发新增同骨架第二主记录则拒绝消费旧语义凭证。"""
+    _stub_enqueues(monkeypatch)
+
+    class FakeGateway:
+        def __init__(self):
+            self.calls = 0
+
+        async def chat(self, **kwargs):
+            self.calls += 1
+            body = {
+                "stem_relation": "identical",
+                "formula_status": "compatible",
+                "answer_relation": "equivalent",
+                "final_decision": "auto_merge",
+                "reason": "数学等价",
+            }
+            return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(body)}}]}
+
+    gw = FakeGateway()
+    with sync_session_factory() as db:
+        _seed_review_model(db)
+        p0, j0 = _seed_job(db, "底库卷", stage=ImportJobStage.routing)
+        q_a = _add_cand(db, j0, stem_text="求方程 $x^2-9=0$ 的解。", answer_text="$x=\\pm 3$", source_order=1)
+        q_b = _add_cand(db, j0, stem_text="求方程 $x^2-16=0$ 的解。", answer_text="$x=\\pm 4$", source_order=2)
+        pub_a = publish_candidate(db, candidate=q_a, paper_id=p0.id, job_id=j0.id, kind="active", embedding_version=None, copy_embedding=False)
+        pub_b = publish_candidate(db, candidate=q_b, paper_id=p0.id, job_id=j0.id, kind="active", embedding_version=None, copy_embedding=False)
+        db.commit()
+
+        # 同卷含两道完全相同的语义候选（针对 pub_a）与一道针对 pub_b 的语义候选。
+        p1, j1 = _seed_job(db, "同卷重复语义卷", stage=ImportJobStage.deduplicating)
+        c_a1 = _add_cand(db, j1, stem_text="求方程 $x^2-9=0$ 的解。", answer_text="$3$ 或 $-3$", source_order=1)
+        c_a2 = _add_cand(db, j1, stem_text="求方程 $x^2-9=0$ 的解。", answer_text="$3$ 或 $-3$", source_order=2)
+        c_b1 = _add_cand(db, j1, stem_text="求方程 $x^2-16=0$ 的解。", answer_text="$4$ 或 $-4$", source_order=3)
+        db.commit()
+
+        run_deduplicating(db, j1.id, gateway=gw)
+        assert gw.calls == 2  # c_a1 与 c_a2 共享同一 cand_hash，只调 1 次模型！
+
+        # 模拟在 deduplicating 之后、publish 之前，同桶并发插入第二条同骨架主记录 U（针对 pub_b）！
+        u_q = Question(
+            question_type=QuestionType.subjective,
+            stem_text="求方程 x^2-16=0 的解。",
+            answer_text="$x=\\pm 4$",
+            content_fingerprint=uuid.uuid4().hex.ljust(64, "0"),
+            subject="math",
+            stage="senior_high",
+            grade="senior_3",
+            quality_status=QuestionQuality.active,
+            created_by_job_id=j0.id,
+        )
+        db.add(u_q)
+        db.commit()
+
+        c_a1 = db.get(QuestionCandidate, c_a1.id, populate_existing=True)
+        c_a2 = db.get(QuestionCandidate, c_a2.id, populate_existing=True)
+        c_b1 = db.get(QuestionCandidate, c_b1.id, populate_existing=True)
+        lock_import_identity(db, [c_a1, c_a2, c_b1])
+        ra1 = publish_candidate(db, candidate=c_a1, paper_id=p1.id, job_id=j1.id, kind="active", embedding_version=None, copy_embedding=False)
+        ra2 = publish_candidate(db, candidate=c_a2, paper_id=p1.id, job_id=j1.id, kind="active", embedding_version=None, copy_embedding=False)
+        rb1 = publish_candidate(db, candidate=c_b1, paper_id=p1.id, job_id=j1.id, kind="active", embedding_version=None, copy_embedding=False)
+        db.commit()
+
+        # 同卷两道相同语义候选均成功关联 pub_a（不因首题新增同任务别名而退回重复建题）！
+        assert ra1.created_question is False and ra1.question_id == pub_a.question_id
+        assert ra2.created_question is False and ra2.question_id == pub_a.question_id
+        # pub_b 桶内出现第二条同骨架主记录 U，锁内唯一性复核必须拒绝消费旧语义凭证！
+        assert rb1.created_question is True and rb1.question_id != pub_b.question_id
+
+
+def test_prefilter_alias_key_consistency_and_stale_worker_exception_isolation(sync_session_factory, monkeypatch):
+    """验证 Codex M-01（别名题面键不同不误判确定性跳过）、M-04（总提示预算）与 H-03（迟到异常不覆写新执行者）。"""
+    from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
+
+    _stub_enqueues(monkeypatch)
+
+    class FakeGateway:
+        def __init__(self):
+            self.calls = 0
+
+        async def chat(self, **kwargs):
+            self.calls += 1
+            body = {
+                "stem_relation": "identical",
+                "formula_status": "compatible",
+                "answer_relation": "equivalent",
+                "final_decision": "auto_merge",
+                "reason": "语义一致",
+            }
+            return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(body)}}]}
+
+    gw = FakeGateway()
+    with sync_session_factory() as db:
+        _seed_review_model(db)
+        p0, j0 = _seed_job(db, "含语义别名底库卷", stage=ImportJobStage.routing)
+        q_main = Question(
+            question_type=QuestionType.subjective,
+            stem_text="解方程 $x+1=2$。",
+            answer_text="$1$",
+            content_fingerprint=uuid.uuid4().hex.ljust(64, "0"),
+            subject="math",
+            stage="senior_high",
+            grade="senior_3",
+            quality_status=QuestionQuality.active,
+            created_by_job_id=j0.id,
+        )
+        db.add(q_main)
+        db.flush()
+        # 挂一条“答案相同但题面未加 $ 定界符（formal_identity 不同）”的历史语义别名
+        q_alias = Question(
+            question_type=QuestionType.subjective,
+            stem_text="解方程 x+1=2。",
+            answer_text="$1$",
+            content_fingerprint=uuid.uuid4().hex.ljust(64, "0"),
+            subject="math",
+            stage="senior_high",
+            grade="senior_3",
+            quality_status=QuestionQuality.active,
+            merged_into_id=q_main.id,
+            created_by_job_id=j0.id,
+        )
+        db.add(q_alias)
+        db.commit()
+
+        # M-01：新导入候选与 q_main 题面一致，但因历史别名 q_alias 题面规范键不同，预筛不得误标 deterministic_ready 跳过 LLM！
+        p1, j1 = _seed_job(db, "复核别名卷", stage=ImportJobStage.deduplicating)
+        c1 = _add_cand(db, j1, stem_text="解方程 $x+1=2$。", answer_text="$1$", source_order=1)
+        db.commit()
+        run_deduplicating(db, j1.id, gateway=gw)
+        assert gw.calls == 1
+        c1 = db.get(QuestionCandidate, c1.id, populate_existing=True)
+        res = publish_candidate(db, candidate=c1, paper_id=p1.id, job_id=j1.id, kind="active", embedding_version=None, copy_embedding=False)
+        db.commit()
+        assert res.created_question is False and res.question_id == q_main.id
+
+        # H-03：迟到执行者发生未分类异常时，如果新执行者已接管 attempt_token，必须抛出 Superseded 而不得将任务标成 failed！
+        p2, j2 = _seed_job(db, "迟到异常测试卷", stage=ImportJobStage.deduplicating)
+        _add_cand(db, j2, stem_text="解方程 $x+1=2$。", answer_text="$1$", source_order=1)
+        db.commit()
+
+        async def _hijack_then_crash(*args, **kwargs):
+            with sync_session_factory() as other_db:
+                j_other = other_db.get(ImportJob, j2.id, with_for_update=True, populate_existing=True)
+                st = dict(j_other.stage_states or {})
+                st["deduplicating"] = {
+                    **dict(st.get("deduplicating") or {}),
+                    "attempt_token": "newer-worker-token",
+                    "attempt_owner": "worker-b",
+                }
+                j_other.stage_states = st
+                other_db.commit()
+            raise RuntimeError("late worker boom")
+
+        monkeypatch.setattr("app.services.imports.stages.deduplicate._adjudicate_pairs_async", _hijack_then_crash)
+        with pytest.raises(ImportStageSuperseded):
+            run_deduplicating(db, j2.id, gateway=gw)
+        refreshed = db.get(ImportJob, j2.id, populate_existing=True)
+        assert refreshed.status == ImportJobStatus.running
+        assert refreshed.stage_states["deduplicating"]["attempt_token"] == "newer-worker-token"
+
+        # 阶段不适用时直接抛出 ImportStageSuperseded
+        p3, j3 = _seed_job(db, "已完成卷", stage=ImportJobStage.routing)
+        db.commit()
+        with pytest.raises(ImportStageSuperseded):
+            run_deduplicating(db, j3.id, gateway=gw)

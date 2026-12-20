@@ -84,13 +84,64 @@ def test_formula_and_answer_compatibility():
     assert answer_key(r"\left\{\frac12\right\}") == answer_key(r"$\{\frac12\}$")
     assert answer_key(r"\sqrt2") == answer_key(r"$\sqrt{2}$。")
     assert answer_key("x=2") != answer_key("2")
-    # 数学模式填空线占位符不得含退格控制字符 \x08。
+    # 数学模式填空线占位符不得含退格控制字符 \x08，且紧邻字母时不拼成 \blankx。
     blank_key = formal_display_key(r"求 $x=\underline{\hspace{2em}}$")
     assert "\x08" not in repr(blank_key)
+    assert formal_display_key(r"$\underline{\hspace{2em}}x$") == formal_display_key(r"$\underline{\hspace{2em}} x$")
+    # \frac 单字符双参数分隔空格与花括号写法等价，而普通混合样式间数字空格严格隔离。
+    assert formal_display_key(r"$\frac1 2$") == formal_display_key(r"$\frac{1}{2}$")
+    assert formal_display_key(r"$\frac{1 2}{3}$") != formal_display_key(r"$\frac{12}{3}$")
+    assert formal_display_key(r"$1 \displaystyle 2$") != formal_display_key(r"$12$")
     assert formula_key({"items": [r"$a\le 1$"]}) == formula_key({"items": ["a≤1"]})
     assert formula_key({"items": ["a", "b"]}) != formula_key({"items": ["b", "a"]})
     assert formula_key({"items": ["a"]}) != formula_key({"items": ["a"], "note": "extra"})
     assert compatibility_issue([dict(answer_text=v, formulas=None) for v in ("A", None, "B")]) == "answer_conflict"
+
+
+def test_choice_answer_hard_conflict_covers_prefixes_notes_and_contingent():
+    from app.services.questions.merge_identity import choice_option_letter, has_hard_answer_conflict
+
+    opts = {"options": ["A. $y=x$", "B. $y=x^2$", "C. $y=x^3$", "D. $y=2^x$"]}
+    assert choice_option_letter("选A", opts) == "A"
+    assert choice_option_letter("答案：B", opts) == "B"
+    assert has_hard_answer_conflict(
+        [{"question_type": "choice", "answer_text": "选A"}, {"question_type": "choice", "answer_text": "B"}],
+        question_type="choice",
+        options_json=opts,
+    )
+    assert has_hard_answer_conflict(
+        [
+            {"question_type": "choice", "answer_text": "答案：B"},
+            {"question_type": "choice", "answer_text": "A（因为排除其他选项）"},
+        ],
+        question_type="choice",
+        options_json=opts,
+    )
+    assert not has_hard_answer_conflict(
+        [
+            {"question_type": "choice", "answer_text": "C（排除 A、B、D）"},
+            {"question_type": "choice", "answer_text": "选C"},
+        ],
+        question_type="choice",
+        options_json=opts,
+    )
+    # 实库前提分叉答案（8171 / 12826 口径）必须在确定性硬防线直接拦截。
+    assert has_hard_answer_conflict(
+        [
+            {"question_type": "choice", "answer_text": "按题中两个点互异，选 D；若允许 P=Q，则选 B。"},
+            {"question_type": "choice", "answer_text": "D。（1）不成立，（2）成立。"},
+        ],
+        question_type="choice",
+        options_json=opts,
+    )
+    assert has_hard_answer_conflict(
+        [
+            {"question_type": "choice", "answer_text": "D（按所录无非零前提）；若原题另有限定 $abc\\ne0$，则为 B。"},
+            {"question_type": "choice", "answer_text": "D（既非充分也非必要）"},
+        ],
+        question_type="choice",
+        options_json=opts,
+    )
 
 
 def _row(number=1, **kwargs):

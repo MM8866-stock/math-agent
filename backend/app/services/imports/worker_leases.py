@@ -304,7 +304,7 @@ def recover_dead_leases(db, *, directory: Path | None = None, owner: str | None 
     # Only the isolated executor proves death for new AI runs. A dead supervisor
     # alone must not release a still-live (possibly orphaned) executor.
     owner_filters = [ImportJob.stage_states[stage]['attempt_owner'].astext.in_(dead)
-                     for stage in ('preparing_pdf', 'mineru', 'splitting', 'embedding',
+                     for stage in ('preparing_pdf', 'mineru', 'splitting', 'embedding', 'deduplicating',
                                    'routing', 'locating_questions', 'extracting_questions', 'ai_review')]
     executor_filter = ImportJob.stage_states['ai_review']['attempt_executor'].astext.in_(dead_executors)
     if owner is not None:

@@ -17,7 +17,7 @@ _LEVEL = {'简单': 1, '中等': 2, '较难': 3, '极难': 4}
 _BLANK_SPACE = r'(?:\s|\\(?:q?quad(?![a-zA-Z])|[,;:! ]|hspace\*?\s*\{[^{}]*\}))'
 _UNDERLINE_BLANK = re.compile(r'\\underline\s*\{' + _BLANK_SPACE + r'+\}')
 _PAREN_BLANK = re.compile(r'\(' + _BLANK_SPACE + r'+\)')
-_MATH_SPACE_TOKENS = frozenset({r'\,', r'\;', r'\:', r'\!', r'\ ', r'\quad', r'\qquad'})
+_MATH_SPACE_TOKENS = frozenset({r'\,', r'\;', r'\:', r'\!', r'\ ', r'\quad', r'\qquad', r'\ws'})
 _DROP_MATH_TOKENS = frozenset({
     r'\left', r'\right', r'\middle', r'\limits', r'\displaystyle', r'\textstyle',
     *_MATH_SPACE_TOKENS,
@@ -25,7 +25,7 @@ _DROP_MATH_TOKENS = frozenset({
 _DIGIT_TOKENS = frozenset('0123456789')
 _MATH_PUNCT = str.maketrans('，、；：（）【】．\u3000', ',,;:()[]. ')
 _PROSE_NUMBER = re.compile(r'(?<![a-zA-Z0-9_\\.])\d+(?:\.\d+)?(?![a-zA-Z0-9_\\.])')
-_DIGIT_WS = re.compile(r'(?<=\d)\s+(?=\d)')
+_UNESCAPED_WS = re.compile(r'(?<!\\)\s+')
 
 
 def _plain(text: str, *, formal: bool = False) -> str:
@@ -79,7 +79,7 @@ _LEGACY_OPAQUE = re.compile(
 
 
 def _strip_drop_tokens_protect_digits(raw_tokens: list[str]) -> list[str]:
-    """去除纯排版/伸缩命令，但在 token 层严格保护任意夹在两数字间的显式间隔（含混合样式命令）。"""
+    """去除纯排版/伸缩命令，但在 token 层严格保护夹在两数字间的显式间隔（\frac 单字符双参除外）。"""
     tokens: list[str] = []
     n = len(raw_tokens)
     i = 0
@@ -96,7 +96,14 @@ def _strip_drop_tokens_protect_digits(raw_tokens: list[str]) -> list[str]:
                 if raw_tokens[j] in _MATH_SPACE_TOKENS or raw_tokens[j] == r'\digitgap':
                     has_space = True
                 j += 1
-            if has_space and tokens and tokens[-1] in _DIGIT_TOKENS and j < n and raw_tokens[j] in _DIGIT_TOKENS:
+            if (
+                has_space
+                and tokens
+                and tokens[-1] in _DIGIT_TOKENS
+                and j < n
+                and raw_tokens[j] in _DIGIT_TOKENS
+                and not (len(tokens) >= 2 and tokens[-2] == r'\frac')
+            ):
                 tokens.append('<dgap>')
             i = j
             continue
@@ -136,9 +143,9 @@ def _math_key(math: str) -> tuple:
     # 空元组标记无效数学段，正式归并不会接受含此标记的题面。
     if _DELIMITER.search(math):
         return ()
-    # 用 lambda 避免 re.sub 将 \b 解释为退格控制字符。
-    math = _UNDERLINE_BLANK.sub(lambda _: r'\blank', math)
-    math_norm = _DIGIT_WS.sub(lambda _: r'\digitgap ', math.translate(_MATH_PUNCT))
+    # 用 lambda 并附加尾空格，既避免 \b 退格字符，又防止与紧邻字母拼成 \blankx。
+    math = _UNDERLINE_BLANK.sub(lambda _: r'\blank ', math)
+    math_norm = _UNESCAPED_WS.sub(lambda _: r' \ws ', math.translate(_MATH_PUNCT))
     raw_tokens = [_SYMBOLS.get(t, t) for t in _TEX.findall(math_norm)]
     depth = 0
     for token in raw_tokens:
@@ -442,18 +449,26 @@ def effective_formula_key(row: Mapping) -> tuple:
     return formula_key(remaining)
 
 
+_CHOICE_PREFIX = r'(?:(?:故?选|答案(?:为|是)?)\s*[:：]?\s*)?'
 _CHOICE_ANSWER_PAREN_RE = re.compile(
-    r'^\s*\$?\s*([A-H])\s*\$?\s*(?:[.．。、:：]\s*)?(?:[（(](.+?)[）)]\s*)?[.．。]?\s*$',
+    r'^\s*' + _CHOICE_PREFIX + r'\$?\s*([A-H])\s*\$?\s*(?:[.．。、:：]\s*)?(?:[（(](.+?)[）)]\s*)?[.．。]?\s*$',
     re.S,
 )
 _CHOICE_ANSWER_COMMA_RE = re.compile(
-    r'^\s*\$?\s*([A-H])\s*\$?\s*[，,、:：.．。]\s*(.+?)\s*[.．。]?\s*$',
+    r'^\s*' + _CHOICE_PREFIX + r'\$?\s*([A-H])\s*\$?\s*[，,、:：.．。]\s*(.+?)\s*[.．。]?\s*$',
     re.S,
 )
+_CHOICE_LEADING_LETTER_RE = re.compile(
+    r'^\s*' + _CHOICE_PREFIX + r'\$?\s*([A-H])(?![a-zA-Z])(?:\s*\$)?(?:$|[\s.．。、,，;；:：（(])'
+)
+_CHOICE_AFFIRMATIVE_RE = re.compile(
+    r'(?<!排除)(?<!不选)(?<!并非)(?<!不是)(?<!非)(?:故?选|答案(?:为|是)|则为|应选|改选)\s*[:：]?\s*\$?\s*([A-H])(?![a-zA-Z])'
+)
+_CHOICE_CONTINGENT_RE = re.compile(r'(?:若|如果|否则|或选|另有限定)')
 
 
 def choice_option_letter(answer_text: str | None, options_json) -> str | None:
-    """选择题答案仅含选项字母，或选项字母后附带该选项原文括注/逗号说明时，归约为单字母。"""
+    """选择题答案仅含选项字母（可带“选/答案：”前缀），或后附该选项原文括注/逗号说明时，归约为单字母。"""
     if not answer_text or not answer_text.strip():
         return None
     stripped = answer_text.strip()
@@ -478,6 +493,42 @@ def choice_option_letter(answer_text: str | None, options_json) -> str | None:
     return None
 
 
+def extract_choice_decision(answer_text: str | None, options_json=None) -> tuple[str, str | None]:
+    """面向硬拦截的选择题结论识别：区分 empty / single / contingent / unparsed。"""
+    if not answer_text or not answer_text.strip():
+        return ('empty', None)
+    stripped = answer_text.strip()
+    direct = choice_option_letter(stripped, options_json)
+    if direct is not None and not _CHOICE_CONTINGENT_RE.search(stripped):
+        return ('single', direct)
+
+    claimed: set[str] = set()
+    lead = _CHOICE_LEADING_LETTER_RE.match(stripped)
+    if lead:
+        claimed.add(lead.group(1))
+    for hit in _CHOICE_AFFIRMATIVE_RE.finditer(stripped):
+        claimed.add(hit.group(1))
+
+    if len(claimed) > 1:
+        return ('contingent', None)
+    if len(claimed) == 1:
+        if _CHOICE_CONTINGENT_RE.search(stripped):
+            return ('contingent', None)
+        return ('single', next(iter(claimed)))
+
+    if options_json is not None:
+        ans_k = answer_key(stripped)
+        if ans_k is not None and all(ans_k[1::2]):
+            matched_opts = [
+                label
+                for label, opt_text in _option_text_map(options_json).items()
+                if (ok := answer_key(opt_text)) is not None and all(ok[1::2]) and ok == ans_k
+            ]
+            if len(matched_opts) == 1 and not _CHOICE_CONTINGENT_RE.search(stripped):
+                return ('single', matched_opts[0])
+    return ('unparsed', None)
+
+
 def distinct_choice_letters(
     rows: Iterable[Mapping],
     *,
@@ -495,8 +546,8 @@ def distinct_choice_letters(
         if not raw or not str(raw).strip():
             continue
         eff_opts = options_json if options_json is not None else row.get('options_json')
-        letter = choice_option_letter(str(raw), eff_opts)
-        if letter is not None:
+        kind, letter = extract_choice_decision(str(raw), eff_opts)
+        if kind == 'single' and letter is not None:
             letters.add(letter)
     return letters
 
@@ -511,8 +562,36 @@ def has_hard_answer_conflict(
     question_type: object = None,
     options_json: object = None,
 ) -> bool:
-    """不可由 LLM 豁免的确定性硬冲突：选择题存在不同确定选项字母。"""
-    return len(distinct_choice_letters(rows, question_type=question_type, options_json=options_json)) > 1
+    """不可由 LLM 豁免的确定性硬冲突：选择题存在异字母、前提分叉答案或无法归约的非一致多答案。"""
+    row_list = list(rows)
+    qtype = getattr(question_type, 'value', question_type)
+    single_letters: set[str] = set()
+    nonempty_choice_keys: set[object] = set()
+    nonempty_choice_count = 0
+    has_unparsed = False
+    for row in row_list:
+        eff_qtype = qtype or getattr(row.get('question_type'), 'value', row.get('question_type'))
+        if eff_qtype != 'choice':
+            continue
+        raw = row.get('answer_text')
+        if not raw or not str(raw).strip():
+            continue
+        nonempty_choice_count += 1
+        eff_opts = options_json if options_json is not None else row.get('options_json')
+        kind, letter = extract_choice_decision(str(raw), eff_opts)
+        if kind == 'contingent':
+            return True
+        if kind == 'single' and letter is not None:
+            single_letters.add(letter)
+        else:
+            has_unparsed = True
+        ak = answer_key(str(raw))
+        nonempty_choice_keys.add(ak if ak is not None else str(raw).strip())
+    if len(single_letters) > 1:
+        return True
+    if has_unparsed and nonempty_choice_count >= 2 and len(nonempty_choice_keys) > 1:
+        return True
+    return False
 
 
 def extended_compatibility_issue(
@@ -560,10 +639,10 @@ _SKELETON_BLANK = re.compile(
 def _skeleton_text(text_val: str) -> str:
     """高召回、运算符保真的候选配对骨架（仅用于导入去重阶段配对，不直接作为合并凭证）。"""
     s = (text_val or "").strip().replace("\r\n", "\n").replace(r"\\", "\u2064")
-    s = _DIGIT_WS.sub(lambda _: r"\digitgap ", s)
     s = _UNDERLINE_BLANK.sub("□", s)
     s = _DELIMITER.sub("", s.translate(_SKELETON_PUNCT))
     s = _SKELETON_BLANK.sub("□", s)
+    s = _UNESCAPED_WS.sub(lambda _: r" \ws ", s)
     raw = [_SYMBOLS.get(tok, tok) for tok in _TEX.findall(s)]
     tokens = _strip_drop_tokens_protect_digits(raw)
     normalized = _normalize_single_char_args(tokens, strict=False) or []

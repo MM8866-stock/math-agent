@@ -700,6 +700,32 @@ def test_batch_lock_prefetch_eliminates_per_question_lock_and_bucket_queries(syn
         db.commit()
 
 
+def test_python_and_postgresql_bucket_parity_for_unicode_whitespace(sync_session_factory):
+    """Python _bucket 与 PostgreSQL COLLATE C 表达式对全角空格/NBSP/制表符分桶必须 100% 一致（Codex M-02）。"""
+    from sqlalchemy import text
+    from app.services.questions.import_identity import _BUCKET_SQL_EXPR, bucket_md5
+
+    samples = [
+        r"求值 \underline{\hspace{2em}}",
+        "求值 \\hspace\u3000{2em}",
+        "求值 \\hspace\u00a0{2em}",
+        "求值 \\hspace\t\n{2em}",
+        "求值 \\kern\u30001.5em",
+        "求值 ______",
+    ]
+    with sync_session_factory() as db:
+        digests = set()
+        for sample in samples:
+            py_digest = bucket_md5(sample)
+            pg_digest = db.execute(
+                text("SELECT " + _BUCKET_SQL_EXPR.replace("questions.stem_text", "CAST(:s AS text)")),
+                {"s": sample},
+            ).scalar_one()
+            assert py_digest == pg_digest
+            digests.add(py_digest)
+        assert len(digests) == 1
+
+
 def test_batch_detects_drift_and_rolls_back_all_links(sync_session_factory, tmp_path, monkeypatch):
     from app.models import PaperQuestion
     from scripts import merge_questions as merge
