@@ -257,16 +257,101 @@ async def test_english_handpicked_paper_preserves_order_and_never_substitutes(co
         assert "preview" not in response.json()
 
 
+@pytest.mark.parametrize("subject_code", ["english", "physics"])
 @pytest.mark.parametrize("extra", [
     {"grade": None}, {"grade": "初三"}, {"difficulty": "estimated_easy"},
     {"question_ids": []}, {"question_ids": [str(uuid.uuid4()), str(uuid.uuid4())]},
     {"counts": {"choice": 0, "fill_blank": 0, "subjective": 0, "proof": 1}},
     {"knowledge_mode": "selected", "taxonomy_version_id": str(uuid.uuid4()), "knowledge_ids": ["math"]},
 ])
-async def test_english_composer_rejects_unsupported_conditions(no_db_composer_client, extra):
+async def test_english_composer_rejects_unsupported_conditions(
+    no_db_composer_client, subject_code: str, extra,
+):
     body = build_body(choice=1)
-    body["conditions"].update({"subject": "english", "grade": "高一"} | extra)
+    body["conditions"].update({"subject": subject_code, "grade": "高一"} | extra)
     assert (await generate(no_db_composer_client, body)).status_code == 422
+
+
+async def test_physics_composer_auto_and_handpicked_preserve_units_and_isolate_subjects(
+    composer_client: AsyncClient,
+) -> None:
+    from app.models import Paper, PaperQuestion
+    from tests.conftest import TestSessionLocal
+
+    options = await composer_client.get("/api/v1/paper-composer/options?subject=physics")
+    assert options.status_code == 200, options.text
+    assert options.json()["subject"] == "physics"
+    assert set(options.json()["question_types"]) == {"choice", "fill_blank", "subjective"}
+    assert options.json()["difficulty_options"] == ["any"]
+    assert options.json()["taxonomies"] == []
+
+    phy_exp = await seed_question(
+        subject="physics",
+        grade="高二",
+        question_type="subjective",
+        stem="五、测定电源电动势与内阻（共14分）\n(1) 测得 $U = 1.50\\,\\text{V}$，$R = 2.00\\,\\Omega$。",
+    )
+    phy_choice = await seed_question(
+        subject="physics",
+        grade="高二",
+        question_type="choice",
+        stem="关于磁场方向与洛伦兹力，下列说法正确的是（   ）",
+    )
+    eng_q = await seed_question(subject="english", grade="高二", question_type="subjective")
+    other_grade_phy = await seed_question(subject="physics", grade="高一", question_type="subjective")
+
+    async with TestSessionLocal() as db:
+        for subj, grd, reg, qids in (
+            ("physics", "高二", "上海浦东新区", (phy_exp, phy_choice)),
+            ("english", "高二", "上海浦东新区", (eng_q,)),
+            ("physics", "高一", "上海徐汇区", (other_grade_phy,)),
+        ):
+            paper = Paper(
+                paper_title=f"{reg}{grd}{subj}卷",
+                source_provider="local_upload",
+                subject=subj,
+                stage="high_school",
+                grade=grd,
+                region=reg,
+            )
+            db.add(paper)
+            await db.flush()
+            for idx, qid in enumerate(qids, 1):
+                db.add(PaperQuestion(paper_id=paper.id, question_id=qid, source_order=idx))
+        await db.commit()
+
+    # 自动组卷：只选上海高二物理，不串入英语或高一物理
+    auto_body = build_body(subjective=2)
+    auto_body["conditions"].update(subject="physics", grade="高二")
+    auto_res = await generate(composer_client, auto_body)
+    assert auto_res.status_code == 200, auto_res.text
+    assert auto_res.json()["result_status"] == "partial"
+    assert [row["source_question_id"] for row in auto_res.json()["preview"]["items"]] == [str(phy_exp)]
+
+    # 手选保序组卷并保存回读
+    manual_body = build_body(choice=1, subjective=1)
+    manual_body["conditions"].update(
+        subject="physics",
+        grade="高二",
+        question_ids=[str(phy_exp), str(phy_choice)],
+    )
+    manual_res = await generate(composer_client, manual_body)
+    assert manual_res.status_code == 200, manual_res.text
+    preview = manual_res.json()["preview"]
+    assert [row["source_question_id"] for row in preview["items"]] == [str(phy_exp), str(phy_choice)]
+    saved = await save(composer_client, preview["id"], preview["preview_hash"])
+    assert saved.status_code == 200, saved.text
+    listed = await composer_client.get("/api/v1/composed-papers?subject=physics")
+    assert listed.status_code == 200
+    assert [item["id"] for item in listed.json()["items"]] == [preview["id"]]
+    # 物理组卷拒绝混入英语题
+    mixed_body = build_body(choice=1, subjective=1)
+    mixed_body["conditions"].update(
+        subject="physics",
+        grade="高二",
+        question_ids=[str(eng_q), str(phy_choice)],
+    )
+    assert (await generate(composer_client, mixed_body)).status_code in (400, 409, 422)
 
 
 async def test_generate_complete_returns_private_preview(composer_client: AsyncClient) -> None:

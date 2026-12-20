@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import File, Paper, ProcessingArtifact, Question
 from app.services.composer_snapshots.capture import checked_figure_references
 from app.services.composer_snapshots.storage import IMAGE_SUFFIXES, MAX_IMAGE_BYTES
-from app.services.paper_composer.types import EnglishGrade
+from app.services.paper_composer.types import EnglishGrade, ShanghaiRolloutSubject
 from app.utils.errors import BusinessError, ErrorCode
 
 _EXPLICIT_HIGH_SCHOOL_STAGES = frozenset({"high_school", "高中"})
@@ -36,25 +36,34 @@ def is_shanghai_region(value: object) -> bool:
     return isinstance(value, str) and value.strip().startswith("上海")
 
 
-def is_eligible_english_source_paper(paper: Paper, *, grade: EnglishGrade) -> bool:
-    """同一条来源卷必须同时满足英语学科、明确高中学段、所选年级与上海地区。"""
+def is_eligible_shanghai_source_paper(
+    paper: Paper, *, subject: ShanghaiRolloutSubject, grade: EnglishGrade,
+) -> bool:
+    """同一条来源卷必须同时满足指定学科、明确高中学段、所选年级与上海地区。"""
     aliases = ENGLISH_GRADE_ALIASES.get(grade)
-    if aliases is None:
+    if aliases is None or subject not in {"english", "physics"}:
         return False
     return (
-        normalized_text(paper.subject) == "english"
+        normalized_text(paper.subject) == subject
         and normalized_text(paper.stage) in _EXPLICIT_HIGH_SCHOOL_STAGES
         and normalized_text(paper.grade) in aliases
         and is_shanghai_region(paper.region)
     )
 
 
-def english_question_exclusion_reason(question: Question) -> str | None:
-    """英语主记录资格检查：须为未合并的英语正式题，且主记录学段或年级不冲突。"""
+def is_eligible_english_source_paper(paper: Paper, *, grade: EnglishGrade) -> bool:
+    """同一条来源卷必须同时满足英语学科、明确高中学段、所选年级与上海地区。"""
+    return is_eligible_shanghai_source_paper(paper, subject="english", grade=grade)
+
+
+def shanghai_question_exclusion_reason(
+    question: Question, *, subject: ShanghaiRolloutSubject,
+) -> str | None:
+    """上海高中新推学科主记录资格检查：须为未合并的同科正式题，且主记录学段或年级不冲突。"""
     if getattr(question, "merged_into_id", None) is not None:
         return "question_merged"
-    if normalized_text(question.subject) != "english":
-        return "subject_not_english"
+    if normalized_text(question.subject) != subject:
+        return f"subject_not_{subject}"
     if question.stage is not None:
         stage = normalized_text(question.stage)
         if stage is None or (stage and stage not in _EXPLICIT_HIGH_SCHOOL_STAGES):
@@ -68,6 +77,11 @@ def english_question_exclusion_reason(question: Question) -> str | None:
     if question.question_type not in _ENGLISH_QUESTION_TYPES:
         return "question_type_unsupported"
     return None
+
+
+def english_question_exclusion_reason(question: Question) -> str | None:
+    """英语主记录资格检查：须为未合并的英语正式题，且主记录学段或年级不冲突。"""
+    return shanghai_question_exclusion_reason(question, subject="english")
 
 
 def base_exclusion_reason(question: Question) -> str | None:
@@ -150,5 +164,7 @@ __all__ = [
     "english_question_exclusion_reason",
     "explicit_high_school_math",
     "is_eligible_english_source_paper",
+    "is_eligible_shanghai_source_paper",
     "is_shanghai_region",
+    "shanghai_question_exclusion_reason",
 ]

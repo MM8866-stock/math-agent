@@ -285,11 +285,11 @@ async def list_papers(
 ) -> PaperListView:
     if type(page) is not int or page < 1 or type(page_size) is not int or not 1 <= page_size <= 100:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "分页参数无效")
-    if subject is not None and subject not in {"math", "english"}:
+    if subject is not None and subject not in {"math", "english", "physics"}:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "不支持的组卷学科")
     predicates = [ComposedPaper.owner_id == actor.user_id, ComposedPaper.state == "saved"]
-    if subject == "english":
-        predicates.append(ComposedPaper.conditions["subject"].astext == "english")
+    if subject in {"english", "physics"}:
+        predicates.append(ComposedPaper.conditions["subject"].astext == subject)
     elif subject == "math":
         predicates.append(
             func.coalesce(ComposedPaper.conditions["subject"].astext, "math") == "math",

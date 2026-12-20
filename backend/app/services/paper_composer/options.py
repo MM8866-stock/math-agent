@@ -29,9 +29,9 @@ async def composer_options(
     db: AsyncSession, *, subject: ComposerSubject = "math",
 ) -> OptionsDTO:
     """返回真实发布目录，不从未校准分数推导可用难度选项。"""
-    if subject == "english":
+    if subject in {"english", "physics"}:
         return OptionsDTO(
-            subject="english",
+            subject=subject,
             stage="high_school",
             question_types=list(ENGLISH_QUESTION_KINDS),
             difficulty_options=["any"],

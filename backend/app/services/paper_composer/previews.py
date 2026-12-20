@@ -31,7 +31,7 @@ from app.services.composer_snapshots.types import CapturedQuestion
 from app.services.metadata.snapshot import canonical_hash
 from app.services.paper_composer.repository import (
     eligible_candidates,
-    verify_locked_english_sources,
+    verify_locked_shanghai_sources,
 )
 from app.services.paper_composer.selection import (
     select_candidates,
@@ -182,7 +182,7 @@ async def _new_generation(
     )
     preview = None
     if selection.question_ids:
-        if conditions.subject == "english":
+        if conditions.subject in {"english", "physics"}:
             await lock_source_papers(db, list(selection.question_ids))
         # Lock source rows in a global UUID order before the resource namespace.
         # A concurrent source edit under RR raises 40001 rather than mixing versions.
@@ -195,13 +195,13 @@ async def _new_generation(
         candidates = {candidate.question_id: candidate for candidate in pool.candidates}
         if set(by_id) != set(selection.question_ids):
             raise _invalid_source()
-        if conditions.subject == "english":
+        if conditions.subject in {"english", "physics"}:
             await db.scalars(
                 select(PaperQuestion).where(PaperQuestion.question_id.in_(selection.question_ids))
                 .order_by(PaperQuestion.paper_id, PaperQuestion.source_order, PaperQuestion.id)
                 .with_for_update().execution_options(populate_existing=True),
             )
-            await verify_locked_english_sources(
+            await verify_locked_shanghai_sources(
                 db,
                 questions=[by_id[question_id] for question_id in selection.question_ids],
                 conditions=conditions,

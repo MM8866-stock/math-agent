@@ -80,14 +80,15 @@ class ComposerConditions(_ComposerInput):
                 raise ValueError("数学组卷暂不支持手选题目锁定")
             return self
 
+        subj_label = "物理" if self.subject == "physics" else "英语"
         if self.grade is None:
-            raise ValueError("英语组卷必须指定年级（高一、高二或高三）")
+            raise ValueError(f"{subj_label}组卷必须指定年级（高一、高二或高三）")
         if self.knowledge_mode != "all" or self.taxonomy_version_id is not None or self.knowledge_ids:
-            raise ValueError("英语组卷暂不支持知识点筛选")
+            raise ValueError(f"{subj_label}组卷暂不支持知识点筛选")
         if self.difficulty != "any":
-            raise ValueError("英语组卷暂不支持难度筛选")
+            raise ValueError(f"{subj_label}组卷暂不支持难度筛选")
         if self.counts.proof != 0:
-            raise ValueError("英语组卷不支持证明题")
+            raise ValueError(f"{subj_label}组卷不支持证明题")
         if self.question_ids is not None:
             if "counts" not in self.model_fields_set:
                 raise ValueError("指定手选题目时必须显式提供匹配的题量配额")

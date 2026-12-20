@@ -26,14 +26,20 @@ from app.services.metadata.snapshot import current_snapshot_hash
 from app.services.paper_composer.eligibility import (
     ENGLISH_GRADE_ALIASES,
     base_exclusion_reason,
-    english_question_exclusion_reason,
     has_verified_stem,
-    is_eligible_english_source_paper,
+    is_eligible_shanghai_source_paper,
     normalized_text,
+    shanghai_question_exclusion_reason,
     valid_digest,
 )
 from app.services.paper_composer.estimated_difficulty import estimated_difficulty_basis, estimated_rubric
-from app.services.paper_composer.types import Candidate, CandidatePool, EnglishGrade, QuestionKind
+from app.services.paper_composer.types import (
+    Candidate,
+    CandidatePool,
+    EnglishGrade,
+    QuestionKind,
+    ShanghaiRolloutSubject,
+)
 from app.utils.errors import BusinessError, ErrorCode
 
 _COURSE_SCOPES = frozenset({"hs_required", "hs_required_plus_selective"})
@@ -293,10 +299,12 @@ def _trimmed_lower(column: Any) -> Any:
     return func.lower(_trimmed(column))
 
 
-def _english_source_paper_predicates(grade: EnglishGrade) -> tuple[Any, ...]:
+def _shanghai_source_paper_predicates(
+    subject: ShanghaiRolloutSubject, grade: EnglishGrade,
+) -> tuple[Any, ...]:
     return (
         Paper.subject.is_not(None),
-        _trimmed_lower(Paper.subject) == "english",
+        _trimmed_lower(Paper.subject) == subject,
         Paper.stage.is_not(None),
         _trimmed_lower(Paper.stage).in_(("high_school", "高中")),
         Paper.grade.is_not(None),
@@ -306,14 +314,15 @@ def _english_source_paper_predicates(grade: EnglishGrade) -> tuple[Any, ...]:
     )
 
 
-def _english_matching_basis(
+def _shanghai_matching_basis(
     question_kind: QuestionKind,
     *,
+    subject: ShanghaiRolloutSubject,
     grade: EnglishGrade,
     matched_sources: list[tuple[Paper, PaperQuestion]],
 ) -> dict[str, Any]:
     return {
-        "subject": "english",
+        "subject": subject,
         "stage": "high_school",
         "region": "上海",
         "grade": grade,
@@ -336,10 +345,11 @@ def _english_matching_basis(
     }
 
 
-async def _load_english_sources(
+async def _load_shanghai_sources(
     db: AsyncSession,
     question_ids: list[UUID],
     *,
+    subject: ShanghaiRolloutSubject,
     grade: EnglishGrade,
     populate_existing: bool = False,
 ) -> dict[UUID, list[tuple[Paper, PaperQuestion]]]:
@@ -350,7 +360,7 @@ async def _load_english_sources(
         .join(PaperQuestion, PaperQuestion.paper_id == Paper.id)
         .where(
             PaperQuestion.question_id.in_(question_ids),
-            *_english_source_paper_predicates(grade),
+            *_shanghai_source_paper_predicates(subject, grade),
         )
         .order_by(
             PaperQuestion.question_id,
@@ -364,12 +374,16 @@ async def _load_english_sources(
     rows = (await db.execute(statement)).all()
     grouped: dict[UUID, list[tuple[Paper, PaperQuestion]]] = defaultdict(list)
     for paper, occurrence in rows:
-        if is_eligible_english_source_paper(paper, grade=grade):
+        if is_eligible_shanghai_source_paper(paper, subject=subject, grade=grade):
             grouped[occurrence.question_id].append((paper, occurrence))
     return grouped
 
 
-async def verify_locked_english_sources(
+def _rollout_subject_zh(subject: ShanghaiRolloutSubject) -> str:
+    return "物理" if subject == "physics" else "英语"
+
+
+async def verify_locked_shanghai_sources(
     db: AsyncSession,
     *,
     questions: list[Question],
@@ -377,29 +391,45 @@ async def verify_locked_english_sources(
     matching_basis_by_question: dict[UUID, dict[str, Any]],
 ) -> None:
     """在持有 Paper、Question、PaperQuestion 行锁后复核同一上海来源卷资格未变。"""
+    if conditions.subject not in {"english", "physics"}:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "不支持的组卷学科")
+    subject = cast(ShanghaiRolloutSubject, conditions.subject)
     if conditions.grade not in ENGLISH_GRADE_ALIASES:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "英语组卷年级无效")
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, f"{_rollout_subject_zh(subject)}组卷年级无效")
     grade = conditions.grade
-    sources_by_qid = await _load_english_sources(
-        db, [question.id for question in questions], grade=grade, populate_existing=True,
+    sources_by_qid = await _load_shanghai_sources(
+        db,
+        [question.id for question in questions],
+        subject=subject,
+        grade=grade,
+        populate_existing=True,
     )
     for question in questions:
-        if english_question_exclusion_reason(question) is not None:
+        if shanghai_question_exclusion_reason(question, subject=subject) is not None:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "组卷来源发生变化，未生成不完整试卷")
         matched = sources_by_qid.get(question.id, [])
         if not matched:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "组卷来源发生变化，未生成不完整试卷")
         question_kind = cast(QuestionKind, question.question_type.value)
         expected = matching_basis_by_question.get(question.id)
-        recomputed = _english_matching_basis(question_kind, grade=grade, matched_sources=matched)
+        recomputed = _shanghai_matching_basis(
+            question_kind, subject=subject, grade=grade, matched_sources=matched,
+        )
         if expected != recomputed:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "组卷来源发生变化，未生成不完整试卷")
 
 
-async def _english_eligible_candidates(
+verify_locked_english_sources = verify_locked_shanghai_sources
+
+
+async def _shanghai_eligible_candidates(
     db: AsyncSession, conditions: ComposerConditions,
 ) -> CandidatePool:
-    """数据库直接过滤上海高中指定年级的英语正式题，避免加载全库数学题。"""
+    """数据库直接过滤上海高中指定年级的英语/物理正式题，避免加载全库数学题。"""
+    if conditions.subject not in {"english", "physics"}:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "不支持的组卷学科")
+    subject = cast(ShanghaiRolloutSubject, conditions.subject)
+    subj_zh = _rollout_subject_zh(subject)
     if (
         conditions.grade not in ENGLISH_GRADE_ALIASES
         or conditions.knowledge_mode != "all"
@@ -408,10 +438,10 @@ async def _english_eligible_candidates(
         or conditions.difficulty != "any"
         or conditions.counts.proof != 0
     ):
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "英语组卷条件不受支持")
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, f"{subj_zh}组卷条件不受支持")
     grade = conditions.grade
     expanded_scope: dict[str, Any] = {
-        "subject": "english",
+        "subject": subject,
         "stage": "high_school",
         "region": "上海",
         "grade": grade,
@@ -439,20 +469,22 @@ async def _english_eligible_candidates(
             by_id = {question.id: question for question in rows}
             if set(by_id) != set(requested_ids):
                 raise BusinessError(ErrorCode.VALIDATION_ERROR, "手选题目不存在或已合并，无法组卷")
-            sources_by_qid = await _load_english_sources(db, requested_ids, grade=grade)
+            sources_by_qid = await _load_shanghai_sources(
+                db, requested_ids, subject=subject, grade=grade,
+            )
             seen_fingerprints: set[str] = set()
             actual_counts: Counter[str] = Counter()
             for question_id in requested_ids:
                 question = by_id[question_id]
-                if english_question_exclusion_reason(question) is not None:
+                if shanghai_question_exclusion_reason(question, subject=subject) is not None:
                     raise BusinessError(
-                        ErrorCode.VALIDATION_ERROR, "手选题目不符合上海高中英语正式题条件",
+                        ErrorCode.VALIDATION_ERROR, f"手选题目不符合上海高中{subj_zh}正式题条件",
                     )
                 matched_sources = sources_by_qid.get(question_id, [])
                 if not matched_sources:
                     raise BusinessError(
                         ErrorCode.VALIDATION_ERROR,
-                        f"手选题目缺少匹配的上海{grade}高中英语来源卷",
+                        f"手选题目缺少匹配的上海{grade}高中{subj_zh}来源卷",
                     )
                 if not await has_verified_stem(db, question):
                     raise BusinessError(
@@ -473,8 +505,11 @@ async def _english_eligible_candidates(
                     question_type=question_kind,
                     content_fingerprint=question.content_fingerprint,
                 ))
-                matching_basis[question.id] = _english_matching_basis(
-                    question_kind, grade=grade, matched_sources=matched_sources,
+                matching_basis[question.id] = _shanghai_matching_basis(
+                    question_kind,
+                    subject=subject,
+                    grade=grade,
+                    matched_sources=matched_sources,
                 )
             for kind in ("choice", "fill_blank", "subjective", "proof"):
                 if actual_counts[kind] != getattr(conditions.counts, kind):
@@ -493,7 +528,7 @@ async def _english_eligible_candidates(
             .where(
                 Question.merged_into_id.is_(None),
                 Question.subject.is_not(None),
-                _trimmed_lower(Question.subject) == "english",
+                _trimmed_lower(Question.subject) == subject,
                 Question.quality_status == QuestionQuality.active,
                 Question.question_type.in_(_ENGLISH_DB_QUESTION_TYPES),
                 exists(
@@ -501,17 +536,17 @@ async def _english_eligible_candidates(
                     .join(Paper, Paper.id == PaperQuestion.paper_id)
                     .where(
                         PaperQuestion.question_id == Question.id,
-                        *_english_source_paper_predicates(grade),
+                        *_shanghai_source_paper_predicates(subject, grade),
                     )
                 ),
             )
             .order_by(Question.id)
         )).all()
-        sources_by_qid = await _load_english_sources(
-            db, [question.id for question in questions], grade=grade,
+        sources_by_qid = await _load_shanghai_sources(
+            db, [question.id for question in questions], subject=subject, grade=grade,
         )
         for question in questions:
-            reason = english_question_exclusion_reason(question)
+            reason = shanghai_question_exclusion_reason(question, subject=subject)
             if reason is not None:
                 diagnostics[reason] += 1
                 continue
@@ -528,8 +563,11 @@ async def _english_eligible_candidates(
                 question_type=question_kind,
                 content_fingerprint=question.content_fingerprint,
             ))
-            matching_basis[question.id] = _english_matching_basis(
-                question_kind, grade=grade, matched_sources=matched_sources,
+            matching_basis[question.id] = _shanghai_matching_basis(
+                question_kind,
+                subject=subject,
+                grade=grade,
+                matched_sources=matched_sources,
             )
     return CandidatePool(
         candidates=tuple(candidates),
@@ -541,8 +579,8 @@ async def _english_eligible_candidates(
 
 async def eligible_candidates(db: AsyncSession, conditions: ComposerConditions) -> CandidatePool:
     """只读完整池；只在显式估计模式下复核已存评估，不调用模型。"""
-    if conditions.subject == "english":
-        return await _english_eligible_candidates(db, conditions)
+    if conditions.subject in {"english", "physics"}:
+        return await _shanghai_eligible_candidates(db, conditions)
     if conditions.subject != "math":
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "不支持的组卷学科")
     diagnostics: Counter[str] = Counter()
