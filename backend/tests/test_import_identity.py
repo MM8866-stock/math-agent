@@ -572,6 +572,134 @@ def test_explicit_high_school_question_is_not_hidden_by_unknown_stage(sync_sessi
         assert results[0].question_id != results[1].question_id
 
 
+def test_hspace_blank_shares_import_bucket_and_links_deterministically(sync_session_factory, monkeypatch):
+    """\\underline{\\hspace{2em}} 与 ______ 必须落入同一入库分桶与事务锁并确定性关联（Codex H5）。"""
+    from app.services.questions.import_identity import _bucket
+
+    _stub_enqueues(monkeypatch)
+    stem_tex = r"求函数 $f(x)=x^2+1$ 的最小值 \underline{\hspace{2em}}。"
+    stem_line = r"求函数 $f(x)=x^{2}+1$ 的最小值 ______"
+    assert _bucket(stem_tex) == _bucket(stem_line)
+
+    with sync_session_factory() as db:
+        p1, j1 = _seed_paper_and_job(db, paper_title="填空卷1")
+        c1 = _add_candidate(db, j1, stem_text=stem_tex, answer_text=r"\frac{1}{1}")
+        pub1 = _publish(db, paper=p1, job=j1, candidate=c1)
+        assert pub1.created_question is True
+
+        p2, j2 = _seed_paper_and_job(db, paper_title="填空卷2")
+        c2 = _add_candidate(db, j2, stem_text=stem_line, answer_text=r"$\dfrac11$")
+        pub2 = _publish(db, paper=p2, job=j2, candidate=c2)
+        assert pub2.created_question is False
+        assert pub2.question_id == pub1.question_id
+        db.commit()
+
+
+def test_answered_import_is_not_buried_under_unanswered_stub_while_blank_links_to_answered(
+    sync_session_factory, monkeypatch
+):
+    """缺答案旧主记录不得吞并带答案新题；反之缺答案学生卷可直接关联到已有带答案主记录（Codex H6）。"""
+    _stub_enqueues(monkeypatch)
+    stem = "已知等差数列首项为 3，公差为 2，求第 10 项。"
+
+    with sync_session_factory() as db:
+        p1, j1 = _seed_paper_and_job(db, paper_title="学生无答卷")
+        c1 = _add_candidate(db, j1, stem_text=stem, answer_text=None, solution_text=None)
+        pub_blank = _publish(db, paper=p1, job=j1, candidate=c1)
+        assert pub_blank.created_question is True
+
+        p2, j2 = _seed_paper_and_job(db, paper_title="教师带答卷")
+        c2 = _add_candidate(db, j2, stem_text=stem, answer_text="$21$", solution_text="3+9*2=21")
+        pub_ans = _publish(db, paper=p2, job=j2, candidate=c2)
+        assert pub_ans.created_question is True
+        assert pub_ans.question_id != pub_blank.question_id
+
+        # 再次导入带答案同题，因无答旧记录不合规，唯一命中带答案主记录 pub_ans！
+        p3, j3 = _seed_paper_and_job(db, paper_title="模拟卷带答")
+        c3 = _add_candidate(db, j3, stem_text=stem, answer_text="21", solution_text="解析2")
+        pub_ans2 = _publish(db, paper=p3, job=j3, candidate=c3)
+        assert pub_ans2.created_question is False
+        assert pub_ans2.question_id == pub_ans.question_id
+        db.commit()
+
+    # 独立场景：先入带答案主记录，再入无答案学生卷 -> 直接关联到带答案主记录。
+    with sync_session_factory() as db:
+        p4, j4 = _seed_paper_and_job(db, paper_title="先答卷")
+        c4 = _add_candidate(db, j4, stem_text="求 $2^5$ 的值。", answer_text="32")
+        pub4 = _publish(db, paper=p4, job=j4, candidate=c4)
+        p5, j5 = _seed_paper_and_job(db, paper_title="后空卷")
+        c5 = _add_candidate(db, j5, stem_text="求 $2^5$ 的值。", answer_text=None, solution_text=None)
+        pub5 = _publish(db, paper=p5, job=j5, candidate=c5)
+        assert pub5.created_question is False
+        assert pub5.question_id == pub4.question_id
+        db.commit()
+
+
+def test_batch_lock_prefetch_eliminates_per_question_lock_and_bucket_queries(sync_session_factory, monkeypatch):
+    """整卷 lock_import_identity 预取后，逐题 publish_candidate 不再重复发 advisory lock 与分桶查询。"""
+    from sqlalchemy import event
+
+    _stub_enqueues(monkeypatch)
+    with sync_session_factory() as db:
+        p1, j1 = _seed_paper_and_job(db, paper_title="底库卷")
+        for idx in range(1, 6):
+            c = _add_candidate(db, j1, stem_text=f"计算 ${idx}^2+{idx}$ 的值。", answer_text=str(idx * idx + idx), source_order=idx)
+            _publish(db, paper=p1, job=j1, candidate=c)
+        db.commit()
+
+        p2, j2 = _seed_paper_and_job(db, paper_title="批量导入卷")
+        cands = [
+            _add_candidate(
+                db,
+                j2,
+                stem_text=f"计算 ${idx}^2+{idx}$ 的值。" if idx <= 5 else f"新题编号 {idx}：求 ${idx}+1$。",
+                answer_text=str(idx * idx + idx) if idx <= 5 else str(idx + 1),
+                source_order=idx,
+            )
+            for idx in range(1, 11)
+        ]
+        db.commit()
+
+        sql_log: list[str] = []
+
+        def _capture(_conn, _cursor, statement, _params, _ctx, _many):
+            sql_log.append(statement)
+
+        event.listen(db.bind, "before_cursor_execute", _capture)
+        try:
+            lock_import_identity(db, cands)
+            advisory_after_lock = sum("pg_advisory_xact_lock" in s for s in sql_log)
+            bucket_after_lock = sum("regexp_replace" in s for s in sql_log)
+            assert advisory_after_lock == 1
+            assert bucket_after_lock == 1
+
+            linked = 0
+            for c in cands:
+                with db.begin_nested():
+                    pub = _publish(db, paper=p2, job=j2, candidate=c)
+                if not pub.created_question:
+                    linked += 1
+            assert linked == 5
+            # 10 题在 SAVEPOINT 内逐个发布期间不再重复发 advisory lock，也不再按单题查分桶！
+            assert sum("pg_advisory_xact_lock" in s for s in sql_log) == 1
+            assert sum("regexp_replace" in s for s in sql_log) == 1
+
+            # 内部 SAVEPOINT 回滚后，事务级上下文必须自动失效，后续单题重新安全加锁。
+            try:
+                with db.begin_nested():
+                    extra = _add_candidate(db, j2, stem_text="回滚测试题：求 $99+1$。", answer_text="100", source_order=99)
+                    lock_import_identity(db, [extra])
+                    raise RuntimeError("trigger savepoint rollback")
+            except RuntimeError:
+                pass
+            before_relock = sum("pg_advisory_xact_lock" in s for s in sql_log)
+            lock_import_identity(db, [cands[0]])
+            assert sum("pg_advisory_xact_lock" in s for s in sql_log) == before_relock + 1
+        finally:
+            event.remove(db.bind, "before_cursor_execute", _capture)
+        db.commit()
+
+
 def test_batch_detects_drift_and_rolls_back_all_links(sync_session_factory, tmp_path, monkeypatch):
     from app.models import PaperQuestion
     from scripts import merge_questions as merge

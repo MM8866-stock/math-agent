@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from decimal import Decimal
 import logging
 import uuid
 
@@ -23,7 +22,6 @@ from app.services.imports.recognition import (
     pipeline_version,
     retired_recognition_error,
 )
-from app.services.imports.ai_review_recovery import assert_recovery_current_sync
 from app.services.imports.status_contracts import TERMINAL_IMPORT_JOB_STATUSES
 from app.services.imports.stages.embed import (
     cancel_embedding_if_requested,
@@ -41,6 +39,7 @@ from app.services.imports.stages.prepare_pdf import (
     ImportStageSuperseded,
     prepare_standard_pdf,
 )
+from app.services.imports.stages.deduplicate import run_deduplicating
 from app.services.imports.stages.route import run_route
 from app.services.imports.stages.split import run_split
 from app.services.imports.worker_leases import restore_import_trace
@@ -51,10 +50,10 @@ from app.utils.errors import BusinessError
 
 logger = logging.getLogger(__name__)
 
-# legacy：标准 PDF → MinerU → 整卷切题 → 向量 → 去重占位 → 分流。
+# legacy：标准 PDF → MinerU → 整卷切题 → 向量 → 去重 → 分流。
 # region-v1：历史流水线；其定位已退役（排队前与派发前拒绝），只保留定位完成后的下游续跑。
 # mineru-region-v1：先有 MinerU 产物，再走同一套区域确认；只执行当前 v4 定位。
-# deduplicating 只改阶段状态，没有外部执行器。
+# deduplicating 负责批量预筛与无锁语义等价复核，产出锁内可复核凭证。
 STAGE_ORDER = ("preparing_pdf", "mineru", "splitting", "embedding", "deduplicating", "routing")
 _REGION_ORDER = (
     "preparing_pdf",
@@ -87,6 +86,7 @@ _RUNNERS = {
     "mineru": run_mineru,
     "splitting": run_split,
     "embedding": run_embedding,
+    "deduplicating": run_deduplicating,
     "routing": run_route,
     "locating_questions": run_locating_questions,
     "extracting_questions": run_extracting_questions,
@@ -189,15 +189,6 @@ def _run_import_job_locked(db, job_id: uuid.UUID, job: ImportJob, stage: str) ->
         db.commit()
         return False
     previous_status = job.status
-    if stage == "deduplicating":
-        try:
-            assert_recovery_current_sync(db, job)
-        except ImportStageSuperseded:
-            db.rollback()
-            return False
-        _complete_deduplicating(db, job)
-        db.commit()
-        return True
     # 无已领 attempt 的异常也只能写本次派发的精确基线，不能仅认同 stage/running。
     dispatch_context = embedding_claim_failure_context(job) if stage == "embedding" else None
     # 先提交并放开行锁。阶段自己领取租约并调用外部服务，不能占着 ImportJob。
@@ -309,16 +300,6 @@ def _run_import_job_locked(db, job_id: uuid.UUID, job: ImportJob, stage: str) ->
         return False
     db.commit()
     return True
-
-
-def _complete_deduplicating(db, job):
-    """去重没有外部调用：记成功并把当前阶段拨到 routing，分流留到下一次派发。"""
-    states = dict(job.stage_states or {})
-    states["deduplicating"] = {"status": "succeeded", "progress": 1.0, "finished_at": datetime.now(timezone.utc).isoformat(), "error": None}
-    job.stage_states = states
-    job.current_stage = ImportJobStage.routing
-    job.progress = max(job.progress, Decimal("0.7200"))
-    db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.deduplicating_succeeded", actor_role="system", import_job_id=job.id, paper_id=job.paper_id))
 
 
 def _finalize(db, job):

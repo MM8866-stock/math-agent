@@ -26,6 +26,9 @@ pytestmark = pytest.mark.unit
     (r"集合 $A=\left\{x\middle| x>0,\ x\in\mathbb{R}\right\}$。", r"集合 $A=\{x\mid x>0, x∈\mathbb{R}\}$."),
     (r"双曲线 $\Gamma\colon x^2-y^2=1$，且 $\angle BAD=\theta$。", r"双曲线 $Γ: x^2-y^2=1$，且 $∠BAD=θ$。"),
     (r"求 $\lim\limits_{n\to\infty}\frac{1}{n}$ = \underline{\hspace{2em}}。", r"求 $\lim_{n→∞}\frac1n$ = ______"),
+    (r"相距 20 海里，且 $a_1=3$，$d=2$。", r"相距 $20$ 海里，且 $a_1=3,d=2$."),
+    (r"其中 $f(x)=\begin{cases}\ln x, x>0\\ -1, x\le 0\end{cases}$，点 $(1,2,3)$。", r"其中 $f(x)=\begin{cases} \ln x, x>0 \\ -1, x\leq 0 \end{cases}$，点 $(1，2，3)$。"),
+    ("已知 $c=5$。\n\n（1）求 $a$______ 。", "已知 $c=5$.\n(1)求 $a$___"),
 ])
 def test_provable_layout(left, right):
     assert formal_display_key(left) == formal_display_key(right)
@@ -43,6 +46,10 @@ def test_provable_layout(left, right):
     (r"$\Vert x\Vert$", r"$\vert x\vert$"),
     (r"$1\,2$", "$12$"),
     ("$1 2$", "$12$"),
+    (r"$1\displaystyle\,2$", "$12$"),
+    ("1 2", "$12$"),
+    (r"$\phi+\varphi$", r"$\phi+\phi$"),
+    (r"$\epsilon+\varepsilon$", r"$\epsilon+\epsilon$"),
     ("$x<0$", "$x≤0$"),
     (r"$\begin{matrix}1\\2\end{matrix}$", r"$\begin{matrix}12\end{matrix}$"),
     ("$x+y$", "$a+b$"),
@@ -74,7 +81,12 @@ def test_complete_question_includes_order_labels_and_actual_image():
 def test_formula_and_answer_compatibility():
     assert answer_key("36") == answer_key("$36$")
     assert answer_key("A") == answer_key("$A$。")
+    assert answer_key(r"\left\{\frac12\right\}") == answer_key(r"$\{\frac12\}$")
+    assert answer_key(r"\sqrt2") == answer_key(r"$\sqrt{2}$。")
     assert answer_key("x=2") != answer_key("2")
+    # 数学模式填空线占位符不得含退格控制字符 \x08。
+    blank_key = formal_display_key(r"求 $x=\underline{\hspace{2em}}$")
+    assert "\x08" not in repr(blank_key)
     assert formula_key({"items": [r"$a\le 1$"]}) == formula_key({"items": ["a≤1"]})
     assert formula_key({"items": ["a", "b"]}) != formula_key({"items": ["b", "a"]})
     assert formula_key({"items": ["a"]}) != formula_key({"items": ["a"], "note": "extra"})
@@ -182,6 +194,7 @@ def test_effective_formula_and_choice_option_compatibility():
 
     opts = {"options": [{"label": "A", "text": "2个"}, {"label": "B", "text": "3个"}]}
     assert choice_option_letter("B（3个）", opts) == "B"
+    assert choice_option_letter("B，3个。", opts) == "B"
     assert choice_option_letter("B", opts) == "B"
     assert choice_option_letter("C（p假q真）", opts) is None
     assert extended_compatibility_issue(
