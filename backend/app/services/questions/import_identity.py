@@ -494,6 +494,12 @@ def deterministic_group_compatible(
         ):
             return False
         records = [_row_dict(q) for q in (target, question, *aliases)]
+        if has_hard_answer_conflict(
+            records,
+            question_type=target.question_type,
+            options_json=target.options_json,
+        ):
+            return False
         return (
             extended_compatibility_issue(
                 records,

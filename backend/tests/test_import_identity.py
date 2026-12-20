@@ -726,6 +726,39 @@ def test_python_and_postgresql_bucket_parity_for_unicode_whitespace(sync_session
         assert len(digests) == 1
 
 
+def test_deterministic_path_blocks_contingent_choice_answer_even_when_blank_or_identical(sync_session_factory, monkeypatch):
+    """前提待核的分叉答案目标，即便新导入候选无答案或答案完全相同，确定性路径也不得自动归并（Codex High-01）。"""
+    _stub_enqueues(monkeypatch)
+    opts = {"options": ["A. 选项1", "B. 选项2", "C. 选项3", "D. 选项4"]}
+    stem = "“$a、b、c$成等比数列”是“$b=\\sqrt{ac}$”的（　　）"
+    contingent_ans = "D（按所录无非零前提）；若原题另有限定 $abc\\ne0$，则为 B。"
+
+    with sync_session_factory() as db:
+        p1, j1 = _seed_paper_and_job(db, paper_title="原卷")
+        c1 = _add_candidate(
+            db, j1, question_type=QuestionType.choice, stem_text=stem, options_json=opts, answer_text=contingent_ans, source_order=1
+        )
+        pub1 = _publish(db, paper=p1, job=j1, candidate=c1)
+        assert pub1.created_question is True
+        db.commit()
+
+        p2, j2 = _seed_paper_and_job(db, paper_title="无答案卷")
+        c_blank = _add_candidate(
+            db, j2, question_type=QuestionType.choice, stem_text=stem, options_json=opts, answer_text=None, source_order=1
+        )
+        pub_blank = _publish(db, paper=p2, job=j2, candidate=c_blank)
+        assert pub_blank.created_question is True and pub_blank.question_id != pub1.question_id
+        db.commit()
+
+        p3, j3 = _seed_paper_and_job(db, paper_title="同分叉答案卷")
+        c_same = _add_candidate(
+            db, j3, question_type=QuestionType.choice, stem_text=stem, options_json=opts, answer_text=contingent_ans, source_order=1
+        )
+        pub_same = _publish(db, paper=p3, job=j3, candidate=c_same)
+        assert pub_same.created_question is True and pub_same.question_id != pub1.question_id
+        db.commit()
+
+
 def test_batch_detects_drift_and_rolls_back_all_links(sync_session_factory, tmp_path, monkeypatch):
     from app.models import PaperQuestion
     from scripts import merge_questions as merge

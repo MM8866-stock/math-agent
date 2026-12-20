@@ -428,6 +428,7 @@ async def _adjudicate_pairs_async(
     tasks: list[_SemanticPairTask],
     *,
     gateway=None,
+    timeout_seconds: int | float = MODEL_TIMEOUT,
 ) -> tuple[dict[str, dict], int]:
     """无数据库锁下并行执行语义等价核验；单题瞬时故障降级跳过，不阻塞试卷导入。"""
     client = gateway or get_model_http_gateway()
@@ -458,7 +459,7 @@ async def _adjudicate_pairs_async(
                     response_format=_response_format(model_target.api_style),
                     api_style=model_target.api_style,
                     api_path=model_target.api_path,
-                    timeout_seconds=MODEL_TIMEOUT,
+                    timeout_seconds=timeout_seconds,
                     custom_headers=model_target.headers,
                     context=context,
                 )
@@ -941,7 +942,8 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
             if _is_cancelled_or_superseded(db, job_id, token=token, owner=owner):
                 raise ImportStageSuperseded("DEDUPLICATING_ATTEMPT_STALE", "去重阶段已取消或被接管", retryable=False)
             now_mono = time.monotonic()
-            if now_mono - t0 >= STAGE_BUDGET_SECONDS:
+            remaining_budget = STAGE_BUDGET_SECONDS - (now_mono - t0)
+            if remaining_budget < 1.0:
                 skipped_budget += len(pair_tasks) - start
                 break
             if now_mono - last_heartbeat >= HEARTBEAT_INTERVAL_SECONDS:
@@ -950,8 +952,9 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
                 last_heartbeat = now_mono
 
             chunk = pair_tasks[start : start + _MAX_CONCURRENCY]
+            chunk_timeout = max(1, min(MODEL_TIMEOUT, int(remaining_budget)))
             chunk_matches, chunk_errs = asyncio.run(
-                _adjudicate_pairs_async(model_target, chunk, gateway=gateway)
+                _adjudicate_pairs_async(model_target, chunk, gateway=gateway, timeout_seconds=chunk_timeout)
             )
             semantic_matches.update(chunk_matches)
             skipped_errors += chunk_errs

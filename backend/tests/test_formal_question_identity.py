@@ -125,6 +125,22 @@ def test_choice_answer_hard_conflict_covers_prefixes_notes_and_contingent():
         question_type="choice",
         options_json=opts,
     )
+    assert not has_hard_answer_conflict(
+        [
+            {"question_type": "choice", "answer_text": "C（不选A）"},
+            {"question_type": "choice", "answer_text": "C"},
+        ],
+        question_type="choice",
+        options_json=opts,
+    )
+    assert not has_hard_answer_conflict(
+        [
+            {"question_type": "choice", "answer_text": "C（若 A 成立则矛盾，故排除 A）"},
+            {"question_type": "choice", "answer_text": "C"},
+        ],
+        question_type="choice",
+        options_json=opts,
+    )
     # 实库前提分叉答案（8171 / 12826 口径）必须在确定性硬防线直接拦截。
     assert has_hard_answer_conflict(
         [

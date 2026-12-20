@@ -461,10 +461,11 @@ _CHOICE_ANSWER_COMMA_RE = re.compile(
 _CHOICE_LEADING_LETTER_RE = re.compile(
     r'^\s*' + _CHOICE_PREFIX + r'\$?\s*([A-H])(?![a-zA-Z])(?:\s*\$)?(?:$|[\s.．。、,，;；:：（(])'
 )
-_CHOICE_AFFIRMATIVE_RE = re.compile(
-    r'(?<!排除)(?<!不选)(?<!并非)(?<!不是)(?<!非)(?:故?选|答案(?:为|是)|则为|应选|改选)\s*[:：]?\s*\$?\s*([A-H])(?![a-zA-Z])'
+_CHOICE_MENTION_RE = re.compile(
+    r'(不(?:可|能|应|宜|得)?|未|勿|莫|排除|并非|不是|误|错)?'
+    r'(?:故?选|答案(?:为|是)|则为|应选|改选)\s*[:：]?\s*\$?\s*([A-H])(?![a-zA-Z])'
 )
-_CHOICE_CONTINGENT_RE = re.compile(r'(?:若|如果|否则|或选|另有限定)')
+_CHOICE_CONTINGENT_RE = re.compile(r'(?:否则|或选|另有限定|待定|无法确定)')
 
 
 def choice_option_letter(answer_text: str | None, options_json) -> str | None:
@@ -506,8 +507,10 @@ def extract_choice_decision(answer_text: str | None, options_json=None) -> tuple
     lead = _CHOICE_LEADING_LETTER_RE.match(stripped)
     if lead:
         claimed.add(lead.group(1))
-    for hit in _CHOICE_AFFIRMATIVE_RE.finditer(stripped):
-        claimed.add(hit.group(1))
+    for hit in _CHOICE_MENTION_RE.finditer(stripped):
+        neg, letter = hit.groups()
+        if not neg:
+            claimed.add(letter)
 
     if len(claimed) > 1:
         return ('contingent', None)
