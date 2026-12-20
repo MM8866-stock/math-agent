@@ -4,7 +4,7 @@
 
 import { useId } from 'react'
 import type { MineruRegionOptionDto, RecognitionOptionsDto } from '@/lib/api'
-import { isEnglishSubject } from '@/lib/subjects'
+import { isEnglishSubject, isPhysicsSubject } from '@/lib/subjects'
 import { isAiExceptionReview, RULE_ASSEMBLY_STRATEGY } from '@/lib/view-models/imports'
 
 export const BLOCK_FIELD_ASSEMBLY_VERSION = 'confirmed-block-fields-v2'
@@ -55,6 +55,7 @@ function RouteDescription({ option }: { option?: MineruRegionOptionDto | null })
 export function MineruRegionRoute({ option, subject }: { option?: MineruRegionOptionDto | null; subject?: string }) {
   const available = mineruRegionAvailable(option)
   const english = isEnglishSubject(subject)
+  const physics = isPhysicsSubject(subject)
   return (
     <section aria-label="导入流程" className="space-y-2 rounded-xl bg-slate-50 p-3">
       <p className="text-sm font-medium text-slate-800">
@@ -63,6 +64,10 @@ export function MineruRegionRoute({ option, subject }: { option?: MineruRegionOp
       {english ? (
         <p className="text-xs leading-5 text-slate-600">
           本批次选择的年级对全部试卷生效，地区为上海，学段为高中。听力缺音频或题组缺少共享材料时，需人工核对。
+        </p>
+      ) : physics ? (
+        <p className="text-xs leading-5 text-slate-600">
+          本批次选择的年级对全部试卷生效，地区为上海，学段为高中。缺少共享物理情境或必需电路、受力、实验图表时，需人工核对。
         </p>
       ) : null}
       <details className="text-xs leading-5 text-slate-600">

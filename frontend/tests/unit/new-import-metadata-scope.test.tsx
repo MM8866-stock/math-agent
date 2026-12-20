@@ -127,6 +127,55 @@ describe('NewImportDialog metadata analysis scope', () => {
     expect(posts[0].metadata_course_scope ?? null).toBeNull()
   })
 
+  it('requires grade on Shanghai Physics PDF and ZJW submissions and drops math course scope', async () => {
+    serveMetadata(AVAILABLE_METADATA)
+    const pdfRequests: string[] = []
+    const zjwPosts: Array<Record<string, unknown>> = []
+    server.use(
+      http.post(`${BASE}/imports/file`, async ({ request }) => {
+        pdfRequests.push(await request.text())
+        return HttpResponse.json({
+          job_id: `job-phy-${pdfRequests.length}`,
+          paper_id: `paper-phy-${pdfRequests.length}`,
+          batch_id: `batch-phy-${pdfRequests.length}`,
+          job_status: 'queued',
+        })
+      }),
+      http.post(`${BASE}/imports/zjw-batches`, async ({ request }) => {
+        zjwPosts.push((await request.json()) as Record<string, unknown>)
+        return HttpResponse.json({ batch_id: 'batch-phy-zjw', status: 'pending' })
+      }),
+    )
+    const user = userEvent.setup()
+    const { unmount } = render(<NewImportDialog open />)
+    await user.click(await screen.findByRole('radio', { name: '高中必修' }))
+    await user.selectOptions(screen.getByRole('combobox', { name: /学科/ }), 'physics')
+    expect(screen.getByText(/缺少共享物理情境或必需电路、受力、实验图表时，需人工核对/)).toBeVisible()
+    await user.type(screen.getByLabelText('组卷网链接'), 'https://zujuan.xkw.com/gzwl/shijuan/123p1.html')
+    const zjwSubmit = screen.getByRole('button', { name: '开始导入' })
+    expect(zjwSubmit).toBeDisabled()
+    await user.selectOptions(screen.getByRole('combobox', { name: /年级/ }), '高二')
+    await user.click(zjwSubmit)
+    await waitFor(() => expect(zjwPosts).toHaveLength(1))
+    expect(zjwPosts[0]).toMatchObject({ subject: 'physics', grade: '高二', review_mode: 'automatic' })
+    expect(zjwPosts[0].metadata_course_scope ?? null).toBeNull()
+    unmount()
+
+    render(<NewImportDialog open initialSource="local_upload" />)
+    await user.selectOptions(await screen.findByRole('combobox', { name: /学科/ }), 'physics')
+    await user.upload(screen.getByLabelText('选择 PDF 文件'), pdfFile('物理期末.pdf'))
+    const pdfSubmit = screen.getByRole('button', { name: '开始导入' })
+    expect(pdfSubmit).toBeDisabled()
+    await user.selectOptions(screen.getByRole('combobox', { name: /年级/ }), '高一')
+    await user.click(pdfSubmit)
+    await waitFor(() => expect(pdfRequests).toHaveLength(1))
+    expect(pdfBodyField(pdfRequests[0], 'subject')).toBe('physics')
+    expect(pdfBodyField(pdfRequests[0], 'grade')).toBe('高一')
+    expect(pdfBodyField(pdfRequests[0], 'stage')).toBe('high_school')
+    expect(pdfBodyField(pdfRequests[0], 'region')).toBe('上海')
+    expect(pdfBodyField(pdfRequests[0], 'metadata_course_scope')).toBeUndefined()
+  })
+
   it('defaults to no automatic analysis and omits the field from both submission sources', async () => {
     serveMetadata(AVAILABLE_METADATA)
     const pdfBodies: string[] = []

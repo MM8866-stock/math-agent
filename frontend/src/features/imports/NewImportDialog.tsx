@@ -10,8 +10,11 @@ import {
   isEnglishSubject,
   isHighSchoolGrade,
   isKnownSubject,
+  isPhysicsSubject,
+  isShanghaiRolloutSubject,
   normalizeSubjectParam,
   SHANGHAI_REGION,
+  subjectLabel,
 } from '@/lib/subjects'
 import { toErrorView } from '@/lib/view-models/errors'
 import { classifyUrls } from './classifyUrls'
@@ -99,7 +102,7 @@ function NewImportDialogContent({
     setSubject(value)
     setGrade('')
     setSubmitError(null)
-    if (isEnglishSubject(value)) setMetadataScope(null)
+    if (isShanghaiRolloutSubject(value)) setMetadataScope(null)
     if (typeof window !== 'undefined') {
       try { localStorage.setItem('question-bank:last-subject', value) } catch { /* ignore storage restrictions */ }
     }
@@ -120,7 +123,9 @@ function NewImportDialogContent({
     ? pdf.submission.metadata.metadata_course_scope ?? null
     : metadataScope
   const isEnglish = isEnglishSubject(displayedSubject)
-  const gradeReady = !isEnglish || isHighSchoolGrade(displayedGrade)
+  const isPhysics = isPhysicsSubject(displayedSubject)
+  const isRolloutSubject = isShanghaiRolloutSubject(displayedSubject)
+  const gradeReady = !isRolloutSubject || isHighSchoolGrade(displayedGrade)
   const busy = submitting || pdf.busy
 
   useEffect(() => {
@@ -174,7 +179,7 @@ function NewImportDialogContent({
     if (!canSubmit || busy || submittingRef.current || closedRef.current) return
     setSubmitError(null)
     if (mode === 'pdf') {
-      const pdfMetadata: LocalPdfMetadata = isEnglishSubject(subject)
+      const pdfMetadata: LocalPdfMetadata = isShanghaiRolloutSubject(subject)
         ? {
             paper_title: paperTitle.trim() || undefined,
             subject,
@@ -201,7 +206,7 @@ function NewImportDialogContent({
     setZjwRefreshError(null)
     const generation = generationRef.current
     try {
-      const zjwPayload: ZjwBatchRequest = isEnglishSubject(subject)
+      const zjwPayload: ZjwBatchRequest = isShanghaiRolloutSubject(subject)
         ? {
             urls: classification.acceptedUrls,
             subject,
@@ -306,9 +311,9 @@ function NewImportDialogContent({
             <p className="text-xs text-slate-500">按原文件选择；答案与解析仅转录，不自动生成。</p>
           </fieldset>
 
-          {isEnglish ? (
+          {isRolloutSubject ? (
             <section aria-label="发布后知识点与难度建议" className="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs leading-5 text-slate-600">
-              英语暂不启用数学知识点与三维难度建议；本次导入不选择也不发送课程范围参数，入库后保留原题与原解。
+              {subjectLabel(displayedSubject, '当前学科')}暂不启用数学知识点与三维难度建议；本次导入不选择也不发送课程范围参数，入库后保留原题与原解。
             </section>
           ) : (
             <fieldset disabled={busy || (mode === 'pdf' ? pdf.started : acceptedZjw !== null)} className="space-y-2 rounded-xl border border-slate-200 p-3">
@@ -339,6 +344,10 @@ function NewImportDialogContent({
               {isEnglish ? (
                 <p className="text-xs leading-5 text-slate-600">
                   本批次选择的年级对全部试卷生效，地区为上海，学段为高中。听力缺音频或题组缺少共享材料时，需人工核对。
+                </p>
+              ) : isPhysics ? (
+                <p className="text-xs leading-5 text-slate-600">
+                  本批次选择的年级对全部试卷生效，地区为上海，学段为高中。缺少共享物理情境或必需电路、受力、实验图表时，需人工核对。
                 </p>
               ) : null}
               {displayedEdition === 'annotated' ? (

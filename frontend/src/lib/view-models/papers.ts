@@ -4,9 +4,8 @@
  */
 
 import type { PaperDto } from '@/lib/api/types'
+import { subjectLabel } from '@/lib/subjects'
 import { formatLibraryDate, librarySourceLabel } from './library'
-
-const subjectLabels: Record<string, string> = { math: '数学', physics: '物理', chemistry: '化学' }
 
 /** 试卷列表项展示字段，保留详情页使用的来源摘要与版本号。 */
 export interface PaperView {
@@ -42,7 +41,7 @@ export function toPaperView(dto: PaperDto): PaperView {
   const sourceDetail = dto.source_provider === 'local_upload'
     ? originalFilename || sourceTitle
     : sourceTitle || originalFilename
-  const metadataParts = [dto.subject ? subjectLabels[dto.subject] || dto.subject : null, gradeLabel, ...sourceParts]
+  const metadataParts = [dto.subject ? subjectLabel(dto.subject, dto.subject) : null, gradeLabel, ...sourceParts]
     .filter((part): part is string => Boolean(part))
   const createdAtLabel = formatLibraryDate(dto.created_at)
 

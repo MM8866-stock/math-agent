@@ -1,5 +1,5 @@
 /**
- * 集中维护学科列表、中文标签、上海高中英语导入常量及学科能力边界。
+ * 集中维护学科列表、中文标签、上海高中英语与物理导入常量及学科能力边界。
  */
 
 export const SUBJECT_OPTIONS = [
@@ -27,6 +27,12 @@ export const ENGLISH_QUESTION_TYPE_OPTIONS = [
   { value: 'subjective', label: '综合题（含整组语篇）' },
 ] as const
 
+export const PHYSICS_QUESTION_TYPE_OPTIONS = [
+  { value: 'choice', label: '选择题' },
+  { value: 'fill_blank', label: '填空题' },
+  { value: 'subjective', label: '实验与计算综合题' },
+] as const
+
 export const SHANGHAI_REGION = '上海'
 export const HIGH_SCHOOL_STAGE = 'high_school'
 
@@ -52,6 +58,23 @@ export function isEnglishSubject(subject: string | null | undefined): boolean {
   return subject === 'english'
 }
 
+/** 判断是否为物理学科。 */
+export function isPhysicsSubject(subject: string | null | undefined): boolean {
+  return subject === 'physics'
+}
+
+/** 判断是否为按上海高中高一至高三统一规范推广的新学科（英语、物理）。 */
+export function isShanghaiRolloutSubject(subject: string | null | undefined): boolean {
+  return isEnglishSubject(subject) || isPhysicsSubject(subject)
+}
+
+/** 返回上海高中新推学科全称。 */
+export function shanghaiRolloutLabel(subject: string | null | undefined): string {
+  if (isPhysicsSubject(subject)) return '上海高中物理'
+  if (isEnglishSubject(subject)) return '上海高中英语'
+  return `上海高中${subjectLabel(subject, '该学科')}`
+}
+
 /** 判断年级是否为明确的高一/高二/高三。 */
 export function isHighSchoolGrade(grade: string | null | undefined): grade is HighSchoolGrade {
   return grade === '高一' || grade === '高二' || grade === '高三'
@@ -68,29 +91,32 @@ export function supportsMathTextbook(subject: string | null | undefined): boolea
   return subject === 'math'
 }
 
-/** 英语首版暂未开放知识点与三维难度元数据体系。 */
+/** 英语与物理首版暂未开放数学知识点与三维难度元数据体系。 */
 export function supportsQuestionMetadata(subject: string | null | undefined): boolean {
-  return !isEnglishSubject(subject)
+  return !isShanghaiRolloutSubject(subject)
 }
 
-/** 英语首版暂未开放 AI 解题与批量 AI 解答生成，保留原题原解。 */
+/** 英语与物理首版暂未开放 AI 解题与批量 AI 解答生成，保留原题原解。 */
 export function supportsAiSolution(subject: string | null | undefined): boolean {
-  return !isEnglishSubject(subject)
+  return !isShanghaiRolloutSubject(subject)
 }
 
-/** 按学科返回题型选项；仅英语使用「综合题（含整组语篇）」且不含证明题。 */
+/** 按学科返回题型选项；英语与物理均不含证明题，分别展示各自综合大题名称。 */
 export function questionTypeOptionsForSubject(subject: string | null | undefined) {
-  return isEnglishSubject(subject) ? ENGLISH_QUESTION_TYPE_OPTIONS : DEFAULT_QUESTION_TYPE_OPTIONS
+  if (isEnglishSubject(subject)) return ENGLISH_QUESTION_TYPE_OPTIONS
+  if (isPhysicsSubject(subject)) return PHYSICS_QUESTION_TYPE_OPTIONS
+  return DEFAULT_QUESTION_TYPE_OPTIONS
 }
 
-/** 按学科展示题型名称；仅英语将 subjective 展示为「综合题（含整组语篇）」，其他学科保持原状。 */
+/** 按学科展示题型名称；英语将 subjective 展示为「综合题（含整组语篇）」，物理展示为「实验与计算综合题」。 */
 export function subjectQuestionTypeLabel(
   subject: string | null | undefined,
   questionType: string,
   fallbackLabel: string,
 ): string {
-  if (isEnglishSubject(subject) && questionType === 'subjective') {
-    return '综合题（含整组语篇）'
+  if (questionType === 'subjective') {
+    if (isEnglishSubject(subject)) return '综合题（含整组语篇）'
+    if (isPhysicsSubject(subject)) return '实验与计算综合题'
   }
   return fallbackLabel
 }

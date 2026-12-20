@@ -5,7 +5,13 @@ import { FileText, FolderOpen, UploadCloud, X } from 'lucide-react'
 import { useRef, useState } from 'react'
 
 import type { PdfUploadLimitsDto } from '@/lib/api'
-import { HIGH_SCHOOL_GRADE_OPTIONS, isEnglishSubject, isHighSchoolGrade, SUBJECT_OPTIONS } from '@/lib/subjects'
+import {
+  HIGH_SCHOOL_GRADE_OPTIONS,
+  isHighSchoolGrade,
+  isShanghaiRolloutSubject,
+  shanghaiRolloutLabel,
+  SUBJECT_OPTIONS,
+} from '@/lib/subjects'
 import { pdfFileIssue } from './pdfUploadPolicy'
 import type { PdfBatchItem, PdfBatchStatus } from './usePdfBatchUpload'
 
@@ -43,7 +49,8 @@ export function PdfUploadForm({
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const folderInputRef = useRef<HTMLInputElement | null>(null)
   const selectionDisabled = disabled || started
-  const english = isEnglishSubject(subject)
+  const shanghaiRollout = isShanghaiRolloutSubject(subject)
+  const rolloutTitle = shanghaiRolloutLabel(subject)
 
   return (
     <div className="space-y-4">
@@ -116,7 +123,7 @@ export function PdfUploadForm({
           <input value={paperTitle} disabled={selectionDisabled} onChange={(event) => onPaperTitleChange(event.target.value)} placeholder="默认使用文件名（不含 .pdf）" className="rounded-lg border border-slate-300 px-3 py-2 font-normal text-slate-900" />
         </label>
       ) : items.length > 1 ? <p className="text-xs text-slate-500">每份试卷默认使用各自文件名作为标题。</p> : null}
-      <div className={english ? 'grid gap-3 sm:grid-cols-2' : ''}>
+      <div className={shanghaiRollout ? 'grid gap-3 sm:grid-cols-2' : ''}>
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
           学科{items.length > 1 ? '（应用于全部文件）' : ''}
           <select value={subject} disabled={selectionDisabled} onChange={(event) => onSubjectChange(event.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 font-normal text-slate-900 disabled:bg-slate-50">
@@ -125,7 +132,7 @@ export function PdfUploadForm({
             ))}
           </select>
         </label>
-        {english ? (
+        {shanghaiRollout ? (
           <label className="grid gap-1.5 text-sm font-medium text-slate-700">
             年级（必选）{items.length > 1 ? '（应用于全部文件）' : ''}
             <select
@@ -144,14 +151,14 @@ export function PdfUploadForm({
           </label>
         ) : null}
       </div>
-      {english ? (
+      {shanghaiRollout ? (
         <p className={`text-xs leading-5 ${!started && !isHighSchoolGrade(grade) ? 'text-amber-800' : 'text-slate-500'}`}>
-          上海高中英语导入固定附带地区「上海」与学段「高中」；{!started && !isHighSchoolGrade(grade) ? '请先明确选择高一、高二或高三后再开始导入。' : '已按所选年级准备提交。'}
+          {rolloutTitle}导入固定附带地区「上海」与学段「高中」；{!started && !isHighSchoolGrade(grade) ? '请先明确选择高一、高二或高三后再开始导入。' : '已按所选年级准备提交。'}
         </p>
       ) : null}
       {started ? (
         <p className="text-xs text-slate-500">
-          {english
+          {shanghaiRollout
             ? '本批次学科、年级、地区、学段、原卷版本与标题已固定；重试沿用该配置，清空后可重新选择。'
             : '本批次学科、原卷版本与标题已固定；清空后可重新选择。'}
         </p>

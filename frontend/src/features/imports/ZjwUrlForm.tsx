@@ -8,7 +8,13 @@
 import { Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 
-import { HIGH_SCHOOL_GRADE_OPTIONS, isEnglishSubject, isHighSchoolGrade, SUBJECT_OPTIONS } from '@/lib/subjects'
+import {
+  HIGH_SCHOOL_GRADE_OPTIONS,
+  isHighSchoolGrade,
+  isShanghaiRolloutSubject,
+  shanghaiRolloutLabel,
+  SUBJECT_OPTIONS,
+} from '@/lib/subjects'
 import type { UrlClassificationResult } from './classifyUrls'
 
 
@@ -38,7 +44,8 @@ export function ZjwUrlForm({
   onGradeChange,
   onAutoPaginateChange,
 }: ZjwUrlFormProps) {
-  const english = isEnglishSubject(subject)
+  const shanghaiRollout = isShanghaiRolloutSubject(subject)
+  const rolloutTitle = shanghaiRolloutLabel(subject)
   const handleExtractUrls = () => {
     if (!urls.trim()) return
     const matches = urls.match(/https?:\/\/[^\s"'<>\u4e00-\u9fa5]+/gi)
@@ -99,7 +106,7 @@ export function ZjwUrlForm({
             ))}
           </select>
         </label>
-        {english ? (
+        {shanghaiRollout ? (
           <label className="grid gap-1.5 text-sm font-medium text-slate-700">
             年级（必选）
             <select
@@ -117,7 +124,7 @@ export function ZjwUrlForm({
             </select>
           </label>
         ) : null}
-        <label className={`flex items-center gap-2 self-end rounded-lg border border-slate-200 px-3 py-2.5 text-sm text-slate-700 ${english ? 'sm:col-span-2' : ''}`}>
+        <label className={`flex items-center gap-2 self-end rounded-lg border border-slate-200 px-3 py-2.5 text-sm text-slate-700 ${shanghaiRollout ? 'sm:col-span-2' : ''}`}>
           <input
             type="checkbox"
             checked={autoPaginate}
@@ -127,9 +134,9 @@ export function ZjwUrlForm({
           自动翻页直到没有下一页
         </label>
       </div>
-      {english && !isHighSchoolGrade(grade) ? (
+      {shanghaiRollout && !isHighSchoolGrade(grade) ? (
         <p className="text-xs leading-5 text-amber-800">
-          上海高中英语采集必须明确选择高一、高二或高三后才能开始导入。
+          {rolloutTitle}采集必须明确选择高一、高二或高三后才能开始导入。
         </p>
       ) : null}
       <p className="rounded-lg bg-blue-50 px-3 py-2 text-xs leading-5 text-blue-800">
