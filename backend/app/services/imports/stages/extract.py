@@ -44,6 +44,23 @@ from app.services.imports.english_recognition import (
     resolve_english_question_type,
     validate_english_extract_fields,
 )
+from app.services.imports.physics_recognition import (
+    GROUP_OR_NON_TOP_OPTION_PHYSICS_KINDS,
+    PHYSICS_PDF_EXTRACT_PROMPT_VERSION,
+    PHYSICS_QUESTION_KINDS,
+    PHYSICS_SUBJECT,
+    TOP_LEVEL_CHOICE_PHYSICS_KINDS,
+    build_physics_pdf_text_prompt,
+    build_physics_pdf_visual_prompt,
+    bundle_physics_meta,
+    is_physics_bundle,
+    is_physics_subject,
+    physics_candidate_evidence,
+    physics_pdf_input_fingerprint,
+    resolve_bundle_physics_meta,
+    resolve_physics_question_type,
+    validate_physics_extract_fields,
+)
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
 from app.services.imports.recognition import (
     MODE_VISION,
@@ -82,6 +99,10 @@ _EXTRACT_ENGLISH_SCHEMA = (
     '{"question_no":"1","english_question_kind":"single_choice","stem_markdown":"...","options":[],'
     '"answer":"","solution":"","formulas":[],"figure_refs":[],"problems":[]}'
 )
+_EXTRACT_PHYSICS_SCHEMA = (
+    '{"question_no":"1","physics_question_kind":"single_choice","stem_markdown":"...","options":[],'
+    '"answer":"","solution":"","formulas":[],"figure_refs":[],"problems":[]}'
+)
 _MINERU_EXTRACT_SCHEMA = (
     '{"question_key":"","question_no":"","stem_markdown":"","options":[],'
     '"answer":"","solution":"","formulas":[],"figure_refs":[],'
@@ -100,6 +121,13 @@ def build_extract_schema(bundle: dict, *, subject: str | None = None) -> str:
             "question_key": q_key,
             "question_no": q_no,
             "english_question_kind": "",
+            **{k: v for k, v in base.items() if k not in {"question_key", "question_no"}},
+        }
+    elif subject == PHYSICS_SUBJECT or is_physics_bundle(bundle):
+        schema = {
+            "question_key": q_key,
+            "question_no": q_no,
+            "physics_question_kind": "",
             **{k: v for k, v in base.items() if k not in {"question_key", "question_no"}},
         }
     else:
@@ -184,14 +212,20 @@ def _extract_one(db, job, question, regions, mode, extractor) -> dict:
     crop = (regions.get("crops") or {}).get(question["question_key"]) or {}
     pdf = _artifact_bytes(db, crop.get("pdf_artifact_id"))
     images = [_artifact_bytes(db, artifact_id) for artifact_id in crop.get("preview_artifact_ids") or []]
-    is_english = is_english_subject(getattr(job, "stage_inputs", None))
+    stage_inputs = getattr(job, "stage_inputs", None)
+    is_english = is_english_subject(stage_inputs)
+    is_physics = is_physics_subject(stage_inputs)
     if extractor is not None:
         result = extractor(question, images, pdf, mode)
     elif mode == MODE_VISION:
         result = _run_async(_vision_extract(db, job, question, images))
     else:
         result = _mineru_extract(db, job, question, pdf)
-    validated_kwargs = {"subject": ENGLISH_SUBJECT} if is_english else {}
+    validated_kwargs = (
+        {"subject": ENGLISH_SUBJECT}
+        if is_english
+        else ({"subject": PHYSICS_SUBJECT} if is_physics else {})
+    )
     return _validated_result(question, result, crop, **validated_kwargs)
 
 
@@ -202,9 +236,18 @@ def _validated_result(question: dict, result: dict, crop: dict, *, subject: str 
     options = result.get("options") if isinstance(result.get("options"), list) else []
     problems = list(result.get("problems")) if isinstance(result.get("problems"), list) else []
     english_kind: str | None = None
+    physics_kind: str | None = None
     if subject == ENGLISH_SUBJECT and stem.strip():
         try:
             english_kind, extra_probs = validate_english_extract_fields(result)
+        except ValueError as exc:
+            raise ImportStageError("QUESTION_EXTRACT_INVALID", str(exc), retryable=True) from exc
+        for code in extra_probs:
+            if code not in problems:
+                problems.append(code)
+    elif subject == PHYSICS_SUBJECT and stem.strip():
+        try:
+            physics_kind, extra_probs = validate_physics_extract_fields(result)
         except ValueError as exc:
             raise ImportStageError("QUESTION_EXTRACT_INVALID", str(exc), retryable=True) from exc
         for code in extra_probs:
@@ -231,6 +274,7 @@ def _validated_result(question: dict, result: dict, crop: dict, *, subject: str 
         "parts": question["parts"],
         "crop": crop,
         **({"english_question_kind": english_kind} if english_kind else {}),
+        **({"physics_question_kind": physics_kind} if physics_kind else {}),
     }
 
 
@@ -238,6 +282,8 @@ def _vision_prompt(*, subject: str | None = None) -> str:
     """逐题视觉识别的提示词：必须给出字段模式，模型自创键名会导致题干全空。"""
     if subject == ENGLISH_SUBJECT:
         return build_english_pdf_visual_prompt(_EXTRACT_ENGLISH_SCHEMA, [])
+    if subject == PHYSICS_SUBJECT:
+        return build_physics_pdf_visual_prompt(_EXTRACT_PHYSICS_SCHEMA, [])
     return (
         "下面这些图片是同一道题的裁剪。只根据图片里能看到的内容整理，缺失字段留空，"
         "不要补写，也不要引用其他题。返回 JSON："
@@ -288,8 +334,14 @@ async def _chat_with_transient_retry(**kwargs) -> dict:
 async def _vision_extract(db, job, question, images: list[bytes]) -> dict:
     import base64
 
-    is_english = is_english_subject(getattr(job, "stage_inputs", None))
-    prompt_kwargs = {"subject": ENGLISH_SUBJECT} if is_english else {}
+    stage_inputs = getattr(job, "stage_inputs", None)
+    is_english = is_english_subject(stage_inputs)
+    is_physics = is_physics_subject(stage_inputs)
+    prompt_kwargs = (
+        {"subject": ENGLISH_SUBJECT}
+        if is_english
+        else ({"subject": PHYSICS_SUBJECT} if is_physics else {})
+    )
     model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), purpose=VISION_PURPOSE, images=True)
     content: list[dict[str, object]] = [{
         "type": "text",
@@ -345,8 +397,14 @@ def _mineru_extract(db, job, question, pdf: bytes) -> dict:
             retryable=True,
         )
     model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), purpose=TEXT_PURPOSE, images=False)
-    is_english = is_english_subject(getattr(job, "stage_inputs", None))
-    structure_kwargs = {"subject": ENGLISH_SUBJECT} if is_english else {}
+    stage_inputs = getattr(job, "stage_inputs", None)
+    is_english = is_english_subject(stage_inputs)
+    is_physics = is_physics_subject(stage_inputs)
+    structure_kwargs = (
+        {"subject": ENGLISH_SUBJECT}
+        if is_english
+        else ({"subject": PHYSICS_SUBJECT} if is_physics else {})
+    )
     return _run_async(_structure_text(model, markdown, job_id=job.id, **structure_kwargs))
 
 
@@ -355,6 +413,8 @@ async def _structure_text(model, markdown: str, *, job_id=None, subject: str | N
 
     if subject == ENGLISH_SUBJECT:
         instruction = build_english_pdf_text_prompt(_EXTRACT_ENGLISH_SCHEMA)
+    elif subject == PHYSICS_SUBJECT:
+        instruction = build_physics_pdf_text_prompt(_EXTRACT_PHYSICS_SCHEMA)
     else:
         instruction = (
             "下面是一道题的 MinerU 文本。只根据这段文本整理内容，缺失字段留空，"
@@ -390,18 +450,24 @@ def _publish_candidates(db, attempt, results, mode, regions) -> None:
         raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已不再适用", retryable=False)
     db.execute(delete(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id))
     is_english = is_english_subject(job.stage_inputs)
+    is_physics = is_physics_subject(job.stage_inputs)
     for result in results:
         stem = strip_original_question_no(result["stem_markdown"], result["question_no"]) or "（题干未识别）"
         problems = result["problems"]
-        question_type = (
-            resolve_english_question_type(
+        if is_english:
+            question_type = resolve_english_question_type(
                 result.get("english_question_kind"),
                 has_options=bool(result["options"]),
                 recognition_failure="missing_stem" in problems,
             )
-            if is_english
-            else (QuestionType.choice if result["options"] else QuestionType.subjective)
-        )
+        elif is_physics:
+            question_type = resolve_physics_question_type(
+                result.get("physics_question_kind"),
+                has_options=bool(result["options"]),
+                recognition_failure="missing_stem" in problems,
+            )
+        else:
+            question_type = QuestionType.choice if result["options"] else QuestionType.subjective
         db.add(QuestionCandidate(
             import_job_id=job.id,
             source_order=result["source_order"],
@@ -417,6 +483,7 @@ def _publish_candidates(db, attempt, results, mode, regions) -> None:
                 "source_sha256": regions.get("source_sha256"),
                 "figure_refs": result["figure_refs"] or [],
                 **(english_candidate_evidence(result) if is_english else {}),
+                **(physics_candidate_evidence(result) if is_physics else {}),
             },
             question_type=question_type,
             stem_text=stem,
@@ -771,6 +838,11 @@ def build_visual_request(bundle: dict, images: list[bytes], *, subject: str | No
             build_extract_schema(bundle, subject=ENGLISH_SUBJECT),
             lines,
         )
+    elif subject == PHYSICS_SUBJECT or is_physics_bundle(bundle):
+        text = build_physics_pdf_visual_prompt(
+            build_extract_schema(bundle, subject=PHYSICS_SUBJECT),
+            lines,
+        )
     else:
         text = (
             "下面按顺序给出同一道题已经确认的高清图片。只根据这些图片忠实转写，"
@@ -824,7 +896,9 @@ def validate_visual_result(
 ) -> dict:
     """共享结构/来源校验；程序组装可保留已取得原文，不做模型结果的简答改写。"""
     english_meta = bundle_english_meta(bundle)
+    physics_meta = bundle_physics_meta(bundle)
     is_english = subject == ENGLISH_SUBJECT or english_meta is not None
+    is_physics = subject == PHYSICS_SUBJECT or physics_meta is not None
     if preserve_source_text:
         from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
         if bundle.get("block_role_version") != BLOCK_FIELDS_VERSION or not isinstance(raw, dict) or (raw.get("assembly") or {}).get("version") != BLOCK_FIELDS_VERSION:
@@ -863,10 +937,11 @@ def validate_visual_result(
         preserve_declared_roles=preserve_source_text,
     )
     if not preserve_source_text:
-        concise_kwargs = {"is_english": True} if is_english else {}
+        concise_kwargs = {"is_english": True} if (is_english or is_physics) else {}
         answer, solution = _concise_answer(answer, solution, figure_refs, bundle, stem, **concise_kwargs)
     problems = _strict_problems(raw.get("problems", []))
     english_kind: str | None = None
+    physics_kind: str | None = None
     resolved_question_type: QuestionType | None = None
     if is_english:
         for code in (english_meta or {}).get("english_problems") or []:
@@ -901,6 +976,42 @@ def validate_visual_result(
             english_kind = raw_kind if isinstance(raw_kind, str) and raw_kind in ENGLISH_QUESTION_KINDS else meta_kind
         resolved_question_type = resolve_english_question_type(
             english_kind,
+            has_options=bool(options),
+            recognition_failure=is_placeholder,
+        )
+    elif is_physics:
+        for code in (physics_meta or {}).get("physics_problems") or []:
+            if code not in problems:
+                problems.append(code)
+        is_placeholder = (
+            "recognition_failed" in problems
+            or (
+                "missing_stem" in problems
+                and stem.strip() in {"（题干未识别）", "（题干见确认配图）"}
+            )
+        )
+        raw_kind = raw.get("physics_question_kind")
+        meta_kind = (physics_meta or {}).get("physics_question_kind")
+        if preserve_source_text:
+            physics_kind = raw_kind if isinstance(raw_kind, str) and raw_kind in PHYSICS_QUESTION_KINDS else meta_kind
+            if physics_kind in GROUP_OR_NON_TOP_OPTION_PHYSICS_KINDS and options and "option_labels_unresolved" not in problems:
+                problems.append("option_labels_unresolved")
+            if physics_kind in TOP_LEVEL_CHOICE_PHYSICS_KINDS and not options and "missing_options" not in problems:
+                problems.append("missing_options")
+            if physics_kind is None and not is_placeholder and "physics_question_kind_unverified" not in problems:
+                problems.append("physics_question_kind_unverified")
+        elif not is_placeholder:
+            try:
+                physics_kind, extra_probs = validate_physics_extract_fields(raw)
+            except ValueError as exc:
+                raise ImportStageError("QUESTION_EXTRACT_INVALID", str(exc), retryable=True) from exc
+            for code in extra_probs:
+                if code not in problems:
+                    problems.append(code)
+        else:
+            physics_kind = raw_kind if isinstance(raw_kind, str) and raw_kind in PHYSICS_QUESTION_KINDS else meta_kind
+        resolved_question_type = resolve_physics_question_type(
+            physics_kind,
             has_options=bool(options),
             recognition_failure=is_placeholder,
         )
@@ -976,9 +1087,10 @@ def validate_visual_result(
         "answer_state": source_states["answer"],
         "solution_state": source_states["solution"],
         **({"english_question_kind": english_kind} if is_english and english_kind else {}),
+        **({"physics_question_kind": physics_kind} if is_physics and physics_kind else {}),
         **(
             {"resolved_question_type": resolved_question_type.value}
-            if is_english and resolved_question_type is not None
+            if (is_english or is_physics) and resolved_question_type is not None
             else {}
         ),
     }
@@ -1193,6 +1305,8 @@ def _load_confirmed_bundle(db, job, question_key: str, bundle_hash: str, *, cont
         figure_ids.add(figure_id)
     if is_english_subject(getattr(job, "stage_inputs", None)):
         bundle = {**bundle, "_english_meta": resolve_bundle_english_meta(job, bundle)}
+    elif is_physics_subject(getattr(job, "stage_inputs", None)):
+        bundle = {**bundle, "_physics_meta": resolve_bundle_physics_meta(job, bundle)}
     return bundle
 
 
@@ -1200,10 +1314,15 @@ def _input_fingerprint(bundle: dict, stage_inputs: dict) -> str:
     value = question_source_bundle.bundle_input_fingerprint(bundle, stage_inputs)
     if not isinstance(value, str) or not value or "://" in value:
         raise ImportStageError("QUESTION_BUNDLE_INVALID", "识别输入指纹无效", retryable=False)
-    return english_pdf_input_fingerprint(
+    value = english_pdf_input_fingerprint(
         value,
         stage_inputs,
         english_meta=bundle_english_meta(bundle),
+    )
+    return physics_pdf_input_fingerprint(
+        value,
+        stage_inputs,
+        physics_meta=bundle_physics_meta(bundle),
     )
 
 
@@ -1377,7 +1496,12 @@ def _invoke_visual(db, job, bundle: dict, extractor, source_order: int) -> dict:
         raise ImportStageError("QUESTION_BUNDLE_INVALID", "逐题 PDF 摘要不一致", retryable=False)
     _assert_part_images(bundle, image_bytes)
     is_english = is_english_subject(getattr(job, "stage_inputs", None)) or is_english_bundle(bundle)
-    subject_kwargs = {"subject": ENGLISH_SUBJECT} if is_english else {}
+    is_physics = is_physics_subject(getattr(job, "stage_inputs", None)) or is_physics_bundle(bundle)
+    subject_kwargs = (
+        {"subject": ENGLISH_SUBJECT}
+        if is_english
+        else ({"subject": PHYSICS_SUBJECT} if is_physics else {})
+    )
     request = build_visual_request(bundle, image_bytes, **subject_kwargs)
     if extractor is not None:
         raw = extractor(bundle, image_bytes, request)
@@ -1534,18 +1658,25 @@ def _bind_reused_candidate(candidate, result: dict, revision) -> None:
 
 
 def _insert_mineru_candidate(db, job, result: dict):
-    is_english = is_english_subject(getattr(job, "stage_inputs", None)) or bool(result.get("resolved_question_type"))
-    if is_english:
+    stage_inputs = getattr(job, "stage_inputs", None)
+    is_english = is_english_subject(stage_inputs) or "english_question_kind" in result
+    is_physics = is_physics_subject(stage_inputs) or "physics_question_kind" in result
+    if is_english or is_physics or bool(result.get("resolved_question_type")):
         resolved = result.get("resolved_question_type")
-        question_type = (
-            QuestionType(resolved)
-            if isinstance(resolved, str) and resolved in {item.value for item in QuestionType}
-            else resolve_english_question_type(
+        if isinstance(resolved, str) and resolved in {item.value for item in QuestionType}:
+            question_type = QuestionType(resolved)
+        elif is_physics:
+            question_type = resolve_physics_question_type(
+                result.get("physics_question_kind"),
+                has_options=bool(result["options"]),
+                recognition_failure="recognition_failed" in result["problems"],
+            )
+        else:
+            question_type = resolve_english_question_type(
                 result.get("english_question_kind"),
                 has_options=bool(result["options"]),
                 recognition_failure="recognition_failed" in result["problems"],
             )
-        )
     else:
         question_type = QuestionType.choice if result["options"] else QuestionType.subjective
     options_json = {"options": result["options"]} if result["options"] else None
@@ -1630,7 +1761,8 @@ def _split_evidence(job, result: dict, figures: list[dict[str, str]], *, candida
     from app.services.imports.recognition import reuse_enabled
 
     inputs = job.stage_inputs if isinstance(job.stage_inputs, dict) else {}
-    is_english = is_english_subject(inputs) or bool(result.get("resolved_question_type"))
+    is_physics = is_physics_subject(inputs) or "physics_question_kind" in result
+    is_english = (not is_physics) and (is_english_subject(inputs) or bool(result.get("resolved_question_type")))
     rule_assembly = rule_assembly_enabled(inputs)
     is_reuse = reuse_enabled(inputs)
     binding = inputs.get("extract_binding")
@@ -1654,6 +1786,7 @@ def _split_evidence(job, result: dict, figures: list[dict[str, str]], *, candida
         "solution_state": result.get("solution_state"),
         "problems": result["problems"],
         **(english_candidate_evidence(result) if is_english else {}),
+        **(physics_candidate_evidence(result) if is_physics else {}),
         **({"reuse": result["reuse"]} if is_reuse and "reuse" in result else {}),
         # 仅旧流程复用需额外转人工。
         **({"requires_human_review": True} if is_reuse and "reuse" in result and not rule_assembly else {}),
@@ -1665,6 +1798,7 @@ def _split_evidence(job, result: dict, figures: list[dict[str, str]], *, candida
             "prompt_version": layout.get("extract_prompt_version"),
             "schema_version": layout.get("extract_schema_version"),
             **({"english_prompt_version": ENGLISH_PDF_EXTRACT_PROMPT_VERSION} if is_english else {}),
+            **({"physics_prompt_version": PHYSICS_PDF_EXTRACT_PROMPT_VERSION} if is_physics else {}),
         },
         "comparison": {
             "crop_pdf_path": f"/api/v1/question-candidates/{candidate_id}/source-materials/pdf",

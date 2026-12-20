@@ -7,6 +7,12 @@ from app.services.imports.english_recognition import (
     LAYOUT_EXTRA_QUESTION_KEYS,
     validate_english_layout_owner,
 )
+from app.services.imports.physics_recognition import (
+    PHYSICS_LAYOUT_EXTRA_QUESTION_KEYS,
+    PHYSICS_SUBJECT,
+    PHYSICS_V6_LAYOUT_SUPPLEMENT,
+    validate_physics_layout_owner,
+)
 from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
 from app.services.imports.layout_label_diagnostics import OWNER_ROLE_ERRORS, owner_role_issues
 from app.services.imports.layout_labels_v5 import V5_INSTRUCTION, validate_block_labels_v5
@@ -99,6 +105,11 @@ def english_v6_instruction(base_instruction: str) -> str:
     return base_instruction + ENGLISH_V6_LAYOUT_SUPPLEMENT
 
 
+def physics_v6_instruction(base_instruction: str) -> str:
+    """在标准 V6 定位提示词末尾追加上海高中物理专用综合大题组与选项作用域规则。"""
+    return base_instruction + PHYSICS_V6_LAYOUT_SUPPLEMENT
+
+
 def validate_block_labels_v6(
     payload: object, blocks: list[dict], *, label_contract_version: str | None = None,
     replay_verified_artifact: bool = False, subject: str | None = None,
@@ -118,6 +129,7 @@ def validate_block_labels_v6(
     owners = []
     suspects = []
     require_english_kind = subject == ENGLISH_SUBJECT and not replay_verified_artifact
+    require_physics_kind = subject == PHYSICS_SUBJECT and not replay_verified_artifact
     for collection, owner_type, key_name in (
         ("questions", "question", "question_key"), ("shared_materials", "shared_material", "material_key"),
     ):
@@ -134,11 +146,16 @@ def validate_block_labels_v6(
                     return invalid("该定位契约或归属不支持复印标记")
                 suspects.append((owner.get(key_name), owner["reprint_block_ids"]))
             has_english_extra = any(k in owner for k in LAYOUT_EXTRA_QUESTION_KEYS)
-            if has_english_extra and owner_type != "question":
-                return invalid("共享材料不支持英语题目扩展字段")
+            has_physics_extra = any(k in owner for k in PHYSICS_LAYOUT_EXTRA_QUESTION_KEYS)
+            if (has_english_extra or has_physics_extra) and owner_type != "question":
+                return invalid("共享材料不支持学科题目扩展字段")
+            if has_english_extra and has_physics_extra:
+                return invalid("同一题目不能同时声明英语与物理题型扩展字段")
             if owner_type == "question" and (require_english_kind or has_english_extra):
                 if has_english_extra and not replay_verified_artifact and label_contract_version != LABEL_CONTRACT_SOURCE_COMPLETE:
                     return invalid("该定位契约不支持英语题目扩展字段")
+                if subject == PHYSICS_SUBJECT:
+                    return invalid("物理试卷不能包含英语题目扩展字段")
                 _ekind, _eprobs, english_err = validate_english_layout_owner(
                     owner,
                     require_kind=require_english_kind,
@@ -146,9 +163,21 @@ def validate_block_labels_v6(
                 )
                 if english_err:
                     return invalid(english_err)
+            if owner_type == "question" and (require_physics_kind or has_physics_extra):
+                if has_physics_extra and not replay_verified_artifact and label_contract_version != LABEL_CONTRACT_SOURCE_COMPLETE:
+                    return invalid("该定位契约不支持物理题目扩展字段")
+                if subject == ENGLISH_SUBJECT:
+                    return invalid("英语试卷不能包含物理题目扩展字段")
+                _pkind, _pprobs, physics_err = validate_physics_layout_owner(
+                    owner,
+                    require_kind=require_physics_kind,
+                    check_complete_choice_options=not replay_verified_artifact,
+                )
+                if physics_err:
+                    return invalid(physics_err)
             strip_keys = {"text_bindings", "reprint_block_ids"}
             if owner_type == "question":
-                strip_keys |= LAYOUT_EXTRA_QUESTION_KEYS
+                strip_keys |= LAYOUT_EXTRA_QUESTION_KEYS | PHYSICS_LAYOUT_EXTRA_QUESTION_KEYS
             stripped.append({k: v for k, v in owner.items() if k not in strip_keys})
         legacy[collection] = stripped
     labels, questions, shared, error = validate_block_labels_v5(legacy, blocks)

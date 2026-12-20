@@ -56,6 +56,15 @@ from app.services.imports.english_recognition import (
     is_english_subject,
     resolve_english_question_type,
 )
+from app.services.imports.physics_recognition import (
+    PHYSICS_SUBJECT,
+    build_physics_zjw_vision_prompt,
+    is_physics_bundle,
+    is_physics_subject,
+    physics_candidate_evidence,
+    physics_zjw_fingerprint_fields,
+    resolve_physics_question_type,
+)
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
 from app.services.imports.files import StoredUpload, _unlink_upload_names
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES, MAX_QUESTIONS, MAX_ZJW_IMAGE_PIXELS
@@ -92,7 +101,11 @@ from app.services.zjw.question_render import (
     acquire_render_session,
     render_question_png as render_question_png,
 )
-from app.services.zjw.question_options import english_option_scope_error, has_duplicate_option_table
+from app.services.zjw.question_options import (
+    english_option_scope_error,
+    has_duplicate_option_table,
+    physics_option_scope_error,
+)
 from app.services.zjw.question_figures import FIGURE_CONTRACT, source_image_kind, validate_asset_decisions, vision_content
 from app.services.zjw.restrictions import restriction_reason_from_html
 from app.services.zjw.url_rules import UnsupportedSourceUrl
@@ -246,6 +259,8 @@ def _source_html_version(source_url: str, content_sha256: str, *, subject: str |
     url_sha = hashlib.sha256(source_url.encode("utf-8")).hexdigest()[:12]
     if subject == ENGLISH_SUBJECT:
         return f"zjw-source-html-english-{url_sha}-{content_sha256[:16]}"
+    if subject == PHYSICS_SUBJECT:
+        return f"zjw-source-html-physics-{url_sha}-{content_sha256[:16]}"
     return f"zjw-source-html-{url_sha}-{content_sha256[:16]}"
 
 
@@ -308,12 +323,22 @@ def _load_cached_paper_html(db, job, source_url: str, edition: str) -> str | Non
     metadata = artifact.artifact_metadata or {}
     url_sha = hashlib.sha256(source_url.encode("utf-8")).hexdigest()
     content_sha = metadata.get("content_sha256")
-    is_english = is_english_subject(getattr(job, "stage_inputs", None))
+    stage_inputs = getattr(job, "stage_inputs", None)
+    is_english = is_english_subject(stage_inputs)
+    is_physics = is_physics_subject(stage_inputs)
     stored_subject = metadata.get("subject")
-    subject_matches = stored_subject == ENGLISH_SUBJECT if is_english else stored_subject in (None, "math")
+    if is_english:
+        subject_matches = stored_subject == ENGLISH_SUBJECT
+        target_subject = ENGLISH_SUBJECT
+    elif is_physics:
+        subject_matches = stored_subject == PHYSICS_SUBJECT
+        target_subject = PHYSICS_SUBJECT
+    else:
+        subject_matches = stored_subject in (None, "math")
+        target_subject = None
     expected_version = (
-        _source_html_version(source_url, content_sha, subject=ENGLISH_SUBJECT)
-        if is_english and isinstance(content_sha, str)
+        _source_html_version(source_url, content_sha, subject=target_subject)
+        if target_subject is not None and isinstance(content_sha, str)
         else (_source_html_version(source_url, content_sha) if isinstance(content_sha, str) else None)
     )
     if (
@@ -342,16 +367,18 @@ def _persist_paper_html(db, job_id, token, source_url: str, html: str, frozen_in
     content_sha = hashlib.sha256(raw).hexdigest()
     edition = (frozen_inputs or {}).get("source_edition")
     is_english = is_english_subject(frozen_inputs)
+    is_physics = is_physics_subject(frozen_inputs)
+    target_subject = ENGLISH_SUBJECT if is_english else (PHYSICS_SUBJECT if is_physics else None)
     version = (
-        _source_html_version(source_url, content_sha, subject=ENGLISH_SUBJECT)
-        if is_english
+        _source_html_version(source_url, content_sha, subject=target_subject)
+        if target_subject is not None
         else _source_html_version(source_url, content_sha)
     )
     metadata = {
         "source_url_sha256": url_sha,
         "source_edition": edition,
         "content_sha256": content_sha,
-        **({"subject": ENGLISH_SUBJECT} if is_english else {}),
+        **({"subject": target_subject} if target_subject is not None else {}),
     }
     from app.models import ProcessingArtifact
 
@@ -554,14 +581,22 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
             db.commit()
             return
         _ensure_not_restricted(paper_html)
-        question_kwargs = {"include_source_hints": True} if is_english_subject(frozen_inputs) else {}
+        question_kwargs = (
+            {"include_source_hints": True}
+            if (is_english_subject(frozen_inputs) or is_physics_subject(frozen_inputs))
+            else {}
+        )
         questions = _questions(paper_html, source_url, **question_kwargs)
         _persist_paper_html(db, job_id, token, source_url, paper_html, frozen_inputs)
         page_html = paper_html
     else:
         db.rollback()
         _ensure_not_restricted(cached_html)
-        question_kwargs = {"include_source_hints": True} if is_english_subject(frozen_inputs) else {}
+        question_kwargs = (
+            {"include_source_hints": True}
+            if (is_english_subject(frozen_inputs) or is_physics_subject(frozen_inputs))
+            else {}
+        )
         questions = _questions(cached_html, source_url, **question_kwargs)
         page_html = cached_html
     _sync_paper_title_from_html(db, job_id, source_url, page_html)
@@ -698,7 +733,11 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
                 return _run_async(_vision(db, job_id, prepared, correction=correction, before_call=before_call,
                                           on_settled=on_settled))
             try:
-                recognize_kwargs = {"subject": ENGLISH_SUBJECT} if is_english_subject(frozen_inputs) else {}
+                recognize_kwargs = (
+                    {"subject": ENGLISH_SUBJECT}
+                    if is_english_subject(frozen_inputs)
+                    else ({"subject": PHYSICS_SUBJECT} if is_physics_subject(frozen_inputs) else {})
+                )
                 result = _recognize_prepared(
                     prepared["bundle"], invoke,
                     source_order=question["source_order"], edition=edition,
@@ -959,6 +998,7 @@ def _input_fingerprint(bundle, content_hash, inputs):
         "figure_contract": FIGURE_CONTRACT,
         "binding": inputs.get("extract_binding"), "edition": inputs.get("source_edition"),
         **english_zjw_fingerprint_fields(inputs, source_hints=bundle.get("source_hints")),
+        **physics_zjw_fingerprint_fields(inputs, source_hints=bundle.get("source_hints")),
     }).encode()).hexdigest()
 
 
@@ -1004,6 +1044,7 @@ def _vision_prompt(
     subject: str | None = None,
 ) -> str:
     is_english = subject == ENGLISH_SUBJECT or is_english_bundle(bundle)
+    is_physics = subject == PHYSICS_SUBJECT or is_physics_bundle(bundle)
     figures = [item for item in bundle["figure_assets"] if item["kind"] != "formula_asset"]
     lines = [
         f"question_key: {bundle['question_key']}",
@@ -1014,7 +1055,12 @@ def _vision_prompt(
     ]
     lines.extend(f"part_id: {part['part_id']} role: {part['role']}" for part in bundle["parts"])
     lines.extend(f"figure_id: {item['figure_id']} source_part_id: {item['source_part_id']} kind: {item['kind']}" for item in figures)
-    schema = json.loads(build_extract_schema(bundle, **({"subject": ENGLISH_SUBJECT} if is_english else {})))
+    schema_subject_kwargs = (
+        {"subject": ENGLISH_SUBJECT}
+        if is_english
+        else ({"subject": PHYSICS_SUBJECT} if is_physics else {})
+    )
+    schema = json.loads(build_extract_schema(bundle, **schema_subject_kwargs))
     schema["analysis"] = ""
     schema["key_point"] = ""
     schema["asset_decisions"] = []
@@ -1025,6 +1071,14 @@ def _vision_prompt(
     schema_json = json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
     if is_english:
         return build_english_zjw_vision_prompt(
+            schema_json,
+            lines,
+            notes_prompt=(NOTES_PROMPT if include_notes else ""),
+            solution_figure_prompt=(SOLUTION_FIGURE_PROMPT if locate_solution_figures else ""),
+            source_hints=bundle.get("source_hints"),
+        )
+    if is_physics:
+        return build_physics_zjw_vision_prompt(
             schema_json,
             lines,
             notes_prompt=(NOTES_PROMPT if include_notes else ""),
@@ -1147,15 +1201,24 @@ def _validate_parsed_response(
     """主线程独占的单题结构校验与不确定配图兜底；串行与并发路径共用同一事实源。"""
     try:
         is_english = subject == ENGLISH_SUBJECT or is_english_bundle(bundle)
+        is_physics = subject == PHYSICS_SUBJECT or is_physics_bundle(bundle)
         note_refs = notes_source_refs(bundle, raw) if include_notes else None
         raw = _normalize_model_figures(_normalize_model_options(raw), bundle)
         if is_english:
             scope_err = english_option_scope_error(raw)
             if scope_err:
                 raise ImportStageError("QUESTION_EXTRACT_INVALID", scope_err, retryable=True)
+        elif is_physics:
+            scope_err = physics_option_scope_error(raw)
+            if scope_err:
+                raise ImportStageError("QUESTION_EXTRACT_INVALID", scope_err, retryable=True)
         if has_duplicate_option_table(raw):
             raise ImportStageError("QUESTION_EXTRACT_INVALID", "stem_markdown 重复包含选项表格；选择项只写入 options，保留真正的题干数据表格", retryable=True)
-        validate_kwargs = {"subject": ENGLISH_SUBJECT} if is_english else {}
+        validate_kwargs = (
+            {"subject": ENGLISH_SUBJECT}
+            if is_english
+            else ({"subject": PHYSICS_SUBJECT} if is_physics else {})
+        )
         result = validate_visual_result(
             bundle, raw, source_order=source_order, source_edition=edition,
             defer_option_figure_check=True,
@@ -1197,7 +1260,11 @@ def _recognize_prepared(
     for attempt in range(2):
         try:
             raw = invoke(correction)
-            validate_resp_kwargs = {"subject": subject} if subject == ENGLISH_SUBJECT else {}
+            validate_resp_kwargs = (
+                {"subject": subject}
+                if subject in {ENGLISH_SUBJECT, PHYSICS_SUBJECT}
+                else {}
+            )
             return _validate_parsed_response(
                 bundle, raw, source_order=source_order, edition=edition,
                 on_error=on_error, attempt_number=attempt + 1,
@@ -1219,7 +1286,11 @@ def _build_vision_request(db, job_id, prepared, *, correction=None) -> dict:
     job = db.get(ImportJob, job_id)
     stage_inputs = (job.stage_inputs or {}) if job is not None else {}
     model = load_frozen_model(db, stage_inputs.get("extract_binding"), purpose=VISION_PURPOSE, images=True)
-    prompt_kwargs = {"subject": ENGLISH_SUBJECT} if is_english_subject(stage_inputs) else {}
+    prompt_kwargs = (
+        {"subject": ENGLISH_SUBJECT}
+        if is_english_subject(stage_inputs)
+        else ({"subject": PHYSICS_SUBJECT} if is_physics_subject(stage_inputs) else {})
+    )
     prompt = _vision_prompt(
         prepared["bundle"], locate_solution_figures=_locate_solution_figures(stage_inputs),
         include_notes=uses_notes(stage_inputs),
@@ -1492,7 +1563,11 @@ def _run_concurrent_pipeline(
             raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果无效", retryable=True) from exc
 
         try:
-            validate_resp_kwargs = {"subject": ENGLISH_SUBJECT} if is_english_subject(frozen_inputs) else {}
+            validate_resp_kwargs = (
+                {"subject": ENGLISH_SUBJECT}
+                if is_english_subject(frozen_inputs)
+                else ({"subject": PHYSICS_SUBJECT} if is_physics_subject(frozen_inputs) else {})
+            )
             result = _validate_parsed_response(
                 task.prepared["bundle"],
                 raw,
@@ -2027,19 +2102,25 @@ def _materialize_solution_figures(db, job, candidate, result: dict, detection: d
 
 
 def _insert_candidate(db, job, result: dict, *, created_uploads: list[StoredUpload] | None = None) -> None:
-    is_english = is_english_subject(getattr(job, "stage_inputs", None)) or bool(result.get("resolved_question_type"))
+    stage_inputs = getattr(job, "stage_inputs", None)
+    is_physics = is_physics_subject(stage_inputs) or "physics_question_kind" in result
+    is_english = (not is_physics) and (is_english_subject(stage_inputs) or bool(result.get("resolved_question_type")))
     if result.get("recognition_failure"):
         question_type = QuestionType.unknown
-    elif is_english:
+    elif is_english or is_physics:
         resolved = result.get("resolved_question_type")
-        question_type = (
-            QuestionType(resolved)
-            if isinstance(resolved, str) and resolved in {item.value for item in QuestionType}
-            else resolve_english_question_type(
+        if isinstance(resolved, str) and resolved in {item.value for item in QuestionType}:
+            question_type = QuestionType(resolved)
+        elif is_physics:
+            question_type = resolve_physics_question_type(
+                result.get("physics_question_kind"),
+                has_options=bool(result["options"]),
+            )
+        else:
+            question_type = resolve_english_question_type(
                 result.get("english_question_kind"),
                 has_options=bool(result["options"]),
             )
-        )
     else:
         question_type = QuestionType.choice if result["options"] else QuestionType.subjective
     options_json = {"options": result["options"]} if result["options"] else None
@@ -2107,6 +2188,7 @@ def _insert_candidate(db, job, result: dict, *, created_uploads: list[StoredUplo
         "region_revision": None,
         "bound_region_revision": None,
         **(english_candidate_evidence(result) if is_english else {}),
+        **(physics_candidate_evidence(result) if is_physics else {}),
     }
     provenance = {}
     if candidate.analysis_text or candidate.key_point_text or (include_notes and candidate.notes_text):

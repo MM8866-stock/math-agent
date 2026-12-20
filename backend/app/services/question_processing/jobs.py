@@ -21,7 +21,7 @@ from app.services.questions.content_provenance import question_content_provenanc
 from app.services.questions.embeddings import EmbeddingBindingSnapshot, EmbeddingRepositoryError
 from app.services.settings.model_capabilities import RUNTIME_FIELDS, revision_capabilities, model_request_parameters
 from app.services.settings.process_policies import current_policy_sync
-from app.services.subjects import is_english_subject
+from app.services.subjects import is_math_subject, subject_zh_name
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.tracing import get_trace_id, new_trace_id
 
@@ -191,12 +191,12 @@ def enqueue_sync(
     preview=False,
 ):
     """调用者先锁题目；发布的新题尚无竞争。同事务持久化，不接触 broker。"""
-    if is_english_subject(getattr(question, "subject", None)):
+    if not is_math_subject(getattr(question, "subject", None)):
         if automatic:
             return None
         raise BusinessError(
             ErrorCode.METADATA_SCOPE_UNSUPPORTED,
-            "英语题目暂不支持数学初加工与 AI 解答生成",
+            f"{subject_zh_name(getattr(question, 'subject', None))}题目暂不支持数学初加工与 AI 解答生成",
             {"subject": question.subject},
         )
     if preview and (mode != "solution" or requested_by is None or automatic):
@@ -277,7 +277,7 @@ def enqueue_sync(
 
 
 def enqueue_on_publish_sync(db, question):
-    if is_english_subject(getattr(question, "subject", None)):
+    if not is_math_subject(getattr(question, "subject", None)):
         return None
     if settings.QUESTION_PROCESSING_AUTO_ON_PUBLISH:
         return enqueue_sync(db, question, idempotency_key=f"publish:{question.id}", automatic=True)
@@ -380,8 +380,8 @@ async def detail(db, question, *, run=None, requested_by=None):
     if projection and not projection.valid and state in ("ready", "needs_review"):
         state = "stale"
     index_status, index_error = "unavailable", projection.index_error if projection else None
-    if projection is None and index_error is None and is_english_subject(getattr(question, "subject", None)):
-        index_error = "英语题目暂不支持数学初加工与独立检索索引"
+    if projection is None and index_error is None and not is_math_subject(getattr(question, "subject", None)):
+        index_error = f"{subject_zh_name(getattr(question, 'subject', None))}题目暂不支持数学初加工与独立检索索引"
     if projection and projection.embedding is not None:
         if not projection.valid or projection.input_hash != current_hash:
             index_error = "题目内容或加工任务已变化，旧索引已退出有效检索，请显式重新分析"

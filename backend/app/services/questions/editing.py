@@ -6,12 +6,13 @@ from sqlalchemy import delete, select
 from app.models import PaperQuestion, Question, QuestionCandidate, QuestionEmbedding, QuestionType
 from app.services.audit import append_audit_event
 from app.services.subjects import (
-    ENGLISH_HIGH_SCHOOL_GRADES,
-    ENGLISH_SUBJECT,
     HIGH_SCHOOL_STAGE,
-    is_english_subject,
+    SHANGHAI_HIGH_SCHOOL_GRADES,
+    is_shanghai_rollout_subject,
     normalize_subject_code,
     same_subject,
+    shanghai_rollout_label,
+    shanghai_rollout_subject_code,
 )
 from app.services.metadata.application import (
     apply_legacy_metadata_write,
@@ -83,8 +84,9 @@ async def update_question(
         if values["subject"] is None or not str(values["subject"]).strip():
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "subject must not be blank")
         normalized_subject = normalize_subject_code(values["subject"])
-        if is_english_subject(normalized_subject):
-            values["subject"] = ENGLISH_SUBJECT
+        rollout_code = shanghai_rollout_subject_code(normalized_subject)
+        if rollout_code is not None:
+            values["subject"] = rollout_code
         if not same_subject(question.subject, values["subject"]):
             has_paper_link = (
                 await db.scalar(
@@ -111,13 +113,14 @@ async def update_question(
                     "已关联来源试卷或共享引用的题目不能单边修改学科",
                 )
     effective_subject = values.get("subject", question.subject)
-    if is_english_subject(effective_subject):
+    if is_shanghai_rollout_subject(effective_subject):
+        label = shanghai_rollout_label(effective_subject)
         if "grade" in values and values["grade"] is not None:
             cleaned_grade = str(values["grade"]).strip()
-            if cleaned_grade not in ENGLISH_HIGH_SCHOOL_GRADES:
+            if cleaned_grade not in SHANGHAI_HIGH_SCHOOL_GRADES:
                 raise BusinessError(
                     ErrorCode.VALIDATION_ERROR,
-                    "上海高中英语题目年级必须为高一、高二或高三",
+                    f"{label}题目年级必须为高一、高二或高三",
                 )
             values["grade"] = cleaned_grade
         if "stage" in values and values["stage"] is not None:
@@ -125,7 +128,7 @@ async def update_question(
             if cleaned_stage not in {"high_school", "高中"} and cleaned_stage.casefold() != "high_school":
                 raise BusinessError(
                     ErrorCode.VALIDATION_ERROR,
-                    "上海高中英语题目学段必须为 high_school",
+                    f"{label}题目学段必须为 high_school",
                 )
             values["stage"] = HIGH_SCHOOL_STAGE
     changes = {}

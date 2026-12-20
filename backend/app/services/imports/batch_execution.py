@@ -31,10 +31,20 @@ from app.services.imports.submission import (
     ZjwBatchPolicy,
     acquire_zjw_paper,
     build_zjw_stage_inputs,
+    zjw_batch_grade,
     zjw_batch_subject,
     zjw_paper_blocks_admission,
 )
 from app.services.imports.zjw_discovery import DiscoveredPaper
+from app.services.subjects import (
+    SHANGHAI_REGION,
+    find_shanghai_region_conflict,
+    find_source_grade_conflict,
+    is_shanghai_rollout_subject,
+    normalize_shanghai_high_school_stage,
+    same_subject,
+    shanghai_rollout_label,
+)
 from app.services.settings.binding_references import lock_owner_configuration
 from app.services.zjw.url_rules import extract_source_external_id, require_detail_url
 from app.utils.errors import BusinessError, ErrorCode
@@ -44,6 +54,13 @@ from app.services.imports.zjw_admission import (
     get_zjw_import_max_concurrency,
 )
 from app.utils.tracing import ensure_entity_trace, trace_context
+
+_NON_RETRYABLE_CONFLICT_CODES = frozenset({
+    "PAPER_SUBJECT_CONFLICT",
+    "ZJW_SOURCE_GRADE_CONFLICT",
+    "ZJW_SOURCE_REGION_CONFLICT",
+})
+
 
 def _now():
     return datetime.now(timezone.utc)
@@ -181,6 +198,76 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
         _pause(batch, item)
         session.commit()
         return None
+    batch_subject = zjw_batch_subject(batch.input_payload or {})
+    if not same_subject(paper.subject, batch_subject):
+        item.status = ItemStatus.failed
+        item.error_code = "PAPER_SUBJECT_CONFLICT"
+        item.error_detail = {
+            "message": f"试卷学科（{paper.subject}）与批次学科（{batch_subject}）不一致，已阻止执行",
+            "existing_subject": paper.subject,
+            "requested_subject": batch_subject,
+            "retryable": False,
+        }
+        _pause(batch, item)
+        session.commit()
+        return None
+    batch_grade = zjw_batch_grade(batch.input_payload or {})
+    if batch_grade is not None:
+        conflict_grade = find_source_grade_conflict(
+            batch_grade,
+            title=item.paper_title or paper.source_title or paper.paper_title,
+            existing_grade=paper.grade,
+        )
+        if conflict_grade is not None:
+            item.status = ItemStatus.failed
+            item.error_code = "ZJW_SOURCE_GRADE_CONFLICT"
+            item.error_detail = {
+                "message": f"试卷年级（{conflict_grade}）与批次指定年级（{batch_grade}）冲突，已阻止执行",
+                "expected_grade": batch_grade,
+                "source_grade": conflict_grade,
+                "retryable": False,
+            }
+            _pause(batch, item)
+            session.commit()
+            return None
+        if not paper.grade:
+            paper.grade = batch_grade
+    if is_shanghai_rollout_subject(batch_subject):
+        conflict_region = (
+            find_shanghai_region_conflict(
+                title=item.paper_title,
+                existing_region=paper.region,
+            )
+            or find_shanghai_region_conflict(
+                title=paper.source_title or paper.paper_title,
+            )
+        )
+        if conflict_region is None:
+            prior_region_rejected = session.scalar(
+                select(ImportJob.id)
+                .where(
+                    ImportJob.paper_id == paper.id,
+                    ImportJob.error_code == "ZJW_SOURCE_REGION_CONFLICT",
+                )
+                .limit(1)
+            )
+            if prior_region_rejected is not None:
+                conflict_region = "非上海地区"
+        if conflict_region is not None:
+            item.status = ItemStatus.failed
+            item.error_code = "ZJW_SOURCE_REGION_CONFLICT"
+            item.error_detail = {
+                "message": f"试卷地区（{conflict_region}）不在{shanghai_rollout_label(batch_subject)}收卷范围内，已阻止执行",
+                "expected_region": SHANGHAI_REGION,
+                "source_region": conflict_region,
+                "retryable": False,
+            }
+            _pause(batch, item)
+            session.commit()
+            return None
+        paper.stage = normalize_shanghai_high_school_stage(paper.stage, subject=batch_subject)
+        if not paper.region:
+            paper.region = SHANGHAI_REGION
     if zjw_paper_blocks_admission(session, paper.id, exclude_item_id=item.id):
         # Old persisted retries may predate Paper-level admission. Consume the
         # duplicate safely; beat can continue the next item, with no second job.
@@ -221,6 +308,19 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
                 _check_solution_resume(job, item, stage_inputs)
             else:
                 _check_in_place_resume(job, item, stage_inputs)
+            from app.models import AuditEvent
+            from app.services.imports.ai_review import reset_failed_ai_review_for_retry
+
+            if ai_review_reset := reset_failed_ai_review_for_retry(job):
+                session.add(AuditEvent(
+                    entity_type="import_job",
+                    entity_id=job.id,
+                    action="import.ai_review_budget_reset",
+                    actor_role="system",
+                    import_job_id=job.id,
+                    paper_id=job.paper_id,
+                    evidence=ai_review_reset,
+                ))
             job.retry_count += 1
             job.status = ImportJobStatus.queued
             job.cancel_requested = False
@@ -537,14 +637,87 @@ async def _restore_item_paper(db, batch, item, payload) -> tuple[Paper, bool]:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "清单试卷来源缺失或不一致，不能补建试卷")
     _validate_restore_config(item, payload)
     source = DiscoveredPaper(url, url, item.source_external_id, item.paper_title, None)
-    paper, created = await acquire_zjw_paper(db, source, subject=zjw_batch_subject(payload), allow_create=True)
+    batch_subject = zjw_batch_subject(payload)
+    batch_grade = zjw_batch_grade(payload)
+    if batch_grade is not None:
+        pre_grade_conflict = find_source_grade_conflict(batch_grade, title=item.paper_title)
+        if pre_grade_conflict is not None:
+            raise BusinessError(
+                ErrorCode.TASK_NOT_RETRYABLE,
+                f"来源年级（{pre_grade_conflict}）与批次指定年级（{batch_grade}）冲突，不能补建试卷",
+            )
+    if is_shanghai_rollout_subject(batch_subject):
+        pre_region_conflict = find_shanghai_region_conflict(title=item.paper_title)
+        if pre_region_conflict is not None:
+            raise BusinessError(
+                ErrorCode.TASK_NOT_RETRYABLE,
+                f"来源地区（{pre_region_conflict}）不在{shanghai_rollout_label(batch_subject)}收卷范围内，不能补建试卷",
+            )
+    paper, created = await acquire_zjw_paper(
+        db, source, subject=batch_subject, grade=batch_grade, allow_create=True,
+    )
     if paper is None or paper.canonical_url != url or paper.source_external_id != item.source_external_id:
         _conflict("已存在来源标识不一致的试卷，不能补建")
+    if not same_subject(paper.subject, batch_subject):
+        raise BusinessError(
+            ErrorCode.TASK_NOT_RETRYABLE,
+            f"同来源试卷已按学科 {paper.subject} 记录，不能按 {batch_subject} 补建",
+        )
+    if batch_grade is not None:
+        conflict_grade = (
+            find_source_grade_conflict(
+                batch_grade,
+                title=item.paper_title,
+                existing_grade=paper.grade if not created else None,
+            )
+            or find_source_grade_conflict(
+                batch_grade,
+                title=paper.source_title or paper.paper_title,
+            )
+        )
+        if conflict_grade is not None:
+            raise BusinessError(
+                ErrorCode.TASK_NOT_RETRYABLE,
+                f"来源年级（{conflict_grade}）与批次指定年级（{batch_grade}）冲突，不能补建试卷",
+            )
+    if is_shanghai_rollout_subject(batch_subject):
+        conflict_region = (
+            find_shanghai_region_conflict(
+                title=item.paper_title,
+                existing_region=paper.region if not created else None,
+            )
+            or find_shanghai_region_conflict(
+                title=paper.source_title or paper.paper_title,
+            )
+        )
+        if conflict_region is None and not created:
+            prior_region_rejected = await db.scalar(
+                select(ImportJob.id)
+                .where(
+                    ImportJob.paper_id == paper.id,
+                    ImportJob.error_code == "ZJW_SOURCE_REGION_CONFLICT",
+                )
+                .limit(1)
+            )
+            if prior_region_rejected is not None:
+                conflict_region = "非上海地区"
+        if conflict_region is not None:
+            raise BusinessError(
+                ErrorCode.TASK_NOT_RETRYABLE,
+                f"来源地区（{conflict_region}）不在{shanghai_rollout_label(batch_subject)}收卷范围内，不能补建试卷",
+            )
     # 删除导入记录可保留正式题目，即使没有任务也不能把有题的卷当作空占位。
     if not created and (paper.current_result_job_id is not None or await db.scalar(
         select(PaperQuestion.id).where(PaperQuestion.paper_id == paper.id).limit(1)
     )):
         _conflict("同来源试卷已有正式结果，不能补建")
+    if not created:
+        if batch_grade is not None and not paper.grade:
+            paper.grade = batch_grade
+        if is_shanghai_rollout_subject(batch_subject):
+            paper.stage = normalize_shanghai_high_school_stage(paper.stage, subject=batch_subject)
+            if not paper.region:
+                paper.region = SHANGHAI_REGION
     return paper, created
 
 
@@ -557,6 +730,7 @@ def failure_requires_confirmation(item) -> bool:
         "ZJW_RATE_LIMITED",
         "ZJW_VISION_RESULT_UNKNOWN",
         "ZJW_COOKIE_UNAVAILABLE",
+        *_NON_RETRYABLE_CONFLICT_CODES,
     }
 
 
@@ -599,6 +773,11 @@ async def retry_batch_item(
         raise BusinessError(
             ErrorCode.TASK_NOT_RETRYABLE, "Only failed items may be retried"
         )
+    if item.error_code in _NON_RETRYABLE_CONFLICT_CODES:
+        raise BusinessError(
+            ErrorCode.TASK_NOT_RETRYABLE,
+            "来源学科、年级或地区与当前批次范围冲突，不能重试",
+        )
     if expected_job_id is not None and item.job_id != expected_job_id:
         _conflict("原任务关联已变化，请刷新后重试")
     if not rebuild_missing:
@@ -617,6 +796,61 @@ async def retry_batch_item(
         paper = await db.get(Paper, item.paper_id, with_for_update=True, populate_existing=True)
         if paper is None:
             _conflict("试卷关联已变化，请刷新清单")
+        batch_subject = zjw_batch_subject(payload)
+        if not same_subject(paper.subject, batch_subject):
+            raise BusinessError(
+                ErrorCode.TASK_NOT_RETRYABLE,
+                f"试卷学科（{paper.subject}）与批次学科（{batch_subject}）不一致，不能重试",
+            )
+        batch_grade = zjw_batch_grade(payload)
+        if batch_grade is not None:
+            conflict_grade = (
+                find_source_grade_conflict(
+                    batch_grade,
+                    title=item.paper_title,
+                    existing_grade=paper.grade,
+                )
+                or find_source_grade_conflict(
+                    batch_grade,
+                    title=paper.source_title or paper.paper_title,
+                )
+            )
+            if conflict_grade is not None:
+                raise BusinessError(
+                    ErrorCode.TASK_NOT_RETRYABLE,
+                    f"来源年级（{conflict_grade}）与批次指定年级（{batch_grade}）冲突，不能重试",
+                )
+            if not paper.grade:
+                paper.grade = batch_grade
+        if is_shanghai_rollout_subject(batch_subject):
+            conflict_region = (
+                find_shanghai_region_conflict(
+                    title=item.paper_title,
+                    existing_region=paper.region,
+                )
+                or find_shanghai_region_conflict(
+                    title=paper.source_title or paper.paper_title,
+                )
+            )
+            if conflict_region is None:
+                prior_region_rejected = await db.scalar(
+                    select(ImportJob.id)
+                    .where(
+                        ImportJob.paper_id == paper.id,
+                        ImportJob.error_code == "ZJW_SOURCE_REGION_CONFLICT",
+                    )
+                    .limit(1)
+                )
+                if prior_region_rejected is not None:
+                    conflict_region = "非上海地区"
+            if conflict_region is not None:
+                raise BusinessError(
+                    ErrorCode.TASK_NOT_RETRYABLE,
+                    f"来源地区（{conflict_region}）不在{shanghai_rollout_label(batch_subject)}收卷范围内，不能重试",
+                )
+            paper.stage = normalize_shanghai_high_school_stage(paper.stage, subject=batch_subject)
+            if not paper.region:
+                paper.region = SHANGHAI_REGION
     if await db.run_sync(
         lambda session: zjw_paper_blocks_admission(session, paper.id, exclude_item_id=item.id)
     ):
@@ -634,6 +868,11 @@ async def retry_batch_item(
     )
     if item.job_id is not None and previous is None:
         _conflict("原任务关联已变化，请刷新清单")
+    if previous is not None and previous.error_code in _NON_RETRYABLE_CONFLICT_CODES:
+        raise BusinessError(
+            ErrorCode.TASK_NOT_RETRYABLE,
+            "原任务因来源学科、年级或地区冲突终止，不能重试",
+        )
     if not rebuild_missing and previous is not None:
         from app.services.imports.ai_review_recovery import recovery_pipeline_state
 

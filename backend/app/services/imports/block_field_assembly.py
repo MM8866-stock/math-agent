@@ -9,6 +9,11 @@ from app.services.imports.english_recognition import (
     GROUP_OR_NON_TOP_OPTION_KINDS,
     bundle_english_meta,
 )
+from app.services.imports.physics_recognition import (
+    GROUP_OR_NON_TOP_OPTION_PHYSICS_KINDS,
+    PHYSICS_SUBJECT,
+    bundle_physics_meta,
+)
 from app.services.imports.layout_text_semantics import PROTECTED_MARKDOWN
 from app.services.imports.option_prefixes import (
     OPTION_MARKER_PATTERN, PREFIX_PROBLEM, leading_markers, prefix_conflicts, source_body_markers,
@@ -638,15 +643,23 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None, subject
     from app.services.imports.explicit_graphic_semantics import GRAPHIC_SEMANTICS_VERSION, graphic_channel
 
     english_meta = bundle_english_meta(bundle)
+    physics_meta = bundle_physics_meta(bundle)
     is_english = subject == ENGLISH_SUBJECT or english_meta is not None
+    is_physics = subject == PHYSICS_SUBJECT or physics_meta is not None
     english_kind = english_meta.get("english_question_kind") if english_meta else None
-    non_top_option_group = is_english and english_kind in GROUP_OR_NON_TOP_OPTION_KINDS
+    physics_kind = physics_meta.get("physics_question_kind") if physics_meta else None
+    non_top_option_group = (
+        (is_english and english_kind in GROUP_OR_NON_TOP_OPTION_KINDS)
+        or (is_physics and physics_kind in GROUP_OR_NON_TOP_OPTION_PHYSICS_KINDS)
+    )
 
     explicit = graphic_channel(bundle, content)
     fields = {key: [] for key in ("stem_markdown", "answer", "solution", "notes_text")}
     unassigned, problems = [], []
     if english_meta:
         problems.extend(english_meta.get("english_problems") or [])
+    if physics_meta:
+        problems.extend(physics_meta.get("physics_problems") or [])
     mappings, figure_targets, hidden_figures = [], {}, set()
     student = source_edition == "student"
     graphic_problems, unresolved_graphics = [], []

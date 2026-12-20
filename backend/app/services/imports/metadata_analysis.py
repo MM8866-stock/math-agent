@@ -6,6 +6,12 @@ from app.config import settings
 from app.models import DifficultyRubric, MetadataTaxonomyVersion
 from app.services.metadata.catalog import TAXONOMY_COURSE_SCOPES, load_catalog_seed
 from app.services.metadata.pipeline import freeze_run_models
+from app.services.subjects import (
+    is_math_subject,
+    is_shanghai_rollout_subject,
+    shanghai_rollout_label,
+    subject_zh_name,
+)
 from app.utils.errors import BusinessError, ErrorCode
 
 NAMESPACE = "metadata_analysis"
@@ -31,8 +37,25 @@ def selected_course_scope(inputs) -> str | None:
     return scope
 
 
-async def freeze_metadata_analysis(db, course_scope: str | None) -> dict:
-    """null/缺失关闭；模型不可用冻结为不可用，不阻断普通导入，也不排队后换模型。"""
+async def freeze_metadata_analysis(
+    db,
+    course_scope: str | None,
+    *,
+    subject: str = "math",
+) -> dict:
+    """null/缺失关闭；非数学学科显式传数学课程范围时报错；模型不可用冻结为不可用。"""
+    if is_shanghai_rollout_subject(subject) or not is_math_subject(subject):
+        if course_scope is not None:
+            label = (
+                shanghai_rollout_label(subject)
+                if is_shanghai_rollout_subject(subject)
+                else subject_zh_name(subject)
+            )
+            raise BusinessError(
+                ErrorCode.METADATA_SCOPE_UNSUPPORTED,
+                f"{label}导入暂不支持数学知识点与难度课程范围",
+            )
+        return disabled_selection()
     if course_scope is None:
         return disabled_selection()
     if course_scope not in TAXONOMY_COURSE_SCOPES:
@@ -45,8 +68,16 @@ async def freeze_metadata_analysis(db, course_scope: str | None) -> dict:
     return result
 
 
-async def describe_metadata_analysis(db) -> dict:
+async def describe_metadata_analysis(db, *, subject: str = "math") -> dict:
     """只读可用性；不初始化目录/流程配置，不探测网络，不泄露凭据。"""
+    if not is_math_subject(subject):
+        return {
+            "available": False,
+            "reason": f"{subject_zh_name(subject)}暂未开放数学知识点与难度分析；仍可正常导入",
+            "scopes": [],
+            "model_name": None,
+            "review_model_name": None,
+        }
     scopes = [
         {"value": "hs_required", "label": "高中必修"},
         {"value": "hs_required_plus_selective", "label": "高中必修＋选择性必修"},

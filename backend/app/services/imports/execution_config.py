@@ -20,6 +20,11 @@ from app.services.imports.ai_review_config import (
 from app.services.imports.reuse_versions import block_fields_enabled
 from app.services.questions.quality_router import ReviewPolicySnapshot
 from app.services.settings.review_policy import DEFAULT_REVIEW_POLICY
+from app.services.subjects import (
+    is_shanghai_rollout_subject,
+    shanghai_rollout_label,
+    shanghai_rollout_subject_code,
+)
 from app.utils.errors import BusinessError, ErrorCode
 
 CONFIG_KEYS = (
@@ -154,19 +159,21 @@ async def refresh_chat_model_snapshots(
         new_review = await _freeze_binding(
             db, REVIEW_PURPOSE, images=True, review_pipeline=review_pipeline
         )
-        if review_pipeline == PIPELINE_MINERU_REGION:
-            if new_review.get("pdf_dynamic_thinking") is True:
-                review["initial_thinking_policy"] = PDF_THINKING_POLICY
-                new_review = {
-                    key: value
-                    for key, value in new_review.items()
-                    if key != "pdf_dynamic_thinking"
-                }
-            else:
-                review.pop("initial_thinking_policy", None)
-        review["binding"] = new_review
-        _record("ai_review.binding", old_review, new_review)
+        if _identity(old_review) != _identity(new_review):
+            if review_pipeline == PIPELINE_MINERU_REGION:
+                if new_review.get("pdf_dynamic_thinking") is True:
+                    review["initial_thinking_policy"] = PDF_THINKING_POLICY
+                    new_review = {
+                        key: value
+                        for key, value in new_review.items()
+                        if key != "pdf_dynamic_thinking"
+                    }
+                else:
+                    review.pop("initial_thinking_policy", None)
+            review["binding"] = new_review
+            _record("ai_review.binding", old_review, new_review)
 
+        tracks_secondary = "secondary_review" in review or "secondary_review_skip_reason" in review
         old_secondary = review.get("secondary_review")
         old_skip_reason = review.get("secondary_review_skip_reason")
         secondary, secondary_reason = await _resolve_binding(
@@ -178,12 +185,13 @@ async def refresh_chat_model_snapshots(
             in {"secondary_review_unconfigured", "secondary_review_disabled"}
             else "secondary_review_unavailable" if secondary is None else None
         )
-        review["secondary_review"] = secondary
-        review["secondary_review_skip_reason"] = new_skip_reason
-        if (
+        secondary_changed = (
             _identity(old_secondary) != _identity(secondary)
-            or old_skip_reason != new_skip_reason
-        ):
+            or (tracks_secondary and old_skip_reason != new_skip_reason)
+        )
+        if secondary_changed:
+            review["secondary_review"] = secondary
+            review["secondary_review_skip_reason"] = new_skip_reason
             refreshed.append(
                 {
                     "slot": "ai_review.secondary_review",
@@ -407,6 +415,10 @@ def execution_summary(inputs):
         "reuse_extraction_version",
     ):
         add(key, key, inputs.get(key))
+    if "subject" in inputs:
+        add("subject", "学科", inputs.get("subject"))
+    if "grade" in inputs:
+        add("grade", "批次年级", inputs.get("grade"))
     for key, (policy, _) in ZJW_PERFORMANCE_POLICIES.items():
         if key in inputs:
             add(key, key, policy if inputs[key] == policy else "unsupported")
@@ -643,15 +655,28 @@ async def inherit_config(
             ErrorCode.VALIDATION_ERROR,
             "原向量命名空间与当前题库不兼容，请显式选择 current；未自动重建",
         )
+    from app.services.imports.metadata_analysis import selected_course_scope
+
+    if is_shanghai_rollout_subject(inputs.get("subject")) and selected_course_scope(inputs) is not None:
+        raise BusinessError(
+            ErrorCode.METADATA_SCOPE_UNSUPPORTED,
+            f"{shanghai_rollout_label(inputs.get('subject'))}导入暂不支持数学知识点与难度课程范围",
+        )
     await db.run_sync(
         lambda sync: _check_vector_credentials(
             sync, inputs["embedding_binding_snapshot"]
         )
     )
-    return {
+    inherited = {
         **{key: deepcopy(inputs[key]) for key in CONFIG_KEYS if key in inputs},
         "configuration_mode": "inherit",
     }
+    rollout_subject = shanghai_rollout_subject_code(inputs.get("subject"))
+    if rollout_subject is not None:
+        inherited["subject"] = rollout_subject
+    if isinstance(inputs.get("grade"), str) and inputs["grade"].strip():
+        inherited["grade"] = inputs["grade"].strip()
+    return inherited
 
 
 async def current_config(
@@ -711,8 +736,16 @@ async def current_config(
     )
     from app.services.imports.metadata_analysis import freeze_metadata_analysis, selected_course_scope
 
+    rollout_subject = shanghai_rollout_subject_code(inputs.get("subject"))
+    frozen_subject = rollout_subject if rollout_subject is not None else "math"
     # current 只刷新原先明确选择的独立分析模型，历史任务仍关闭，不扩大付费范围。
-    frozen["metadata_analysis"] = await freeze_metadata_analysis(db, selected_course_scope(inputs))
+    frozen["metadata_analysis"] = await freeze_metadata_analysis(
+        db, selected_course_scope(inputs), subject=frozen_subject,
+    )
+    if rollout_subject is not None:
+        frozen["subject"] = rollout_subject
+    if isinstance(inputs.get("grade"), str) and inputs["grade"].strip():
+        frozen["grade"] = inputs["grade"].strip()
     # Same local availability checks as inherit; no probe, write, or dispatch.
     await inherit_config(db, frozen, target_pipeline, require_mineru_token=require_mineru_token)
     return frozen

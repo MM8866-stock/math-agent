@@ -21,6 +21,7 @@ from app.services.imports.ai_review_reprints import (
     REPRINT_PROMPT, REPRINT_TEXT_PROMPT, exclusion_pairs, review_hints, supports_exclusions,
 )
 from app.services.imports.english_recognition import ENGLISH_SUBJECT, is_english_subject
+from app.services.imports.physics_recognition import PHYSICS_SUBJECT, is_physics_subject
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES
 from app.services.imports.option_prefixes import option_display_preview, prefix_conflicts, source_body_markers
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
@@ -123,6 +124,8 @@ def source_context(job) -> dict:
     context = {"pipeline_version": inputs.get("pipeline_version"), "source_edition": inputs.get("source_edition")}
     if is_english_subject(inputs):
         context["subject"] = ENGLISH_SUBJECT
+    elif is_physics_subject(inputs):
+        context["subject"] = PHYSICS_SUBJECT
     review = inputs.get("ai_review") or {}
     if (inputs.get("pipeline_version") == "mineru-region-v1" and inputs.get("source_type") != "pdf_manual"
             and "recognition_review" not in inputs):

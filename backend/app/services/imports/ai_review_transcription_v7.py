@@ -15,6 +15,11 @@ from app.services.imports.english_recognition import (
     ENGLISH_REVIEW_PROBLEMS,
     is_english_subject,
 )
+from app.services.imports.physics_recognition import (
+    PHYSICS_AI_REVIEW_SUPPLEMENT,
+    PHYSICS_REVIEW_PROBLEMS,
+    is_physics_subject,
+)
 from app.services.questions.review_consistency import PDF_ISSUES, automatic_content_issues
 from app.services.questions.pdf_presentation import FigureAnchor, TeachingSection
 from app.services.imports.ai_review_compact import Evidence, _has_content
@@ -206,16 +211,18 @@ def validate_zjw_observation_scope(raw: dict, request: dict) -> bool:
     return correctable
 
 
-_ENGLISH_STRUCTURAL_MESSAGES: dict[str, str] = {
+_SUBJECT_STRUCTURAL_MESSAGES: dict[str, str] = {
     "listening_audio_missing": "听力题目缺少必需音频材料，请人工核对",
-    "shared_material_missing": "题目缺少所依赖的共享语篇或词库材料，请人工核对",
+    "shared_material_missing": "题目缺少所依赖的共享背景或语篇词库材料，请人工核对",
+    "required_diagram_or_table_missing": "题目缺少所依赖的电路图、受力图、实验装置图或数据表格，请人工核对",
     "cross_source_ownership_unresolved": "跨来源片段归属无法唯一证明，请人工核对",
     "english_question_kind_unverified": "人工调整区域后英语题型待确认，请人工核对",
+    "physics_question_kind_unverified": "人工调整区域后物理题型待确认，请人工核对",
 }
 
 
 def _protected_state_codes(source_context):
-    codes = set(ENGLISH_REVIEW_PROBLEMS)
+    codes = set(ENGLISH_REVIEW_PROBLEMS) | set(PHYSICS_REVIEW_PROBLEMS)
     if (source_context or {}).get("source_edition") == "student":
         codes |= {"answer_source_state_conflict", "solution_source_state_conflict"}
     return codes
@@ -420,7 +427,7 @@ def evaluate_transcription_v7_response(response: TranscriptionV7Response, reques
     for code in sorted(set(blockers) & _protected_state_codes(context)):
         issue = {
             "code": "ai_review_structural_gate",
-            "message": _ENGLISH_STRUCTURAL_MESSAGES.get(code) or structural_problem(code),
+            "message": _SUBJECT_STRUCTURAL_MESSAGES.get(code) or structural_problem(code),
         }
         if issue not in remaining:
             remaining.append(issue)
@@ -483,7 +490,10 @@ SYSTEM_PROMPT = BASE_SYSTEM_PROMPT + """
 
 
 def transcription_v7_system_prompt(*, pdf_mode: bool, source_context: dict) -> str:
-    """仅依据任务冻结的学科追加英语初审规则，保留历史数学提示词。"""
+    """仅依据任务冻结的学科追加英语或物理初审规则，保留历史数学提示词。"""
     base = SYSTEM_PROMPT if pdf_mode else BASE_SYSTEM_PROMPT
-    is_english = is_english_subject(source_context)
-    return base + ENGLISH_AI_REVIEW_SUPPLEMENT if is_english else base
+    if is_english_subject(source_context):
+        return base + ENGLISH_AI_REVIEW_SUPPLEMENT
+    if is_physics_subject(source_context):
+        return base + PHYSICS_AI_REVIEW_SUPPLEMENT
+    return base

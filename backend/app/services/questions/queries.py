@@ -3,7 +3,8 @@
 import uuid
 from typing import Literal
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, case, column, exists, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -26,6 +27,11 @@ from app.services.papers.queries import source_citation
 from app.services.questions.content_provenance import question_content_provenance
 from app.services.questions.figure_references import question_figure_values
 from app.services.questions.normalization import strip_original_question_no
+from app.services.subjects import (
+    SHANGHAI_ROLLOUT_SUBJECTS,
+    shanghai_rollout_subject_code,
+    subject_zh_name,
+)
 from app.utils.errors import BusinessError, ErrorCode
 from app.models.question_metadata import QuestionMetadataAssessment
 from app.models.question_processing import QuestionProcessingResult
@@ -77,6 +83,42 @@ def _metadata_state_predicate(
 def _literal_substring_pattern(value: str) -> str:
     escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
+
+
+def _options_text_ilike(pattern: str) -> ColumnElement[bool]:
+    options_array = case(
+        (
+            and_(
+                func.jsonb_typeof(Question.options_json) == "object",
+                func.jsonb_typeof(Question.options_json["options"]) == "array",
+            ),
+            Question.options_json["options"],
+        ),
+        (
+            func.jsonb_typeof(Question.options_json) == "array",
+            Question.options_json,
+        ),
+        else_=func.jsonb_build_array(),
+    )
+    elements = func.jsonb_array_elements(options_array).table_valued(
+        column("value", JSONB)
+    )
+    option_text = case(
+        (
+            func.jsonb_typeof(elements.c.value) == "object",
+            elements.c.value["text"].astext,
+        ),
+        (
+            func.jsonb_typeof(elements.c.value) == "string",
+            elements.c.value[()].astext,
+        ),
+        else_=None,
+    )
+    return exists(
+        select(1)
+        .select_from(elements)
+        .where(option_text.ilike(pattern, escape="\\"))
+    )
 
 
 async def question_or_404(db, question_id: uuid.UUID, *, for_update=False, follow_merge=False) -> Question:
@@ -144,9 +186,16 @@ async def list_questions(
     statement = select(Question).where(Question.merged_into_id.is_(None))
     if processing_status:
         statement = statement.where(processing == processing_status)
+    rollout_subject = shanghai_rollout_subject_code(subject)
+    rollout_filter = rollout_subject is not None
     if search_mode not in ("keyword", "semantic"):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "检索模式不受支持")
     if search_mode == "semantic":
+        if rollout_filter:
+            raise BusinessError(
+                ErrorCode.METADATA_SCOPE_UNSUPPORTED,
+                f"{subject_zh_name(rollout_subject)}题库暂未开放依赖数学初加工的语义检索，请使用关键词检索",
+            )
         if not q or not q.strip():
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "语义检索需要输入查询内容")
         vector, space = await semantic_query(db, q)
@@ -159,6 +208,7 @@ async def list_questions(
         predicates = [
             Question.stem_text.ilike(pattern, escape="\\"),
             Question.answer_text.ilike(pattern, escape="\\"),
+            _options_text_ilike(pattern),
             exists(select(QuestionProcessingResult.question_id).where(
                 QuestionProcessingResult.question_id == Question.id,
                 valid_projection(),
@@ -171,11 +221,15 @@ async def list_questions(
             ).where(original.c.question_number == int(q)).scalar_subquery())
         statement = statement.where(or_(*predicates))
     if subject is not None:
-        statement = statement.where(Question.subject == subject)
+        statement = statement.where(
+            Question.subject == (rollout_subject if rollout_subject is not None else subject)
+        )
     if question_type is not None:
         statement = statement.where(Question.question_type == question_type)
-    if grade is not None:
-        statement = statement.where(Question.grade == grade)
+    if grade is not None and not rollout_filter:
+        statement = statement.where(
+            and_(Question.subject.notin_(tuple(SHANGHAI_ROLLOUT_SUBJECTS)), Question.grade == grade)
+        )
     if quality_status is not None:
         statement = statement.where(Question.quality_status == quality_status)
     for status, has_text in (
@@ -206,12 +260,16 @@ async def list_questions(
     source_predicates = [
         column == value for column, value in source_values.items() if value is not None
     ]
+    if grade is not None and rollout_filter:
+        source_predicates.append(Paper.grade == grade)
     source_title = source_title.strip() if source_title else None
     if source_title:
         source_predicates.append(
             Paper.paper_title.ilike(_literal_substring_pattern(source_title), escape="\\")
         )
     if source_predicates:
+        if rollout_subject is not None:
+            source_predicates.append(Paper.subject == rollout_subject)
         statement = statement.where(
             exists(
                 select(PaperQuestion.id)
@@ -407,6 +465,7 @@ async def similar_questions(db, question_id: uuid.UUID, *, limit=10):
             .join(QuestionEmbedding, QuestionEmbedding.question_id == Question.id)
             .where(
                 Question.id != question_id,
+                Question.subject == source_question.subject,
                 QuestionEmbedding.embedding_version
                 == source_embedding.embedding_version,
             )

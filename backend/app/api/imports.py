@@ -36,6 +36,13 @@ from app.tasks.discovery_tasks import (
 )
 from app.services.zjw import source_gate
 from app.services.zjw.url_rules import contains_sensitive_query
+from app.services.subjects import (
+    SHANGHAI_HIGH_SCHOOL_GRADES,
+    is_shanghai_rollout_subject,
+    normalize_subject_code,
+    shanghai_rollout_label,
+    shanghai_rollout_subject_code,
+)
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.control import cancel_job, retry_job
 from app.services.imports.ai_review_recovery import recover_with_current_model, retry_ai_review
@@ -65,6 +72,7 @@ class ZjwBatchRequest(BaseModel):
 
     urls: str | list[str]
     subject: str = Field(default="math", max_length=64)
+    grade: str | None = Field(default=None, max_length=64)
     auto_paginate: bool = True
     max_pages: int | None = Field(default=None, ge=1)
     max_new_papers: int | None = Field(default=None, ge=1)
@@ -96,14 +104,31 @@ class ZjwBatchRequest(BaseModel):
             raise ValueError("subject must not be empty")
         return value
 
+    @field_validator("grade")
+    @classmethod
+    def validate_grade(cls, value: str | None) -> str | None:
+        """可选批次年级不允许纯空白，传入时去首尾空白。"""
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("grade must not be empty")
+        return stripped
+
     @model_validator(mode="after")
     def validate_request_interval(self) -> "ZjwBatchRequest":
-        """校验访问等待区间：下限不得大于上限。"""
+        """校验访问等待区间与上海高中英语/物理批次约束。"""
         if self.request_interval_min_seconds > self.request_interval_max_seconds:
             raise ValueError(
                 "request_interval_min_seconds must not exceed "
                 "request_interval_max_seconds"
             )
+        if is_shanghai_rollout_subject(self.subject):
+            label = shanghai_rollout_label(self.subject)
+            if self.grade not in SHANGHAI_HIGH_SCHOOL_GRADES:
+                raise ValueError(f"{label}批次必须指定高一、高二或高三年级")
+            if self.metadata_course_scope is not None:
+                raise ValueError(f"{label}批次暂不支持数学知识点与难度课程范围")
         return self
 
 
@@ -319,7 +344,19 @@ async def recover_import_ai_review_current_model(
 @router.post("/{job_id}/reprocess", status_code=202)
 async def reprocess_import_job(job_id: uuid.UUID, body: ReprocessRequest, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     """按指定模式创建重处理任务并投递执行，返回新任务详情。"""
+    from app.models import Paper
+    from app.services.subjects import same_subject
+
     job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity, source_job_id=body.source_job_id, markdown_artifact_id=body.markdown_artifact_id, pipeline_version=body.pipeline_version, configuration_mode=body.configuration_mode)
+    paper = await db.get(Paper, job.paper_id)
+    if paper is not None:
+        recorded_subject = (job.stage_inputs or {}).get("subject")
+        if recorded_subject is not None and not same_subject(paper.subject, recorded_subject):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "重处理任务冻结学科与原卷学科不一致")
+        rollout_subject = shanghai_rollout_subject_code(paper.subject)
+        if rollout_subject is not None and recorded_subject != rollout_subject:
+            job.stage_inputs = {**(job.stage_inputs or {}), "subject": rollout_subject}
+            await db.commit()
     _dispatch_job(job.id, getattr(job, "trace_id", None))
     return await get_import_job(db, job.id, identity=identity)
 
@@ -423,7 +460,8 @@ async def import_zjw_batch(
             db,
             urls=request.urls,
             raw_subject=request.subject,
-            normalized_subject=request.subject.strip(),
+            normalized_subject=normalize_subject_code(request.subject),
+            grade=request.grade,
             auto_paginate=request.auto_paginate,
             identity=identity,
             policy=ZjwBatchPolicy(
@@ -909,7 +947,11 @@ async def get_reprocess_config(job_id: uuid.UUID, mode: Literal["reparse", "resp
     paper = await db.get(Paper, job.paper_id)
     if paper is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
+    stage_inputs = dict(job.stage_inputs or {})
+    rollout_subject = shanghai_rollout_subject_code(paper.subject)
+    if rollout_subject is not None and "subject" not in stage_inputs:
+        stage_inputs["subject"] = rollout_subject
     return await reprocess_preview(
-        db, job.stage_inputs or {}, mode=mode, pipeline_version=pipeline_version,
+        db, stage_inputs, mode=mode, pipeline_version=pipeline_version,
         source_provider=paper.source_provider,
     )

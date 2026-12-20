@@ -49,6 +49,22 @@ from app.services.imports.recognition import (
 
 from app.services.imports.metadata_analysis import NAMESPACE as METADATA_NAMESPACE, freeze_metadata_analysis
 from app.services.imports.zjw_discovery import DiscoveredPaper
+from app.services.subjects import (
+    HIGH_SCHOOL_STAGE,
+    SHANGHAI_REGION,
+    find_shanghai_region_conflict,
+    find_source_grade_conflict,
+    is_shanghai_rollout_subject,
+    normalize_batch_grade,
+    normalize_shanghai_high_school_grade,
+    normalize_shanghai_high_school_stage,
+    normalize_shanghai_region,
+    normalize_subject_code,
+    same_subject,
+    shanghai_rollout_label,
+    shanghai_rollout_subject_code,
+    subject_zh_name,
+)
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.tracing import ensure_entity_trace, trace_context
 
@@ -73,6 +89,77 @@ def _derive_title(filename: str, override: str | None) -> str:
     if filename.lower().endswith(".pdf"):
         return filename[:-4]
     return filename
+
+
+def _normalize_local_pdf_metadata(metadata: LocalPdfMetadata) -> LocalPdfMetadata:
+    normalized_subject = normalize_subject_code(metadata.subject)
+    rollout_subject = shanghai_rollout_subject_code(normalized_subject)
+    if rollout_subject is None:
+        return metadata
+    return LocalPdfMetadata(
+        paper_title=metadata.paper_title,
+        subject=rollout_subject,
+        stage=normalize_shanghai_high_school_stage(metadata.stage, subject=rollout_subject),
+        grade=normalize_shanghai_high_school_grade(metadata.grade, subject=rollout_subject),
+        semester=metadata.semester,
+        exam_year=metadata.exam_year,
+        region=normalize_shanghai_region(metadata.region, subject=rollout_subject),
+        exam_type=metadata.exam_type,
+    )
+
+
+def _assert_compatible_pdf_paper(
+    existing: Paper,
+    metadata: LocalPdfMetadata,
+    *,
+    allow_empty_backfill: bool = False,
+) -> None:
+    if not same_subject(existing.subject, metadata.subject):
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            f"同一份 PDF 已按学科 {existing.subject} 记录，不能静默复用或改写为 {metadata.subject}",
+            details={
+                "existing_paper_id": str(existing.id),
+                "existing_subject": existing.subject,
+                "requested_subject": metadata.subject,
+            },
+        )
+    if not is_shanghai_rollout_subject(metadata.subject):
+        return
+    subj_name = subject_zh_name(metadata.subject)
+    full_label = shanghai_rollout_label(metadata.subject)
+    existing_grade = (existing.grade or "").strip()
+    if (existing_grade != metadata.grade) and (not allow_empty_backfill or bool(existing_grade)):
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            f"同一份{subj_name} PDF 已按年级 {existing.grade or '未标定'} 记录，不能按 {metadata.grade} 静默复用或改写",
+            details={
+                "existing_paper_id": str(existing.id),
+                "existing_grade": existing.grade,
+                "requested_grade": metadata.grade,
+            },
+        )
+    existing_stage = (existing.stage or "").strip()
+    if existing_stage and existing_stage not in {"high_school", "高中"}:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            f"同一份{subj_name} PDF 已按学段 {existing.stage} 记录，不能按{full_label}复用",
+            details={
+                "existing_paper_id": str(existing.id),
+                "existing_stage": existing.stage,
+            },
+        )
+    region_conflict = find_shanghai_region_conflict(existing_region=existing.region)
+    if region_conflict is not None:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            f"同一份{subj_name} PDF 已按地区 {region_conflict} 记录，不能按{full_label}复用",
+            details={
+                "existing_paper_id": str(existing.id),
+                "existing_region": existing.region,
+                "requested_region": metadata.region,
+            },
+        )
 
 
 def _batch_payload(
@@ -138,6 +225,9 @@ def _duplicate_stage_inputs(
     edition = inputs.get("source_edition") or (selection or {}).get("source_edition")
     if edition in {"student", "annotated"}:
         result["source_edition"] = edition
+    dup_subject = shanghai_rollout_subject_code(inputs.get("subject")) or shanghai_rollout_subject_code((selection or {}).get("subject"))
+    if dup_subject is not None:
+        result["subject"] = dup_subject
     return result
 
 
@@ -150,7 +240,9 @@ async def _create_duplicate_submission(
     identity: Identity,
     selection: Mapping[str, object] | None = None,
 ) -> FileImportResponse:
+    metadata = _normalize_local_pdf_metadata(metadata)
     paper = await _lock_existing_paper(db, paper.id)
+    _assert_compatible_pdf_paper(paper, metadata)
     paper_title = _derive_title(upload.original_filename, metadata.paper_title)
     batch = ImportBatch(
         created_by=identity.user_id,
@@ -212,8 +304,12 @@ async def persist_local_pdf_submission(
 ) -> FileImportResponse:
     """写入一次全新的本地 PDF 导入，不处理重复冲突。"""
 
+    metadata = _normalize_local_pdf_metadata(metadata)
     if not selection:
         selection = await freeze_region_selection(db, None, version="legacy_markdown")
+    rollout_subject = shanghai_rollout_subject_code(metadata.subject)
+    if rollout_subject is not None:
+        selection = {**selection, "subject": rollout_subject}
     snapshot = selection["embedding_binding_snapshot"]
     paper_title = _derive_title(upload.original_filename, metadata.paper_title)
     batch = ImportBatch(
@@ -336,9 +432,21 @@ async def reimport_into_existing_paper(
 ) -> FileImportResponse:
     """在已有空试卷上重开一次导入，避免删了任务后同一文件再也导不进来。"""
 
+    metadata = _normalize_local_pdf_metadata(metadata)
     paper = await _lock_existing_paper(db, paper.id)
+    _assert_compatible_pdf_paper(paper, metadata, allow_empty_backfill=True)
+    rollout_subject = shanghai_rollout_subject_code(metadata.subject)
+    if rollout_subject is not None:
+        paper.stage = metadata.stage
+        paper.grade = metadata.grade
+        if not paper.region or paper.region == "上海市":
+            paper.region = metadata.region
+        elif metadata.region and metadata.region != SHANGHAI_REGION and paper.region == SHANGHAI_REGION:
+            paper.region = metadata.region
     if not selection:
         selection = await freeze_region_selection(db, None, version="legacy_markdown")
+    if rollout_subject is not None:
+        selection = {**selection, "subject": rollout_subject}
     snapshot = selection["embedding_binding_snapshot"]
     paper_title = paper.paper_title or _derive_title(upload.original_filename, metadata.paper_title)
     batch = ImportBatch(
@@ -463,17 +571,32 @@ async def submit_local_pdf(
 ) -> FileImportResponse:
     """以 staging 文件协调去重、数据库事务和最终资产发布。"""
 
+    metadata = _normalize_local_pdf_metadata(metadata)
     if pipeline_version == PIPELINE_ZJW_QUESTION:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "逐题组卷网流程只接受组卷网链接")
+    meta_selection = await freeze_metadata_analysis(
+        db, metadata_course_scope, subject=metadata.subject,
+    )
     selection = await freeze_region_selection(
         db, recognition_mode, version=pipeline_version, review_mode=review_mode,
         source_edition=source_edition,
     )
-    selection[METADATA_NAMESPACE] = await freeze_metadata_analysis(db, metadata_course_scope)
+    selection[METADATA_NAMESPACE] = meta_selection
+    rollout_subject = shanghai_rollout_subject_code(metadata.subject)
+    if rollout_subject is not None:
+        selection["subject"] = rollout_subject
     upload = await save_pdf_upload(file)
     existing = await _find_existing_paper(db, upload.sha256)
     if existing is not None:
-        if await _paper_has_results(db, existing):
+        has_results = await _paper_has_results(db, existing)
+        try:
+            _assert_compatible_pdf_paper(
+                existing, metadata, allow_empty_backfill=not has_results,
+            )
+        except BusinessError:
+            await _discard_duplicate_staging(upload)
+            raise
+        if has_results:
             return await _commit_duplicate(
                 db,
                 upload=upload,
@@ -520,6 +643,11 @@ async def submit_local_pdf(
         existing = await _find_existing_paper(db, upload.sha256)
         if existing is None:
             await remove_stored_upload(upload)
+            raise
+        try:
+            _assert_compatible_pdf_paper(existing, metadata)
+        except BusinessError:
+            await _discard_duplicate_staging(upload)
             raise
         return await _commit_duplicate(
             db,
@@ -614,11 +742,21 @@ class ZjwPersistenceSummary:
     skipped_count: int
     already_recorded_count: int
     created_item_ids: tuple[uuid.UUID, ...]
+    conflict_count: int = 0
 
 
 def zjw_batch_subject(payload: Mapping[str, object]) -> str:
     """首次发现和清单补建沿用同一学科口径。"""
-    return str(payload.get("normalized_subject") or str(payload.get("subject") or "math").strip() or "math")
+    raw = str(payload.get("normalized_subject") or str(payload.get("subject") or "math").strip() or "math")
+    return normalize_subject_code(raw)
+
+
+def zjw_batch_grade(payload: Mapping[str, object]) -> str | None:
+    """从批次不可变快照读取显式指定的单批年级；未指定返回 None。"""
+    raw = payload.get("grade")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None
 
 
 async def create_zjw_batch(
@@ -629,6 +767,7 @@ async def create_zjw_batch(
     normalized_subject: str,
     auto_paginate: bool,
     identity: Identity,
+    grade: str | None = None,
     policy: ZjwBatchPolicy | None = None,
     recognition_mode: str | None = None,
     pipeline_version: str | None = None,
@@ -639,6 +778,11 @@ async def create_zjw_batch(
     """组卷网新建以逐题 LLM 为默认流程。"""
 
     policy = policy or ZjwBatchPolicy()
+    normalized_subject = normalize_subject_code(normalized_subject or raw_subject)
+    normalized_grade = normalize_batch_grade(normalized_subject, grade)
+    meta_selection = await freeze_metadata_analysis(
+        db, metadata_course_scope, subject=normalized_subject,
+    )
     # 仅新建来源入口沿用已部署的解析版默认；历史读取和重处理不得补版本。
     source_edition = "annotated" if source_edition is None else source_edition
     if pipeline_version == PIPELINE_MINERU_REGION:
@@ -648,7 +792,7 @@ async def create_zjw_batch(
         version=PIPELINE_ZJW_QUESTION if pipeline_version is None else pipeline_version,
         review_mode=review_mode, source_edition=source_edition,
     )
-    selection[METADATA_NAMESPACE] = await freeze_metadata_analysis(db, metadata_course_scope)
+    selection[METADATA_NAMESPACE] = meta_selection
     if selection.get("pipeline_version") == PIPELINE_ZJW_QUESTION:
         if selection.get("source_edition") == "annotated":
             from app.services.zjw.question_cookie import load_cookie_jar, ZjwCookieError
@@ -660,12 +804,20 @@ async def create_zjw_batch(
     payload_urls = urls if isinstance(urls, str) else list(urls)
     limits = policy.payload_limits()
     source_request_policy = policy.payload_source_request_policy()
+    rollout_subject = shanghai_rollout_subject_code(normalized_subject)
+    extra_scope: dict[str, object] = {}
+    if normalized_grade is not None:
+        extra_scope["grade"] = normalized_grade
+    if rollout_subject is not None:
+        extra_scope["stage"] = HIGH_SCHOOL_STAGE
+        extra_scope["region"] = SHANGHAI_REGION
     batch = ImportBatch(
         created_by=identity.user_id,
         source="zjw",
         input_payload={
             "urls": payload_urls,
-            "subject": raw_subject,
+            "subject": rollout_subject if rollout_subject is not None else raw_subject,
+            **extra_scope,
             "auto_paginate": auto_paginate,
             "limits": limits,
             "source_request_policy": source_request_policy,
@@ -676,17 +828,20 @@ async def create_zjw_batch(
     with trace_context(ensure_entity_trace(batch)):
         db.add(batch)
         await db.flush()
+        changes: dict[str, object] = {
+            "source": "zjw",
+            "normalized_subject": normalized_subject,
+            "auto_paginate": auto_paginate,
+        }
+        if normalized_grade is not None:
+            changes["grade"] = normalized_grade
         await append_audit_event(
             db,
             entity_type="import_batch",
             entity_id=batch.id,
             action="import.zjw_batch_created",
             actor=identity,
-            changes={
-                "source": "zjw",
-                "normalized_subject": normalized_subject,
-                "auto_paginate": auto_paginate,
-            },
+            changes=changes,
             evidence={
                 "limits": limits,
                 "source_request_policy": source_request_policy,
@@ -705,6 +860,7 @@ async def persist_zjw_discovered_papers(
     identity: Identity | None,
     max_new_papers: int | None = None,
     source_request_policy: Mapping[str, int] | None = None,
+    grade: str | None = None,
 ) -> ZjwPersistenceSummary:
     """Persist one discovered detail batch idempotently in the caller transaction.
 
@@ -712,8 +868,20 @@ async def persist_zjw_discovered_papers(
     达到 max_new_papers 后不再创建，交由调用方停止翻页。
     """
 
+    subject = normalize_subject_code(normalized_subject)
+    effective_grade = normalize_batch_grade(subject, grade) if grade is not None else None
+    if effective_grade is None:
+        batch_payload = await db.scalar(
+            select(ImportBatch.input_payload).where(ImportBatch.id == batch_id)
+        )
+        if isinstance(batch_payload, Mapping):
+            effective_grade = zjw_batch_grade(batch_payload)
+    if is_shanghai_rollout_subject(subject):
+        effective_grade = normalize_shanghai_high_school_grade(effective_grade, subject=subject)
+
     created = 0
     skipped = 0
+    conflicts = 0
     already_recorded = 0
     created_item_ids: list[uuid.UUID] = []
     base_order = await db.scalar(select(func.coalesce(func.max(ImportBatchItem.source_order), 0)).where(ImportBatchItem.batch_id == batch_id))
@@ -724,7 +892,8 @@ async def persist_zjw_discovered_papers(
             db,
             batch_id=batch_id,
             paper=paper,
-            subject=normalized_subject,
+            subject=subject,
+            grade=effective_grade,
             identity=identity,
             allow_create=allow_create,
             source_request_policy=source_request_policy,
@@ -736,6 +905,8 @@ async def persist_zjw_discovered_papers(
                 created_item_ids.append(item_id)
         elif outcome == "skipped":
             skipped += 1
+        elif outcome == "conflict":
+            conflicts += 1
         elif outcome == "budget_exhausted":
             # 预算已满，后续 paper 只能是重复或同样超预算，直接停止本批。
             break
@@ -746,6 +917,7 @@ async def persist_zjw_discovered_papers(
         skipped_count=skipped,
         already_recorded_count=already_recorded,
         created_item_ids=tuple(created_item_ids),
+        conflict_count=conflicts,
     )
 
 
@@ -757,10 +929,11 @@ async def _persist_zjw_paper(
     source_order: int,
     subject: str,
     identity: Identity | None,
+    grade: str | None = None,
     allow_create: bool = True,
     source_request_policy: Mapping[str, int] | None = None,
 ) -> tuple[
-    Literal["created", "skipped", "already_recorded", "budget_exhausted"],
+    Literal["created", "skipped", "already_recorded", "budget_exhausted", "conflict"],
     uuid.UUID | None,
 ]:
     recorded = await db.scalar(
@@ -772,8 +945,148 @@ async def _persist_zjw_paper(
     if recorded is not None:
         return "already_recorded", None
 
-    existing, created = await acquire_zjw_paper(db, paper, subject=subject, allow_create=allow_create)
+    existing_unlocked = await _find_existing_zjw_paper(db, paper)
+    if existing_unlocked is None:
+        if grade is not None:
+            pre_conflict = find_source_grade_conflict(
+                grade,
+                title=paper.source_title,
+                raw_grade=getattr(paper, "source_grade", None),
+            )
+            if pre_conflict is not None:
+                item = await _create_zjw_conflict_item(
+                    db,
+                    batch_id=batch_id,
+                    paper=paper,
+                    existing=None,
+                    source_order=source_order,
+                    error_code="ZJW_SOURCE_GRADE_CONFLICT",
+                    error_detail={
+                        "message": f"来源年级（{pre_conflict}）与批次指定年级（{grade}）冲突，已阻止错标",
+                        "expected_grade": grade,
+                        "source_grade": pre_conflict,
+                        "source_title": paper.source_title,
+                        "retryable": False,
+                    },
+                    audit_action="import.zjw_grade_conflict_rejected",
+                    identity=identity,
+                )
+                return "conflict", item.id
+        if is_shanghai_rollout_subject(subject):
+            pre_region_conflict = find_shanghai_region_conflict(
+                title=paper.source_title,
+                province=getattr(paper, "source_province", None),
+            )
+            if pre_region_conflict is not None:
+                item = await _create_zjw_conflict_item(
+                    db,
+                    batch_id=batch_id,
+                    paper=paper,
+                    existing=None,
+                    source_order=source_order,
+                    error_code="ZJW_SOURCE_REGION_CONFLICT",
+                    error_detail={
+                        "message": f"来源地区（{pre_region_conflict}）不在{shanghai_rollout_label(subject)}收卷范围内，已阻止入库",
+                        "expected_region": SHANGHAI_REGION,
+                        "source_region": pre_region_conflict,
+                        "source_title": paper.source_title,
+                        "retryable": False,
+                    },
+                    audit_action="import.zjw_region_conflict_rejected",
+                    identity=identity,
+                )
+                return "conflict", item.id
+
+    existing, created = await acquire_zjw_paper(
+        db, paper, subject=subject, grade=grade, allow_create=allow_create,
+    )
     if existing is not None and not created:
+        if not same_subject(existing.subject, subject):
+            item = await _create_zjw_conflict_item(
+                db,
+                batch_id=batch_id,
+                paper=paper,
+                existing=existing,
+                source_order=source_order,
+                error_code="PAPER_SUBJECT_CONFLICT",
+                error_detail={
+                    "message": f"同来源试卷已按学科 {existing.subject} 记录，不能按 {subject} 静默复用或改科",
+                    "existing_paper_id": str(existing.id),
+                    "existing_subject": existing.subject,
+                    "requested_subject": subject,
+                    "retryable": False,
+                },
+                audit_action="import.subject_conflict_rejected",
+                identity=identity,
+            )
+            return "conflict", item.id
+        if grade is not None:
+            grade_conflict = find_source_grade_conflict(
+                grade,
+                title=paper.source_title or existing.source_title or existing.paper_title,
+                raw_grade=getattr(paper, "source_grade", None),
+                existing_grade=existing.grade,
+            )
+            if grade_conflict is not None:
+                item = await _create_zjw_conflict_item(
+                    db,
+                    batch_id=batch_id,
+                    paper=paper,
+                    existing=existing,
+                    source_order=source_order,
+                    error_code="ZJW_SOURCE_GRADE_CONFLICT",
+                    error_detail={
+                        "message": f"同来源试卷年级（{grade_conflict}）与批次指定年级（{grade}）冲突，已阻止错标",
+                        "existing_paper_id": str(existing.id),
+                        "expected_grade": grade,
+                        "source_grade": grade_conflict,
+                        "retryable": False,
+                    },
+                    audit_action="import.zjw_grade_conflict_rejected",
+                    identity=identity,
+                )
+                return "conflict", item.id
+        if is_shanghai_rollout_subject(subject):
+            region_conflict = (
+                find_shanghai_region_conflict(
+                    title=paper.source_title,
+                    province=getattr(paper, "source_province", None),
+                    existing_region=existing.region,
+                )
+                or find_shanghai_region_conflict(
+                    title=existing.source_title or existing.paper_title,
+                )
+            )
+            if region_conflict is None:
+                prior_region_rejected = await db.scalar(
+                    select(ImportJob.id)
+                    .where(
+                        ImportJob.paper_id == existing.id,
+                        ImportJob.error_code == "ZJW_SOURCE_REGION_CONFLICT",
+                    )
+                    .limit(1)
+                )
+                if prior_region_rejected is not None:
+                    region_conflict = "非上海地区"
+            if region_conflict is not None:
+                item = await _create_zjw_conflict_item(
+                    db,
+                    batch_id=batch_id,
+                    paper=paper,
+                    existing=existing,
+                    source_order=source_order,
+                    error_code="ZJW_SOURCE_REGION_CONFLICT",
+                    error_detail={
+                        "message": f"同来源试卷地区（{region_conflict}）不在{shanghai_rollout_label(subject)}收卷范围内，已阻止复用",
+                        "existing_paper_id": str(existing.id),
+                        "expected_region": SHANGHAI_REGION,
+                        "source_region": region_conflict,
+                        "retryable": False,
+                    },
+                    audit_action="import.zjw_region_conflict_rejected",
+                    identity=identity,
+                )
+                return "conflict", item.id
         refresh_zjw_source_title(existing, paper)
         if await _zjw_paper_blocks_recollection(db, existing):
             await _create_zjw_item(
@@ -781,6 +1094,13 @@ async def _persist_zjw_paper(
                 source_order=source_order, status=ImportBatchItemStatus.duplicate, identity=identity,
             )
             return "skipped", None
+        if grade is not None and not existing.grade:
+            existing.grade = grade
+        if is_shanghai_rollout_subject(subject):
+            existing.stage = normalize_shanghai_high_school_stage(existing.stage, subject=subject)
+            existing.grade = grade or normalize_shanghai_high_school_grade(existing.grade, subject=subject)
+            if not existing.region:
+                existing.region = SHANGHAI_REGION
     if existing is None or not allow_create:
         return "budget_exhausted", None
     item = await _create_zjw_item(
@@ -791,7 +1111,12 @@ async def _persist_zjw_paper(
 
 
 async def acquire_zjw_paper(
-    db: AsyncSession, paper: DiscoveredPaper, *, subject: str, allow_create: bool,
+    db: AsyncSession,
+    paper: DiscoveredPaper,
+    *,
+    subject: str,
+    allow_create: bool,
+    grade: str | None = None,
 ) -> tuple[Paper | None, bool]:
     """清单发现与显式恢复共用：返回已锁定的来源卷及是否新建，调用方在同一事务检查准入。"""
     existing = await _find_existing_zjw_paper(db, paper)
@@ -800,14 +1125,58 @@ async def acquire_zjw_paper(
     if not allow_create:
         return None, False
     fallback_title = _safe_zjw_title(paper)
+    title_for_infer = paper.source_title or fallback_title
+    normalized_subject = normalize_subject_code(subject)
+    rollout_subject = shanghai_rollout_subject_code(normalized_subject)
+    if rollout_subject is not None:
+        rollout_grade = normalize_shanghai_high_school_grade(grade, subject=rollout_subject)
+        conflict = find_source_grade_conflict(
+            rollout_grade, title=paper.source_title, raw_grade=getattr(paper, "source_grade", None),
+        )
+        if conflict is not None:
+            raise BusinessError(
+                ErrorCode.VERSION_CONFLICT,
+                f"组卷网来源年级（{conflict}）与批次指定年级（{rollout_grade}）冲突",
+            )
+        region_conflict = find_shanghai_region_conflict(
+            title=paper.source_title,
+            province=getattr(paper, "source_province", None),
+        )
+        if region_conflict is not None:
+            raise BusinessError(
+                ErrorCode.VERSION_CONFLICT,
+                f"组卷网来源地区（{region_conflict}）不在{shanghai_rollout_label(rollout_subject)}收卷范围内",
+            )
+        paper_subject = rollout_subject
+        paper_stage: str | None = HIGH_SCHOOL_STAGE
+        paper_grade: str | None = rollout_grade
+        paper_region: str | None = SHANGHAI_REGION
+    else:
+        batch_grade = normalize_batch_grade(normalized_subject, grade)
+        if batch_grade is not None:
+            conflict = find_source_grade_conflict(
+                batch_grade, title=paper.source_title, raw_grade=getattr(paper, "source_grade", None),
+            )
+            if conflict is not None:
+                raise BusinessError(
+                    ErrorCode.VERSION_CONFLICT,
+                    f"组卷网来源年级（{conflict}）与批次指定年级（{batch_grade}）冲突",
+                )
+        paper_subject = subject
+        paper_stage = None
+        paper_grade = batch_grade
+        paper_region = None
     new_paper = Paper(
-        paper_title=paper.source_title or fallback_title,
+        paper_title=title_for_infer,
         source_provider="zjw",
         source_external_id=paper.source_external_id,
         source_url=paper.source_url,
         canonical_url=paper.canonical_url,
         source_title=paper.source_title if paper.source_title != fallback_title else None,
-        subject=subject,
+        subject=paper_subject,
+        stage=paper_stage,
+        region=paper_region,
+        grade=paper_grade,
     )
     try:
         async with db.begin_nested():
@@ -832,6 +1201,12 @@ def build_zjw_stage_inputs(
         "embedding_binding_snapshot": snapshot,
         **recognition_fields(payload),
     }
+    rollout_subject = shanghai_rollout_subject_code(zjw_batch_subject(payload))
+    if rollout_subject is not None:
+        stage_inputs["subject"] = rollout_subject
+    batch_grade = zjw_batch_grade(payload)
+    if batch_grade is not None:
+        stage_inputs["grade"] = batch_grade
     if source_request_policy is not None:
         stage_inputs["source_request_policy"] = {
             "min_seconds": int(source_request_policy["min_seconds"]),
@@ -912,6 +1287,51 @@ async def _create_zjw_item(
     return item
 
 
+async def _create_zjw_conflict_item(
+    db: AsyncSession,
+    *,
+    batch_id: uuid.UUID,
+    paper: DiscoveredPaper,
+    existing: Paper | None,
+    source_order: int,
+    error_code: str,
+    error_detail: dict[str, object],
+    audit_action: str,
+    identity: Identity | None = None,
+) -> ImportBatchItem:
+    item = ImportBatchItem(
+        batch_id=batch_id,
+        source_order=source_order,
+        source_url=paper.source_url,
+        canonical_url=paper.canonical_url,
+        source_external_id=paper.source_external_id,
+        paper_title=paper.source_title or (existing.paper_title if existing is not None else _safe_zjw_title(paper)),
+        paper_id=existing.id if existing is not None else None,
+        status=ImportBatchItemStatus.failed,
+        error_code=error_code,
+        error_detail=error_detail,
+    )
+    db.add(item)
+    await db.flush()
+    evidence = {
+        "source_external_id": paper.source_external_id,
+        "canonical_url": paper.canonical_url,
+        "error_code": error_code,
+        **{k: v for k, v in error_detail.items() if k != "message"},
+    }
+    context = {"paper_id": existing.id} if existing is not None else None
+    await append_audit_event(
+        db,
+        entity_type="import_batch",
+        entity_id=batch_id,
+        action=audit_action,
+        actor=identity,
+        evidence=evidence,
+        context=context,
+    )
+    return item
+
+
 async def _lock_existing_paper(db: AsyncSession, paper_id: uuid.UUID) -> Paper:
     paper = await db.scalar(
         select(Paper)
@@ -940,7 +1360,12 @@ def _apply_paper_source_title(
     source_title: str | None,
     *,
     fallback_url: str | None = None,
+    province: str | None = None,
+    raw_grade: str | None = None,
+    raw_exam_type: str | None = None,
+    info_date: str | None = None,
 ) -> tuple[bool, str | None, str] | None:
+    del province, raw_grade, raw_exam_type, info_date
     fallback_title = zjw_fallback_title(
         paper.source_external_id,
         paper.canonical_url or paper.source_url or fallback_url,
@@ -965,15 +1390,106 @@ def _apply_paper_source_title(
     return changed, previous_source_title, fallback_title
 
 
+def _expected_zjw_paper_grade(session: Session, paper: Paper) -> str | None:
+    if paper.created_by_job_id is not None:
+        job = session.get(ImportJob, paper.created_by_job_id)
+        if job is not None:
+            job_grade = (job.stage_inputs or {}).get("grade")
+            if isinstance(job_grade, str) and job_grade.strip():
+                return job_grade.strip()
+            if job.batch_id is not None:
+                batch = session.get(ImportBatch, job.batch_id)
+                if batch is not None and isinstance(batch.input_payload, Mapping):
+                    batch_grade = zjw_batch_grade(batch.input_payload)
+                    if batch_grade is not None:
+                        return batch_grade
+    if is_shanghai_rollout_subject(paper.subject) and isinstance(paper.grade, str) and paper.grade.strip():
+        return paper.grade.strip()
+    return None
+
+
+def _shanghai_rollout_zjw_subject(session: Session, paper: Paper) -> str | None:
+    direct = shanghai_rollout_subject_code(paper.subject)
+    if direct is not None:
+        return direct
+    if paper.created_by_job_id is not None:
+        job = session.get(ImportJob, paper.created_by_job_id)
+        if job is not None:
+            job_subj = shanghai_rollout_subject_code((job.stage_inputs or {}).get("subject"))
+            if job_subj is not None:
+                return job_subj
+            if job.batch_id is not None:
+                batch = session.get(ImportBatch, job.batch_id)
+                if batch is not None and isinstance(batch.input_payload, Mapping):
+                    batch_subj = shanghai_rollout_subject_code(zjw_batch_subject(batch.input_payload))
+                    if batch_subj is not None:
+                        return batch_subj
+    return None
+
+
 def apply_zjw_source_title(
     session: Session,
     paper: Paper,
     source_title: str | None,
     *,
     fallback_url: str | None = None,
+    province: str | None = None,
+    raw_grade: str | None = None,
+    raw_exam_type: str | None = None,
+    info_date: str | None = None,
 ) -> bool:
-    """回写组卷网真实来源标题，并同步跟随来源的试卷与批次项名称。"""
-    applied = _apply_paper_source_title(paper, source_title, fallback_url=fallback_url)
+    """回写组卷网真实来源标题与结构化元数据，并同步关联批次项名称。"""
+    expected_grade = _expected_zjw_paper_grade(session, paper)
+    if expected_grade is not None:
+        conflict_grade = (
+            find_source_grade_conflict(
+                expected_grade,
+                title=source_title,
+                raw_grade=raw_grade,
+            )
+            or find_source_grade_conflict(
+                expected_grade,
+                title=paper.source_title or paper.paper_title,
+                existing_grade=paper.grade,
+            )
+        )
+        if conflict_grade is not None:
+            from app.services.imports.stages.prepare_pdf import ImportStageError
+
+            raise ImportStageError(
+                "ZJW_SOURCE_GRADE_CONFLICT",
+                f"组卷网来源年级（{conflict_grade}）与批次指定年级（{expected_grade}）冲突，已阻止错标",
+                retryable=False,
+            )
+    rollout_subject = _shanghai_rollout_zjw_subject(session, paper)
+    if rollout_subject is not None:
+        conflict_region = (
+            find_shanghai_region_conflict(
+                title=source_title,
+                province=province,
+                existing_region=paper.region,
+            )
+            or find_shanghai_region_conflict(
+                title=paper.source_title or paper.paper_title,
+            )
+        )
+        if conflict_region is not None:
+            from app.services.imports.stages.prepare_pdf import ImportStageError
+
+            raise ImportStageError(
+                "ZJW_SOURCE_REGION_CONFLICT",
+                f"组卷网来源地区（{conflict_region}）不在{shanghai_rollout_label(rollout_subject)}收卷范围内，已阻止入库",
+                retryable=False,
+            )
+    applied = _apply_paper_source_title(
+        paper,
+        source_title,
+        fallback_url=fallback_url,
+        province=province,
+        raw_grade=raw_grade,
+        raw_exam_type=raw_exam_type,
+        info_date=info_date,
+    )
     if applied is None:
         return False
     changed, previous_source_title, fallback_title = applied
@@ -990,8 +1506,14 @@ def apply_zjw_source_title(
 
 
 def refresh_zjw_source_title(existing: Paper, paper: DiscoveredPaper) -> None:
-    """更新真实来源标题；仅跟随来源的默认标题同步，不覆盖独立人工命名。"""
-    _apply_paper_source_title(existing, paper.source_title, fallback_url=paper.canonical_url)
+    """更新真实来源标题及缺失元数据；仅跟随来源的默认标题同步，不覆盖独立人工命名。"""
+    _apply_paper_source_title(
+        existing,
+        paper.source_title,
+        fallback_url=paper.canonical_url,
+        province=getattr(paper, "source_province", None),
+        raw_grade=getattr(paper, "source_grade", None),
+    )
 
 
 def _safe_zjw_title(paper: DiscoveredPaper) -> str:

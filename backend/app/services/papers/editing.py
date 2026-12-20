@@ -7,13 +7,14 @@ from app.models import ImportJob, Paper, PaperQuestion
 from app.services.audit import append_audit_event
 from app.services.imports.query_contracts import active_import_job_clause
 from app.services.subjects import (
-    ENGLISH_HIGH_SCHOOL_GRADES,
-    ENGLISH_SUBJECT,
     HIGH_SCHOOL_STAGE,
+    SHANGHAI_HIGH_SCHOOL_GRADES,
     SHANGHAI_REGION,
-    is_english_subject,
+    is_shanghai_rollout_subject,
     normalize_subject_code,
     same_subject,
+    shanghai_rollout_label,
+    shanghai_rollout_subject_code,
 )
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -30,8 +31,9 @@ async def _validate_paper_patch(db, paper: Paper, values: dict) -> dict:
         if patched["subject"] is None or not str(patched["subject"]).strip():
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "subject must not be blank")
         normalized_subject = normalize_subject_code(patched["subject"])
-        if is_english_subject(normalized_subject):
-            patched["subject"] = ENGLISH_SUBJECT
+        rollout_code = shanghai_rollout_subject_code(normalized_subject)
+        if rollout_code is not None:
+            patched["subject"] = rollout_code
         if not same_subject(paper.subject, patched["subject"]):
             has_linked_questions = (
                 await db.scalar(
@@ -59,33 +61,35 @@ async def _validate_paper_patch(db, paper: Paper, values: dict) -> dict:
                 )
 
     effective_subject = patched.get("subject", paper.subject)
-    if is_english_subject(effective_subject):
-        switching_to_english = "subject" in patched and not same_subject(paper.subject, ENGLISH_SUBJECT)
-        if "grade" in patched or switching_to_english:
+    if is_shanghai_rollout_subject(effective_subject):
+        target_code = shanghai_rollout_subject_code(effective_subject)
+        label = shanghai_rollout_label(effective_subject)
+        switching_to_rollout = "subject" in patched and not same_subject(paper.subject, target_code)
+        if "grade" in patched or switching_to_rollout:
             raw_grade = patched.get("grade", paper.grade)
             cleaned_grade = (raw_grade or "").strip() if isinstance(raw_grade, str) else ""
-            if cleaned_grade not in ENGLISH_HIGH_SCHOOL_GRADES:
+            if cleaned_grade not in SHANGHAI_HIGH_SCHOOL_GRADES:
                 raise BusinessError(
                     ErrorCode.VALIDATION_ERROR,
-                    "上海高中英语试卷年级必须为高一、高二或高三",
+                    f"{label}试卷年级必须为高一、高二或高三",
                 )
             patched["grade"] = cleaned_grade
-        if "stage" in patched or switching_to_english:
+        if "stage" in patched or switching_to_rollout:
             raw_stage = patched.get("stage", paper.stage)
             cleaned_stage = (raw_stage or "").strip() if isinstance(raw_stage, str) else ""
-            if switching_to_english and not cleaned_stage:
+            if switching_to_rollout and not cleaned_stage:
                 patched["stage"] = HIGH_SCHOOL_STAGE
             elif cleaned_stage in {"high_school", "高中"} or cleaned_stage.casefold() == "high_school":
                 patched["stage"] = HIGH_SCHOOL_STAGE
             else:
                 raise BusinessError(
                     ErrorCode.VALIDATION_ERROR,
-                    "上海高中英语试卷学段必须为 high_school",
+                    f"{label}试卷学段必须为 high_school",
                 )
-        if "region" in patched or switching_to_english:
+        if "region" in patched or switching_to_rollout:
             raw_region = patched.get("region", paper.region)
             cleaned_region = (raw_region or "").strip() if isinstance(raw_region, str) else ""
-            if switching_to_english and not cleaned_region:
+            if switching_to_rollout and not cleaned_region:
                 patched["region"] = SHANGHAI_REGION
             elif cleaned_region == "上海市":
                 patched["region"] = SHANGHAI_REGION
@@ -94,7 +98,7 @@ async def _validate_paper_patch(db, paper: Paper, values: dict) -> dict:
             else:
                 raise BusinessError(
                     ErrorCode.VALIDATION_ERROR,
-                    "上海高中英语试卷地区必须为上海或上海各区",
+                    f"{label}试卷地区必须为上海或上海各区",
                 )
     return patched
 

@@ -47,12 +47,19 @@ from app.services.imports.english_recognition import (
     is_english_subject,
     validate_english_layout_payload,
 )
+from app.services.imports.physics_recognition import (
+    PHYSICS_LAYOUT_PATCH_SUPPLEMENT,
+    PHYSICS_SUBJECT,
+    extract_physics_layout_metadata,
+    is_physics_subject,
+    validate_physics_layout_payload,
+)
 from app.services.imports.layout_labels import LABEL_SCHEMA_VERSION_V4, V4_INSTRUCTION, manifest_from_block_labels
 from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
 from app.services.imports.layout_labels_v5 import V5_INSTRUCTION
 from app.services.imports.layout_labels_v6 import (
     V6_INSTRUCTION, V6_SOURCE_COMPLETE_INSTRUCTION, V6_SOURCE_COMPLETE_V1_INSTRUCTION,
-    V6_SOURCE_COMPLETE_V2_INSTRUCTION, english_v6_instruction, reprint_instruction,
+    V6_SOURCE_COMPLETE_V2_INSTRUCTION, english_v6_instruction, physics_v6_instruction, reprint_instruction,
 )
 from app.services.imports.layout_label_diagnostics import correction_feedback
 from app.services.imports.layout_text_semantics import (
@@ -66,6 +73,7 @@ from app.services.imports.layout_windowing import (
     english_windowed_v6_instruction,
     merge_window_payloads_v6,
     nominate_continued_material,
+    physics_windowed_v6_instruction,
     plan_layout_windows,
     restore_graphic_groups,
     validate_window_payload_v6,
@@ -927,8 +935,9 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     else:
         _route_result(attempt, "mineru_block_labels", "unavailable", images_reason or "冻结的模型不能接收图片")
     is_english = is_english_subject(attempt.get("stage_inputs"))
-    subject = ENGLISH_SUBJECT if is_english else None
-    subject_kwargs = {"subject": subject} if is_english else {}
+    is_physics = is_physics_subject(attempt.get("stage_inputs"))
+    subject = ENGLISH_SUBJECT if is_english else (PHYSICS_SUBJECT if is_physics else None)
+    subject_kwargs = {"subject": subject} if subject is not None else {}
     last_error: Exception | None = None
     feedback = None
     last_payload: dict | None = None
@@ -985,8 +994,8 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                     "reference_images": len(pages) if use_images else 0,
                 })
                 request_options: dict = {"label_contract_version": contract, "feedback": feedback} if source_complete else {}
-                if is_english:
-                    request_options["subject"] = ENGLISH_SUBJECT
+                if subject is not None:
+                    request_options["subject"] = subject
                 payload = _call(
                     attempt,
                     lambda: _request_labels(
@@ -1016,6 +1025,18 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                         "issues": [*(base_diag.get("issues") or []), {"code": "ENGLISH_LAYOUT_CONTRACT_INVALID"}],
                     }
                     raise ImportStageError("REGION_LABELS_INVALID", english_err)
+            if is_physics:
+                physics_err = validate_physics_layout_payload(payload)
+                if physics_err:
+                    stats["invalid_reason"] = physics_err
+                    base_diag = stats.get("label_diagnostic") or {}
+                    stats["label_diagnostic"] = {
+                        **base_diag,
+                        "code": "PHYSICS_LAYOUT_CONTRACT_INVALID",
+                        "valid": False,
+                        "issues": [*(base_diag.get("issues") or []), {"code": "PHYSICS_LAYOUT_CONTRACT_INVALID"}],
+                    }
+                    raise ImportStageError("REGION_LABELS_INVALID", physics_err)
         except ImportStageSuperseded:
             raise
         except Exception as exc:
@@ -1292,6 +1313,11 @@ def _targeted_patch_prompt(payload: dict, leaves: list[dict], plan: dict, *, con
                 if "english_question_kind" in owner
                 else {}
             ),
+            **(
+                {"physics_question_kind": owner["physics_question_kind"]}
+                if "physics_question_kind" in owner
+                else {}
+            ),
         })
         groups = owner.get("blocks")
         if isinstance(groups, dict):
@@ -1324,11 +1350,13 @@ def _patch_instruction(patch_text: str, *, subject: str | None = None) -> str:
         return layout_block_patch.INSTRUCTION
     if subject == ENGLISH_SUBJECT:
         return _TARGETED_PATCH_INSTRUCTION + ENGLISH_LAYOUT_PATCH_SUPPLEMENT
+    if subject == PHYSICS_SUBJECT:
+        return _TARGETED_PATCH_INSTRUCTION + PHYSICS_LAYOUT_PATCH_SUPPLEMENT
     return _TARGETED_PATCH_INSTRUCTION
 
 
 async def _request_label_patch(model, patch_text: str, *, subject: str | None = None) -> dict:
-    patch_inst_kwargs = {"subject": subject} if subject == ENGLISH_SUBJECT else {}
+    patch_inst_kwargs = {"subject": subject} if subject in {ENGLISH_SUBJECT, PHYSICS_SUBJECT} else {}
     return await _chat(
         model,
         _patch_instruction(patch_text, **patch_inst_kwargs),
@@ -1385,14 +1413,21 @@ def _label_instruction(
             else V6_SOURCE_COMPLETE_V2_INSTRUCTION if label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE_V2
             else V6_SOURCE_COMPLETE_V1_INSTRUCTION
         )
-        return english_v6_instruction(base) if subject == ENGLISH_SUBJECT else base
+        if subject == ENGLISH_SUBJECT:
+            return english_v6_instruction(base)
+        if subject == PHYSICS_SUBJECT:
+            return physics_v6_instruction(base)
+        return base
     instructions = {LABEL_SCHEMA_VERSION_V4: V4_INSTRUCTION, LABEL_SCHEMA_VERSION_V5: V5_INSTRUCTION,
                     LABEL_SCHEMA_VERSION_V6: V6_INSTRUCTION}
     if label_schema_version not in instructions:
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的标签协议不受支持", retryable=False)
     base = instructions[label_schema_version]
-    if subject == ENGLISH_SUBJECT and label_schema_version == LABEL_SCHEMA_VERSION_V6:
-        return english_v6_instruction(base)
+    if label_schema_version == LABEL_SCHEMA_VERSION_V6:
+        if subject == ENGLISH_SUBJECT:
+            return english_v6_instruction(base)
+        if subject == PHYSICS_SUBJECT:
+            return physics_v6_instruction(base)
     return base
 
 
@@ -1407,6 +1442,8 @@ def _window_instruction(contract: str | None, *, subject: str | None = None) -> 
     instruction = base + notes_binding_instruction(contract) + reprint_instruction(contract)
     if subject == ENGLISH_SUBJECT:
         return english_windowed_v6_instruction(instruction)
+    if subject == PHYSICS_SUBJECT:
+        return physics_windowed_v6_instruction(instruction)
     return instruction
 
 
@@ -1433,7 +1470,7 @@ async def _request_window_labels(
         if pages
         else text
     )
-    win_inst_kwargs = {"subject": subject} if subject == ENGLISH_SUBJECT else {}
+    win_inst_kwargs = {"subject": subject} if subject in {ENGLISH_SUBJECT, PHYSICS_SUBJECT} else {}
     return await _chat(
         model,
         _window_instruction(label_contract_version, **win_inst_kwargs),
@@ -1463,8 +1500,9 @@ def _locate_mineru_windowed(
         _route_result(attempt, "mineru_block_labels", "unavailable", images_reason or "冻结的模型不能接收图片")
 
     is_english = is_english_subject(attempt.get("stage_inputs"))
-    subject = ENGLISH_SUBJECT if is_english else None
-    subject_kwargs = {"subject": subject} if is_english else {}
+    is_physics = is_physics_subject(attempt.get("stage_inputs"))
+    subject = ENGLISH_SUBJECT if is_english else (PHYSICS_SUBJECT if is_physics else None)
+    subject_kwargs = {"subject": subject} if subject is not None else {}
     per_window_budget = _attempt_budget(attempt)
     total_call_budget = min(len(windows) * per_window_budget, _MAX_WINDOWED_CALLS)
     max_ref_bytes = int(budgets.get("max_reference_bytes", _MAX_REFERENCE_BYTES))
@@ -1753,6 +1791,14 @@ def _locate_mineru_windowed(
                 f"分页窗口合并后英语协议校验未通过：{english_err}",
                 retryable=False,
             )
+    if is_physics:
+        physics_err = validate_physics_layout_payload(accumulated_payload)
+        if physics_err:
+            raise ImportStageError(
+                "REGION_LABELS_INVALID",
+                f"分页窗口合并后物理协议校验未通过：{physics_err}",
+                retryable=False,
+            )
     final_observation = {
         "windowed": True,
         "window_count": len(windows),
@@ -1784,7 +1830,7 @@ async def _request_labels(
     label_contract_version: str | None = None, feedback: dict | None = None, subject: str | None = None,
 ) -> dict:
     """仅执行冻结协议/契约；纠错仍重发同一完整块清单与参考图。"""
-    label_inst_kwargs = {"subject": subject} if subject == ENGLISH_SUBJECT else {}
+    label_inst_kwargs = {"subject": subject} if subject in {ENGLISH_SUBJECT, PHYSICS_SUBJECT} else {}
     instruction = _label_instruction(label_schema_version, label_contract_version, **label_inst_kwargs)
     text = _label_request_text(
         blocks, max_chars=min(max_chars, model.max_input_chars),
@@ -1842,6 +1888,8 @@ def _attach_mineru_evidence(db, job, attempt: dict, manifest: dict, source_sha: 
     })
     if is_english_subject(job.stage_inputs):
         regions["english_questions"] = extract_english_layout_metadata(attempt.get("raw_labels"), manifest)
+    elif is_physics_subject(job.stage_inputs):
+        regions["physics_questions"] = extract_physics_layout_metadata(attempt.get("raw_labels"), manifest)
 
 
 def _store_payload(db, job, payload: dict, source_sha: str, *, artifact_type: str, filename: str, prefix: str):

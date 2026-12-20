@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from app.services.imports.english_recognition import validate_english_extract_fields
+from app.services.imports.physics_recognition import physics_option_scope_error
 
 
 def english_option_scope_error(raw: object) -> str | None:
@@ -14,6 +15,9 @@ def english_option_scope_error(raw: object) -> str | None:
     except ValueError as exc:
         return str(exc)
     return None
+
+
+__all__ = ["english_option_scope_error", "has_duplicate_option_table", "physics_option_scope_error"]
 
 
 def has_duplicate_option_table(raw: object) -> bool:

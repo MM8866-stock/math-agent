@@ -43,13 +43,14 @@ from app.services.questions.source_review import (
     published_source,
 )
 from app.services.subjects import (
-    ENGLISH_SUBJECT,
     frozen_job_subject,
-    is_english_subject,
-    normalize_english_grade,
-    normalize_english_stage,
+    is_math_subject,
+    is_shanghai_rollout_subject,
+    normalize_shanghai_high_school_grade,
+    normalize_shanghai_high_school_stage,
     normalize_subject_code,
     same_subject,
+    shanghai_rollout_subject_code,
 )
 from app.utils.errors import BusinessError
 from app.utils.tracing import get_trace_id, new_trace_id, normalize_trace_id
@@ -239,19 +240,22 @@ def publish_candidate(
         require_option_figure_binding(candidate.options_json, figures)
     except BusinessError as exc:
         raise PublishingError(exc.message) from exc
-    if is_english_subject(expected_subject):
+    rollout_subject = shanghai_rollout_subject_code(expected_subject)
+    if rollout_subject is not None:
         raw_grade = (
             source_paper.grade
             if source_paper is not None and source_paper.grade
             else ((getattr(job, "stage_inputs", None) or {}).get("grade") if job is not None else None)
         )
         try:
-            question_subject = ENGLISH_SUBJECT
-            question_stage = normalize_english_stage(
-                source_paper.stage if source_paper is not None else None
+            question_subject = rollout_subject
+            question_stage = normalize_shanghai_high_school_stage(
+                source_paper.stage if source_paper is not None else None,
+                subject=rollout_subject,
             )
-            question_grade = normalize_english_grade(
-                raw_grade if isinstance(raw_grade, str) else None
+            question_grade = normalize_shanghai_high_school_grade(
+                raw_grade if isinstance(raw_grade, str) else None,
+                subject=rollout_subject,
             )
         except BusinessError as exc:
             raise PublishingError(exc.message) from exc
@@ -300,7 +304,7 @@ def publish_candidate(
         figures=figures,
     )
     if match is None:
-        if not is_english_subject(question.subject):
+        if is_math_subject(question.subject) and not is_shanghai_rollout_subject(question.subject):
             from app.services.question_processing.jobs import enqueue_on_publish_sync
 
             enqueue_on_publish_sync(db, question)
@@ -308,7 +312,7 @@ def publish_candidate(
             if embedding_version is None:
                 raise PublishingError("candidate embedding is unavailable")
             _copy_embedding(db, candidate.id, question.id, embedding_version)
-        if not is_english_subject(question.subject):
+        if is_math_subject(question.subject) and not is_shanghai_rollout_subject(question.subject):
             from app.services.metadata.import_queue import enqueue_import_metadata_sync
 
             enqueue_import_metadata_sync(db, question=question, job=job)
