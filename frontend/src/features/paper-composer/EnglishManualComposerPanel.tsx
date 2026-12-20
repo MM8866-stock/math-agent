@@ -10,7 +10,7 @@ import { StudentPrintButton } from '@/components/StudentPrintButton'
 import { CountTable, paperDate, totalActual, totalShortfall } from './CountTable'
 import styles from './PaperDetail.module.css'
 import { SnapshotQuestion } from './SnapshotQuestion'
-import { paperScopeBadge, questionKindLabel } from './subject'
+import { composerSubjectShortLabel, composerSubjectTitle, conditionsSubject, isShanghaiComposerSubject, paperScopeBadge, questionKindLabel } from './subject'
 import { ENGLISH_QUESTION_KINDS } from './types'
 import type { EnglishManualComposerController } from './useEnglishManualComposer'
 
@@ -25,23 +25,28 @@ export function EnglishManualComposerPanel({
   const questionsRef = useRef<HTMLElement>(null)
   if (!composer.open) return null
 
-  const { state, selection, grade, conditionsChanged, busy, draftLocked } = composer
+  const { state, selection, grade, conditionsChanged, busy, draftLocked, subject } = composer
   const paper = state.preview
-  const previewPrintTitle = composer.title.trim() || '上海高中英语手选练习卷（预览）'
+  const paperSubject = paper !== null && isShanghaiComposerSubject(conditionsSubject(paper.conditions))
+    ? conditionsSubject(paper.conditions)
+    : subject
+  const shortLabel = composerSubjectShortLabel(subject)
+  const fullTitle = composerSubjectTitle(subject)
+  const previewPrintTitle = composer.title.trim() || `${composerSubjectTitle(paperSubject)}手选练习卷（预览）`
   const liveSummary = ENGLISH_QUESTION_KINDS
     .filter((kind) => selection.counts[kind] > 0)
-    .map((kind) => `${questionKindLabel(kind, 'english')} ${selection.counts[kind]}`)
+    .map((kind) => `${questionKindLabel(kind, subject)} ${selection.counts[kind]}`)
     .join(' · ')
 
   return (
     <section
-      aria-label="英语手选组卷面板"
+      aria-label={`${shortLabel}手选组卷面板`}
       className={`min-w-0 space-y-5 rounded-xl border border-indigo-200 bg-white p-4 shadow-sm sm:p-6 ${paper !== null ? styles.studentPaper : ''}`}
     >
       <div data-paper-print-hide className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-lg font-semibold text-slate-900">上海高中英语手选组卷</h2>
+            <h2 className="text-lg font-semibold text-slate-900">{fullTitle}手选组卷</h2>
             {grade !== null ? (
               <span className="rounded-full bg-sky-50 px-2.5 py-0.5 text-xs font-medium text-sky-800">
                 {grade} · 已选 {selection.eligible.length} 题
@@ -132,7 +137,7 @@ export function EnglishManualComposerPanel({
             ) : null}
 
             <div data-paper-print-hide>
-              <CountTable counts={paper.counts} subject="english" />
+              <CountTable counts={paper.counts} subject={paperSubject} />
             </div>
             <p data-paper-print-hide className="text-sm text-slate-600">
               实际 {totalActual(paper.counts)} 题 · 缺口 {totalShortfall(paper.counts)} 题
@@ -200,7 +205,7 @@ export function EnglishManualComposerPanel({
                 paperId={paper.id}
                 item={item}
                 state={paper.state}
-                subject="english"
+                subject={paperSubject}
               />
             ))}
           </section>

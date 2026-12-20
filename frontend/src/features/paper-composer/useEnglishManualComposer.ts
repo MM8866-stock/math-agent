@@ -11,19 +11,31 @@ import { buildManualEnglishConditions, classifyManualEnglishQuestions, type Manu
 import { canRetryComposerRequest, composerErrorMessage, ComposerProtocolError, isComposerAccessError, isComposerMissingPreview } from './errors'
 import { hasCompleteSnapshots } from './snapshot'
 import { canSave, composerReducer, conditionKey, initialComposerState } from './state'
-import { initialDraftForSubject } from './subject'
-import type { ComposerConditions, ComposerEvent, ComposerState, EnglishGrade, GenerateInput, PendingSave, SaveInput } from './types'
+import { composerSubjectShortLabel, composerSubjectTitle, initialDraftForSubject } from './subject'
+import type {
+  ComposerConditions,
+  ComposerEvent,
+  ComposerState,
+  EnglishGrade,
+  GenerateInput,
+  PendingSave,
+  SaveInput,
+  ShanghaiComposerSubject,
+} from './types'
 import { copyConditions, copySaveInput, isComposerConditions, isFreshPreview, isGenerationResult, isPaperView, isSaveInput, sameCountRows } from './validation'
 
 interface UseEnglishManualComposerParams {
   userId: string | null
-  appliedEnglish: boolean
+  appliedSubject?: ShanghaiComposerSubject | null
+  appliedEnglish?: boolean
   grade: EnglishGrade | null
   selectedQuestions: QuestionDto[]
 }
 
 export interface EnglishManualComposerController {
   open: boolean
+  subject: ShanghaiComposerSubject
+  appliedRollout: boolean
   appliedEnglish: boolean
   grade: EnglishGrade | null
   selection: ManualEnglishSelection
@@ -51,10 +63,15 @@ export interface EnglishManualComposerController {
 
 export function useEnglishManualComposer({
   userId,
-  appliedEnglish,
+  appliedSubject,
+  appliedEnglish = false,
   grade,
   selectedQuestions,
 }: UseEnglishManualComposerParams): EnglishManualComposerController {
+  const activeSubject: ShanghaiComposerSubject | null =
+    appliedSubject !== undefined ? appliedSubject : (appliedEnglish ? 'english' : null)
+  const effectiveSubject: ShanghaiComposerSubject = activeSubject ?? 'english'
+  const appliedRollout = activeSubject !== null
   const [open, setOpen] = useState(false)
   const [state, setState] = useState(initialComposerState)
   const stateRef = useRef(initialComposerState())
@@ -66,10 +83,15 @@ export function useEnglishManualComposer({
   const requestRef = useRef<AbortController | null>(null)
   const userIdRef = useRef(userId)
 
-  const selection = useMemo(() => classifyManualEnglishQuestions(selectedQuestions), [selectedQuestions])
+  const selection = useMemo(
+    () => classifyManualEnglishQuestions(selectedQuestions, effectiveSubject),
+    [selectedQuestions, effectiveSubject],
+  )
   const liveConditions = useMemo(
-    () => (appliedEnglish && grade !== null ? buildManualEnglishConditions(grade, selection.eligible) : null),
-    [appliedEnglish, grade, selection.eligible],
+    () => (appliedRollout && grade !== null
+      ? buildManualEnglishConditions(grade, selection.eligible, effectiveSubject)
+      : null),
+    [appliedRollout, grade, selection.eligible, effectiveSubject],
   )
   const liveConditionKey = useMemo(
     () => (liveConditions !== null ? conditionKey(liveConditions) : null),
@@ -120,12 +142,12 @@ export function useEnglishManualComposer({
   // 同步当前题库选集到草稿态（有未决或进行中的保存时锁定草稿，不覆盖原待保存见证）。
   useEffect(() => {
     if (stateRef.current.save !== null || stateRef.current.pendingSave !== null) return
-    const nextDraft = liveConditions ?? initialDraftForSubject('english')
+    const nextDraft = liveConditions ?? initialDraftForSubject(effectiveSubject)
     const nextKey = conditionKey(nextDraft)
     if (stateRef.current.draftConditionKey !== nextKey) {
       apply({ type: 'draftChanged', conditions: nextDraft })
     }
-  }, [liveConditions, apply])
+  }, [liveConditions, effectiveSubject, apply])
 
   // 本地过期计时仅阻止新保存，不否定已发出可能已提交的原保存重试。
   useEffect(() => {
@@ -147,8 +169,9 @@ export function useEnglishManualComposer({
     const current = stateRef.current
     if (requestRef.current !== null || current.generation !== null || current.save !== null || current.pendingSave !== null) return
     const conditions = original?.conditions ?? targetConditions
+    const shortName = composerSubjectShortLabel(effectiveSubject)
     if (!isComposerConditions(conditions) || !Array.isArray(conditions.question_ids)) {
-      setNotice('请确认已选择高一/高二/高三，并至少勾选 1 道符合条件的英语正式题目（最多 200 道）。')
+      setNotice(`请确认已选择高一/高二/高三，并至少勾选 1 道符合条件的${shortName}正式题目（最多 200 道）。`)
       return
     }
     const body: GenerateInput = {
@@ -189,7 +212,7 @@ export function useEnglishManualComposer({
       if (latest !== null && latestKey !== key) {
         apply({ type: 'draftChanged', conditions: latest })
       } else if (latest === null) {
-        apply({ type: 'draftChanged', conditions: initialDraftForSubject('english') })
+        apply({ type: 'draftChanged', conditions: initialDraftForSubject(effectiveSubject) })
       }
     } catch (error: unknown) {
       if (!isCurrent()) return
@@ -212,18 +235,18 @@ export function useEnglishManualComposer({
     } finally {
       if (requestRef.current === controller) requestRef.current = null
     }
-  }, [apply, resetAll])
+  }, [apply, effectiveSubject, resetAll])
 
   const compose = useCallback(() => {
     if (requestRef.current !== null || stateRef.current.generation !== null
       || stateRef.current.save !== null || stateRef.current.pendingSave !== null) return
-    if (!appliedEnglish || grade === null) {
+    if (!appliedRollout || grade === null) {
       setNotice('请先在上方筛选并应用高一、高二或高三年级，再使用所选题组卷。')
       return
     }
     const conditions = liveConditionsRef.current
     if (conditions === null) {
-      setNotice('请至少勾选 1 道符合条件的上海高中英语正式题目（最多 200 道）。')
+      setNotice(`请至少勾选 1 道符合条件的${composerSubjectTitle(effectiveSubject)}正式题目（最多 200 道）。`)
       return
     }
     setOpen(true)
@@ -241,14 +264,14 @@ export function useEnglishManualComposer({
       return
     }
     void runGeneration(conditions)
-  }, [appliedEnglish, grade, runGeneration])
+  }, [appliedRollout, effectiveSubject, grade, runGeneration])
 
   const regenerate = useCallback(() => {
     if (requestRef.current !== null || stateRef.current.generation !== null
       || stateRef.current.save !== null || stateRef.current.pendingSave !== null) return
     const conditions = liveConditionsRef.current
-    if (!appliedEnglish || grade === null || conditions === null) {
-      setNotice('请先确认已应用高一/高二/高三，并勾选至少 1 道符合条件的英语正式题目。')
+    if (!appliedRollout || grade === null || conditions === null) {
+      setNotice(`请先确认已应用高一/高二/高三，并勾选至少 1 道符合条件的${composerSubjectShortLabel(effectiveSubject)}正式题目。`)
       return
     }
     const key = conditionKey(conditions)
@@ -258,7 +281,7 @@ export function useEnglishManualComposer({
       return
     }
     void runGeneration(conditions)
-  }, [appliedEnglish, grade, runGeneration])
+  }, [appliedRollout, effectiveSubject, grade, runGeneration])
 
   const retryGeneration = useCallback(() => {
     const original = retryGenerationRef.current
@@ -363,7 +386,9 @@ export function useEnglishManualComposer({
 
   return {
     open,
-    appliedEnglish,
+    subject: effectiveSubject,
+    appliedRollout,
+    appliedEnglish: effectiveSubject === 'english' && appliedRollout,
     grade,
     selection,
     liveConditions,
@@ -375,8 +400,8 @@ export function useEnglishManualComposer({
     retrySaveInput,
     busy,
     draftLocked,
-    canTriggerCompose: appliedEnglish && grade !== null && liveConditions !== null && !busy && !draftLocked,
-    canRegenerate: appliedEnglish && grade !== null && liveConditions !== null && !busy && !draftLocked,
+    canTriggerCompose: appliedRollout && grade !== null && liveConditions !== null && !busy && !draftLocked,
+    canRegenerate: appliedRollout && grade !== null && liveConditions !== null && !busy && !draftLocked,
     canSave: canSaveNow,
     canClose: !busy && !draftLocked,
     compose,

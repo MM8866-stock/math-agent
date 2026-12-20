@@ -17,7 +17,17 @@ import type { ProcessingStatus, QuestionDto, QuestionListParams, QuestionMetadat
 import { deleteQuestion, listQuestions } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { replaceQueryParams } from '@/lib/browser-url'
-import { isEnglishSubject, normalizeSubjectParam, questionTypeOptionsForSubject, SUBJECT_OPTIONS } from '@/lib/subjects'
+import {
+  isEnglishSubject,
+  isPhysicsSubject,
+  isShanghaiRolloutSubject,
+  normalizeSubjectParam,
+  questionTypeOptionsForSubject,
+  shanghaiRolloutLabel,
+  SUBJECT_OPTIONS,
+  subjectLabel,
+  subjectQuestionTypeLabel,
+} from '@/lib/subjects'
 import { toErrorView } from '@/lib/view-models/errors'
 import { DEFAULT_LIBRARY_SORT, toLibrarySort, type LibrarySort } from '@/lib/view-models/library'
 import { PROCESSING_LABELS } from '@/lib/view-models/question-processing'
@@ -90,7 +100,7 @@ function hasUnsupportedEnglishFilters(filters: QuestionListParams) {
 }
 
 function sanitizeFiltersForSubject(filters: QuestionListParams): QuestionListParams {
-  if (!isEnglishSubject(filters.subject)) return filters
+  if (!isShanghaiRolloutSubject(filters.subject)) return filters
   const next: QuestionListParams = { ...filters }
   if (next.question_type === 'proof') delete next.question_type
   delete next.processing_status
@@ -266,12 +276,17 @@ export function QuestionLibrary() {
       .filter((question): question is QuestionDto => question !== undefined)
   }, [questions, selectedIds])
   const allOnPageSelected = questions.length > 0 && selectedQuestions.length === questions.length
-  const appliedEnglish = isEnglishSubject(appliedFilters.subject)
-  const appliedEnglishGrade = appliedEnglish && isEnglishGrade(appliedFilters.grade) ? appliedFilters.grade : null
+  const appliedRolloutSubject = isEnglishSubject(appliedFilters.subject)
+    ? 'english'
+    : isPhysicsSubject(appliedFilters.subject)
+      ? 'physics'
+      : null
+  const appliedRollout = appliedRolloutSubject !== null
+  const appliedRolloutGrade = appliedRollout && isEnglishGrade(appliedFilters.grade) ? appliedFilters.grade : null
   const manualComposer = useEnglishManualComposer({
     userId: user.id ?? (user.name ? `${user.role}:${user.name}` : user.role),
-    appliedEnglish,
-    grade: appliedEnglishGrade,
+    appliedSubject: appliedRolloutSubject,
+    grade: appliedRolloutGrade,
     selectedQuestions: orderedSelectedQuestions,
   })
 
@@ -300,12 +315,13 @@ export function QuestionLibrary() {
   const handleSubjectChange = (nextSubject: string) => {
     if (busy) return
     const normalized = nextSubject || undefined
-    const clearedUnsupported = isEnglishSubject(normalized) && hasUnsupportedEnglishFilters(filters)
+    const clearedUnsupported = isShanghaiRolloutSubject(normalized) && hasUnsupportedEnglishFilters(filters)
     const nextFilters = sanitizeFiltersForSubject({ ...filters, subject: normalized })
     setFilters(nextFilters)
+    const targetName = subjectLabel(normalized, '当前学科')
     setSubjectSwitchNotice(
       clearedUnsupported
-        ? '已切换至英语，并清除英语暂不支持的证明题、数学教材、知识/难度及初加工/语义筛选条件。'
+        ? `已切换至${targetName}，并清除${targetName}暂不支持的证明题、数学教材、知识/难度及初加工/语义筛选条件。`
         : null,
     )
     setOutcome(null)
@@ -401,7 +417,8 @@ export function QuestionLibrary() {
   const yearChipValue = filters.exam_year_max === ZUJUAN_EARLIER_YEAR_MAX
     ? 'earlier'
     : (filters.exam_year !== undefined ? String(filters.exam_year) : '')
-  const englishFilter = isEnglishSubject(filters.subject)
+  const rolloutFilter = isShanghaiRolloutSubject(filters.subject)
+  const physicsFilter = isPhysicsSubject(filters.subject)
 
   return (
     <main className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6 lg:p-8">
@@ -493,11 +510,11 @@ export function QuestionLibrary() {
 
         <div
           className={`grid min-w-0 gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2 ${
-            englishFilter ? 'xl:grid-cols-[minmax(0,2fr)_8rem]' : 'xl:grid-cols-[minmax(0,2fr)_8rem_8.5rem_8rem]'
+            rolloutFilter ? 'xl:grid-cols-[minmax(0,2fr)_8rem]' : 'xl:grid-cols-[minmax(0,2fr)_8rem_8.5rem_8rem]'
           }`}
         >
           <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
-            {englishFilter ? '题干关键词' : '题干、知识与方法'}
+            {rolloutFilter ? '题干关键词' : '题干、知识与方法'}
             <div className="relative min-w-0">
               <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
               <input
@@ -505,13 +522,15 @@ export function QuestionLibrary() {
                 disabled={busy}
                 onChange={(event) => setFilters({ ...filters, q: event.target.value })}
                 className="w-full rounded-lg border border-slate-300 bg-slate-50/50 py-1.5 pl-9 pr-3 text-sm text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/20"
-                placeholder={englishFilter
-                  ? '输入题干、语篇或选项关键词'
-                  : filters.search_mode === 'semantic' ? '描述要找的题意或解题方法' : '输入题干、知识点或方法关键词'}
+                placeholder={physicsFilter
+                  ? '输入题干、实验背景或物理符号关键词'
+                  : rolloutFilter
+                    ? '输入题干、语篇或选项关键词'
+                    : filters.search_mode === 'semantic' ? '描述要找的题意或解题方法' : '输入题干、知识点或方法关键词'}
               />
             </div>
           </label>
-          {!englishFilter ? (
+          {!rolloutFilter ? (
             <>
               <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
                 检索模式
@@ -547,7 +566,7 @@ export function QuestionLibrary() {
           <p id={fineFilterHintId} className="mt-1 text-xs leading-5 text-slate-500">答案与解析仅检查库内正文是否有非空白文字，不检查配图，也不判断原卷是否提供答案或解析。</p>
           <div
             className={`mt-2 grid min-w-0 gap-3 sm:grid-cols-2 ${
-              englishFilter ? 'xl:grid-cols-[minmax(0,2fr)_repeat(2,minmax(0,1fr))]' : 'xl:grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))]'
+              rolloutFilter ? 'xl:grid-cols-[minmax(0,2fr)_repeat(2,minmax(0,1fr))]' : 'xl:grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))]'
             }`}
           >
             <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
@@ -562,7 +581,7 @@ export function QuestionLibrary() {
             </label>
             <FineFilterSelect label="答案正文" options={TEXT_STATUS_OPTIONS} value={filters.answer_text_status} onChange={(answer_text_status) => setFilters({ ...filters, answer_text_status })} />
             <FineFilterSelect label="解析正文" options={TEXT_STATUS_OPTIONS} value={filters.solution_text_status} onChange={(solution_text_status) => setFilters({ ...filters, solution_text_status })} />
-            {!englishFilter ? (
+            {!rolloutFilter ? (
               <>
                 <FineFilterSelect label="知识点状态" options={METADATA_STATE_OPTIONS} value={filters.knowledge_state} onChange={(knowledge_state) => setFilters({ ...filters, knowledge_state })} />
                 <FineFilterSelect label="难度状态" options={METADATA_STATE_OPTIONS} value={filters.difficulty_state} onChange={(difficulty_state) => setFilters({ ...filters, difficulty_state })} />
@@ -644,11 +663,11 @@ export function QuestionLibrary() {
           >
             清空选择
           </button>
-          {appliedEnglish ? (
+          {appliedRollout ? (
             <>
-              {appliedEnglishGrade !== null ? (
+              {appliedRolloutGrade !== null ? (
                 <span className="rounded-full bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-800">
-                  上海高中英语 · {appliedEnglishGrade} · 可组卷 {manualComposer.selection.eligible.length} 题
+                  {shanghaiRolloutLabel(appliedRolloutSubject)} · {appliedRolloutGrade} · 可组卷 {manualComposer.selection.eligible.length} 题
                 </span>
               ) : null}
               <button
@@ -672,17 +691,17 @@ export function QuestionLibrary() {
               {deleting ? '删除中' : `删除所选（${selectedQuestions.length}）`}
             </button>
           ) : null}
-          {appliedEnglish && appliedEnglishGrade === null ? (
+          {appliedRollout && appliedRolloutGrade === null ? (
             <p role="status" className="basis-full text-xs text-amber-800">
               请先在上方选择并应用高一、高二或高三年级，再用所选题组卷。
             </p>
-          ) : appliedEnglish && manualComposer.selection.eligible.length > 200 ? (
+          ) : appliedRollout && manualComposer.selection.eligible.length > 200 ? (
             <p role="status" className="basis-full text-xs text-amber-800">
               单卷最多手选 200 道题目，请减少勾选数量。
             </p>
-          ) : appliedEnglish && manualComposer.selection.excluded.length > 0 ? (
+          ) : appliedRollout && manualComposer.selection.excluded.length > 0 ? (
             <p role="status" className="basis-full text-xs text-amber-800">
-              已排除 {manualComposer.selection.excluded.length} 道不符合条件的题目（仅支持英语正式主记录的选择题、填空题、综合题（含整组语篇），不含非英语、证明题、非正式或合并题）。
+              已排除 {manualComposer.selection.excluded.length} 道不符合条件的题目（仅支持{subjectLabel(appliedRolloutSubject)}正式主记录的选择题、填空题、{subjectQuestionTypeLabel(appliedRolloutSubject, 'subjective', '综合题')}，不含非{subjectLabel(appliedRolloutSubject)}、证明题、非正式或合并题）。
             </p>
           ) : null}
         </section>
@@ -693,7 +712,7 @@ export function QuestionLibrary() {
       <GenerationBatchActions
         questions={selectedQuestions}
         disabled={busy}
-        hideAiGeneration={appliedEnglish}
+        hideAiGeneration={appliedRollout}
         onClearSelection={clearSelection}
         onComplete={() => {
           if (appliedFiltersRef.current.search_mode !== 'semantic') void load(appliedFiltersRef.current, 'refresh')
@@ -712,7 +731,7 @@ export function QuestionLibrary() {
           </button>
         ) : null}
       </GenerationBatchActions>
-      {selecting && !appliedEnglish ? <MetadataBatchActions questions={selectedQuestions} disabled={busy} /> : null}
+      {selecting && !appliedRollout ? <MetadataBatchActions questions={selectedQuestions} disabled={busy} /> : null}
 
       {outcome ? (
         <section role="status" aria-label="删除结果" className={`rounded-xl border px-4 py-3 text-sm shadow-2xs ${outcome.failures.length ? 'border-amber-200 bg-amber-50/80 text-amber-900' : 'border-emerald-200 bg-emerald-50/80 text-emerald-800'}`}>

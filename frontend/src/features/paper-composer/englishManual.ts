@@ -1,4 +1,4 @@
-// 模块职责：题库英语手选组卷的严格准入过滤、勾选保序与条件组装，不包含非英语、证明题、非正式或合并题。
+// 模块职责：题库英语与物理手选组卷的严格准入过滤、勾选保序与条件组装，不包含跨科、证明题、非正式或合并题。
 
 import type { QuestionDto } from '@/lib/api'
 
@@ -8,10 +8,11 @@ import {
   type Counts,
   type EnglishGrade,
   type EnglishQuestionKind,
+  type ShanghaiComposerSubject,
 } from './types'
 import { isComposerConditions, isEnglishGrade, isUuid } from './validation'
 
-export type ManualExclusionReason = 'invalid_id' | 'non_english' | 'unsupported_type' | 'non_active' | 'merged' | 'duplicate'
+export type ManualExclusionReason = 'invalid_id' | 'wrong_subject' | 'non_english' | 'unsupported_type' | 'non_active' | 'merged' | 'duplicate'
 
 export interface ManualEnglishQuestion {
   id: string
@@ -40,7 +41,10 @@ function isMergedQuestion(question: QuestionDto): boolean {
   return mergedInto !== undefined && mergedInto !== null && mergedInto !== ''
 }
 
-export function classifyManualEnglishQuestions(orderedQuestions: readonly QuestionDto[]): ManualEnglishSelection {
+export function classifyManualEnglishQuestions(
+  orderedQuestions: readonly QuestionDto[],
+  subject: ShanghaiComposerSubject = 'english',
+): ManualEnglishSelection {
   const eligible: ManualEnglishQuestion[] = []
   const excluded: ExcludedManualQuestion[] = []
   const counts: Counts = { choice: 0, fill_blank: 0, subjective: 0, proof: 0 }
@@ -58,8 +62,12 @@ export function classifyManualEnglishQuestions(orderedQuestions: readonly Questi
     }
     seen.add(lower)
 
-    if (question.subject !== 'english') {
-      excluded.push({ id: question.id, question_number: question.question_number, reason: 'non_english' })
+    if (question.subject !== subject) {
+      excluded.push({
+        id: question.id,
+        question_number: question.question_number,
+        reason: subject === 'english' ? 'non_english' : 'wrong_subject',
+      })
       continue
     }
     if (!isEnglishQuestionKind(question.question_type)) {
@@ -89,6 +97,7 @@ export function classifyManualEnglishQuestions(orderedQuestions: readonly Questi
 export function buildManualEnglishConditions(
   grade: EnglishGrade | null,
   eligible: readonly ManualEnglishQuestion[],
+  subject: ShanghaiComposerSubject = 'english',
 ): ComposerConditions | null {
   if (!isEnglishGrade(grade) || eligible.length < 1 || eligible.length > 200) return null
   const counts: Counts = { choice: 0, fill_blank: 0, subjective: 0, proof: 0 }
@@ -103,7 +112,7 @@ export function buildManualEnglishConditions(
     counts[item.question_type] += 1
   }
   const conditions: ComposerConditions = {
-    subject: 'english',
+    subject,
     grade,
     knowledge_mode: 'all',
     taxonomy_version_id: null,

@@ -185,6 +185,72 @@ describe('question library listing', () => {
     }
   })
 
+  it('submits Shanghai Physics questions in click order and restores Physics filters cleanly', async () => {
+    const original = window.location.href
+    const user = userEvent.setup()
+    const ids = previewB.items.map(item => item.source_question_id)
+    const selected = [...ids].reverse()
+    const conditions = { ...previewB.conditions, grade: '高一', subject: 'physics', question_ids: selected }
+    const preview = {
+      ...previewB,
+      conditions,
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      items: previewB.items.map((item, i) => ({
+        ...item,
+        source_question_id: selected[i],
+        snapshot: { ...item.snapshot, subject: 'physics', stem_text: '物理实验题 ' + selected[i] },
+      })),
+    }
+    const posts: unknown[] = []
+    const requests = trackListRequests(() => pageOf(ids.map((id, i) => ({
+      ...question,
+      id,
+      subject: 'physics',
+      grade: '高一',
+      question_number: 200 + i,
+    }))))
+    server.use(
+      http.post(BASE + '/paper-composer/previews', async ({ request }) => {
+        posts.push(await request.json())
+        return HttpResponse.json({ preview, counts: preview.counts, result_status: 'complete' })
+      }),
+      http.post(BASE + '/paper-composer/previews/' + preview.id + '/save', async ({ request }) => {
+        posts.push(await request.json())
+        return HttpResponse.json({
+          ...preview,
+          title: '高一物理阶段练习',
+          state: 'saved',
+          saved_at: new Date().toISOString(),
+          expires_at: null,
+        })
+      }),
+    )
+    try {
+      window.history.replaceState(null, '', '/questions?subject=physics&grade=高一&question_type=proof&search_mode=semantic')
+      render(<QuestionLibrary />)
+      await waitForListReady('题目列表')
+      expect(requests.at(-1)?.get('subject')).toBe('physics')
+      expect(requests.at(-1)?.get('grade')).toBe('高一')
+      expect(requests.at(-1)?.has('question_type')).toBe(false)
+      expect(screen.queryByRole('button', { name: '证明题' })).toBeNull()
+      expect(screen.getByText('实验与计算综合题')).toBeVisible()
+      await user.click(screen.getByRole('button', { name: '多选' }))
+      const compose = screen.getByRole('button', { name: '用所选题组卷' })
+      expect(compose).toBeDisabled()
+      for (const n of [201, 200]) await user.click(screen.getByRole('checkbox', { name: '选择题目 ' + n }))
+      await user.click(compose)
+      const panel = within(await screen.findByRole('region', { name: '物理手选组卷面板' }))
+      expect(await panel.findByText('物理实验题 ' + selected[0])).toBeVisible()
+      expect(posts).toEqual([{ request_key: expect.any(String), conditions }])
+      await user.type(panel.getByPlaceholderText('请输入保存后的试卷标题'), '高一物理阶段练习')
+      await user.click(panel.getByRole('button', { name: '保存试卷' }))
+      expect(await panel.findByRole('link', { name: '打开保存卷详情' })).toHaveAttribute('href', '/paper-composer/' + preview.id)
+      expect(posts[1]).toEqual({ title: '高一物理阶段练习', preview_hash: preview.preview_hash })
+    } finally {
+      window.history.replaceState(null, '', original)
+    }
+  })
+
   it('renders one compact row with type, quality, citations and Shanghai entry time', async () => {
     render(<QuestionLibrary />)
 
