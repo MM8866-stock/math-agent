@@ -355,7 +355,7 @@ function NewImportDialogContent({
                   <p>{sourceEdition === 'student'
                     ? '学生版不生成整卷 PDF，不使用 MinerU、裁剪或规则字段组装。'
                     : '解析版只将已封存的答案与解析原图发送给 MinerU 定位配图，再由系统从原图裁剪。'}</p>
-                  <p>不解题、不判断{isEnglish ? '作答' : '数学'}正确性、不生成答案或解析；原图没有答案或解析时可正常留空。自动审核不保证绝对正确，发布仍遵守已有门禁。</p>
+                  <p>不解题、不判断答案对错、不生成答案或解析；原图没有答案或解析时可正常留空。自动审核不保证绝对正确，发布仍遵守已有门禁。</p>
                   {zjwOption?.model_name ? <p>主识别模型：{zjwOption.model_name}</p> : null}
                   {zjwOption?.review_model_name ? <p>审核模型：{zjwOption.review_model_name}</p> : null}
                   <p>{sourceEdition === 'student' ? '学生版不主动获取来源答案解析；缺省内容保持留空，不自动生成。' : zjwOption?.cookie_available ? '已配置登录态；实际访问权限以采集结果为准。' : '未配置登录态，解析版暂不能提交。'}</p>

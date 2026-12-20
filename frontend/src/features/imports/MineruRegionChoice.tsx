@@ -42,11 +42,11 @@ export function zjwQuestionAvailable(option: RecognitionOptionsDto['zjw_question
     && Boolean(option.model_name?.trim()) && Boolean(option.review_model_name?.trim())
 }
 
-function RouteDescription({ option, english = false }: { option?: MineruRegionOptionDto | null; english?: boolean }) {
+function RouteDescription({ option }: { option?: MineruRegionOptionDto | null }) {
   return <>
     <p className="text-xs text-slate-600">MinerU 整卷提取 → 定位裁剪 → 规则字段组装 → AI 仅图文核对；不调用逐题字段识别 LLM。</p>
     <p className="text-xs text-slate-600">正常裁剪默认通过；异常裁剪保留人工处理，之后仍可查看清单并重开。AI 仅核对题干、选项、配图、答案与解析是否与原图一致，正常题目自动通过，仅疑问进入人工队列。</p>
-    <p className="text-xs text-amber-800">不解题、不判断{english ? '作答' : '数学'}正确性、不生成答案或解析；原图没有答案或解析时可正常留空。自动审核不保证绝对正确，发布仍遵守已有门禁。</p>
+    <p className="text-xs text-amber-800">不解题、不判断答案对错、不生成答案或解析；原图没有答案或解析时可正常留空。自动审核不保证绝对正确，发布仍遵守已有门禁。</p>
     {option?.review_model_name ? <p className="text-xs text-slate-600">审核模型：{option.review_model_name}</p> : null}
   </>
 }
@@ -67,7 +67,7 @@ export function MineruRegionRoute({ option, subject }: { option?: MineruRegionOp
       ) : null}
       <details className="text-xs leading-5 text-slate-600">
         <summary className="cursor-pointer py-1 font-medium">流程与责任说明</summary>
-        <div className="mt-2 space-y-2"><RouteDescription option={option} english={english} /></div>
+        <div className="mt-2 space-y-2"><RouteDescription option={option} /></div>
       </details>
       {!available ? (
         <p role="alert" className="text-xs text-amber-800">
@@ -111,7 +111,7 @@ export function MineruRegionChoice({ option, zjwOption, source, selected, onChan
       ) : null}
       {source === 'local_upload' ? <RouteDescription option={option} /> : source === 'zjw' ? <>
         <p className="text-xs text-slate-600">来源逐题图片 → 主视觉模型识别 → AI 仅图文核对；正常自动通过，仅疑问转人工。没有整卷 PDF、MinerU、裁剪或规则字段组装流程。</p>
-        <p className="text-xs text-amber-800">仅核对题干、选项、配图、答案与解析是否与原图一致，不解题、不判断{english ? '作答' : '数学'}正确性、不生成答案或解析；原图没有答案或解析时可正常留空。自动审核不保证绝对正确。</p>
+        <p className="text-xs text-amber-800">仅核对题干、选项、配图、答案与解析是否与原图一致，不解题、不判断答案对错、不生成答案或解析；原图没有答案或解析时可正常留空。自动审核不保证绝对正确。</p>
         {zjwOption?.model_name ? <p className="text-xs text-slate-600">主识别模型：{zjwOption.model_name}</p> : null}
         {zjwOption?.review_model_name ? <p className="text-xs text-slate-600">审核模型：{zjwOption.review_model_name}</p> : null}
       </> : null}
