@@ -334,18 +334,16 @@ function NewImportDialogContent({
           {mode === 'zjw' && recognitionOptions !== null ? (
             <section aria-label="组卷网逐题识别" className="space-y-2 rounded-xl bg-slate-50 p-3">
               <p className="text-sm font-medium text-slate-800">
-                {isEnglish ? 'AI 核对原图与文字，英语题须人工确认后入库' : '自动提取与图文核对，仅疑问需人工处理'}
+                自动提取与图文核对，仅疑问需人工处理
               </p>
               {isEnglish ? (
                 <p className="text-xs leading-5 text-slate-600">
-                  AI 仅对照图文，不会替代人工入库；遇缺音频或缺少材料须人工核对。本批次选择的年级对全部试卷生效。
+                  本批次选择的年级对全部试卷生效，地区为上海，学段为高中。听力缺音频或题组缺少共享材料时，需人工核对。
                 </p>
               ) : null}
               {displayedEdition === 'annotated' ? (
                 <p className="text-xs leading-5 text-slate-600">
-                  {isEnglish
-                    ? '题干、选项和答案严格核对。解析允许不影响原意的排版差异。转写有修正、发现解析配图或仍有疑点时，会尝试 AI 二审，可能产生额外费用；英语题须统一人工确认后入库。'
-                    : '题干、选项和答案严格核对。解析允许不影响原意的排版差异。转写有修正、发现解析配图或仍有疑点时，会尝试 AI 二审，可能产生额外费用。二审无法确认时转人工。'}
+                  题干、选项和答案严格核对。解析允许不影响原意的排版差异。转写有修正、发现解析配图或仍有疑点时，会尝试 AI 二审，可能产生额外费用。二审无法确认时转人工。
                 </p>
               ) : null}
               {!zjwQuestionAvailable(zjwOption) ? <p role="alert" className="rounded-lg bg-amber-50 p-2 text-sm text-amber-900">{zjwOption?.reason || '逐题流程、主识别模型或独立审核模型尚未就绪。'} 暂不能提交；整卷流程已弃用，不会自动回退或改用其他审核模型。</p> : null}
@@ -353,23 +351,11 @@ function NewImportDialogContent({
               <details className="text-xs leading-5 text-slate-600">
                 <summary className="cursor-pointer py-1 font-medium">流程与责任说明</summary>
                 <div className="mt-2 space-y-1">
-                  {isEnglish ? (
-                    <>
-                      <p>来源逐题图片 → 主视觉模型识别 → AI 仅对照原图与文字核对；英语题不会自动通过，须全部经人工确认后入库。</p>
-                      <p>{sourceEdition === 'student'
-                        ? '学生版不生成整卷 PDF，不使用 MinerU、裁剪或规则字段组装。'
-                        : '解析版只将已封存的答案与解析原图发送给 MinerU 定位配图，再由系统从原图裁剪。'}</p>
-                      <p>本批次选择的年级对全部试卷生效；如存在缺音频、缺少材料或图文疑点，须人工核对。不解题、不生成答案或解析，原图没有答案或解析时可正常留空，发布仍遵守已有门禁。</p>
-                    </>
-                  ) : (
-                    <>
-                      <p>来源逐题图片 → 主视觉模型识别 → AI 仅图文核对。正常题目自动通过，仅疑问进入人工队列。</p>
-                      <p>{sourceEdition === 'student'
-                        ? '学生版不生成整卷 PDF，不使用 MinerU、裁剪或规则字段组装。'
-                        : '解析版只将已封存的答案与解析原图发送给 MinerU 定位配图，再由系统从原图裁剪。'}</p>
-                      <p>不解题、不判断数学正确性、不生成答案或解析；原图没有答案或解析时可正常留空。自动审核不保证绝对正确，发布仍遵守已有门禁。</p>
-                    </>
-                  )}
+                  <p>来源逐题图片 → 主视觉模型识别 → AI 仅图文核对。正常题目自动通过，仅疑问进入人工队列。</p>
+                  <p>{sourceEdition === 'student'
+                    ? '学生版不生成整卷 PDF，不使用 MinerU、裁剪或规则字段组装。'
+                    : '解析版只将已封存的答案与解析原图发送给 MinerU 定位配图，再由系统从原图裁剪。'}</p>
+                  <p>不解题、不判断{isEnglish ? '作答' : '数学'}正确性、不生成答案或解析；原图没有答案或解析时可正常留空。自动审核不保证绝对正确，发布仍遵守已有门禁。</p>
                   {zjwOption?.model_name ? <p>主识别模型：{zjwOption.model_name}</p> : null}
                   {zjwOption?.review_model_name ? <p>审核模型：{zjwOption.review_model_name}</p> : null}
                   <p>{sourceEdition === 'student' ? '学生版不主动获取来源答案解析；缺省内容保持留空，不自动生成。' : zjwOption?.cookie_available ? '已配置登录态；实际访问权限以采集结果为准。' : '未配置登录态，解析版暂不能提交。'}</p>
