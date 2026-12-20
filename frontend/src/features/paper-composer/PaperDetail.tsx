@@ -13,7 +13,7 @@ import { difficultyConditionText } from './difficulty'
 import { composerErrorMessage, ComposerProtocolError } from './errors'
 import { SnapshotQuestion } from './SnapshotQuestion'
 import { hasCompleteSnapshots } from './snapshot'
-import { conditionsSubject, paperScopeBadge } from './subject'
+import { conditionsSubject, isShanghaiComposerSubject, paperScopeBadge } from './subject'
 import type { PaperView } from './types'
 import { isPaperView, isUuid } from './validation'
 import styles from './PaperDetail.module.css'
@@ -52,7 +52,9 @@ export function PaperDetail({ paperId }: { paperId: string }): ReactElement {
   const current = result?.paperId === paperId && result.attempt === attempt ? result : null
   const paper = current?.paper ?? null
   const paperSubject = paper !== null ? conditionsSubject(paper.conditions) : 'math'
-  const backHref = paperSubject === 'english' ? '/paper-composer?subject=english' : '/paper-composer'
+  const backHref = isShanghaiComposerSubject(paperSubject)
+    ? `/paper-composer?subject=${paperSubject}`
+    : '/paper-composer'
 
   return (
     <main className={`mx-auto min-w-0 max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8 ${paper ? styles.studentPaper : ''}`}>
@@ -79,7 +81,7 @@ export function PaperDetail({ paperId }: { paperId: string }): ReactElement {
             <div className={`flex flex-wrap items-start justify-between gap-3 ${styles.paperTitle}`}>
               <div className="min-w-0">
                 <h1 className="min-w-0 break-words text-2xl font-bold tracking-tight text-slate-900">{paper.title}</h1>
-                {paperSubject === 'english' ? <p className={`mt-1 text-sm text-slate-600 ${styles.paperMeta}`}>{paperScopeBadge(paper.conditions)}</p> : null}
+                {isShanghaiComposerSubject(paperSubject) ? <p className={`mt-1 text-sm text-slate-600 ${styles.paperMeta}`}>{paperScopeBadge(paper.conditions)}</p> : null}
               </div>
               <StudentPrintButton contentRef={questionsRef} label="打印试卷" />
             </div>

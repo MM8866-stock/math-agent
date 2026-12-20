@@ -15,7 +15,7 @@ import styles from './PaperDetail.module.css'
 import { SavedPaperList } from './SavedPaperList'
 import { SnapshotQuestion } from './SnapshotQuestion'
 import { conditionsFromKey } from './state'
-import { conditionsSubject, paperScopeBadge } from './subject'
+import { composerSubjectTitle, conditionsSubject, isShanghaiComposerSubject, paperScopeBadge } from './subject'
 import { usePaperComposer } from './usePaperComposer'
 
 const primaryTabButton = 'rounded-lg bg-slate-950 px-4 py-2.5 text-sm font-medium text-white shadow-xs hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-40'
@@ -38,7 +38,7 @@ export function ComposerPage(): ReactElement {
   const resultConditions = paper?.conditions ?? conditionsFromKey(state.resultConditionKey)
   const resultSubject = resultConditions ? conditionsSubject(resultConditions) : subject
   const previewPrintTitle = composer.title.trim()
-    || (resultSubject === 'english' ? '上海高中英语练习卷（预览）' : '高中数学练习卷（预览）')
+    || `${composerSubjectTitle(resultSubject)}练习卷（预览）`
 
   return (
     <main className="mx-auto min-w-0 max-w-7xl space-y-6 p-4 sm:p-6 lg:p-8">
@@ -46,8 +46,8 @@ export function ComposerPage(): ReactElement {
         <div className="min-w-0">
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">智能组卷</h1>
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600">
-            {subject === 'english' && section === 'compose'
-              ? '按上海高中英语年级与题型题量从真实题库自动成卷。试卷仅创建者可见，保存后的题目和配图不随原题删改。'
+            {isShanghaiComposerSubject(subject) && section === 'compose'
+              ? `按${composerSubjectTitle(subject)}年级与题型题量从真实题库自动成卷。试卷仅创建者可见，保存后的题目和配图不随原题删改。`
               : '按知识点、估计难度与题型题量从真实题库自动成卷。试卷仅创建者可见，保存后的题目和配图不随原题删改。'}
           </p>
         </div>
@@ -84,8 +84,8 @@ export function ComposerPage(): ReactElement {
             <div className="min-w-0">
               <p className="text-sm font-semibold text-slate-900">组卷学科</p>
               <p className="text-xs text-slate-500">
-                {subject === 'english'
-                  ? '当前模式：上海高中英语（高一 / 高二 / 高三）'
+                {isShanghaiComposerSubject(subject)
+                  ? `当前模式：${composerSubjectTitle(subject)}（高一 / 高二 / 高三）`
                   : '当前模式：高中数学'}
               </p>
             </div>
@@ -108,6 +108,15 @@ export function ComposerPage(): ReactElement {
               >
                 英语
               </button>
+              <button
+                type="button"
+                aria-pressed={subject === 'physics'}
+                disabled={composer.subjectSwitchDisabled}
+                onClick={() => composer.switchSubject('physics')}
+                className={subject === 'physics' ? primaryTabButton : secondaryButton}
+              >
+                物理
+              </button>
             </div>
           </div>
 
@@ -115,7 +124,7 @@ export function ComposerPage(): ReactElement {
             {optionsLoading ? (
               <section data-paper-print-hide className="min-w-0 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
                 <p role="status" className="text-sm text-slate-500">
-                  {subject === 'english' ? '正在加载上海高中英语组卷条件…' : '正在加载高中数学组卷条件…'}
+                  {`正在加载${composerSubjectTitle(subject)}组卷条件…`}
                 </p>
               </section>
             ) : optionsError !== null || options === null || options.subject !== subject ? (
@@ -181,7 +190,7 @@ export function ComposerPage(): ReactElement {
                       <strong>条件已更改</strong><p className="mt-1">下方仍为原条件的题目与计数；请重新生成后再保存。</p>
                     </div>
                   ) : null}
-                  {resultSubject === 'english' && resultConditions !== null && paper?.state !== 'saved' ? (
+                  {isShanghaiComposerSubject(resultSubject) && resultConditions !== null && paper?.state !== 'saved' ? (
                     <p className={`text-sm text-slate-600 ${paper !== null ? styles.paperMeta : ''}`}>{paperScopeBadge(resultConditions)}</p>
                   ) : resultSubject === 'math' && paper !== null ? (
                     <p data-paper-print-hide className="text-sm text-slate-600">难度条件：{difficultyConditionText(paper.conditions.difficulty)}</p>
@@ -206,7 +215,7 @@ export function ComposerPage(): ReactElement {
                   ) : paper?.state === 'saved' ? (
                     <div className={`space-y-2 border-t border-slate-100 pt-4 ${styles.savedPaperSummary}`}>
                       <p className={`break-words font-semibold text-slate-900 ${styles.printHeading}`}>{paper.title}</p>
-                      {resultSubject === 'english' ? <p className={`text-sm text-slate-600 ${styles.paperMeta}`}>{paperScopeBadge(paper.conditions)}</p> : null}
+                      {isShanghaiComposerSubject(resultSubject) ? <p className={`text-sm text-slate-600 ${styles.paperMeta}`}>{paperScopeBadge(paper.conditions)}</p> : null}
                       <p data-paper-print-hide className="text-xs text-slate-500">保存于 {paperDate(paper.saved_at)} · 仅创建者可见</p>
                       <Link data-paper-print-hide href={`/paper-composer/${encodeURIComponent(paper.id)}`} className="inline-block text-sm font-medium text-indigo-700 underline underline-offset-4">打开保存卷详情</Link>
                     </div>

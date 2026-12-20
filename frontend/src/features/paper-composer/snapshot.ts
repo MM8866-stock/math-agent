@@ -163,8 +163,8 @@ export function hasCompleteSnapshots(paper: PaperView): boolean {
   return paper.items.every((item) => {
     const snapshot = parseQuestionSnapshot(item.snapshot)
     if (snapshot === null) return false
-    if (paperSubject === 'english') {
-      return snapshot.subject === 'english' && snapshot.questionType !== 'proof'
+    if (paperSubject === 'english' || paperSubject === 'physics') {
+      return snapshot.subject === paperSubject && snapshot.questionType !== 'proof'
     }
     return snapshot.subject === null || snapshot.subject === 'math'
   })

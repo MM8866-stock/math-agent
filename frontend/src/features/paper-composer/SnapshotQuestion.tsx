@@ -9,7 +9,7 @@ import { QuestionFigures, QuestionOptions, type QuestionFigure } from '@/compone
 import { questionPresentation } from '@/components/QuestionPresentation'
 
 import { hasSnapshotFormulas, parseQuestionSnapshot, snapshotFigureUrl, type QuestionSnapshot } from './snapshot'
-import { MATH_QUESTION_KIND_LABELS, questionKindLabel } from './subject'
+import { isShanghaiComposerSubject, MATH_QUESTION_KIND_LABELS, questionKindLabel } from './subject'
 import type { ComposerSubject, SnapshotQuestionProps } from './types'
 import { isUuid } from './validation'
 
@@ -18,7 +18,7 @@ export const QUESTION_KIND_LABELS = MATH_QUESTION_KIND_LABELS
 export function SnapshotQuestion({ paperId, item, state, subject }: SnapshotQuestionProps): ReactElement {
   const snapshot = parseQuestionSnapshot(item.snapshot)
   const subjectInvalid = snapshot !== null && (
-    (subject === 'english' && (snapshot.subject !== 'english' || snapshot.questionType === 'proof'))
+    (isShanghaiComposerSubject(subject) && (snapshot.subject !== subject || snapshot.questionType === 'proof'))
     || (subject === 'math' && snapshot.subject !== null && snapshot.subject !== 'math')
   )
   if (snapshot === null || subjectInvalid || !isUuid(paperId) || !isUuid(item.id) || !isUuid(item.source_question_id)) {
@@ -59,8 +59,9 @@ function SnapshotContent({
   const unboundFigures = layout.remaining.filter((figure) => figure.option_label === null)
   const hasUnclassifiedFigures = unboundFigures.some((figure) => figure.role === null)
   const answerRegionId = `snapshot-answer-${item.id}`
-  const effectiveSubject: ComposerSubject = subject ?? (snapshot.subject === 'english' ? 'english' : 'math')
-  const allowPageBreak = effectiveSubject === 'english' && snapshot.questionType === 'subjective'
+  const effectiveSubject: ComposerSubject = subject
+    ?? (snapshot.subject === 'english' ? 'english' : snapshot.subject === 'physics' ? 'physics' : 'math')
+  const allowPageBreak = isShanghaiComposerSubject(effectiveSubject) && snapshot.questionType === 'subjective'
 
   return (
     <article
@@ -98,7 +99,7 @@ function SnapshotContent({
         <QuestionFigures value={unboundFigures} role="stem" label="题干配图" resolveUrl={resolveUrl} />
         {effectiveSubject === 'math' ? <QuestionFigures value={unboundFigures} role="unclassified" label="未分类配图" resolveUrl={resolveUrl} /> : null}
       </div>
-      {effectiveSubject === 'english' && hasUnclassifiedFigures ? (
+      {isShanghaiComposerSubject(effectiveSubject) && hasUnclassifiedFigures ? (
         <div data-paper-print-hide>
           <QuestionFigures value={unboundFigures} role="unclassified" label="未分类配图" resolveUrl={resolveUrl} />
         </div>

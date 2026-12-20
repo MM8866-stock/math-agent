@@ -121,6 +121,53 @@ describe('ComposerPage form', () => {
     expect(screen.getByText('Choose the best title.').closest('[data-paper-print-hide]')).toBeNull()
   })
 
+  it('switches to Shanghai Physics, composes by grade and physics question types, and hides answers on print', async () => {
+    const submissions: GenerateInput[] = []
+    const physicsConditions = { ...conditionsA, subject: 'physics', grade: '高一' }
+    const item = previewA.items[0]
+    const physicsItem = {
+      ...item,
+      snapshot: {
+        ...item.snapshot,
+        subject: 'physics',
+        stem_text: '如图所示，质量为 2.00 kg 的物块静止在斜面上。',
+        answer_text: 'AC',
+      },
+    }
+    server.use(
+      http.get(OPTIONS, ({ request }) => {
+        if (new URL(request.url).searchParams.get('subject') !== 'physics') return HttpResponse.json(composerOptions)
+        return HttpResponse.json({
+          ...composerOptions, subject: 'physics', question_types: ['choice', 'fill_blank', 'subjective'], taxonomies: [],
+        })
+      }),
+      http.post(GENERATE, async ({ request }) => {
+        submissions.push(await request.json() as GenerateInput)
+        return HttpResponse.json({
+          ...generationResultA, preview: { ...previewA, conditions: physicsConditions, items: [physicsItem] },
+        })
+      }),
+    )
+    render(<ComposerPage />)
+    await screen.findByRole('spinbutton', { name: '证明题题量' })
+    click('物理')
+    const grade = await screen.findByRole('combobox', { name: '上海高中年级' })
+    expect(screen.queryByRole('spinbutton', { name: '证明题题量' })).toBeNull()
+    expect(screen.getByRole('spinbutton', { name: '实验与计算综合题题量' })).toBeVisible()
+    click('自动生成')
+    expect(submissions).toHaveLength(0)
+    fireEvent.change(grade, { target: { value: '高一' } })
+    setCount('选择题题量', '1')
+    setCount('填空题题量', '0')
+    setCount('实验与计算综合题题量', '0')
+    click('自动生成')
+    expect(await screen.findByText('如图所示，质量为 2.00 kg 的物块静止在斜面上。')).toBeVisible()
+    expect(submissions.map(({ conditions }) => conditions)).toEqual([physicsConditions])
+    expect(screen.queryByText('AC')).toBeNull()
+    click('答案与解析')
+    expect(screen.getByText('AC').closest('[data-paper-print-hide]')).not.toBeNull()
+  })
+
   it('starts with the documented defaults and no question or save action', async () => {
     render(<ComposerPage />)
 

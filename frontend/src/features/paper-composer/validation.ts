@@ -21,7 +21,7 @@ import {
   type QuestionKind,
   type SaveInput,
 } from './types'
-import { conditionsSubject } from './subject'
+import { conditionsSubject, isShanghaiComposerSubject } from './subject'
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -92,7 +92,7 @@ export function isComposerConditions(value: unknown): value is ComposerCondition
   if (!value.knowledge_ids.every((id: unknown) => typeof id === 'string' && id.trim().length > 0)) {
     return false
   }
-  if (subject === 'english') {
+  if (isShanghaiComposerSubject(subject)) {
     if (!isEnglishGrade(value.grade)
       || value.knowledge_mode !== 'all'
       || value.taxonomy_version_id !== null
@@ -219,7 +219,7 @@ export function isPaperView(value: unknown): value is PaperView {
     || !Array.isArray(value.items) || value.items.length === 0 || value.items.length > 200) return false
 
   const paperSubject = conditionsSubject(value.conditions)
-  const manualQuestionIds = paperSubject === 'english' && Array.isArray(value.conditions.question_ids)
+  const manualQuestionIds = isShanghaiComposerSubject(paperSubject) && Array.isArray(value.conditions.question_ids)
     ? value.conditions.question_ids
     : null
   if (manualQuestionIds !== null
@@ -244,8 +244,8 @@ export function isPaperView(value: unknown): value is PaperView {
       return false
     }
     const snapshot = item.snapshot
-    if (paperSubject === 'english') {
-      if (snapshot.subject !== 'english') return false
+    if (isShanghaiComposerSubject(paperSubject)) {
+      if (snapshot.subject !== paperSubject) return false
     } else if (snapshot.subject !== undefined && snapshot.subject !== null && snapshot.subject !== 'math') {
       return false
     }
@@ -291,7 +291,7 @@ export function isComposerOptions(
     || value.limits.total_min !== 1 || value.limits.total_max !== 200
     || !Array.isArray(value.scales) || value.scales.length !== 0 || !Array.isArray(value.taxonomies)) return false
   const questionTypes = value.question_types
-  if (value.subject === 'english') {
+  if (isShanghaiComposerSubject(value.subject)) {
     return questionTypes.length === ENGLISH_QUESTION_KINDS.length
       && ENGLISH_QUESTION_KINDS.every((kind, index) => questionTypes[index] === kind)
       && Array.isArray(value.difficulty_options)

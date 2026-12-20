@@ -11,7 +11,7 @@ import { canRetryComposerRequest, composerErrorMessage, ComposerProtocolError, i
 import { clearRecovery, loadRecovery, recoverPreview, storeRecovery } from './recovery'
 import { hasCompleteSnapshots } from './snapshot'
 import { canSave, composerReducer, conditionKey, initialComposerState } from './state'
-import { conditionsSubject, initialDraftForSubject } from './subject'
+import { composerSubjectTitle, conditionsSubject, initialDraftForSubject, isShanghaiComposerSubject } from './subject'
 import type { ComposerConditions, ComposerEvent, ComposerOptions, ComposerRecovery, ComposerSubject, GenerateInput, SaveInput } from './types'
 import { copyConditions, copySaveInput, isComposerConditions, isComposerOptions, isEnglishGrade, isFreshPreview, isGenerationResult, isPaperView, isSaveInput, sameCountRows } from './validation'
 
@@ -25,12 +25,14 @@ function browserStorage(): Storage | null {
 
 function urlSubject(): ComposerSubject {
   if (typeof window === 'undefined') return 'math'
-  return new URLSearchParams(window.location.search).get('subject') === 'english' ? 'english' : 'math'
+  const raw = new URLSearchParams(window.location.search).get('subject')
+  if (raw === 'english' || raw === 'physics') return raw
+  return 'math'
 }
 
 function optionsProtocolMessage(subject: ComposerSubject): string {
-  return subject === 'english'
-    ? '上海高中英语组卷条件响应格式异常，请重新加载。'
+  return isShanghaiComposerSubject(subject)
+    ? `${composerSubjectTitle(subject)}组卷条件响应格式异常，请重新加载。`
     : '知识目录响应格式异常，请重新加载。'
 }
 
@@ -147,7 +149,7 @@ export function usePaperComposer() {
         subjectRef.current = initialSubject
         setSubject(initialSubject)
         if (stored !== null && urlSubject() !== initialSubject) {
-          replaceQueryParams({ subject: initialSubject === 'english' ? 'english' : undefined })
+          replaceQueryParams({ subject: isShanghaiComposerSubject(initialSubject) ? initialSubject : undefined })
         }
         const response: unknown = await getComposerOptions(initialSubject, controller.signal)
         if (!active || controller.signal.aborted) return
@@ -184,8 +186,8 @@ export function usePaperComposer() {
             setNotice(result.reason === 'expired' ? '预览已过期，恢复记录已清理，请明确重新组卷。' : '原预览不存在或无权访问，恢复记录已清理。')
             if (result.reason === 'forbidden') throw { response: { status: 401, data: { error: { code: 'INVALID_TOKEN' } } } }
           }
-          if (initialSubject === 'english') {
-            apply({ type: 'subjectChanged', conditions: initialDraftForSubject('english') })
+          if (isShanghaiComposerSubject(initialSubject)) {
+            apply({ type: 'subjectChanged', conditions: initialDraftForSubject(initialSubject) })
           }
         }
         readyRef.current = true
@@ -279,7 +281,7 @@ export function usePaperComposer() {
     if (subjectRef.current === nextSubject && optionsRef.current?.subject === nextSubject && optionsError === null) return
     subjectRef.current = nextSubject
     setSubject(nextSubject)
-    replaceQueryParams({ subject: nextSubject === 'english' ? 'english' : undefined })
+    replaceQueryParams({ subject: isShanghaiComposerSubject(nextSubject) ? nextSubject : undefined })
     const nextDraft = initialDraftForSubject(nextSubject)
     apply({ type: 'subjectChanged', conditions: nextDraft })
     setNotice(null)
@@ -327,9 +329,9 @@ export function usePaperComposer() {
       return
     }
     if (!isComposerConditions(conditions) || (original === undefined && !selectedScopeExists(conditions, availableOptions))) {
-      if (condSubject === 'english') {
+      if (isShanghaiComposerSubject(condSubject)) {
         setNotice(!isEnglishGrade(conditions.grade)
-          ? '请先选择上海高中英语年级（高一、高二或高三）。'
+          ? `请先选择${composerSubjectTitle(condSubject)}年级（高一、高二或高三）。`
           : '请检查题量：每型必须为 0–200 的整数，总题量 1–200。')
       } else {
         setNotice('请检查题量：每型必须为 0–200 的整数，总题量 1–200；指定范围需选择知识目录和知识点。')

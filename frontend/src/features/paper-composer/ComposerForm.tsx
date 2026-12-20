@@ -5,7 +5,7 @@
 import { useState, type ReactElement } from 'react'
 
 import { COMPOSER_DIFFICULTY_LABELS } from './difficulty'
-import { questionKindLabel, questionKindsForSubject } from './subject'
+import { composerSubjectShortLabel, composerSubjectTitle, isShanghaiComposerSubject, questionKindLabel, questionKindsForSubject } from './subject'
 import { ENGLISH_GRADES, type ComposerConditions, type ComposerOptions } from './types'
 import { isComposerDifficulty, isEnglishGrade } from './validation'
 
@@ -21,9 +21,9 @@ interface ComposerFormProps {
 
 export function ComposerForm({ draft, options, disabled, canGenerate, generating, onChange, onGenerate }: ComposerFormProps): ReactElement {
   const [knowledgeKeyword, setKnowledgeKeyword] = useState('')
-  const isEnglish = options.subject === 'english'
+  const isRollout = isShanghaiComposerSubject(options.subject)
   const kinds = questionKindsForSubject(options.subject)
-  const selected = !isEnglish ? options.taxonomies.find((tree) => tree.taxonomy.version_id === draft.taxonomy_version_id) : undefined
+  const selected = !isRollout ? options.taxonomies.find((tree) => tree.taxonomy.version_id === draft.taxonomy_version_id) : undefined
   const filteredEntries = selected
     ? selected.entries.filter((entry) => !knowledgeKeyword.trim() || entry.name.toLowerCase().includes(knowledgeKeyword.trim().toLowerCase()))
     : []
@@ -36,24 +36,24 @@ export function ComposerForm({ draft, options, disabled, canGenerate, generating
       <div>
         <h2 className="text-lg font-semibold text-slate-900">组卷条件</h2>
         <p className="mt-1 text-sm text-slate-500">
-          {isEnglish
-            ? '从上海高中英语题库按所选年级与题型自动选题，不放宽条件补题。'
+          {isRollout
+            ? `从${composerSubjectTitle(options.subject)}题库按所选年级与题型自动选题，不放宽条件补题。`
             : '从现有高中数学题库自动选题，不放宽条件补题。'}
         </p>
       </div>
-      {isEnglish ? (
+      {isRollout ? (
         <fieldset disabled={disabled} className="min-w-0 space-y-2">
           <legend className="mb-2 text-sm font-semibold text-slate-700">年级范围</legend>
           <label className="block text-sm font-medium text-slate-700">
             上海高中年级
             <select
               value={draft.grade ?? ''}
-              aria-describedby="composer-english-grade-hint"
+              aria-describedby="composer-shanghai-grade-hint"
               className={`${inputClass} mt-2`}
               onChange={(event) => {
                 const value = event.target.value
                 onChange({
-                  subject: 'english',
+                  subject: options.subject,
                   grade: isEnglishGrade(value) ? value : null,
                   knowledge_mode: 'all',
                   taxonomy_version_id: null,
@@ -67,7 +67,9 @@ export function ComposerForm({ draft, options, disabled, canGenerate, generating
               {ENGLISH_GRADES.map((grade) => <option key={grade} value={grade}>{grade}</option>)}
             </select>
           </label>
-          <p id="composer-english-grade-hint" className="text-xs leading-relaxed text-slate-500">仅从已确认的上海高中所选年级英语来源选题，不跨年级自动放宽。</p>
+          <p id="composer-shanghai-grade-hint" className="text-xs leading-relaxed text-slate-500">
+            仅从已确认的上海高中所选年级{composerSubjectShortLabel(options.subject)}来源选题，不跨年级自动放宽。
+          </p>
         </fieldset>
       ) : (
         <>
@@ -159,19 +161,19 @@ export function ComposerForm({ draft, options, disabled, canGenerate, generating
       )}
       <fieldset disabled={disabled} className="min-w-0">
         <legend className="mb-3 text-sm font-semibold text-slate-700">题型与题量</legend>
-        <div className={isEnglish ? 'grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2' : 'grid min-w-0 grid-cols-2 gap-3'}>
+        <div className={isRollout ? 'grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2' : 'grid min-w-0 grid-cols-2 gap-3'}>
           {kinds.map((kind) => (
             <label
               key={kind}
-              className={`min-w-0 text-sm font-medium text-slate-700 ${isEnglish && kind === 'subjective' ? 'sm:col-span-2' : ''}`}
+              className={`min-w-0 text-sm font-medium text-slate-700 ${isRollout && kind === 'subjective' ? 'sm:col-span-2' : ''}`}
             >
               {questionKindLabel(kind, options.subject)}题量
               <input type="number" inputMode="numeric" min={0} max={200} step={1} value={Number.isFinite(draft.counts[kind]) ? draft.counts[kind] : ''} className={`${inputClass} mt-2 tabular-nums`} onChange={(event) => {
                 const raw = event.target.value
                 const nextValue = raw === '' ? Number.NaN : Number(raw)
-                if (isEnglish) {
+                if (isRollout) {
                   onChange({
-                    subject: 'english',
+                    subject: options.subject,
                     grade: draft.grade ?? null,
                     knowledge_mode: 'all',
                     taxonomy_version_id: null,

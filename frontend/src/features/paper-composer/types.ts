@@ -2,8 +2,10 @@
 
 import type { MetadataTaxonomyDto, MetadataTaxonomyEntryDto } from '@/lib/api/question-metadata'
 
-export const COMPOSER_SUBJECTS = ['math', 'english'] as const
+export const COMPOSER_SUBJECTS = ['math', 'english', 'physics'] as const
 export type ComposerSubject = (typeof COMPOSER_SUBJECTS)[number]
+export const SHANGHAI_ROLLOUT_COMPOSER_SUBJECTS = ['english', 'physics'] as const
+export type ShanghaiComposerSubject = (typeof SHANGHAI_ROLLOUT_COMPOSER_SUBJECTS)[number]
 export const ENGLISH_GRADES = ['高一', '高二', '高三'] as const
 export type EnglishGrade = (typeof ENGLISH_GRADES)[number]
 export const ENGLISH_QUESTION_KINDS = ['choice', 'fill_blank', 'subjective'] as const

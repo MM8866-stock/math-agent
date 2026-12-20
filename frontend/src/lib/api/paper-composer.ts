@@ -47,7 +47,7 @@ export async function getComposerOptions(
 ): Promise<ComposerOptions> {
   const subject = typeof subjectOrSignal === 'string' ? subjectOrSignal : undefined
   const signal = typeof subjectOrSignal === 'string' ? maybeSignal : subjectOrSignal
-  const config = subject === 'english' ? { params: { subject: 'english' }, signal } : { signal }
+  const config = subject === 'english' || subject === 'physics' ? { params: { subject }, signal } : { signal }
   return (await api.get<ComposerOptions>('/paper-composer/options', config)).data
 }
 
