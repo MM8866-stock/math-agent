@@ -10,45 +10,73 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.models import CandidateStatus, ImportJob, Paper, PaperQuestion, Question, QuestionCandidate
-from app.services.questions.english_group import parse_english_group
+from app.services.questions.english_group import _NUMBER, parse_english_group
 from app.services.questions.normalization import strip_original_question_no
 
 ReadingPassage = Literal["A", "B", "C"]
 READING = "reading_comprehension"
 # 只消费独立首行的篇标，绝不把 A. 选项、正文中间的 (B) 当成篇标。
 _HEADING = re.compile(r"(?:\(([A-Z])\)|（([A-Z])）|(?i:passage)\s+([A-Z])|([A-Z])\s*篇)")
+_CHOICE_MARK = re.compile(r"(?<!\w)(?:[A-H][.．、)）]|\([A-H]\)|（[A-H]）)")
+
+
+def _separate_questions(stem: str) -> int | None:
+    """另一个无选项题组须有正文和连续四道非空小题，残缺的选择题不作简答处理。"""
+    marks = list(_NUMBER.finditer(stem))
+    if len(marks) != 4 or not stem[:marks[0].start()].strip() or _CHOICE_MARK.search(stem):
+        return None
+    start = int(marks[0][1])
+    for index, marker in enumerate(marks):
+        end = marks[index + 1].start() if index + 1 < len(marks) else len(stem)
+        if int(marker[1]) != start + index or not stem[marker.end():end].strip():
+            return None
+    return start
 
 
 def reading_passages(stems: dict, *, shanghai_exam: bool) -> dict:
-    """优先保留明示篇标。仅完整的上海高考三篇可按原始小题号补足篇别。"""
+    """优先保留明示篇标。上海高考的旧卷可另有第四篇选择或独立简答题组。"""
     explicit = {}
+    fourth = set()
     for key, stem in stems.items():
         first, _, body = (stem or "").strip().partition("\n")
         heading = _HEADING.fullmatch(first.strip())
         if heading:
             letter = next(value for value in heading.groups() if value)
+            if letter == "D" and body.strip():
+                fourth.add(key)
+                continue
             if letter not in "ABC" or not body.strip():
                 return {}
             explicit[key] = letter
     if len(set(explicit.values())) != len(explicit):
         return {}
-    if not shanghai_exam or len(stems) != 3:
+    if not shanghai_exam or len(stems) not in (3, 4):
         return explicit
     ranges = []
+    separate_start = None
     for key, stem in stems.items():
         group = parse_english_group(READING, stem)
         if group is None:
-            return explicit
+            if len(stems) != 4 or separate_start is not None or not stem:
+                return explicit
+            separate_start = _separate_questions(stem)
+            if separate_start is None:
+                return explicit
+            continue
         numbers = [int(item["number"]) for item in group["items"]]
         ranges.append((numbers, key))
     ranges.sort(key=lambda row: row[0][0])
-    if [len(numbers) for numbers, _ in ranges] != [4, 3, 4]:
+    if [len(numbers) for numbers, _ in ranges] not in ([4, 3, 4], [4, 3, 4, 4]):
         return explicit
-    start = ranges[0][0][0]
-    if [n for numbers, _ in ranges for n in numbers] != list(range(start, start + 11)):
+    ordered = [n for numbers, _ in ranges for n in numbers]
+    if ordered != list(range(ordered[0], ordered[0] + len(ordered))):
         return explicit
-    inferred = {key: label for (_, key), label in zip(ranges, "ABC", strict=True)}
-    if any(inferred[key] != label for key, label in explicit.items()):
+    if separate_start is not None and separate_start <= ordered[-1]:
+        return explicit
+    inferred = {key: label for (_, key), label in zip(ranges[:3], "ABC", strict=True)}
+    if fourth and (len(ranges) != 4 or fourth != {ranges[-1][1]}):
+        return explicit
+    if any(inferred.get(key) != label for key, label in explicit.items()):
         return explicit
     return inferred
 

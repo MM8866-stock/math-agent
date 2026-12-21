@@ -49,6 +49,26 @@ def test_english_partial_papers_gaps_and_option_letters_are_not_passage_marks():
         assert not reading_passages({1: _text(40, 3, first_line)}, shanghai_exam=True)
 
 
+@pytest.mark.parametrize("start", [36, 65])
+def test_english_labels_only_first_three_verified_readings_in_older_papers(start):
+    passages = _three(start)
+    expected = {"first": "A", "second": "B", "third": "C"}
+    fourth = _text(start + 11, 4)
+    short_answer = "Read the letter.\n" + "\n".join(
+        f"{n}. What did the author see?\n____{n}____" for n in range(start + 16, start + 20)
+    )
+    for extra in (fourth, "(D)\n" + fourth, short_answer):
+        assert reading_passages({"extra": extra, **passages}, shanghai_exam=True) == expected
+    for bad in (
+        {"extra": fourth, "first": passages["first"], "third": passages["third"]},
+        {**passages, "extra": _text(start + 10, 4)},
+        {**passages, "extra": _text(start + 11, 4).replace("D. South", "")},
+        {**passages, "extra": "Unknown missing questions"},
+        {**passages, "extra": _text(start - 4, 4)},
+    ):
+        assert not reading_passages(bad, shanghai_exam=True)
+
+
 async def _seed_readings(db_session, start):
     texts = list(_three(start).values())
     first, paper, job = await _make_question_with_source(
