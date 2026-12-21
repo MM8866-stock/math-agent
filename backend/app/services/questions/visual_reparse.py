@@ -13,6 +13,7 @@ from sqlalchemy import select
 from app.models import CandidateStatus, ImportJob, ImportJobStatus, ModelBinding, ModelBindingStatus
 from app.schemas.process_policy import validate_parameters
 from app.services.imports import recognition
+from app.services.imports.english_recognition import is_english_subject
 from app.services.imports.recognition import SECONDARY_REVIEW_PURPOSE, VISION_PURPOSE
 from app.services.imports.stages import extract
 from app.services.imports.stages.prepare_pdf import ImportStageError
@@ -34,7 +35,7 @@ INSTRUCTION = (
 
 def structured_output(result):
     fields = ["stem_markdown", "options", "answer", "solution", "formulas", "figure_refs", "source_refs", "problems"]
-    for extra in ("analysis", "key_point"):
+    for extra in ("analysis", "key_point", "english_question_kind"):
         if extra in result:
             fields.append(extra)
     if "notes_source_refs" in result:
@@ -399,7 +400,8 @@ def _recognize_zjw(db, job, bundle, order, advice, request, candidate_id, expect
         raise ImportStageError("VISUAL_IMAGES_TOO_LARGE", "确认图片超过单题图片预算，未截断", retryable=False)
     prepared = {"bundle": bundle, "images": images, "assets": assets}
     include_notes = zjw.uses_notes(job.stage_inputs)
-    prompt = zjw._vision_prompt(bundle, include_notes=include_notes) + INSTRUCTION + json.dumps({"审核建议": advice}, ensure_ascii=False)
+    subject_kwargs = {"subject": "english"} if is_english_subject(job.stage_inputs) else {}
+    prompt = zjw._vision_prompt(bundle, include_notes=include_notes, **subject_kwargs) + INSTRUCTION + json.dumps({"审核建议": advice}, ensure_ascii=False)
     messages = [{"role": "user", "content": vision_content(prepared, prompt)}]
     raw = _invoke_reserved_reparse(
         db,
@@ -425,7 +427,7 @@ def _recognize_zjw(db, job, bundle, order, advice, request, candidate_id, expect
                 retryable=False,
             )
         note_refs = zjw.notes_source_refs(bundle, raw) if include_notes else None
-        result = extract.validate_visual_result(bundle, raw, source_order=order, source_edition=edition)
+        result = extract.validate_visual_result(bundle, raw, source_order=order, source_edition=edition, **subject_kwargs)
         if note_refs is not None:
             result["notes_source_refs"] = note_refs
         result["asset_decisions"] = zjw.validate_asset_decisions(bundle, raw, require_all_assets=True)
@@ -478,7 +480,8 @@ def recognize(db, job, bundle, order, advice, candidate, *, extractor=None):
     extract._assert_part_images(bundle, images)
     if sum(map(len, images)) > MAX_QUESTION_IMAGE_BYTES:
         raise ImportStageError("VISUAL_IMAGES_TOO_LARGE", "确认图片超过单题图片预算，未截断", retryable=False)
-    messages = extract.build_visual_request(bundle, images)
+    subject_kwargs = {"subject": "english"} if is_english_subject(job.stage_inputs) else {}
+    messages = extract.build_visual_request(bundle, images, **subject_kwargs)
     messages[0]["content"][0]["text"] += INSTRUCTION + json.dumps({"审核建议": advice}, ensure_ascii=False)
     # Image base64 is not natural-language input. All text blocks (including the
     # schema, source identities and advice) count; no truncation or partial input.
@@ -501,7 +504,7 @@ def recognize(db, job, bundle, order, advice, candidate, *, extractor=None):
         refs.extend({"figure_id": asset["figure_id"], "source_part_id": asset["source_part_id"]}
                     for asset in bundle.get("figure_assets") or [] if asset["figure_id"] not in reported)
         raw = {**raw, "figure_refs": refs}
-    result = extract.validate_visual_result(bundle, raw, source_order=order, source_edition=edition)
+    result = extract.validate_visual_result(bundle, raw, source_order=order, source_edition=edition, **subject_kwargs)
     if any(not ref.get("artifact_id") or not ref.get("path") or ref.get("role") not in {"stem", "solution"}
            for ref in result["figure_refs"]):
         raise ImportStageError("VISUAL_FIGURE_INVALID", "确认配图资源或归属不完整，保留原候选，请人工处理", retryable=False)

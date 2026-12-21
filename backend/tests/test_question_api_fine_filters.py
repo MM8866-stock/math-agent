@@ -92,6 +92,24 @@ def _ids(response):
 
 
 @pytest.mark.asyncio
+async def test_english_written_kind_is_stored_and_filterable(client, db_session):
+    question, paper, _ = await _make_question_with_source(db_session, region="上海")
+    question.subject = paper.subject = "english"
+    question.english_question_kind = "translation"
+    await db_session.flush()
+
+    async def search(kind, **params):
+        return await client.get("/api/v1/questions", params={"english_question_kind": kind, **params})
+
+    response = await search("translation")
+    assert _ids(response) == {str(question.id)}
+    assert response.json()["items"][0]["english_question_kind"] == "translation"
+    assert _ids(await search("grammar_fill", subject="english")) == set()
+    assert (await search("translation", subject="math")).status_code in (400, 422)
+    assert (await search("speaking")).status_code in (400, 422)
+
+
+@pytest.mark.asyncio
 async def test_source_title_matches_paper_title_literal_substring_case_insensitively(
     client, db_session
 ):

@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select, update
 from sqlalchemy.orm.attributes import set_committed_value
 
+from app.services.imports.english_recognition import is_english_subject, resolve_bundle_english_meta
 from app.services.settings.usage_accounting import model_task
 from app.models import (
     AuditEvent,
@@ -288,7 +289,10 @@ def _assert_current(db, candidate, job, paper, request):
         or evidence.get("content_hash") != request["content_hash"]
     ):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "原题材料或内容已变更")
-    return load_current_bundle(db, job, candidate, expected_hash=request["bundle_hash"])
+    bundle = load_current_bundle(db, job, candidate, expected_hash=request["bundle_hash"])
+    if is_english_subject(job.stage_inputs) and bundle.get("source_type") != "zjw_question":
+        bundle = {**bundle, "_english_meta": resolve_bundle_english_meta(job, bundle)}
+    return bundle
 
 
 def _save_request(candidate, request):
@@ -578,6 +582,7 @@ def recognize_repair(db, job, bundle, order, advice, candidate, *, extractor=Non
         from app.services.zjw import question_llm as zjw
 
         include_notes = zjw.uses_notes(job.stage_inputs)
+        subject_kwargs = {"subject": "english"} if is_english_subject(job.stage_inputs) else {}
         prepared = {
             "bundle": bundle,
             "images": [
@@ -604,7 +609,7 @@ def recognize_repair(db, job, bundle, order, advice, candidate, *, extractor=Non
                     {
                         "role": "user",
                         "content": vision_content(
-                            prepared, zjw._vision_prompt(bundle, include_notes=include_notes) + instruction
+                            prepared, zjw._vision_prompt(bundle, include_notes=include_notes, **subject_kwargs) + instruction
                         ),
                     }
                 ]
@@ -619,6 +624,7 @@ def recognize_repair(db, job, bundle, order, advice, candidate, *, extractor=Non
             source_order=order,
             edition=(job.stage_inputs or {}).get("source_edition"),
             include_notes=include_notes,
+            **subject_kwargs,
         )
 
     def invoke(bundle, images, messages):

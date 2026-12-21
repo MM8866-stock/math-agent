@@ -547,6 +547,31 @@ async def test_approve_provisional_candidate_upgrades_existing_question(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["speaking", "listening_group", None, "translation"])
+async def test_english_duplicate_rejects_nonwritten_or_different_kind(client, db_session, kind):
+    paper, _, candidate = await _make_candidate(db_session)
+    paper.subject = "english"
+    candidate.split_evidence = {"english_question_kind": kind}
+    target = Question(
+        subject="english", english_question_kind="guided_writing", question_type=QuestionType.subjective,
+        stem_text=candidate.stem_text, content_fingerprint=candidate.content_fingerprint,
+        quality_status=QuestionQuality.active,
+    )
+    db_session.add(target)
+    await db_session.commit()
+    candidate_id = candidate.id
+    response = await client.post(
+        f"/api/v1/question-candidates/{candidate_id}/link-duplicate",
+        json={"version": candidate.version, "question_id": str(target.id)},
+    )
+    assert response.status_code in (400, 409, 422), response.text
+    assert "笔试题型" in response.text
+    assert await db_session.scalar(select(PaperQuestion).where(PaperQuestion.candidate_id == candidate_id)) is None
+    await db_session.refresh(candidate)
+    assert candidate.status == CandidateStatus.review_required
+
+
+@pytest.mark.asyncio
 async def test_english_candidate_cannot_link_duplicate_to_math(client, db_session):
     paper, _, candidate = await _make_candidate(db_session, stem_text="Choose the best answer.")
     paper.subject = "english"

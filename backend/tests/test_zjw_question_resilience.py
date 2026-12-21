@@ -52,10 +52,13 @@ class Fetcher:
         pytest.fail("student source must not request answers")
 
 
-def source(monkeypatch, count=1, *, english=False):
+def source(monkeypatch, count=1, *, english=False, hints=None):
     questions = [{"question_key": f"q{i:04}", "question_no": str(i), "source_order": i,
                   "content_html": f'<p>{i}. source</p><img src="https://staticzujuan.xkw.com/figure.png">',
                   "content_hash": str(i), "detail_url": DETAIL} for i in range(1, count + 1)]
+    if hints:
+        for row, hint in zip(questions, hints, strict=True):
+            row["source_hints"] = hint
     if english:
         def english_questions(_html, _url, *, include_source_hints):
             assert include_source_hints is True
@@ -79,7 +82,7 @@ def candidates(db, job):
     return list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id).order_by(QuestionCandidate.source_order)))
 
 
-def test_english_group_extraction_keeps_bank_and_flags_unavailable_audio(db, monkeypatch):
+def test_english_group_extraction_keeps_bank_and_skips_recognized_audio(db, monkeypatch):
     from app.services.questions.automatic_review import requires_human_review
 
     job, paper = make_job(db)
@@ -105,12 +108,46 @@ def test_english_group_extraction_keeps_bank_and_flags_unavailable_audio(db, mon
     assert job.current_stage == ImportJobStage.embedding, job.error_detail
     rows = candidates(db, job)
     assert sorted(calls) == [0, 1, 2]
-    assert [row.stem_text for row in rows] == stems
-    assert [row.question_type.value for row in rows] == ["fill_blank", "subjective", "subjective"]
+    assert [row.stem_text for row in rows] == [stems[0], stems[2]]
+    assert [row.source_order for row in rows] == [1, 3]
+    assert [row.question_type.value for row in rows] == ["fill_blank", "subjective"]
+    assert [row.split_evidence["english_question_kind"] for row in rows] == [kinds[0], kinds[2]]
     assert all(not row.options_json and not row.answer_text for row in rows)
-    assert [requires_human_review(row) for row in rows] == [False, True, False]
-    assert [row.hard_gate_failed for row in rows] == [False, True, False]
-    assert "listening_audio_missing" in str(rows[1].split_evidence)
+    assert all(not requires_human_review(row) and not row.hard_gate_failed for row in rows)
+    state = job.stage_states["extracting_questions"]
+    assert state["finished_count"] == state["question_count"] == 2
+    assert state["excluded_english_audio_count"] == 1
+    job.current_stage = ImportJobStage.extracting_questions
+    db.commit()
+    pipeline.run_zjw_question_extract(db, job.id, extractor=extractor, **source(monkeypatch, count=3, english=True))
+    assert sorted(calls) == [0, 1, 2]
+    assert [row.source_order for row in candidates(db, job)] == [1, 3]
+
+
+@pytest.mark.parametrize("written", [True, False])
+def test_english_source_excludes_listening_and_speaking_before_model(db, monkeypatch, written):
+    job, paper = make_job(db)
+    paper.subject = "english"
+    job.stage_inputs = {**job.stage_inputs, "subject": "english"}
+    db.commit()
+    hints = [{"section_title": "一、听力选择题"}, {"question_type_source": "口语测试"}]
+    if written:
+        hints.append({"section_title": "阅读理解", "title": "Speaking and listening"})
+    calls = []
+
+    def extractor(bundle, images):
+        calls.append(bundle["question_key"])
+        return {**valid(bundle), "english_question_kind": "reading_comprehension", "options": [], "problems": []}
+
+    pipeline.run_zjw_question_extract(db, job.id, extractor=extractor,
+                                      **source(monkeypatch, len(hints), english=True, hints=hints))
+    db.refresh(job)
+    assert calls == (["q0003"] if written else [])
+    assert [row.source_order for row in candidates(db, job)] == ([3] if written else [])
+    assert job.stage_states["extracting_questions"]["excluded_english_audio_count"] == 2
+    if not written:
+        assert job.error_code == "QUESTION_EXTRACT_EMPTY"
+        assert job.error_detail["retryable"] is False
 
 
 def test_one_invalid_question_keeps_siblings_materials_and_retry_cache(db, monkeypatch):

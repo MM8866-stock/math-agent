@@ -146,6 +146,7 @@ async def list_questions(
     q=None,
     subject=None,
     question_type=None,
+    english_question_kind=None,
     grade=None,
     exam_year=None,
     region=None,
@@ -186,6 +187,11 @@ async def list_questions(
     statement = select(Question).where(Question.merged_into_id.is_(None))
     if processing_status:
         statement = statement.where(processing == processing_status)
+    if english_question_kind is not None:
+        if subject is not None and shanghai_rollout_subject_code(subject) != "english":
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "英语笔试题型仅限英语学科")
+        subject = "english"
+        statement = statement.where(Question.english_question_kind == english_question_kind)
     rollout_subject = shanghai_rollout_subject_code(subject)
     rollout_filter = rollout_subject is not None
     if search_mode not in ("keyword", "semantic"):
@@ -602,6 +608,7 @@ def serialize_question(
         "id": question.id,
         "question_number": question.question_number,
         "question_type": question.question_type.value,
+        "english_question_kind": getattr(question, "english_question_kind", None),
         "stem_text": strip_original_question_no(question.stem_text, question_no),
         "quality_status": question.quality_status.value,
         "content_provenance": question_content_provenance(question),

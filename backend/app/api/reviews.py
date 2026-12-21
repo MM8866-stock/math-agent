@@ -355,6 +355,7 @@ async def review_context(
         "paper": {
             "id": paper.id,
             "paper_title": paper.paper_title,
+            "subject": paper.subject,
             "standard_file_id": paper.standard_file_id,
             "source_url": paper.source_url,
         },
@@ -856,6 +857,7 @@ def _candidate(candidate, *, detail=False, job=None):
     data = {
         "id": candidate.id,
         "status": candidate.status.value,
+        "english_question_kind": evidence.get("english_question_kind"),
         "question_type": candidate.question_type.value,
         "stem_text": candidate.stem_text,
         "options_json": candidate.options_json,

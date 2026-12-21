@@ -38,6 +38,7 @@ from app.services.imports.english_recognition import (
     bundle_english_meta,
     english_candidate_evidence,
     english_pdf_input_fingerprint,
+    is_english_audio_kind,
     is_english_bundle,
     is_english_subject,
     resolve_bundle_english_meta,
@@ -135,6 +136,21 @@ def build_extract_schema(bundle: dict, *, subject: str | None = None) -> str:
     return json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
 
 
+_NO_WRITTEN_QUESTIONS = "本卷仅包含听力或口语题，没有可导入的英语笔试题"
+
+
+def _verified_english_audio(bundle: dict) -> bool:
+    """仅信任与当前裁剪同源的定位类型。人工换片后需重新识别。"""
+    meta = bundle_english_meta(bundle)
+    return bool(meta and meta.get("verified") and is_english_audio_kind(meta.get("english_question_kind")))
+
+
+def _written_pdf_results(job, results: list[dict]) -> list[dict]:
+    if not is_english_subject(job.stage_inputs):
+        return results
+    return [result for result in results if not is_english_audio_kind(result.get("english_question_kind"))]
+
+
 def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) -> None:
     """逐题识别。任一题失败只保留该题错误，不发布半份候选题。"""
 
@@ -195,6 +211,14 @@ def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) 
         progress[key] = {"status": "succeeded", "revision": regions["revision"], "result": result}
         results.append(result)
         _record_progress(db, attempt, progress, index, total)
+    written = _written_pdf_results(job, results)
+    if results and not written:
+        _fail_mineru(
+            db, attempt, {}, 0, code="QUESTION_EXTRACT_EMPTY", message=_NO_WRITTEN_QUESTIONS,
+            failed_key="", retryable=False,
+        )
+        return
+    results = written
     # 整份都识别不出题干，说明模型没有按约定字段返回（或图片不可读）。这时发布
     # 候选题只会把空壳当成功，宁可让任务失败并留下原因。
     if results and all(not result["stem_markdown"] for result in results):
@@ -237,7 +261,9 @@ def _validated_result(question: dict, result: dict, crop: dict, *, subject: str 
     problems = list(result.get("problems")) if isinstance(result.get("problems"), list) else []
     english_kind: str | None = None
     physics_kind: str | None = None
-    if subject == ENGLISH_SUBJECT and stem.strip():
+    if subject == ENGLISH_SUBJECT and is_english_audio_kind(result.get("english_question_kind")):
+        english_kind = result["english_question_kind"]
+    elif subject == ENGLISH_SUBJECT and stem.strip():
         try:
             english_kind, extra_probs = validate_english_extract_fields(result)
         except ValueError as exc:
@@ -1170,6 +1196,7 @@ def _run_mineru_region_extract(db, attempt, job, extractor) -> None:
     model_calls = state.get("model_calls") if type(state.get("model_calls")) is int else 0
     results: list[dict] = []
     reused = 0
+    skipped_audio: dict[str, str] = {}
     total = len(index)
     for position, (question_key, bundle_hash, source_order) in enumerate(index, start=1):
         fingerprint = None
@@ -1177,6 +1204,9 @@ def _run_mineru_region_extract(db, attempt, job, extractor) -> None:
             _gate_mineru(db, attempt, revision=revision, bundle_hashes=bundle_hashes)
             bundle = _load_confirmed_bundle(db, job, question_key, bundle_hash)
             fingerprint = _input_fingerprint(bundle, job.stage_inputs or {})
+            if _verified_english_audio(bundle):
+                skipped_audio[question_key] = fingerprint
+                continue
             saved = progress.get(question_key) or {}
             if (
                 saved.get("status") == "succeeded"
@@ -1250,7 +1280,9 @@ def _run_mineru_region_extract(db, attempt, job, extractor) -> None:
             )
             return
     _gate_mineru(db, attempt, revision=revision, bundle_hashes=bundle_hashes)
-    _publish_mineru_candidates(db, attempt, results, revision, bundle_hashes, model_calls, reused)
+    _publish_mineru_candidates(
+        db, attempt, results, revision, bundle_hashes, model_calls, reused, skipped_audio=skipped_audio,
+    )
 
 
 def _extract_budget(job) -> int:
@@ -1546,18 +1578,35 @@ async def _vision_region_extract(db, job, messages: list[dict]) -> dict:
     return _json_content(payload)
 
 
-def _publish_mineru_candidates(db, attempt, results, revision, bundle_hashes, model_calls, reused) -> None:
+def _publish_mineru_candidates(
+    db, attempt, results, revision, bundle_hashes, model_calls, reused, *, skipped_audio=None,
+) -> None:
     fingerprints = {
         result["question_key"]: result.get("input_fingerprint")
         for result in results
         if isinstance(result, dict) and isinstance(result.get("question_key"), str)
     }
+    # 跳过的题也要核对确认版本和来源，防止本轮期间重新裁剪的笔试题被遗漏。
+    fingerprints.update(skipped_audio or {})
     job = _lock_mineru_job(db, attempt)
     if not _mineru_attempt_current(
         db, job, attempt, revision=revision, bundle_hashes=bundle_hashes, fingerprints=fingerprints,
     ):
         db.rollback()
         raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "确认材料已变化，本次识别结果作废", retryable=False)
+    written = _written_pdf_results(job, results)
+    skipped_keys = set(skipped_audio or {})
+    if len(written) != len(results):
+        skipped_keys.update(
+            result["question_key"] for result in results if is_english_audio_kind(result.get("english_question_kind"))
+        )
+    if skipped_keys and not written:
+        _fail_mineru(
+            db, attempt, {}, model_calls, code="QUESTION_EXTRACT_EMPTY", message=_NO_WRITTEN_QUESTIONS,
+            failed_key="", retryable=False, revision=revision, bundle_hashes=bundle_hashes, fingerprints=fingerprints,
+        )
+        return
+    results = written
     existing = list(
         db.scalars(
             select(QuestionCandidate)
@@ -1600,6 +1649,10 @@ def _publish_mineru_candidates(db, attempt, results, revision, bundle_hashes, mo
     if not _holds_attempt(state, attempt):
         db.rollback()
         raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已由另一次执行接管", retryable=False)
+    if skipped_keys:
+        state["questions"] = {
+            key: value for key, value in (state.get("questions") or {}).items() if key not in skipped_keys
+        }
     states["extracting_questions"] = {
         **state,
         "status": "succeeded",
@@ -1631,6 +1684,7 @@ def _publish_mineru_candidates(db, attempt, results, revision, bundle_hashes, mo
                 "recognition_mode": (job.stage_inputs or {}).get("recognition_mode", MODE_VISION),
                 "model_calls": model_calls,
                 "reused_count": reused,
+                **({"skipped_audio_count": len(skipped_keys)} if skipped_keys else {}),
                 "pipeline_version": PIPELINE_MINERU_REGION,
             },
         )
@@ -1660,6 +1714,9 @@ def _bind_reused_candidate(candidate, result: dict, revision) -> None:
 def _insert_mineru_candidate(db, job, result: dict):
     stage_inputs = getattr(job, "stage_inputs", None)
     is_english = is_english_subject(stage_inputs) or "english_question_kind" in result
+    if is_english and is_english_audio_kind(result.get("english_question_kind")):
+        # 单题重解析绕过整卷发布入口。拒绝替换，在上层事务中保留原候选。
+        raise ImportStageError("QUESTION_EXTRACT_EMPTY", "英语仅导入笔试题，不能将听力或口语题写入题库", retryable=False)
     is_physics = is_physics_subject(stage_inputs) or "physics_question_kind" in result
     if is_english or is_physics or bool(result.get("resolved_question_type")):
         resolved = result.get("resolved_question_type")

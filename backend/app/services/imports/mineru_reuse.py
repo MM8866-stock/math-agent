@@ -272,6 +272,7 @@ def run_reuse_extract(db, job_id, *, extractor=None, client=None):
     progress = dict((job.stage_states.get("extracting_questions") or {}).get("questions") or {})
     count = int((job.stage_states.get("extracting_questions") or {}).get("model_calls") or 0)
     results = []
+    skipped_audio: dict[str, str] = {}
     # Bundle integrity failures are not OCR failures. Never submit unverified
     # images or silently publish only a subset of the current confirmed questions.
     bundles = [e._load_confirmed_bundle(db, job, key, digest) for key, digest, _ in index]
@@ -289,6 +290,9 @@ def run_reuse_extract(db, job_id, *, extractor=None, client=None):
             return e._gate_mineru(db, attempt, revision=revision, bundle_hashes=hashes, fingerprints={key: fingerprint})
 
         gate()
+        if e._verified_english_audio(bundle):
+            skipped_audio[key] = fingerprint
+            continue
         saved = progress.get(key) or {}
         roles, bundle_error = None, preparation_error
         if assembled and not bundle_error:
@@ -341,4 +345,4 @@ def run_reuse_extract(db, job_id, *, extractor=None, client=None):
         results.append(result)
         e._record_mineru_progress(db, attempt, progress, position, len(index), count, revision, hashes, fingerprints={key: fingerprint})
     gate()
-    e._publish_mineru_candidates(db, attempt, results, revision, hashes, count, 0)
+    e._publish_mineru_candidates(db, attempt, results, revision, hashes, count, 0, skipped_audio=skipped_audio)

@@ -3,6 +3,7 @@
 import enum
 import uuid
 from datetime import datetime
+from typing import Literal, get_args
 
 from sqlalchemy import (
     BigInteger,
@@ -32,6 +33,15 @@ from app.models.question_metadata import (
 from app.utils.tracing import get_trace_id
 
 
+EnglishWrittenKind = Literal[
+    "grammar_fill", "vocabulary_bank", "cloze", "reading_comprehension",
+    "sentence_restoration", "summary_writing", "translation", "guided_writing",
+    # 高一、高二同步卷及历史卷还包含这些笔试题型。
+    "single_choice", "blank_filling", "other_subjective",
+]
+ENGLISH_WRITTEN_KINDS = get_args(EnglishWrittenKind)
+
+
 class QuestionType(str, enum.Enum):
     """题型枚举：选择/填空/解答/证明/未知。"""
     choice = "choice"
@@ -54,6 +64,11 @@ class Question(Base):
         Index("idx_questions_content_fingerprint", "content_fingerprint"),
         Index("idx_questions_merged_into", "merged_into_id"),
         CheckConstraint("merged_into_id <> id", name="ck_questions_no_self_merge"),
+        CheckConstraint(
+            "english_question_kind IS NULL OR (subject = 'english' AND "
+            + in_values_clause("english_question_kind", ENGLISH_WRITTEN_KINDS) + ")",
+            name="ck_questions_english_written_kind",
+        ),
         Index(
             "idx_questions_type_subject_grade", "question_type", "subject", "grade"
         ),
@@ -123,6 +138,7 @@ class Question(Base):
     subject: Mapped[str] = mapped_column(
         String(64), nullable=False, server_default="math"
     )
+    english_question_kind: Mapped[str | None] = mapped_column(String(40))
     stage: Mapped[str | None] = mapped_column(String(64))
     grade: Mapped[str | None] = mapped_column(String(64))
     knowledge_points: Mapped[dict | None] = mapped_column(JSONB)

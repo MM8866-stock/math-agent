@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.services.imports.worker_leases import attempt_owner
 
 from concurrent.futures import ALL_COMPLETED, FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import nullcontext
 import contextvars
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -16,6 +17,7 @@ import json
 import logging
 import os
 import random
+import re
 import struct
 import time
 import uuid
@@ -52,6 +54,7 @@ from app.services.imports.english_recognition import (
     build_english_zjw_vision_prompt,
     english_candidate_evidence,
     english_zjw_fingerprint_fields,
+    is_english_audio_kind,
     is_english_bundle,
     is_english_subject,
     resolve_english_question_type,
@@ -533,6 +536,67 @@ def _should_pause_between_questions(edition: str, question_key: str, page_host_k
     return edition == "annotated" or question_key in page_host_keys
 
 
+_ENGLISH_AUDIO_LABELS = frozenset({
+    "听力", "听力题", "听力理解", "听力选择", "听力选择题", "听力填空", "听力填空题",
+    "听力判断题", "听力排序题", "听力测试", "听写", "听说", "听说测试", "听说题",
+    "口语", "口语题", "口语测试", "口语考试", "口试", "口语表达",
+    "listening", "listening comprehension", "speaking", "oral test",
+    "listening and speaking",
+})
+
+
+def is_english_audio_source(hints: dict | None) -> bool:
+    """只认站点明确的栏目/题型分类，不扫描题干，也不依赖听力在卷中的位置。"""
+    if not isinstance(hints, dict):
+        return False
+    for field in ("section_title", "question_type_source"):
+        label = hints.get(field)
+        if not isinstance(label, str):
+            continue
+        # 站点用“听力选择题-短对话”等父类-子类标签；栏目有时保留大题编号。
+        label = re.sub(r"^\s*(?:[一二三四五六七八九十]+|[0-9]+|[IVX]+)[、.．]\s*", "", label)
+        category = label.partition("-")[0].strip().casefold()
+        if category in _ENGLISH_AUDIO_LABELS or is_english_audio_kind(category):
+            return True
+    return False
+
+
+def _english_written_questions(job, questions: list[dict], state: dict) -> list[dict]:
+    """保留来源题序与题键。重试复用同一输入下已经确认的听说分类，不再请求模型。"""
+    progress = dict(state.get("questions") or {})
+    written = []
+    for question in questions:
+        key = question["question_key"]
+        saved = progress.get(key) or {}
+        excluded = is_english_audio_source(question.get("source_hints"))
+        if (
+            not excluded and saved.get("status") == "skipped" and saved.get("bundle_hash")
+            and is_english_audio_kind(saved.get("english_question_kind"))
+        ):
+            identity = {"bundle_hash": saved["bundle_hash"], "source_hints": question.get("source_hints")}
+            excluded = saved.get("input_fingerprint") == _input_fingerprint(
+                identity, question["content_hash"], job.stage_inputs,
+            )
+        if not excluded:
+            cached = _cached(job, question)
+            if not cached or not is_english_audio_kind(cached.get("english_question_kind")):
+                written.append(question)
+                continue
+            saved = {**saved, "english_question_kind": cached["english_question_kind"]}
+        if saved:
+            # 保留历史调用预算；旧缓存中的听力不再计入笔试完成数。
+            progress[key] = {**saved, "status": "skipped", "substage": "english_audio_excluded"}
+    state["questions"] = progress
+    state["excluded_english_audio_count"] = len(questions) - len(written)
+    return written
+
+
+def _no_written_questions() -> ImportStageError:
+    return ImportStageError(
+        "QUESTION_EXTRACT_EMPTY", "本卷仅包含听力或口语题，没有可导入的英语笔试题", retryable=False,
+    )
+
+
 def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
     job = _locked(db, job_id, token)
     frozen_inputs = deepcopy(job.stage_inputs or {})
@@ -603,15 +667,20 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
 
     # 仅对未缓存题目按主机长连接预取去重图片（含跨卷公式磁盘缓存命中），避免 150+ 次重复建连。
     job = _locked(db, job_id, token)
-    _check_saved_materials(db, job, questions)
     states = dict(job.stage_states or {})
     state = dict(states["extracting_questions"])
+    english = is_english_subject(frozen_inputs)
+    if english:
+        questions = _english_written_questions(job, questions, state)
+    _check_saved_materials(db, job, questions)
     state.update(question_count=len(questions), finished_count=sum(
         _cached(job, question) is not None for question in questions
     ))
     states["extracting_questions"] = state
     job.stage_states = states
     db.commit()
+    if english and not questions:
+        raise _no_written_questions()
     job = _locked(db, job_id, token)
     if use_mineru and jar is None and any(_cached(job, question) is None for question in questions):
         jar = _cookie_for(db, job)
@@ -672,7 +741,9 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
     if use_concurrent:
         from app.services.zjw.solution_overlap import overlap_last_wave
 
-        with overlap_last_wave(db, job_id, token, frozen_inputs, questions) as on_sources_ready:
+        # 英语须先确认最后一批的听说分类，再生成定位页表，避免封存被排除的答案页。
+        overlap = nullcontext() if english else overlap_last_wave(db, job_id, token, frozen_inputs, questions)
+        with overlap as on_sources_ready:
             results, calls = _run_concurrent_pipeline(
                 db,
                 job_id,
@@ -760,6 +831,10 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
             calls += 1
             _save_question(db, job_id, token, question["question_key"], prepared, result, frozen_inputs)
             results.append(result)
+    if english:
+        results = [r for r in results if not is_english_audio_kind(r.get("english_question_kind"))]
+        if not results:
+            raise _no_written_questions()
     if use_mineru:
         from app.services.zjw.solution_batches import attach_solution_detections
 
@@ -2105,6 +2180,8 @@ def _insert_candidate(db, job, result: dict, *, created_uploads: list[StoredUplo
     stage_inputs = getattr(job, "stage_inputs", None)
     is_physics = is_physics_subject(stage_inputs) or "physics_question_kind" in result
     is_english = (not is_physics) and (is_english_subject(stage_inputs) or bool(result.get("resolved_question_type")))
+    if is_english and is_english_audio_kind(result.get("english_question_kind")):
+        raise ImportStageError("QUESTION_EXTRACT_EMPTY", "英语听力或口语题不导入笔试题库", retryable=False)
     if result.get("recognition_failure"):
         question_type = QuestionType.unknown
     elif is_english or is_physics:
@@ -2293,6 +2370,21 @@ def _save_question(db, job_id, token, key, prepared, result, frozen_inputs) -> N
         raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本次识别输入快照已变化", retryable=False)
     if result["input_fingerprint"] != _input_fingerprint(prepared["bundle"], prepared["content_hash"], job.stage_inputs or {}):
         raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本题识别输入已变化", retryable=False)
+    if is_english_subject(frozen_inputs) and is_english_audio_kind(result.get("english_question_kind")):
+        # 来源没有明确标签，视觉识别才判定为听说。仅记录分类与调用凭证，不保存题文和图片。
+        state = dict(job.stage_states["extracting_questions"])
+        progress = dict(state.get("questions") or {})
+        progress[key] = {
+            **progress.get(key, {}), "status": "skipped", "substage": "english_audio_excluded",
+            "english_question_kind": result["english_question_kind"],
+            "input_fingerprint": result["input_fingerprint"], "bundle_hash": prepared["bundle"]["bundle_hash"],
+        }
+        state.update(questions=progress, question_count=state["question_count"] - 1,
+                     excluded_english_audio_count=state["excluded_english_audio_count"] + 1,
+                     attempt_expires_at=_expiry(inputs=frozen_inputs))
+        job.stage_states = {**job.stage_states, "extracting_questions": state}
+        db.commit()
+        return
     bundle = json.loads(json.dumps(prepared["bundle"]))
     image_ids = []
     for part, content in zip(bundle["parts"], prepared["images"]):

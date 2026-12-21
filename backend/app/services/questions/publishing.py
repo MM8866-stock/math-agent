@@ -41,6 +41,7 @@ from app.services.questions.source_review import (
     is_mineru_region_job,
     option_figure_gate_applies,
     published_source,
+    require_written_kind,
 )
 from app.services.subjects import (
     frozen_job_subject,
@@ -179,6 +180,10 @@ def publish_candidate(
         candidate.duplicate_evidence = duplicate_evidence
         _audit(db, candidate, paper_id, job_id, "question.review_required", review_policy_version, duplicate_evidence)
         return Publication(None, None)
+    try:
+        english_kind = require_written_kind(expected_subject, candidate)
+    except BusinessError as exc:
+        raise PublishingError(exc.message) from exc
     if kind == "duplicate":
         if duplicate_question_id is None:
             raise PublishingError("duplicate target is required")
@@ -189,6 +194,8 @@ def publish_candidate(
             raise PublishingError("duplicate target is unavailable")
         if not same_subject(expected_subject, duplicate_target.subject):
             raise PublishingError("duplicate target subject conflict")
+        if english_kind and duplicate_target.english_question_kind != english_kind:
+            raise PublishingError("重复题与来源的英语笔试题型不一致")
         candidate.status = CandidateStatus.duplicate
         candidate.duplicate_of_question_id = duplicate_question_id
         candidate.duplicate_similarity = (duplicate_evidence or {}).get("similarity")
@@ -225,6 +232,8 @@ def publish_candidate(
             raise PublishingError("published question is unavailable")
         if not same_subject(expected_subject, question.subject):
             raise PublishingError("published question subject conflict")
+        if english_kind and question.english_question_kind != english_kind:
+            raise PublishingError("已发布题与来源的英语笔试题型不一致")
         if comparable_content_hash(original or question, source=candidate) != comparable_content_hash(candidate):
             raise PublishingError("published question content hash conflict")
         candidate.status = CandidateStatus.approved
@@ -265,6 +274,7 @@ def publish_candidate(
         question_grade = source_paper.grade if source_paper is not None else None
     question = Question(
         question_type=candidate.question_type,
+        english_question_kind=english_kind,
         stem_text=candidate.stem_text,
         options_json=options_for_question(candidate, figures),
         answer_text=candidate.answer_text,

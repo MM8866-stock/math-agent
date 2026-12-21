@@ -116,6 +116,8 @@ def _has_nonempty_answer(q: object) -> bool:
 
 def eligible_target_for(question: object, target: object) -> bool:
     """组卷资格与唯一答案保护：不能让缺学段或缺答案的旧主记录吞掉更有价值的新增题。"""
+    if getattr(question, "english_question_kind", None) != getattr(target, "english_question_kind", None):
+        return False
     if explicit_high_school_math(question) and not explicit_high_school_math(target):
         return False
     if _has_nonempty_answer(question) and not _has_nonempty_answer(target):

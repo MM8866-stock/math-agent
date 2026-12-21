@@ -8,7 +8,7 @@
      语篇/共享词库/有序小题或空位及各小题局部选项整体保留在 ``stem_markdown``，顶层 ``options`` 必须为 ``[]``，不截断 I—K；
    - 完整的独立普通单选（``single_choice`` / ``listening_choice``）保留顶层 ``options``（A—H）及纯图选项 ``option_label`` 绑定；
    - 答案逐号原样保留在 ``answer``，缺失留空，严禁解题或补写答案/解析；
-   - 听力缺必需音频、跨来源缺少共享语篇或归属无法证明时，显式写入受控 ``problems`` 并标疑转人工；
+   - 听力和口语只定位分类，导入时排除。笔试跨来源缺少共享语篇或归属无法证明时标疑转人工；
    - 英语与数学共用自动审核和整卷发布规则，保留材料缺失、题型或归属不明等人工核对要求。
 """
 
@@ -23,9 +23,9 @@ from typing import Any
 from app.models.question import QuestionType
 from app.services.subjects import ENGLISH_SUBJECT, is_english_subject as _is_english_subject_code
 
-ENGLISH_LAYOUT_PROMPT_VERSION = "english-layout-v6-shanghai-v1"
-ENGLISH_PDF_EXTRACT_PROMPT_VERSION = "english-pdf-extract-shanghai-v1"
-ENGLISH_ZJW_EXTRACT_PROMPT_VERSION = "english-zjw-extract-shanghai-v1"
+ENGLISH_LAYOUT_PROMPT_VERSION = "english-layout-v6-shanghai-v2"
+ENGLISH_PDF_EXTRACT_PROMPT_VERSION = "english-pdf-extract-shanghai-v2"
+ENGLISH_ZJW_EXTRACT_PROMPT_VERSION = "english-zjw-extract-shanghai-v2"
 
 TOP_LEVEL_CHOICE_KINDS: frozenset[str] = frozenset({
     "single_choice",
@@ -47,6 +47,7 @@ SUBJECTIVE_ENGLISH_KINDS: frozenset[str] = frozenset({
     "translation",
     "guided_writing",
     "listening_group",
+    "speaking",
     "other_subjective",
 })
 
@@ -67,6 +68,11 @@ ENGLISH_PROBLEM_FLAGS: frozenset[str] = frozenset({
 ENGLISH_REVIEW_PROBLEMS = ENGLISH_PROBLEM_FLAGS | {"english_question_kind_unverified"}
 
 
+def is_english_audio_kind(kind: object) -> bool:
+    """仅排除明确标记为听力或口语的题组。"""
+    return isinstance(kind, str) and (kind in LISTENING_ENGLISH_KINDS or kind == "speaking")
+
+
 def english_candidate_evidence(result: Mapping[str, Any]) -> dict[str, Any]:
     """仅将英语特有的材料与题型风险标记为必须人工核对，其余沿用通用审核规则。"""
     evidence: dict[str, Any] = {"subject": ENGLISH_SUBJECT}
@@ -75,7 +81,7 @@ def english_candidate_evidence(result: Mapping[str, Any]) -> dict[str, Any]:
         evidence["english_question_kind"] = kind
     if (
         "english_question_kind" not in evidence
-        or kind in LISTENING_ENGLISH_KINDS
+        or is_english_audio_kind(kind)
         or not ENGLISH_REVIEW_PROBLEMS.isdisjoint(result["problems"])
     ):
         evidence["requires_human_review"] = True
@@ -92,6 +98,7 @@ _ORDERED_KINDS_TEXT = (
     "listening_choice（独立单题听力选择）、"
     "listening_fill（听力填空/听写填词）、"
     "listening_group（听力长对话或短文多题组）、"
+    "speaking（要求朗读、口头回答、口头复述等口语或听说机考任务，不含书面回答和书面写作）、"
     "grammar_fill（语法填空，含语篇语法填空或单句语法词形填空）、"
     "vocabulary_bank（选词填空/十选九/十一选十，含共享词库如 A—K）、"
     "blank_filling（首字母填空/选词变形/完成句子填空）、"
@@ -101,7 +108,9 @@ _ORDERED_KINDS_TEXT = (
     "summary_writing（概要写作，原语篇+写作要求）、"
     "translation（中译英翻译单题或整组）、"
     "guided_writing（指导性写作/应用文/作文）、"
-    "other_subjective（其他英语读写主观题）"
+    "other_subjective（其他英语读写主观题）。"
+    "按实际任务细分题型，六选四用 sentence_restoration，十一选十用 vocabulary_bank，勿笼统归为填空或单选。"
+    "听力与口语须独立标识以便跳过，不可混入笔试题组；阅读或作文中提及听说不属于听说测试"
 )
 
 
@@ -429,7 +438,9 @@ def resolve_bundle_english_meta(job: object, bundle: Mapping[str, object]) -> di
         "subject": ENGLISH_SUBJECT,
         "english_question_kind": valid_kind if same_source else None,
         "unverified_english_question_kind": valid_kind if not same_source else None,
-        "english_problems": list(dict.fromkeys(problems)),
+        "english_problems": list(dict.fromkeys(
+            p for p in problems if same_source or p != "listening_audio_missing"
+        )),
         "verified": same_source,
     }
 

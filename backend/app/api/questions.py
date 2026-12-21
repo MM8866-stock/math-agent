@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import Identity, get_current_identity, require_admin
 from app.database import get_async_session
 from app.models import Question, QuestionQuality, QuestionType
+from app.models.question import EnglishWrittenKind
 from app.schemas.question import QuestionPatch
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.services.papers.pilot import attach_question_pilot_solution
@@ -56,6 +57,7 @@ async def question_list(
     q: str | None = None,
     subject: str | None = None,
     question_type: QuestionType | None = None,
+    english_question_kind: EnglishWrittenKind | None = None,
     grade: str | None = None,
     exam_year: int | None = None,
     region: str | None = None,
@@ -82,6 +84,7 @@ async def question_list(
         q=q,
         subject=subject,
         question_type=question_type,
+        english_question_kind=english_question_kind,
         grade=grade,
         exam_year=exam_year,
         region=region,

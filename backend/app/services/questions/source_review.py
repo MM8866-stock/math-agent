@@ -54,7 +54,8 @@ from app.services.questions.figure_roles import figures_with_source_roles, sourc
 from app.services.questions.import_identity import lock_import_identity
 from app.services.questions.option_figures import unbound_option_labels
 from app.services.imports.job_ownership import job_creator_id, initial_job_creator_clause
-from app.services.subjects import frozen_job_subject, same_subject
+from app.models.question import ENGLISH_WRITTEN_KINDS
+from app.services.subjects import frozen_job_subject, is_english_subject, same_subject
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.tracing import ensure_entity_trace
 from app.services.questions.embeddings import ensure_embedding_trace, mark_embedding_content_changed
@@ -414,6 +415,18 @@ def _human_bound_formula_figure(candidate: object, evidence: dict) -> bool:
         if isinstance(item, dict) and item.get("artifact_id") and item.get("role") in {"stem", "solution"}
     }
     return bool(bound - refs)
+
+
+def require_written_kind(subject: str, candidate, *targets: Question) -> str | None:
+    """仅允许有明确笔试题型的英语候选批准、关联或定稿。"""
+    if not is_english_subject(subject):
+        return None
+    kind = (candidate.split_evidence or {}).get("english_question_kind")
+    if kind not in ENGLISH_WRITTEN_KINDS:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "英语题缺少有效笔试题型，请核对来源并重新识别，听力和口语不入库")
+    if any(target.english_question_kind != kind for target in targets):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "英语笔试题型与正式题不一致，请核对来源和题型")
+    return kind
 
 
 def approval_blockers(candidate: object, *, human_formula_review: bool = False) -> list[str]:
@@ -1153,6 +1166,7 @@ def finalize_reviewed_import(
                     paper.subject, resolved_target.subject
                 ):
                     raise BusinessError(ErrorCode.VERSION_CONFLICT, "终审挂接题目与试卷学科不一致")
+                require_written_kind(paper.subject, candidate, question, resolved_target)
                 if ai_review and system_decision and (
                     (
                         (candidate.split_evidence or {}).get("published_question_id") not in (None, str(question.id))

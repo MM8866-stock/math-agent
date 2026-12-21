@@ -56,11 +56,12 @@ from app.services.questions.source_review import (
     private_review_candidate,
     refresh_routing_counts,
     remember_human_decision,
+    require_written_kind,
     reviewable_job_clause,
     revoke_content_approval,
     structural_fields,
 )
-from app.services.subjects import frozen_job_subject, same_subject
+from app.services.subjects import frozen_job_subject, is_english_subject, same_subject
 from app.utils.errors import BusinessError, ErrorCode, coerce_enum
 from app.utils.tracing import ensure_entity_trace
 from app.services.questions.regeneration import rejection_advice
@@ -234,6 +235,30 @@ async def update_candidate(
         # audit, provenance or embedding mutation; text-only edits are not exempt.
         await db.run_sync(lambda sync: _load_bundle_with_context(sync, locked.job, candidate, expected_hash=bundle_hash))
     changes: dict[str, dict[str, object]] = {}
+    if "english_question_kind" in values:
+        from app.models.question import ENGLISH_WRITTEN_KINDS
+        from app.services.imports.english_recognition import resolve_english_question_type
+
+        kind = values.pop("english_question_kind")
+        evidence = candidate.split_evidence or {}
+        if (locked is None or not is_english_subject(locked.paper.subject)
+                or not is_english_subject(frozen_job_subject(locked.job.stage_inputs))
+                or candidate.status != CandidateStatus.review_required
+                or evidence.get("english_question_kind") or kind not in ENGLISH_WRITTEN_KINDS
+                or evidence.get("published_question_id")):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "仅能补录待审核英语题缺失的笔试题型")
+        if is_mineru_region_candidate(candidate):
+            assert_review_tokens(candidate, bundle_hash, content_hash)
+        options = values.get("options_json", candidate.options_json)
+        has_options = bool(options.get("options") if isinstance(options, dict) else options)
+        if has_options != (kind == "single_choice"):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "仅独立单选使用顶层选项，题组内的选项请保留在题干中")
+        values["question_type"] = resolve_english_question_type(kind, has_options=has_options).value
+        changes["english_question_kind"] = {"old": None, "new": kind}
+        candidate.split_evidence = {
+            **evidence, "english_question_kind": kind, "requires_human_review": True,
+            "problems": [p for p in evidence.get("problems") or [] if p != "english_question_kind_unverified"],
+        }
     if "options_json" in values:
         from app.services.questions.option_figures import assert_option_identity
         assert_option_identity(values["options_json"])
@@ -291,7 +316,7 @@ async def update_candidate(
             ErrorCode.VALIDATION_ERROR,
             "Choice questions require options",
         )
-    structural = set(changes) & structural_fields()
+    structural = set(changes) & (structural_fields() | {"english_question_kind"})
     if structural & {"figures", "options_json"}:
         # 配图上的选项标签必须指向实际存在的选项标签；空文本选项缺绑定由
         # revoke_content_approval 的 problems 明确标记并阻塞批准。
@@ -381,6 +406,7 @@ async def approve_candidate(
         paper.subject, job_subject
     ):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "试卷学科与导入任务冻结学科不一致")
+    require_written_kind(paper.subject, candidate)
     if is_mineru_region_candidate(candidate):
         return await _approve_mineru_candidate(
             db,
@@ -395,6 +421,7 @@ async def approve_candidate(
     if existing is not None:
         if not same_subject(paper.subject, existing.subject):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "已关联正式题与试卷学科不一致")
+        require_written_kind(paper.subject, candidate, existing)
         if await db.scalar(Question.has_merged_sources(existing.id)) is not None:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "该题已由多份试卷共享，不能用单卷候选覆盖")
         if question_version is None or existing.version != question_version:
@@ -571,6 +598,7 @@ async def link_duplicate(
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "试卷学科与导入任务冻结学科不一致")
     if not same_subject(paper.subject, question.subject):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "不能将候选题关联到其他学科的正式题")
+    require_written_kind(paper.subject, candidate, question)
     relation = await db.scalar(
         select(PaperQuestion)
         .where(PaperQuestion.candidate_id == candidate.id)

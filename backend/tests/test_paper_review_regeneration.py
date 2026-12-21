@@ -1979,3 +1979,47 @@ async def test_ai_review_running_paper_hidden_until_routing_completes(
     }
     await db_session.commit()
     await assert_visible(expected=True)
+
+
+@pytest.mark.asyncio
+async def test_english_manual_kind_requires_source_tokens_and_written_class(client, db_session, materials):
+    paper, job, rows = await make_paper(db_session, materials, count=1)
+    paper.subject = "english"
+    job.stage_inputs = {**job.stage_inputs, "subject": "english"}
+    row = rows[0]
+    await db_session.commit()
+    payload = snapshot(row)
+    url = "/api/v1/question-candidates/" + payload.pop("id")
+    assert (await client.patch(url, json={**payload, "english_question_kind": "speaking"})).status_code in (400, 422)
+    missing = await client.patch(url, json={"version": payload["version"], "english_question_kind": "translation"})
+    assert missing.status_code in (400, 409, 422)
+    saved = await client.patch(url, json={**payload, "english_question_kind": "translation"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["english_question_kind"] == "translation"
+    await db_session.refresh(row)
+    assert row.split_evidence["english_question_kind"] == "translation"
+    assert row.split_evidence["requires_human_review"] is True
+    assert row.status == CandidateStatus.review_required
+    overwrite = await client.patch(url, json={**payload, "version": row.version, "english_question_kind": "guided_writing"})
+    assert overwrite.status_code in (400, 409, 422)
+
+
+def test_english_zjw_regeneration_preserves_written_kind(monkeypatch):
+    from app.services.zjw import question_llm as zjw
+
+    monkeypatch.setattr(zjw, "read_zjw_part_bytes", lambda *args: PNG)
+    job = SimpleNamespace(stage_inputs={"subject": "english", "source_edition": "student",
+                                       "pipeline_version": PIPELINE_ZJW_QUESTION})
+    candidate = SimpleNamespace(stem_text="Old", answer_text="", solution_text="", split_evidence={})
+    bundle = {"question_key": "q11", "question_no": "11", "source_type": "zjw_question",
+              "parts": [{"part_id": "stem", "role": "question"}], "figure_assets": [],
+              "bundle_hash": "f" * 64, "answer_state": "source_absent", "solution_state": "source_absent"}
+
+    def extractor(bundle, images, request):
+        assert "english_question_kind" in request[0]["content"][0]["text"]
+        return {**model_result(bundle, images, request), "stem_markdown": "Write about your school.",
+                "asset_decisions": [], "english_question_kind": "guided_writing"}
+
+    result = regeneration.recognize_repair(None, job, bundle, 11, "修正分母识别", candidate, extractor=extractor)
+    assert result["english_question_kind"] == "guided_writing"
+    assert result["source_order"] == 11

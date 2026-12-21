@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.models.question import EnglishWrittenKind
 from app.schemas.figures import QuestionFigure
 
 
@@ -29,6 +30,7 @@ class CandidatePatch(BaseModel):
 
     version: int = Field(ge=1)
     question_type: str | None = None
+    english_question_kind: EnglishWrittenKind | None = None
     stem_text: str | None = None
     options_json: Any | None = None
     answer_text: str | None = None
