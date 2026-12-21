@@ -44,6 +44,7 @@ from app.services.questions.regeneration import (
     queue_regeneration, regeneration_fields, saved_advice, store_rejection_advice,
 )
 from app.tasks.question_regeneration_tasks import dispatch_regeneration
+from app.services.questions.english_group import with_english_group
 from app.services.questions.figure_roles import figures_with_source_roles
 from app.services.questions.reprint_repair import ReprintRepair, apply_reprint_repair
 from app.services.questions.review import (
@@ -905,7 +906,7 @@ def _candidate(candidate, *, detail=False, job=None):
                 "content_hash": evidence.get("content_hash"),
             }
         )
-    return data
+    return with_english_group(data) if detail else data
 
 
 def _question(question):

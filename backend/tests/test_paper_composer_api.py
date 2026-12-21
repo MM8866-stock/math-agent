@@ -214,7 +214,8 @@ async def test_english_handpicked_paper_preserves_order_and_never_substitutes(co
     choice = await seed_question(subject="english", grade="高二", stem="Which sentence is correct?")
     passage = await seed_question(
         subject="english", grade="高一", question_type="subjective", english_question_kind="reading_comprehension",
-        stem="Read the following passage.\n1. Who is speaking?\n2. What does she want?",
+        stem="A visitor came to the museum.\n\n56. Who came?\nA. Ann\nB. A visitor\nC. Tom\nD. Mei"
+             "\n57. Where did they go?\nA. Park  B. Museum  C. Pool  D. Store",
     )
     foreign = await seed_question(subject="math")
     async with TestSessionLocal() as db:
@@ -239,6 +240,10 @@ async def test_english_handpicked_paper_preserves_order_and_never_substitutes(co
     preview = response.json()["preview"]
     ordered = [str(passage), str(choice)]
     assert preview["items"][0]["snapshot"]["english_question_kind"] == "reading_comprehension"
+    group = preview["items"][0]["snapshot"]["english_group"]
+    assert group["passage"] == "A visitor came to the museum."
+    assert [item["number"] for item in group["items"]] == ["56", "57"]
+    assert group["items"][1]["options"][1] == {"label": "B", "text": "Museum"}
     assert "english_question_kind" not in preview["items"][1]["snapshot"]
     assert preview["conditions"]["question_ids"] == ordered
     assert [item["source_question_id"] for item in preview["items"]] == ordered
@@ -248,6 +253,7 @@ async def test_english_handpicked_paper_preserves_order_and_never_substitutes(co
     saved = await save(composer_client, preview["id"], preview["preview_hash"])
     assert saved.status_code == 200, saved.text
     assert saved.json()["items"][0]["snapshot"]["english_question_kind"] == "reading_comprehension"
+    assert saved.json()["items"][0]["snapshot"]["english_group"] == group
     assert saved.json()["conditions"]["question_ids"] == ordered
     for invalid in (
         request(passage, foreign),

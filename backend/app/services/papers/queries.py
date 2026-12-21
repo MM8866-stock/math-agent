@@ -16,6 +16,7 @@ from app.models import (
     QuestionCandidate,
     QuestionSolutionSource,
 )
+from app.services.questions.english_group import with_english_group
 from app.services.questions.normalization import strip_original_question_no
 from app.services.questions.solution_sources import annotated_job_clause, published_target_clause
 from app.utils.errors import BusinessError, ErrorCode
@@ -138,7 +139,8 @@ async def paper_questions(db, paper_id: uuid.UUID):
             select(PaperQuestion, Question, QuestionCandidate, ImportJob.id, QuestionSolutionSource.id)
             .options(
                 load_only(PaperQuestion.source_order, PaperQuestion.question_no),
-                load_only(Question.question_number, Question.question_type, Question.stem_text, Question.quality_status),
+                load_only(Question.question_number, Question.question_type, Question.stem_text,
+                          Question.english_question_kind, Question.quality_status),
                 load_only(QuestionCandidate.status, QuestionCandidate.duplicate_of_question_id),
             )
             .join(Question, Question.id == PaperQuestion.question_id)
@@ -169,7 +171,7 @@ async def paper_questions(db, paper_id: uuid.UUID):
     ).all()
     return {
         "items": [
-            {
+            with_english_group({
                 "question_id": question.id,
                 "question_number": question.question_number,
                 "source_order": relation.source_order,
@@ -178,6 +180,7 @@ async def paper_questions(db, paper_id: uuid.UUID):
                 "solution_source_id": source_id,
                 "question_type": question.question_type.value,
                 "stem_text": strip_original_question_no(question.stem_text, relation.question_no),
+                **({"english_question_kind": question.english_question_kind} if question.english_question_kind else {}),
                 "quality_status": question.quality_status.value,
                 "candidate_id": candidate.id if candidate is not None else None,
                 "candidate_status": (
@@ -188,7 +191,7 @@ async def paper_questions(db, paper_id: uuid.UUID):
                     if candidate is not None
                     else None
                 ),
-            }
+            })
             for relation, question, candidate, annotated_job_id, source_id in rows
         ]
     }

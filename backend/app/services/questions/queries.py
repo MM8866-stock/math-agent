@@ -25,6 +25,7 @@ from app.services.questions.embeddings import (
 )
 from app.services.papers.queries import source_citation
 from app.services.questions.content_provenance import question_content_provenance
+from app.services.questions.english_group import with_english_group
 from app.services.questions.figure_references import question_figure_values
 from app.services.questions.normalization import strip_original_question_no
 from app.services.subjects import (
@@ -648,4 +649,4 @@ def serialize_question(
                 "knowledge_points": question.knowledge_points,
             }
         )
-    return result
+    return with_english_group(result)

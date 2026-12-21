@@ -294,11 +294,32 @@ async def test_review_context_returns_candidate_source_and_formal_question(
     assert body["paper"] == {
         "id": str(paper.id),
         "paper_title": paper.paper_title,
+        "subject": "math",
         "standard_file_id": None,
         "source_url": None,
     }
     assert body["formal_question"]["id"] == str(question.id)
     assert body["formal_question"]["quality_status"] == "provisional"
+
+
+@pytest.mark.asyncio
+async def test_english_candidate_review_shows_cloze_without_changing_editable_text(client, db_session):
+    raw = "She ___41___ home.\n\n41.A. ran  B. runs  C. walked  D. goes"
+    paper, _, candidate = await _make_candidate(db_session, stem_text=raw, with_embedding=False)
+    paper.subject = "english"
+    candidate.split_evidence = {"english_question_kind": "cloze"}
+    candidate.question_type = QuestionType.subjective
+    candidate.options_json = None
+    await db_session.flush()
+    response = await client.get(f"/api/v1/question-candidates/{candidate.id}/review-context")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["paper"]["subject"] == "english"
+    assert body["candidate"]["stem_text"] == raw
+    group = body["candidate"]["english_group"]
+    assert group["passage"] == "She ___41___ home."
+    assert [item["number"] for item in group["items"]] == ["41"]
+    assert group["items"][0]["options"][2] == {"label": "C", "text": "walked"}
 
 
 @pytest.mark.asyncio

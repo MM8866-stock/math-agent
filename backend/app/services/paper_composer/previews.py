@@ -38,6 +38,7 @@ from app.services.paper_composer.selection import (
     select_locked_candidates,
 )
 from app.services.paper_composer.session import begin_composer_transaction, database_error_chain
+from app.services.questions.english_group import with_english_group
 from app.utils.errors import BusinessError, ErrorCode
 
 ALGORITHM_VERSION = "composer-v1"
@@ -135,7 +136,7 @@ async def paper_view(db: AsyncSession, paper: ComposedPaper, *, actor: Identity)
             id=item.id, position=item.position, snapshot_id=item.snapshot_id,
             source_question_id=item.source_question_id,
             source_available=item.source_question_id in available,
-            snapshot=frozen_json(snapshot.payload),
+            snapshot=with_english_group(frozen_json(snapshot.payload)),
         ) for item, snapshot in rows],
     )
 
