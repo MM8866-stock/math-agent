@@ -2,6 +2,7 @@
 
 import csv
 import json
+import sys
 from collections import Counter
 
 import pytest
@@ -10,6 +11,7 @@ from app.services.knowledge_research.gold.sample import MANIFEST, rows
 from app.services.knowledge_research.gold.score import (
     agreement,
     labels,
+    main,
     metrics,
     predictions,
     report,
@@ -135,10 +137,47 @@ def test_label_formats_and_invalid_files(tmp_path):
         '{"x":{},"x":{}}',
         '{"x":{"families":["Z"]}}',
         '{"x":{"difficulty":"难"}}',
+        '{"x":{"family_source":[]}}',
+        '{"x":{"difficulty_source":{}}}',
     ):
         path.write_text(text)
         with pytest.raises(ValueError):
             predictions(path, {"x"}, {"A"})
+
+
+def test_source_coverage_does_not_depend_on_annotation_progress():
+    gold = {k: marked(k, grade="") for k in "abcd"}
+    ai = {
+        "a": dict(families=["A", "B", "C"], family_source="规则重放", s5a=[]),
+        "b": dict(families=[], family_source="规则重放", s7="未召回"),
+        "c": dict(whole_difficulty="简单", difficulty=None),
+        "d": dict(difficulty="较难"),
+    }
+    result = metrics(list(gold), gold, ai, {}, {})
+    assert result["预测覆盖（含未标注）"] == {
+        "题族排名来源": {"规则重放": 2},
+        "有候选": 1,
+        "满三候选": 1,
+        "S5A历史记录": 1,
+        "S7历史记录": 1,
+        "可比难度": 1,
+    }
+    assert result["拒判率"]["分母"] == result["难度完全一致率"]["分母"] == 0
+
+
+def test_report_cannot_overwrite_teacher_export(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "初标.json"
+    path.write_text("[]")
+    output = tmp_path / "报告.json"
+    output.symlink_to(path)
+    monkeypatch.setattr(
+        sys, "argv", ["score", str(path), "ai.json", "--output", str(output)]
+    )
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    assert "不能覆盖" in capsys.readouterr().err
+    assert path.read_text() == "[]"
 
 
 def test_frozen_sample_and_retest_quotas():

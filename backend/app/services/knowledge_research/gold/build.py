@@ -216,7 +216,13 @@ def generate(main, selected, catalog):
         )
         data = json.dumps(payload, ensure_ascii=False).replace("<", r"\u003c")
         (OUT / f"{name}.html").write_text(html.replace("/*DATA*/", data))
-    ai = {x["public"]["id"]: x["prediction"] for x in selected}
+    ai = {
+        x["public"]["id"]: {
+            **x["prediction"],
+            "family_source": "S5-B 288 族题干规则离线重放（recommend_14m）",
+        }
+        for x in selected
+    }
     (OUT / "predictions.json").write_text(json.dumps(ai, ensure_ascii=False, indent=2))
     with (OUT / "难度缺口.csv").open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)

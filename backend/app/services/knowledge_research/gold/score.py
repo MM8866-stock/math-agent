@@ -2,7 +2,8 @@
 
 python -m app.services.knowledge_research.gold.score 初标.json predictions.json --repeat 复标.csv
 --ai-repeat 可另外传同格式第二轮预测。预测 JSON 以 UUID/小问 为键，
-families 为按置信度排序的题族 ID 数组，[] 表示拒判，缺字段表示未评。
+families 为按推荐顺序排列的题族 ID 数组，[] 表示拒判，缺字段表示未评。
+family_source 标明排名来源。生成器用 S5-B 规则重放，s5a 与 s7 单独保留历史记录。
 difficulty 取四档中文名或 null。评分不读取数据库，也不调用模型。
 """
 
@@ -88,6 +89,10 @@ def predictions(path, expected, catalog):
         if (
             not isinstance(p, dict)
             or p.get("difficulty") not in (None, *GRADES)
+            or any(
+                p.get(k) is not None and not isinstance(p[k], str)
+                for k in ("family_source", "difficulty_source")
+            )
             or any(
                 p.get(k) is not None and not choices(p[k], catalog)
                 for k in ("families", "s5a")
@@ -176,6 +181,20 @@ def metrics(ids, gold, ai, repeat, again):
             by_source[ai[k].get("difficulty_source") or "未注明"].append(k)
     return {
         "样本数": len(ids),
+        "预测覆盖（含未标注）": {
+            "题族排名来源": dict(
+                Counter(
+                    ai[k].get("family_source") or "未注明"
+                    for k in ids
+                    if ai.get(k, {}).get("families") is not None
+                )
+            ),
+            "有候选": sum(bool(ai.get(k, {}).get("families")) for k in ids),
+            "满三候选": sum(len(ai.get(k, {}).get("families") or []) >= 3 for k in ids),
+            "S5A历史记录": sum(ai.get(k, {}).get("s5a") is not None for k in ids),
+            "S7历史记录": sum(ai.get(k, {}).get("s7") is not None for k in ids),
+            "可比难度": sum(bool(ai.get(k, {}).get("difficulty")) for k in ids),
+        },
         "标注状态": dict(status),
         "题族缺结果": len(valid) - len(evaluated),
         "仅需新题族": sum(not gold[k]["families"] for k in valid),
@@ -266,6 +285,13 @@ def main():
     parser.add_argument("--ai-repeat", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    inputs = (args.gold, args.ai, args.repeat, args.ai_repeat, MANIFEST)
+    if (
+        args.output
+        and args.output.exists()
+        and any(path and args.output.samefile(path) for path in inputs)
+    ):
+        parser.error("评分报告不能覆盖标注、预测或抽样清单")
     manifest = {r["题目ID"] + "/" + r["小问"]: r for r in rows(MANIFEST)}
     subset = {k for k, r in manifest.items() if r["复标"] == "1"}
     catalog = load_s5b()[0]
