@@ -45,6 +45,7 @@ from app.services.questions.regeneration import (
 )
 from app.tasks.question_regeneration_tasks import dispatch_regeneration
 from app.services.questions.english_group import with_english_group
+from app.services.questions.english_passage import READING, candidate_reading_passage
 from app.services.questions.figure_roles import figures_with_source_roles
 from app.services.questions.reprint_repair import ReprintRepair, apply_reprint_repair
 from app.services.questions.review import (
@@ -145,7 +146,7 @@ async def patch_rejection(
                               action="review.rejection_updated", reason=body.reason)
     job = await db.get(ImportJob, candidate.import_job_id)
     await db.flush()
-    payload = _candidate(candidate, detail=True, job=job)
+    payload = await _candidate_detail(db, candidate, job=job)
     await db.commit()
     return payload
 
@@ -161,7 +162,7 @@ async def regenerate_candidate(
                                       content_hash=body.content_hash, reason=body.reason)
     job = await db.get(ImportJob, candidate.import_job_id)
     await db.flush()
-    payload = _candidate(candidate, detail=True, job=job)
+    payload = await _candidate_detail(db, candidate, job=job)
     await db.commit()
     if queued:
         dispatch_regeneration(candidate.id, candidate.split_evidence["regeneration"]["id"])
@@ -190,7 +191,7 @@ async def reparse_candidate(
     await authorize_review_candidate(db, candidate, identity)
     if str(body.operation_id) in ((candidate.split_evidence or {}).get("reparse_operations") or []):
         job = await db.get(ImportJob, candidate.import_job_id)
-        return _candidate(candidate, detail=True, job=job)
+        return await _candidate_detail(db, candidate, job=job)
     candidate = await candidate_for_mutation(db, candidate_id, identity)
     repeated = str(body.operation_id) in ((candidate.split_evidence or {}).get("reparse_operations") or [])
     if not repeated:
@@ -202,7 +203,7 @@ async def reparse_candidate(
     if queued:
         dispatch_regeneration(candidate.id, candidate.split_evidence["regeneration"]["id"])
     job = await db.get(ImportJob, candidate.import_job_id)
-    return _candidate(candidate, detail=True, job=job)
+    return await _candidate_detail(db, candidate, job=job)
 
 
 @router.get("/reviews")
@@ -349,7 +350,7 @@ async def review_context(
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Candidate review context not found")
     candidate, paper, relation, question = row
     job = await db.get(ImportJob, candidate.import_job_id)
-    data = _candidate(candidate, detail=True, job=job)
+    data = await _candidate_detail(db, candidate, job=job)
     data["rejection_reason"] = await saved_advice(db, candidate)
     return {
         "candidate": data,
@@ -407,7 +408,7 @@ async def patch_candidate(
     )
     job = await db.get(ImportJob, candidate.import_job_id)
     await db.flush()
-    payload = _candidate(candidate, detail=True, job=job)
+    payload = await _candidate_detail(db, candidate, job=job)
     await db.commit()
     if vector_content_changed:
         with trace_context(normalize_trace_id(getattr(candidate, "embedding_trace_id", None)) or candidate.id.hex):
@@ -491,7 +492,7 @@ async def duplicate(
     )
     job = await db.get(ImportJob, candidate.import_job_id)
     await db.flush()
-    payload = _candidate(candidate, detail=True, job=job)
+    payload = await _candidate_detail(db, candidate, job=job)
     await db.commit()
     return payload
 
@@ -516,7 +517,7 @@ async def reject(
     )
     job = await db.get(ImportJob, candidate.import_job_id)
     await db.flush()
-    payload = _candidate(candidate, detail=True, job=job)
+    payload = await _candidate_detail(db, candidate, job=job)
     await db.commit()
     return payload
 
@@ -734,7 +735,7 @@ async def update_solution_figures(
                           "candidate_version": body.version, "result_version": candidate.version},
             )
             await db.flush()
-        payload = _candidate(candidate, detail=True, job=job)
+        payload = await _candidate_detail(db, candidate, job=job)
     except Exception:
         await db.rollback()
         for upload in created:
@@ -849,6 +850,15 @@ def _presentation(candidate: QuestionCandidate) -> dict:
         figures=figures_with_source_roles(candidate.figures, candidate.split_evidence),
     )
 
+
+
+async def _candidate_detail(db, candidate, *, job):
+    data = _candidate(candidate, detail=True, job=job)
+    if data["english_question_kind"] == READING:
+        passage = await candidate_reading_passage(db, candidate)
+        if passage:
+            data["english_reading_passage"] = passage
+    return data
 
 
 def _candidate(candidate, *, detail=False, job=None):

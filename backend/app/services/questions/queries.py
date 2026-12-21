@@ -26,6 +26,9 @@ from app.services.questions.embeddings import (
 from app.services.papers.queries import source_citation
 from app.services.questions.content_provenance import question_content_provenance
 from app.services.questions.english_group import with_english_group
+from app.services.questions.english_passage import (
+    READING, ReadingPassage, formal_reading_passages, passage_filter, question_passage_fields,
+)
 from app.services.questions.figure_references import question_figure_values
 from app.services.questions.normalization import strip_original_question_no
 from app.services.subjects import (
@@ -147,6 +150,7 @@ async def list_questions(
     q=None,
     subject=None,
     question_type=None,
+    english_reading_passage: ReadingPassage | None = None,
     english_question_kind=None,
     grade=None,
     exam_year=None,
@@ -188,6 +192,10 @@ async def list_questions(
     statement = select(Question).where(Question.merged_into_id.is_(None))
     if processing_status:
         statement = statement.where(processing == processing_status)
+    if english_reading_passage is not None:
+        if english_question_kind not in (None, READING) or question_type not in (None, "subjective"):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "英语阅读篇别仅限阅读理解题组")
+        english_question_kind = READING
     if english_question_kind is not None:
         if subject is not None and shanghai_rollout_subject_code(subject) != "english":
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "英语笔试题型仅限英语学科")
@@ -287,6 +295,12 @@ async def list_questions(
                 )
             )
         )
+    passages = None
+    if english_reading_passage is not None:
+        # 先缩小到符合其余筛选条件的阅读题，再按完整来源卷核对篇别，最后计数、分页。
+        reading_ids = list(await db.scalars(statement.with_only_columns(Question.id)))
+        passages = await formal_reading_passages(db, reading_ids)
+        statement = statement.where(passage_filter(passages, english_reading_passage))
     total = await db.scalar(select(func.count()).select_from(statement.subquery()))
     rows = (
         await db.execute(
@@ -304,6 +318,8 @@ async def list_questions(
     question_ids = [row[0].id for row in rows]
     display_numbers = await _paper_numbers(db, question_ids)
     sources = await _paper_sources(db, question_ids)
+    if passages is None:
+        passages = await formal_reading_passages(db, [row[0].id for row in rows if row[0].english_question_kind == READING])
     return {
         "items": [
             {
@@ -314,6 +330,7 @@ async def list_questions(
                     question_no=display_numbers.get(question.id),
                 ),
                 "sources": sources.get(question.id, []),
+                **({"english_reading_passage": passages[question.id]} if question.id in passages else {}),
                 "processing_status": state,
                 "has_answer_text": has_answer,
                 "has_solution_text": has_solution,
@@ -325,7 +342,7 @@ async def list_questions(
     }
 
 
-async def question_detail(db, question_id: uuid.UUID):
+async def question_detail(db, question_id: uuid.UUID, *, paper_id: uuid.UUID | None = None):
     # Keep the question row stable while the projection reads its related
     # paper count and normalized figure references.
     """返回正式题详情：配图、试卷数与展示题号。"""
@@ -338,6 +355,7 @@ async def question_detail(db, question_id: uuid.UUID):
     figures = await question_figure_values(db, question.id)
     display_numbers = await _paper_numbers(db, [question.id])
     return {
+        **await question_passage_fields(db, question, paper_id=paper_id),
         **serialize_question(question, paper_count=paper_count or 0, figures=figures,
                              question_no=display_numbers.get(question.id)),
         **({"merged_from_id": question_id} if question.id != question_id else {}),

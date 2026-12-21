@@ -29,6 +29,7 @@ from app.services.composer_snapshots.storage import (
 from app.services.composer_snapshots.types import CapturedFigure, CapturedQuestion
 from app.services.metadata.snapshot import canonical_hash
 from app.services.questions.content_provenance import question_content_provenance
+from app.services.questions.english_passage import READING, ReadingPassage, formal_reading_passages
 from app.services.questions.figure_references import (
     normalize_question_figures, question_figure_values,
 )
@@ -254,6 +255,7 @@ async def _source_figures(
 
 async def _material(
     db: AsyncSession, question: Question, *, matching_basis: dict[str, Any], storage_root: Path,
+    passages: dict[UUID, ReadingPassage] | None = None,
 ) -> tuple[dict[str, Any], tuple[_SourceFigure, ...], str]:
     figures = await _source_figures(db, question, storage_root=storage_root)
     raw_payload = {
@@ -270,6 +272,11 @@ async def _material(
     }
     if question.english_question_kind is not None:
         raw_payload["english_question_kind"] = question.english_question_kind
+    if question.english_question_kind == READING:
+        if passages is None:
+            passages = await formal_reading_passages(db, [question.id])
+        if question.id in passages:
+            raw_payload["english_reading_passage"] = passages[question.id]
     # 仅在分析或点睛非空时写入快照载荷，保持历史不含这两字段的已组卷哈希稳定。
     if getattr(question, "analysis_text", None) is not None:
         raw_payload["analysis_text"] = question.analysis_text
@@ -282,17 +289,23 @@ async def _material(
 
 async def current_source_hash(
     db: AsyncSession, question: Question, *, matching_basis: dict[str, Any],
+    passages: dict[UUID, ReadingPassage] | None = None,
 ) -> str:
     """Read the same source material; never create snapshots, files or resource IDs."""
-    _, _, digest = await _material(db, question, matching_basis=matching_basis, storage_root=settings.STORAGE_ROOT)
+    _, _, digest = await _material(
+        db, question, matching_basis=matching_basis, storage_root=settings.STORAGE_ROOT, passages=passages,
+    )
     return digest
 
 
 async def capture_question(
     db: AsyncSession, question: Question, *, matching_basis: dict[str, Any], storage_root: Path,
+    passages: dict[UUID, ReadingPassage] | None = None,
 ) -> CapturedQuestion:
     """Validate all source figures before copying; flush but leave transaction ownership to caller."""
-    payload, source_figures, digest = await _material(db, question, matching_basis=matching_basis, storage_root=storage_root)
+    payload, source_figures, digest = await _material(
+        db, question, matching_basis=matching_basis, storage_root=storage_root, passages=passages,
+    )
     snapshot_id = uuid4()
     figures = []
     for source in source_figures:

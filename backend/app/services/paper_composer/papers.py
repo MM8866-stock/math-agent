@@ -34,6 +34,7 @@ from app.services.paper_composer.previews import (
 from app.services.paper_composer.repository import eligible_candidates
 from app.services.paper_composer.session import begin_composer_transaction, database_error_chain
 from app.services.paper_composer.types import ComposerSubject
+from app.services.questions.english_passage import formal_reading_passages
 from app.utils.errors import BusinessError, ErrorCode
 
 PaperState = Literal["preview", "saved"]
@@ -199,6 +200,10 @@ async def _verify_sources_and_resources(
         raise _changed()
     # This is the same namespace lock as promotion and GC, after the source locks.
     await lock_composer_resources(db)
+    # 仅对冻结过篇别的预览复核整卷来源，旧预览沿用创建时的哈希口径。
+    passages = await formal_reading_passages(db, [
+        item.source_question_id for item, snapshot in rows if "english_reading_passage" in snapshot.payload
+    ])
     total_image_bytes = 0
     for item, snapshot in rows:
         question = by_id[item.source_question_id]
@@ -209,7 +214,8 @@ async def _verify_sources_and_resources(
             or question.version != snapshot.source_version
             or (candidate.content_fingerprint or None) != item.content_fingerprint
             or frozen_json(basis) != snapshot.payload.get("matching_basis")
-            or await current_source_hash(db, question, matching_basis=basis) != snapshot.source_hash
+            or snapshot.payload.get("english_reading_passage") != passages.get(question.id)
+            or await current_source_hash(db, question, matching_basis=basis, passages=passages) != snapshot.source_hash
         ):
             raise _changed()
         figures = await _figure_rows(db, snapshot, lock=True)

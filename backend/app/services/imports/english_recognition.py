@@ -24,8 +24,8 @@ from app.models.question import QuestionType
 from app.services.subjects import ENGLISH_SUBJECT, is_english_subject as _is_english_subject_code
 
 ENGLISH_LAYOUT_PROMPT_VERSION = "english-layout-v6-shanghai-v2"
-ENGLISH_PDF_EXTRACT_PROMPT_VERSION = "english-pdf-extract-shanghai-v3"
-ENGLISH_ZJW_EXTRACT_PROMPT_VERSION = "english-zjw-extract-shanghai-v3"
+ENGLISH_PDF_EXTRACT_PROMPT_VERSION = "english-pdf-extract-shanghai-v4"
+ENGLISH_ZJW_EXTRACT_PROMPT_VERSION = "english-zjw-extract-shanghai-v4"
 
 TOP_LEVEL_CHOICE_KINDS: frozenset[str] = frozenset({
     "single_choice",
@@ -531,6 +531,7 @@ ENGLISH_LAYOUT_PATCH_SUPPLEMENT = (
 _GROUP_TRANSCRIPTION = (
     "【阅读与完形分区】在同一 stem_markdown 中先完整转写文章（保留自然段、原文小标题和表格），"
     "文章与题区之间空一行，每道小题另起一段，按原卷编号和顺序书写，不以题组号替代小题号。"
+    "阅读理解若有明确篇标（如 (A)、（B）、Passage C），在文章首行独立保留原标；无篇标时不得猜写，勿将选项当作篇标。"
     "阅读理解每小题先写原号、点号和完整题干，再将该题的 A.、B.、C.、D. 选项分别另起一行，标签后空一格。"
     "完形填空正文中的编号空位用 ___原号___ 表示（如 ___41___），文后按原号逐空列出四个选项，"
     "每组以原号和点号开头，紧接 A. 选项，其余选项各占一行，不虚构独立题干。"

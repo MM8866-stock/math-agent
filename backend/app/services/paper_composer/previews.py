@@ -39,6 +39,7 @@ from app.services.paper_composer.selection import (
 )
 from app.services.paper_composer.session import begin_composer_transaction, database_error_chain
 from app.services.questions.english_group import with_english_group
+from app.services.questions.english_passage import READING, formal_reading_passages
 from app.utils.errors import BusinessError, ErrorCode
 
 ALGORITHM_VERSION = "composer-v1"
@@ -209,6 +210,7 @@ async def _new_generation(
                 matching_basis_by_question=pool.matching_basis_by_question,
             )
         await lock_composer_resources(db)
+        passages = await formal_reading_passages(db, [q.id for q in questions if q.english_question_kind == READING])
         captures: list[tuple[UUID, CapturedQuestion, str | None]] = []
         total_image_bytes = 0
         for question_id in selection.question_ids:
@@ -218,6 +220,7 @@ async def _new_generation(
                 raise _invalid_source()
             captured = await capture_question(
                 db, question, matching_basis=basis, storage_root=storage_root,
+                **({"passages": passages} if question.english_question_kind == READING else {}),
             )
             if captured.source_question_id != question_id or captured.source_version != question.version:
                 raise _invalid_source()

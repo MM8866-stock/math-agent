@@ -303,6 +303,35 @@ async def test_review_context_returns_candidate_source_and_formal_question(
 
 
 @pytest.mark.asyncio
+async def test_english_review_context_labels_each_passage_from_the_same_import_only(client, db_session):
+    from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
+    from tests.test_english_passage import _three
+
+    texts = list(_three(71).values())
+    paper, job, candidate = await _make_candidate(db_session, stem_text=texts[1], with_embedding=False, source_order=19)
+    paper.subject, paper.region, paper.exam_type, paper.grade = "english", "上海", "高考真题", "高三"
+    paper.current_result_job_id = None
+    job.stage_inputs = {"subject": "english", "pipeline_version": PIPELINE_ZJW_QUESTION}
+    job.stage_states = {"routing": {"status": "awaiting_human_review"}}
+    job.stage_outputs = {"question_review": {"status": "pending"}}
+    candidate.question_type = QuestionType.subjective
+    candidate.split_evidence = {"english_question_kind": "reading_comprehension"}
+    candidate.options_json = None
+    for order, raw in ((18, texts[0]), (20, texts[2])):
+        db_session.add(QuestionCandidate(
+            import_job_id=job.id, source_order=order, question_type=QuestionType.subjective,
+            stem_text=raw, split_evidence={"english_question_kind": "reading_comprehension"},
+            status=CandidateStatus.approved, content_fingerprint=uuid.uuid4().hex * 2,
+        ))
+    await db_session.flush()
+    response = await client.get(f"/api/v1/question-candidates/{candidate.id}/review-context")
+    assert response.status_code == 200, response.text
+    row = response.json()["candidate"]
+    assert row["english_reading_passage"] == "B"
+    assert row["english_group"]["items"][0]["number"] == "75"
+
+
+@pytest.mark.asyncio
 async def test_english_candidate_review_shows_cloze_without_changing_editable_text(client, db_session):
     raw = "She ___41___ home.\n\n41.A. ran  B. runs  C. walked  D. goes"
     paper, _, candidate = await _make_candidate(db_session, stem_text=raw, with_embedding=False)

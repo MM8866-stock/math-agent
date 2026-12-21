@@ -17,6 +17,7 @@ from app.models import (
     QuestionSolutionSource,
 )
 from app.services.questions.english_group import with_english_group
+from app.services.questions.english_passage import READING, formal_reading_passages
 from app.services.questions.normalization import strip_original_question_no
 from app.services.questions.solution_sources import annotated_job_clause, published_target_clause
 from app.utils.errors import BusinessError, ErrorCode
@@ -169,9 +170,13 @@ async def paper_questions(db, paper_id: uuid.UUID):
             .order_by(PaperQuestion.source_order, PaperQuestion.id)
         )
     ).all()
+    passages = await formal_reading_passages(
+        db, [row[1].id for row in rows if row[1].english_question_kind == READING], paper_id=paper_id,
+    )
     return {
         "items": [
             with_english_group({
+                **({"english_reading_passage": passages[question.id]} if question.id in passages else {}),
                 "question_id": question.id,
                 "question_number": question.question_number,
                 "source_order": relation.source_order,

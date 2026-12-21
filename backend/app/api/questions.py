@@ -10,6 +10,7 @@ from app.api.dependencies import Identity, get_current_identity, require_admin
 from app.database import get_async_session
 from app.models import Question, QuestionQuality, QuestionType
 from app.models.question import EnglishWrittenKind
+from app.services.questions.english_passage import ReadingPassage, question_passage_fields
 from app.schemas.question import QuestionPatch
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.services.papers.pilot import attach_question_pilot_solution
@@ -58,6 +59,7 @@ async def question_list(
     subject: str | None = None,
     question_type: QuestionType | None = None,
     english_question_kind: EnglishWrittenKind | None = None,
+    english_reading_passage: ReadingPassage | None = None,
     grade: str | None = None,
     exam_year: int | None = None,
     region: str | None = None,
@@ -85,6 +87,7 @@ async def question_list(
         subject=subject,
         question_type=question_type,
         english_question_kind=english_question_kind,
+        english_reading_passage=english_reading_passage,
         grade=grade,
         exam_year=exam_year,
         region=region,
@@ -118,7 +121,7 @@ async def get_question(
     """返回单道题目详情。"""
     if source_order is not None and paper_id is None:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "source_order 仅可随 paper_id 指定")
-    result = await question_detail(db, question_id)
+    result = await question_detail(db, question_id, paper_id=paper_id)
     if paper_id is not None and source_order is not None:
         original = await paper_original(db, result["id"], paper_id, source_order)
         if original is not None:
@@ -181,14 +184,11 @@ async def patch_question(
     )
     paper_count = len((await question_papers(db, question.id))["items"])
     figures = await question_figure_values(db, question.id)
+    passage = await question_passage_fields(db, question)
     await db.commit()
     if vector_content_changed:
         _dispatch_vector_refresh(question)
-    return serialize_question(
-        question,
-        paper_count=paper_count,
-        figures=figures,
-    )
+    return {**serialize_question(question, paper_count=paper_count, figures=figures), **passage}
 
 
 class ProcessingRequest(BaseModel):

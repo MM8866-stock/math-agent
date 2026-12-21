@@ -214,7 +214,7 @@ async def test_english_handpicked_paper_preserves_order_and_never_substitutes(co
     choice = await seed_question(subject="english", grade="高二", stem="Which sentence is correct?")
     passage = await seed_question(
         subject="english", grade="高一", question_type="subjective", english_question_kind="reading_comprehension",
-        stem="A visitor came to the museum.\n\n56. Who came?\nA. Ann\nB. A visitor\nC. Tom\nD. Mei"
+        stem="Passage C\nA visitor came to the museum.\n\n56. Who came?\nA. Ann\nB. A visitor\nC. Tom\nD. Mei"
              "\n57. Where did they go?\nA. Park  B. Museum  C. Pool  D. Store",
     )
     foreign = await seed_question(subject="math")
@@ -241,7 +241,9 @@ async def test_english_handpicked_paper_preserves_order_and_never_substitutes(co
     ordered = [str(passage), str(choice)]
     assert preview["items"][0]["snapshot"]["english_question_kind"] == "reading_comprehension"
     group = preview["items"][0]["snapshot"]["english_group"]
-    assert group["passage"] == "A visitor came to the museum."
+    assert group["passage"] == "Passage C\nA visitor came to the museum."
+    assert preview["items"][0]["snapshot"]["english_reading_passage"] == "C"
+    assert "english_reading_passage" not in preview["items"][1]["snapshot"]
     assert [item["number"] for item in group["items"]] == ["56", "57"]
     assert group["items"][1]["options"][1] == {"label": "B", "text": "Museum"}
     assert "english_question_kind" not in preview["items"][1]["snapshot"]
@@ -254,6 +256,10 @@ async def test_english_handpicked_paper_preserves_order_and_never_substitutes(co
     assert saved.status_code == 200, saved.text
     assert saved.json()["items"][0]["snapshot"]["english_question_kind"] == "reading_comprehension"
     assert saved.json()["items"][0]["snapshot"]["english_group"] == group
+    assert saved.json()["items"][0]["snapshot"]["english_reading_passage"] == "C"
+    reopened = await composer_client.get(f"/api/v1/composed-papers/{preview['id']}")
+    assert reopened.status_code == 200, reopened.text
+    assert reopened.json()["items"][0]["snapshot"]["english_reading_passage"] == "C"
     assert saved.json()["conditions"]["question_ids"] == ordered
     for invalid in (
         request(passage, foreign),
