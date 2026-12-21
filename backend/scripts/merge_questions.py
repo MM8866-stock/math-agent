@@ -32,6 +32,8 @@ from app.services.questions.publication import bump_question_corpus_revision, lo
 from app.services.questions.solution_sources import annotated_job_clause, published_target_clause  # noqa: E402
 from app.utils.errors import BusinessError  # noqa: E402
 
+from scripts.review_stem_candidates import PROMPT, build_cases  # noqa: E402
+
 RULE = 'formal-merge-v2'
 
 STEMS = """
@@ -538,6 +540,11 @@ def main():
         if args.stems_only:
             option_refs = image_refs(db, options_only=True)
             preview = stem_groups(db.execute(text(STEMS)).mappings(), option_refs)
+            ids = [part[0]['id'] for group in preview.review for part in group]
+            representatives = {row.id: row for row in db.execute(
+                text('select id, stem_text, options_json from questions where id=any(:ids)'), {'ids': ids}
+            )} if ids else {}
+            cases = build_cases(preview.review, representatives, option_refs)
         else:
             rows, stages, excluded, mixed = plan(db, protected, preview_import_rules=args.preview_import_rules,
                                                  comparison=comparison)
@@ -553,6 +560,11 @@ def main():
         save(report / 'stem_groups.json', preview.matches)
         save(report / 'baseline_groups.json', preview.baseline)
         save(report / 'review_candidates.json', preview.review)
+        with (report / 'semantic_cases.jsonl').open('x', encoding='utf-8') as output:
+            for case in cases:
+                output.write(case.model_dump_json() + '\n')
+        summary['cases_sha256'] = sha256((report / 'semantic_cases.jsonl').read_bytes()).hexdigest()
+        (report / 'semantic_prompt.txt').write_text(PROMPT, encoding='utf-8')
         save(report / 'incomplete.json', preview.incomplete)
         save(report / 'summary.json', summary)
         sys.stdout.write(json.dumps(summary, ensure_ascii=False) + '\n')
