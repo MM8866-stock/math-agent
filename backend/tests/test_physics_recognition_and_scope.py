@@ -232,6 +232,7 @@ def test_physics_ai_review_and_secondary_verify_isolation() -> None:
     phy_prompt = transcription_v7_system_prompt(pdf_mode=False, source_context=source_context(phy_job))
     assert PHYSICS_AI_REVIEW_SUPPLEMENT not in math_prompt
     assert PHYSICS_AI_REVIEW_SUPPLEMENT in phy_prompt
+    assert 'option_label=null' in phy_prompt
 
     # 受保护的物理缺图状态码不会被 AI 初审自动消解
     protected = resolved_problem_codes(
