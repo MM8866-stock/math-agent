@@ -268,6 +268,8 @@ async def _material(
         "metadata": await _metadata(db, question), "sources": await _sources(db, question),
         "matching_basis": matching_basis,
     }
+    if question.english_question_kind is not None:
+        raw_payload["english_question_kind"] = question.english_question_kind
     # 仅在分析或点睛非空时写入快照载荷，保持历史不含这两字段的已组卷哈希稳定。
     if getattr(question, "analysis_text", None) is not None:
         raw_payload["analysis_text"] = question.analysis_text

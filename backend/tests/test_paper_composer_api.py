@@ -213,7 +213,7 @@ async def test_english_handpicked_paper_preserves_order_and_never_substitutes(co
 
     choice = await seed_question(subject="english", grade="高二", stem="Which sentence is correct?")
     passage = await seed_question(
-        subject="english", grade="高一", question_type="subjective",
+        subject="english", grade="高一", question_type="subjective", english_question_kind="reading_comprehension",
         stem="Read the following passage.\n1. Who is speaking?\n2. What does she want?",
     )
     foreign = await seed_question(subject="math")
@@ -238,6 +238,8 @@ async def test_english_handpicked_paper_preserves_order_and_never_substitutes(co
     assert response.status_code == 200, response.text
     preview = response.json()["preview"]
     ordered = [str(passage), str(choice)]
+    assert preview["items"][0]["snapshot"]["english_question_kind"] == "reading_comprehension"
+    assert "english_question_kind" not in preview["items"][1]["snapshot"]
     assert preview["conditions"]["question_ids"] == ordered
     assert [item["source_question_id"] for item in preview["items"]] == ordered
     assert (await generate(composer_client, body)).json()["preview"]["id"] == preview["id"]
@@ -245,6 +247,7 @@ async def test_english_handpicked_paper_preserves_order_and_never_substitutes(co
     assert (await generate(composer_client, body)).status_code == 409
     saved = await save(composer_client, preview["id"], preview["preview_hash"])
     assert saved.status_code == 200, saved.text
+    assert saved.json()["items"][0]["snapshot"]["english_question_kind"] == "reading_comprehension"
     assert saved.json()["conditions"]["question_ids"] == ordered
     for invalid in (
         request(passage, foreign),

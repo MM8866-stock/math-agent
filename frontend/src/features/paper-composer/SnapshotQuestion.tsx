@@ -83,7 +83,7 @@ function SnapshotContent({
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="font-semibold text-slate-900">第 {item.position} 题</h3>
           <span data-paper-print-hide className="rounded-md bg-indigo-50 px-2 py-1 text-xs font-medium text-indigo-700">
-            {questionKindLabel(snapshot.questionType, effectiveSubject)}
+            {snapshot.englishKindLabel ?? questionKindLabel(snapshot.questionType, effectiveSubject)}
           </span>
           {snapshot.questionNumber !== null ? <span data-paper-print-hide className="text-xs text-slate-500">原题号 {snapshot.questionNumber}</span> : null}
         </div>

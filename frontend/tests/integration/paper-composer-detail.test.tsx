@@ -244,6 +244,15 @@ describe('PaperDetail (saved papers only)', () => {
 describe('SnapshotQuestion (preview namespace)', () => {
   const item = previewRich.items[0]
 
+  it('shows the written English kind frozen with a selected question', () => {
+    const snapshot = {
+      ...item.snapshot, subject: 'english', question_type: 'subjective', english_question_kind: 'reading_comprehension',
+    }
+    render(<SnapshotQuestion paperId={previewRich.id} item={{ ...item, snapshot }} state="preview" subject="english" />)
+    expect(screen.getByText('阅读理解')).toBeVisible()
+    expect(screen.queryByText('综合题（含整组语篇）')).not.toBeInTheDocument()
+  })
+
   it('keeps option figures inside the option list and uses the private preview namespace', () => {
     render(<SnapshotQuestion paperId={previewRich.id} item={item} state="preview" />)
 

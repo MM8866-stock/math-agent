@@ -2,6 +2,8 @@
 
 import { isOptionLabel, storedOptions } from '@/lib/question-options'
 
+import { englishQuestionKindLabel } from '@/lib/subjects'
+
 import { conditionsSubject } from './subject'
 import { QUESTION_KINDS, type PaperView, type QuestionKind } from './types'
 import { isRecord, isUuid } from './validation'
@@ -22,6 +24,7 @@ export interface QuestionSnapshot {
   presentation?: unknown
   questionNumber: number | null
   questionType: QuestionKind
+  englishKindLabel?: string | null
   subject: string | null
   stage: string | null
   grade: string | null
@@ -143,6 +146,9 @@ export function parseQuestionSnapshot(value: unknown): QuestionSnapshot | null {
     presentation: value.content_provenance?.presentation,
     questionNumber: value.question_number,
     questionType: kind,
+    englishKindLabel: value.subject === 'english' && typeof value.english_question_kind === 'string'
+      ? englishQuestionKindLabel(value.english_question_kind)
+      : null,
     subject: value.subject,
     stage: value.stage,
     grade: value.grade,
