@@ -861,6 +861,8 @@ export interface QuestionDto {
   id: UUID
   question_number: number
   question_type: QuestionType | string
+  /** 英语正式题细题型；非英语或历史未识别题目可为 null/undefined。 */
+  english_question_kind?: string | null
   stem_text: string
   quality_status: QuestionQuality | string
   subject: string | null
@@ -957,6 +959,7 @@ export interface QuestionListParams extends LibrarySortParams {
   processing_status?: ProcessingStatus | ''
   subject?: string
   question_type?: QuestionType | string
+  english_question_kind?: string
   grade?: string
   semester?: string
   exam_year?: number

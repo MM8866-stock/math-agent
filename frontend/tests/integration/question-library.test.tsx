@@ -165,6 +165,29 @@ describe('question library listing', () => {
     }
   })
 
+  it('restores a written English kind, switches kind and clears it on subject change', async () => {
+    const original = window.location.href
+    const user = userEvent.setup()
+    const requests = trackListRequests(() => pageOf([]))
+    try {
+      window.history.replaceState(null, '', '/questions?subject=english&english_question_kind=grammar_fill')
+      render(<QuestionLibrary />)
+      await waitForListReady('题目列表')
+      expect(requests.at(-1)?.get('english_question_kind')).toBe('grammar_fill')
+      expect(screen.getByRole('button', { name: '语法填空' })).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.queryByRole('button', { name: /听力|口语/ })).not.toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: '六选四（选句填空）' }))
+      await waitFor(() => expect(requests.at(-1)?.get('english_question_kind')).toBe('sentence_restoration'))
+      await waitFor(() => expect(screen.getByRole('button', { name: '数学' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: '数学' }))
+      await waitFor(() => expect(requests.at(-1)?.get('subject')).toBe('math'))
+      expect(requests.at(-1)?.has('english_question_kind')).toBe(false)
+      expect(screen.queryByRole('button', { name: '语法填空' })).not.toBeInTheDocument()
+    } finally {
+      window.history.replaceState(null, '', original)
+    }
+  })
+
   it('restores English and grade together when returning to the library', async () => {
     const original = window.location.href
     const requests = trackListRequests(() => pageOf([]))

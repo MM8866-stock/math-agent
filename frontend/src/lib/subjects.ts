@@ -27,6 +27,39 @@ export const ENGLISH_QUESTION_TYPE_OPTIONS = [
   { value: 'subjective', label: '综合题（含整组语篇）' },
 ] as const
 
+/** 上海高中英语笔试八大主筛选细题型（按常见卷面顺序）。 */
+export const ENGLISH_PRIMARY_QUESTION_KIND_OPTIONS = [
+  { value: 'grammar_fill', label: '语法填空' },
+  { value: 'vocabulary_bank', label: '十一选十（选词填空）' },
+  { value: 'cloze', label: '完形填空' },
+  { value: 'reading_comprehension', label: '阅读理解' },
+  { value: 'sentence_restoration', label: '六选四（选句填空）' },
+  { value: 'summary_writing', label: '概要写作' },
+  { value: 'translation', label: '翻译' },
+  { value: 'guided_writing', label: '作文' },
+] as const
+
+/** 兼容高一/高二英语笔试题型。 */
+export const ENGLISH_COMPAT_QUESTION_KIND_OPTIONS = [
+  { value: 'single_choice', label: '单项选择' },
+  { value: 'blank_filling', label: '词汇/首字母填空' },
+  { value: 'other_subjective', label: '其他读写主观题' },
+] as const
+
+export const ENGLISH_QUESTION_KIND_OPTIONS = [
+  ...ENGLISH_PRIMARY_QUESTION_KIND_OPTIONS,
+  ...ENGLISH_COMPAT_QUESTION_KIND_OPTIONS,
+] as const
+
+export type EnglishFineQuestionKind = (typeof ENGLISH_QUESTION_KIND_OPTIONS)[number]['value']
+
+const ENGLISH_QUESTION_KIND_LABELS = Object.fromEntries(
+  ENGLISH_QUESTION_KIND_OPTIONS.map(({ value, label }) => [value, label]),
+)
+
+export const ENGLISH_IMPORT_SCOPE_NOTE =
+  '本批次选择的年级对全部试卷生效，地区为上海，学段为高中。英语仅导入笔试题目，自动跳过听力和口语。题组缺少共享材料时，需人工核对。'
+
 export const PHYSICS_QUESTION_TYPE_OPTIONS = [
   { value: 'choice', label: '选择题' },
   { value: 'fill_blank', label: '填空题' },
@@ -108,12 +141,27 @@ export function questionTypeOptionsForSubject(subject: string | null | undefined
   return DEFAULT_QUESTION_TYPE_OPTIONS
 }
 
-/** 按学科展示题型名称；英语将 subjective 展示为「综合题（含整组语篇）」，物理展示为「实验与计算综合题」。 */
+/** 判断字符串是否为前端支持的英语笔试细题型代码；使用 Object.hasOwn 避免命中原型继承键。 */
+export function isEnglishQuestionKind(value: string | null | undefined): value is EnglishFineQuestionKind {
+  return typeof value === 'string' && Object.hasOwn(ENGLISH_QUESTION_KIND_LABELS, value)
+}
+
+/** 获取英语细题型中文名称；未知或空值返回 null 以便回退到通用分类展示。 */
+export function englishQuestionKindLabel(kind: string | null | undefined): string | null {
+  return isEnglishQuestionKind(kind) ? ENGLISH_QUESTION_KIND_LABELS[kind] : null
+}
+
+/** 按学科展示题型名称；英语优先展示细题型，缺省时将 subjective 展示为「综合题（含整组语篇）」，物理展示为「实验与计算综合题」。 */
 export function subjectQuestionTypeLabel(
   subject: string | null | undefined,
   questionType: string,
   fallbackLabel: string,
+  englishQuestionKind?: string | null,
 ): string {
+  if (isEnglishSubject(subject)) {
+    const fineLabel = englishQuestionKindLabel(englishQuestionKind)
+    if (fineLabel) return fineLabel
+  }
   if (questionType === 'subjective') {
     if (isEnglishSubject(subject)) return '综合题（含整组语篇）'
     if (isPhysicsSubject(subject)) return '实验与计算综合题'

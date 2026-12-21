@@ -97,7 +97,7 @@ export function QuestionLibraryCard({
             </span>
           ) : null}
           <span className="rounded bg-blue-50 px-2 py-0.5 font-medium text-blue-700">
-            {subjectQuestionTypeLabel(question.subject, question.question_type, view.typeLabel)}
+            {subjectQuestionTypeLabel(question.subject, question.question_type, view.typeLabel, question.english_question_kind)}
           </span>
           {metaTags.map((tag) => (
             <span key={tag} className="rounded bg-slate-100 px-2 py-0.5 font-medium text-slate-700">

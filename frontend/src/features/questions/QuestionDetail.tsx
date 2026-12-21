@@ -26,7 +26,7 @@ import {
   updateQuestion,
 } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
-import { subjectLabel, supportsAiSolution, supportsMathTextbook, supportsQuestionMetadata } from '@/lib/subjects'
+import { isEnglishSubject, subjectLabel, subjectQuestionTypeLabel, supportsAiSolution, supportsMathTextbook, supportsQuestionMetadata } from '@/lib/subjects'
 import { CopyQuestion, MoreQuestionActions } from './QuestionActions'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toQuestionView } from '@/lib/view-models/questions'
@@ -273,6 +273,9 @@ function QuestionDetailContent({
 
   const view = toQuestionView(question)
   const effectiveSubject = question.subject ?? paperSubject
+  const typeLabel = isEnglishSubject(effectiveSubject)
+    ? subjectQuestionTypeLabel(effectiveSubject, question.question_type, view.typeLabel, question.english_question_kind)
+    : view.typeLabel
   const showMetadata = supportsQuestionMetadata(effectiveSubject)
   const showTextbook = supportsMathTextbook(effectiveSubject)
   const showAiSolution = supportsAiSolution(effectiveSubject)
@@ -317,7 +320,7 @@ function QuestionDetailContent({
           <section ref={questionRef} aria-label={embedded ? '题目' : '题目内容'} className="min-w-0 rounded-[15px] border border-[#dee6e9] bg-white px-5 py-5 text-[#192d3d] shadow-[0_2px_4px_rgba(23,58,71,0.02)] sm:px-6 sm:py-6">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-2.5 text-sm font-medium text-[#627585]">
-                <span className="rounded-md bg-[#ecf2fd] px-2.5 py-1 text-xs font-medium text-[#305b9e]">{view.typeLabel}</span>
+                <span className="rounded-md bg-[#ecf2fd] px-2.5 py-1 text-xs font-medium text-[#305b9e]">{typeLabel}</span>
                 <span>{subjectLabel(effectiveSubject)}</span>
                 <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs ${view.status.tone === 'success' ? 'bg-[#ecf7f4] text-[#00786c]' : 'bg-[#fff3e3] text-[#965317]'}`}>
                   {view.status.tone === 'success' && <Check size={13} />}{view.status.label}

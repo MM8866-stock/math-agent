@@ -4,7 +4,7 @@
 
 import { useId } from 'react'
 import type { MineruRegionOptionDto, RecognitionOptionsDto } from '@/lib/api'
-import { isEnglishSubject, isPhysicsSubject } from '@/lib/subjects'
+import { ENGLISH_IMPORT_SCOPE_NOTE, isEnglishSubject, isPhysicsSubject } from '@/lib/subjects'
 import { isAiExceptionReview, RULE_ASSEMBLY_STRATEGY } from '@/lib/view-models/imports'
 
 export const BLOCK_FIELD_ASSEMBLY_VERSION = 'confirmed-block-fields-v2'
@@ -63,7 +63,7 @@ export function MineruRegionRoute({ option, subject }: { option?: MineruRegionOp
       </p>
       {english ? (
         <p className="text-xs leading-5 text-slate-600">
-          本批次选择的年级对全部试卷生效，地区为上海，学段为高中。听力缺音频或题组缺少共享材料时，需人工核对。
+          {ENGLISH_IMPORT_SCOPE_NOTE}
         </p>
       ) : physics ? (
         <p className="text-xs leading-5 text-slate-600">

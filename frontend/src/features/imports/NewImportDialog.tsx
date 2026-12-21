@@ -6,6 +6,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { FileImportDto, LocalPdfMetadata, MetadataCourseScope, RecognitionOptionsDto, SourceEdition, ZjwBatchDto, ZjwBatchRequest } from '@/lib/api'
 import { createZjwBatch, getRecognitionOptions } from '@/lib/api'
 import {
+  ENGLISH_IMPORT_SCOPE_NOTE,
   HIGH_SCHOOL_STAGE,
   isEnglishSubject,
   isHighSchoolGrade,
@@ -343,7 +344,7 @@ function NewImportDialogContent({
               </p>
               {isEnglish ? (
                 <p className="text-xs leading-5 text-slate-600">
-                  本批次选择的年级对全部试卷生效，地区为上海，学段为高中。听力缺音频或题组缺少共享材料时，需人工核对。
+                  {ENGLISH_IMPORT_SCOPE_NOTE}
                 </p>
               ) : isPhysics ? (
                 <p className="text-xs leading-5 text-slate-600">

@@ -18,6 +18,8 @@ import { deleteQuestion, listQuestions } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { replaceQueryParams } from '@/lib/browser-url'
 import {
+  ENGLISH_QUESTION_KIND_OPTIONS,
+  isEnglishQuestionKind,
   isEnglishSubject,
   isPhysicsSubject,
   isShanghaiRolloutSubject,
@@ -41,7 +43,7 @@ import { GenerationBatchActions } from './GenerationBatchActions'
 import { MetadataBatchActions } from './MetadataBatchActions'
 
 const DRAFT_FILTER_KEYS = [
-  'subject', 'q', 'question_type', 'grade', 'semester', 'exam_year', 'exam_year_max', 'region', 'school', 'exam_type',
+  'subject', 'q', 'question_type', 'english_question_kind', 'grade', 'semester', 'exam_year', 'exam_year_max', 'region', 'school', 'exam_type',
   'quality_status', 'processing_status', 'search_mode', 'source_title',
   'answer_text_status', 'solution_text_status', 'knowledge_state', 'difficulty_state',
 ] as const
@@ -100,8 +102,15 @@ function hasUnsupportedEnglishFilters(filters: QuestionListParams) {
 }
 
 function sanitizeFiltersForSubject(filters: QuestionListParams): QuestionListParams {
-  if (!isShanghaiRolloutSubject(filters.subject)) return filters
+  const hasEnglishKind = Boolean(filters.english_question_kind)
+  const english = isEnglishSubject(filters.subject)
+  const rollout = isShanghaiRolloutSubject(filters.subject)
+  if (!rollout && !hasEnglishKind) return filters
   const next: QuestionListParams = { ...filters }
+  if (!english || !isEnglishQuestionKind(next.english_question_kind)) {
+    delete next.english_question_kind
+  }
+  if (!rollout) return next
   if (next.question_type === 'proof') delete next.question_type
   delete next.processing_status
   delete next.knowledge_state
@@ -128,6 +137,8 @@ function parseQuestionLibraryInitial(): { filters: QuestionListParams; params: Q
   if (sourceTitle) filters.source_title = sourceTitle
   const questionType = sp.get('question_type')
   if (questionType) filters.question_type = questionType
+  const englishQuestionKind = sp.get('english_question_kind')
+  if (isEnglishQuestionKind(englishQuestionKind)) filters.english_question_kind = englishQuestionKind
   const grade = sp.get('grade')
   if (grade) filters.grade = grade
   const semester = sp.get('semester')
@@ -180,6 +191,7 @@ function syncQuestionLibraryUrl(params: QuestionListParams) {
     q: params.q?.trim(),
     source_title: params.source_title?.trim(),
     question_type: params.question_type,
+    english_question_kind: params.english_question_kind,
     grade: params.grade,
     semester: params.semester,
     exam_year: params.exam_year !== undefined ? String(params.exam_year) : undefined,
@@ -316,13 +328,18 @@ export function QuestionLibrary() {
     if (busy) return
     const normalized = nextSubject || undefined
     const clearedUnsupported = isShanghaiRolloutSubject(normalized) && hasUnsupportedEnglishFilters(filters)
+    const clearedEnglishKind = !isEnglishSubject(normalized) && Boolean(filters.english_question_kind)
     const nextFilters = sanitizeFiltersForSubject({ ...filters, subject: normalized })
     setFilters(nextFilters)
-    const targetName = subjectLabel(normalized, '当前学科')
+    const targetName = subjectLabel(normalized, '全部学科')
     setSubjectSwitchNotice(
-      clearedUnsupported
-        ? `已切换至${targetName}，并清除${targetName}暂不支持的证明题、数学教材、知识/难度及初加工/语义筛选条件。`
-        : null,
+      clearedUnsupported && clearedEnglishKind
+        ? `已切换至${targetName}，并清除英语细题型及${targetName}暂不支持的证明题、数学教材、知识/难度及初加工/语义筛选条件。`
+        : clearedUnsupported
+          ? `已切换至${targetName}，并清除${targetName}暂不支持的证明题、数学教材、知识/难度及初加工/语义筛选条件。`
+          : clearedEnglishKind
+            ? `已切换至${targetName}，并清除英语细题型筛选条件。`
+            : null,
     )
     setOutcome(null)
     void load({
@@ -417,6 +434,7 @@ export function QuestionLibrary() {
   const yearChipValue = filters.exam_year_max === ZUJUAN_EARLIER_YEAR_MAX
     ? 'earlier'
     : (filters.exam_year !== undefined ? String(filters.exam_year) : '')
+  const englishFilter = isEnglishSubject(filters.subject)
   const rolloutFilter = isShanghaiRolloutSubject(filters.subject)
   const physicsFilter = isPhysicsSubject(filters.subject)
 
@@ -470,13 +488,42 @@ export function QuestionLibrary() {
                 disabled={busy}
                 onChange={handleSubjectChange}
               />
-              <ZujuanFilterRow
-                label="题型"
-                value={filters.question_type || ''}
-                options={questionTypeOptionsForSubject(filters.subject)}
-                disabled={busy}
-                onChange={(questionType) => applyImmediate({ question_type: questionType || undefined })}
-              />
+              {englishFilter ? (
+                <>
+                  <ZujuanFilterRow
+                    label="题型"
+                    value={filters.english_question_kind || ''}
+                    options={ENGLISH_QUESTION_KIND_OPTIONS}
+                    disabled={busy}
+                    onChange={(englishQuestionKind) =>
+                      applyImmediate({
+                        english_question_kind: englishQuestionKind || undefined,
+                        ...(englishQuestionKind ? { question_type: undefined } : {}),
+                      })
+                    }
+                  />
+                  <ZujuanFilterRow
+                    label="通用类"
+                    value={filters.question_type || ''}
+                    options={questionTypeOptionsForSubject(filters.subject)}
+                    disabled={busy}
+                    onChange={(questionType) =>
+                      applyImmediate({
+                        question_type: questionType || undefined,
+                        ...(questionType ? { english_question_kind: undefined } : {}),
+                      })
+                    }
+                  />
+                </>
+              ) : (
+                <ZujuanFilterRow
+                  label="题型"
+                  value={filters.question_type || ''}
+                  options={questionTypeOptionsForSubject(filters.subject)}
+                  disabled={busy}
+                  onChange={(questionType) => applyImmediate({ question_type: questionType || undefined })}
+                />
+              )}
             </>
           }
           extraBottomRows={
