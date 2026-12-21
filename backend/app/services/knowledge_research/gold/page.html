@@ -13,6 +13,9 @@ body,h1,h2,p{margin:0}
 button,input,select,textarea{font:inherit;color:inherit;accent-color:var(--green)}
 button,select,input[type=search],textarea{background:white;border:1px solid #c5d2da;border-radius:7px;padding:6px 12px;max-width:100%}
 button,select,label,summary{cursor:pointer}
+#results:focus-within{outline:1px solid var(--green)}
+#results button:focus-visible{outline-offset:-3px}
+#sheet .katex-display{overflow-x:auto;overflow-y:hidden;padding-block:4px}
 button:hover:not(:disabled){border-color:var(--green);color:var(--green);background:#ecfaf6}
 :focus-visible{outline:3px solid #e7942f;outline-offset:2px}
 button:disabled{color:#97a4ad;cursor:default}
@@ -99,7 +102,7 @@ footer .bar{padding-block:8px}
 <fieldset><legend>难度档</legend>
 <div class="row" id="grades"></div>
 <details id="guide"><summary>四档标准与三个判断维度</summary>
-<p>以高中生独立完成本问所需的合理解法为准。可使用题干和前问已有结论。</p>
+<p>以高中生独立完成本问所需的合理解法为准。可使用题干和前问已有结论。以下四档为现行三维矩阵的教学速查，展开各维度可查看旧版量规的分级说明。</p>
 <p><b>简单</b>　条件直接，单一知识点或一步代入即可完成。<br>
 <b>中等</b>　整合相关知识，完成常规转化或多步计算。<br>
 <b>较难</b>　要发现隐含关系、跨章综合或控制较复杂的运算。<br>
@@ -223,7 +226,14 @@ function init(){
   items.forEach((q,i)=>$("jump").add(new Option("",i)));
   $("jump").onchange=e=>move(+e.target.value);
   $("search").oninput=search;
+  $("search").onkeydown=e=>{
+    if(e.isComposing)return;
+    const first=$("results").firstElementChild;
+    if(e.key==="ArrowDown"&&first){e.preventDefault();first.focus()}
+    if(e.key==="Enter"&&first&&!first.nextElementSibling)first.click();
+  };
   $("results").onkeydown=e=>{
+    if(e.key==="Escape")$("search").focus();
     if(!["ArrowUp","ArrowDown"].includes(e.key))return;
     e.preventDefault();
     const b=e.target.closest("button");
@@ -266,7 +276,7 @@ function init(){
   }
   rubric.dimensions.forEach((d,i)=>{
     const b=el("details","");b.append(el("summary",["知识点数量","计算复杂度","条件转化与抽象"][i]),el("p",d.focus));
-    b.append(el("p",d.levels.join(" → ")),el("b","分级参考"));
+    b.append(el("p",d.levels.join(" → ")),el("b","旧版量规分级参考"));
     d.detail.forEach(v=>b.append(el("p","· "+v)));$("dimensions").append(b);
   });
   try{
