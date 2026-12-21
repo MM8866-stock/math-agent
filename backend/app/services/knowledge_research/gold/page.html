@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
+<title>高中数学 · 小问标注</title>
+<!--LICENSE-->
+<style>/*KATEX_CSS*/</style>
+<style>
+:root{font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#1b3143;background:#f3f6f8;--green:#006957;--line:#d6e0e6;--muted:#516778}
+*{box-sizing:border-box}
+body,h1,h2,p{margin:0}
+button,input,select,textarea{font:inherit;color:inherit;accent-color:var(--green)}
+button,select,input[type=search],textarea{background:white;border:1px solid #c5d2da;border-radius:7px;padding:6px 12px;max-width:100%}
+button,select,label,summary{cursor:pointer}
+button:hover:not(:disabled){border-color:var(--green);color:var(--green);background:#ecfaf6}
+:focus-visible{outline:3px solid #e7942f;outline-offset:2px}
+button:disabled{color:#97a4ad;cursor:default}
+.primary{background:var(--green);color:white;border-color:var(--green)}
+header{background:white;border-bottom:1px solid var(--line)}
+.bar,main{max-width:1440px;margin:auto;padding:16px 3vw;display:flex;gap:12px;align-items:center}
+.bar{flex-wrap:wrap}
+h1{font-size:19px;letter-spacing:1px}
+h2{font-size:17px;margin-bottom:10px}
+progress{accent-color:var(--green);height:10px;width:110px}
+small,.muted,#save{font-size:13px;color:var(--muted)}
+.right{margin-left:auto}
+main{align-items:start;display:grid;grid-template-columns:minmax(0,1.35fr) minmax(390px,1fr);gap:18px;padding-block:22px 72px}
+section,aside{min-width:0;background:white;border:1px solid var(--line);border-radius:12px;padding:22px}
+nav,.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+nav{margin-bottom:20px}
+.target{display:block;color:#00564c;background:#e6f5ef;padding:10px 14px;border-left:4px solid var(--green);font-weight:600}
+.paper{font-family:"Songti SC","STSong",serif;font-size:18px;line-height:1.95;white-space:pre-wrap;overflow-wrap:anywhere;margin:14px 0;overflow-x:auto}
+.paper .katex,.choice .katex{font-size:1.08em}
+.paper img{max-width:100%;height:auto;display:block;margin:12px auto}
+#options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr));gap:10px}
+#options .paper{margin:0}
+details{border-top:1px solid var(--line);padding:12px 0}
+summary{font-weight:600;color:var(--green)}
+details p{margin:8px 0}
+#guide{border:0;padding:0}
+#guide[open]{padding:14px;background:#f6f9fa;margin-top:10px}
+fieldset{border:0;margin:0;padding:15px 0;border-bottom:1px solid var(--line);min-width:0}
+legend{font-weight:650;float:left;width:100%;margin-bottom:8px}
+fieldset>:nth-child(2){clear:both}
+input[type=search],textarea,#issue{width:100%;display:block}
+textarea{resize:vertical;margin:8px 0}
+textarea[hidden]{display:none}
+#results{max-height:176px;overflow:auto;margin-top:7px;border-block:1px solid var(--line)}
+.choice{display:block;border:0;text-align:left;width:100%;padding:7px 4px;font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.choice small{display:block}
+.choice+.choice{border-top:1px solid #e6edef;border-radius:0}
+#chosen>div{display:flex;align-items:center;gap:6px;background:#eaf6f2;padding:6px;margin-bottom:6px;border-radius:6px}
+#chosen label{flex:1}
+#chosen button{padding:1px 7px}
+#types{display:grid;grid-template-columns:1fr 1fr;gap:5px 10px}
+#types label,.pill{border:1px solid var(--line);border-radius:6px;padding:6px 7px;font-size:14px}
+label:has(input:checked){color:var(--green);background:#eaf6f2;border-color:#64ac9a!important}
+#grades .pill{flex:1;text-align:center;white-space:nowrap}
+#types small,#typeNote{grid-column:1/-1}
+#typeNote{padding-top:6px}
+#warning{color:#9c3415;font-weight:600}
+footer{background:white;position:fixed;bottom:0;width:100%;border-top:1px solid var(--line);z-index:3}
+footer .bar{padding-block:8px}
+@media(min-width:950px){section{position:sticky;top:14px;max-height:calc(100vh - 90px);overflow:auto}}
+@media(max-width:949px){main{grid-template-columns:100%}section,aside{padding:16px}.bar{gap:8px}.right{margin-left:0}}
+@media(max-width:560px){#types{grid-template-columns:100%}main{padding-bottom:128px}h1{width:100%}.bar,button,select{font-size:14px}#grades .pill{padding:5px 2px}footer .bar{justify-content:space-between}#status{width:100%}progress{width:70px}}
+</style>
+<header><div class="bar">
+<h1 id="title"></h1><progress id="meter"></progress><span id="count"></span>
+<span class="right" id="save" role="status"></span>
+<input type="file" accept=".json,.csv" id="file" hidden>
+<button id="load">导入进度</button><button id="csv">导出 CSV</button><button id="json" class="primary">导出 JSON</button>
+<p id="warning" role="alert"></p>
+</div></header>
+<main>
+<section id="sheet">
+<nav><select aria-label="跳转到题目" id="jump"></select><button id="pending">下一道未完成</button><small>可用 Alt + ← / → 切换</small></nav>
+<div id="target" class="target"></div>
+<div id="stem" class="paper"></div><div id="options"></div>
+<details id="answers"><summary>查看答案</summary><div class="paper" id="answer"></div></details>
+<details id="solutions"><summary>查看解析</summary><div class="paper" id="solution"></div></details>
+<p class="muted">只标指定小问。其他小问供参考，答解有误可在右侧或下方记录。</p>
+</section>
+<aside>
+<h2>本问标注</h2>
+<p class="muted">按主要考查目标判断。仅在解法中用到单调性时，可选“不属于单调性”。</p>
+<fieldset><legend>主考题族 <small>可多选，点选圆钮指定首选</small></legend>
+<div id="chosen"></div>
+<input type="search" id="search" placeholder="输入名称或编号，列表内可用 ↑ ↓ 选题族" aria-label="搜索题族">
+<div id="results"></div><div class="muted" id="found"></div>
+<label><input id="need" type="checkbox"> 需要新题族</label>
+<textarea id="newNote" hidden rows="2" placeholder="用一句话描述建议新增的题族" aria-label="新题族说明"></textarea>
+</fieldset>
+<fieldset><legend>单调性细分题型 <small>符合多项时可兼选</small></legend>
+<div id="types"></div><div class="muted" id="typeNote"></div>
+<textarea id="other" hidden rows="2" placeholder="补充其他单调性题型" aria-label="其他题型说明"></textarea>
+</fieldset>
+<fieldset><legend>难度档</legend>
+<div class="row" id="grades"></div>
+<details id="guide"><summary>四档标准与三个判断维度</summary>
+<p>以高中生独立完成本问所需的合理解法为准。可使用题干和前问已有结论。</p>
+<p><b>简单</b>　条件直接，单一知识点或一步代入即可完成。<br>
+<b>中等</b>　整合相关知识，完成常规转化或多步计算。<br>
+<b>较难</b>　要发现隐含关系、跨章综合或控制较复杂的运算。<br>
+<b>极难</b>　需高度抽象、自主构造关键对象，或多种高难度要求叠加。</p>
+<div id="dimensions"></div></details>
+</fieldset>
+<fieldset><legend>复核记录</legend>
+<select id="issue" aria-label="题目有问题"><option value="">未发现题目问题</option><option>转录错误</option><option>超纲</option><option>条件矛盾或不可解</option><option>答案或解析错误</option><option>其他问题</option></select>
+<textarea id="issueNote" hidden rows="2" placeholder="说明问题和位置，可跳过其余标注" aria-label="问题说明"></textarea>
+<label><input id="uncertain" type="checkbox"> 不确定，留待讨论</label>
+</fieldset>
+<p class="muted">进度仅保存在当前浏览器。换设备或移动文件前，请导出备份。初标和复标分别保存。</p>
+</aside>
+</main>
+<footer><div class="bar"><span id="status" role="status"></span><button id="prev" class="right">上一题</button><button id="next" class="primary">下一题</button></div></footer>
+<script>/*KATEX_JS*/</script>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const {name:round,items,types,families,rubric}=JSON.parse($("data").textContent);
+const byCode=new Map(families.map(f=>[f.code,f]));
+const key="math-gold-v1-"+round;
+const blank=id=>({id,families:[],first:"",types:[],other:"",need:false,newNote:"",grade:"",issue:"",issueNote:"",uncertain:false});
+const columns=Object.keys(blank(""));
+const notes=["newNote","other","issueNote"];
+let records=items.map(x=>blank(x.id)),pos=0;
+const current=()=>records[pos];
+function el(tag,text,cls){
+  const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e;
+}
+function math(node){
+  renderMathInElement(node,{delimiters:[["$$","$$",true],["$","$",false],["\\(","\\)",false],["\\[","\\]",true]].map(([left,right,display])=>({left,right,display})),preProcess:tex=>tex.replace(/_\\(min|max)\b/g,"_{\\$1}"),trust:false,throwOnError:false,strict:"ignore"});
+}
+function reason(r){
+  if(r.issue)return r.issueNote.trim()?"":"请说明题目问题";
+  if(r.need&&!r.newNote.trim())return "请说明新题族";
+  if(!r.first&&!r.need)return "请选择主考题族或勾选需要新题族";
+  if(!r.types.length)return "请选择细分题型或不属于单调性";
+  if(r.types.includes("other")&&!r.other.trim())return "请补充其他题型";
+  return r.grade?"":"请选择难度档";
+}
+function progress(){
+  const done=records.filter(r=>!reason(r)).length;
+  $("count").textContent="已完成 "+done+" / "+items.length;
+  $("meter").value=done;
+  $("status").textContent=(pos+1)+" / "+items.length+"　"+(reason(current())||"本问已记录");
+  records.forEach((r,i)=>$("jump").options[i].text=(reason(r)?"○ ":"✓ ")+(i+1)+" / "+items.length+(r.uncertain?" · 不确定":""));
+  $("pending").disabled=done===items.length;
+  $("prev").disabled=!pos;
+  $("next").disabled=pos===items.length-1;
+}
+function save(){
+  progress();
+  try{localStorage.setItem(key,JSON.stringify({pos,records}));$("save").textContent="已自动保存";}
+  catch{$("save").textContent="无法自动保存，请及时导出";}
+}
+function search(){
+  const terms=$("search").value.trim().toLowerCase().split(/\s+/);
+  const hits=families.filter(f=>{
+    const text=[f.code,f.topic,f.name,...f.aliases].join(" ").toLowerCase();
+    return !current().families.includes(f.code)&&terms.every(t=>text.includes(t));
+  });
+  $("found").textContent=hits.length?"可选 "+hits.length+" 项 · 共 "+families.length+" 族":"没有匹配项，请换关键词或说明新题族";
+  const box=$("results");box.replaceChildren();
+  for(const f of hits){
+    const b=el("button","","choice");b.append(el("small",f.code+" · "+f.topic),el("span",f.name));
+    b.tabIndex=box.childElementCount===0?0:-1;
+    b.onclick=()=>{
+      const r=current();r.families.push(f.code);if(!r.first)r.first=f.code;
+      chosen();save();$("search").focus();$("search").select();
+    };
+    box.append(b);
+  }
+  box.scrollTop=0;math(box);
+}
+function chosen(){
+  const r=current(),box=$("chosen");box.replaceChildren();
+  for(const code of r.families){
+    const row=el("div",""),label=el("label",""),radio=document.createElement("input");
+    radio.type="radio";radio.name="first";radio.checked=r.first===code;
+    radio.onchange=()=>{r.first=code;chosen();save()};
+    label.append(radio," "+(radio.checked?"首选 · ":"")+code+" "+byCode.get(code).name);
+    const remove=el("button","移除");
+    remove.onclick=()=>{r.families=r.families.filter(v=>v!==code);if(r.first===code)r.first=r.families[0]||"";chosen();save()};
+    row.append(label,remove);box.append(row);
+  }
+  math(box);search();
+}
+function sync(){
+  const r=current();
+  for(const c of $("types").querySelectorAll("input"))c.checked=r.types.includes(c.value);
+  $("typeNote").textContent=types.filter(t=>r.types.includes(t.code)).map(t=>t.code+" · "+t.note).join("　");
+  $("newNote").hidden=!r.need;$("other").hidden=!r.types.includes("other");$("issueNote").hidden=!r.issue;
+}
+function move(index,persist=true){
+  if(index<0||index>=items.length)return;
+  pos=index;const q=items[pos],r=current();
+  $("jump").value=pos;
+  $("target").textContent=q.part==="whole"?"本次标注整题":"本次只标第（"+q.part+"）问";
+  $("stem").textContent=q.stem;$("answer").textContent=q.answer;$("solution").textContent=q.solution;
+  $("options").replaceChildren();$("answers").open=$("solutions").open=false;
+  const targets=new Map();
+  for(const o of q.options){
+    const p=el("div",o.label+"．"+o.text,"paper");targets.set(o.label,p);$("options").append(p);
+  }
+  for(const f of q.images){
+    const img=new Image();img.alt=f.option?"选项 "+f.option+" 配图":"题目配图";img.src=f.src;
+    (targets.get(f.option)||$(f.role)).append(img);
+  }
+  for(const id of ["stem","options","answer","solution"])math($(id));
+  for(const id of ["need","uncertain"])$(id).checked=r[id];
+  for(const id of [...notes,"issue"])$(id).value=r[id];
+  for(const c of $("grades").querySelectorAll("input"))c.checked=r.grade===c.value;
+  $("search").value="";chosen();sync();if(persist)save();else progress();
+  $("sheet").scrollTop=0;window.scrollTo(0,0);
+}
+function init(){
+  document.title=$("title").textContent="高中数学 · "+round;
+  $("meter").max=items.length;
+  items.forEach((q,i)=>$("jump").add(new Option("",i)));
+  $("jump").onchange=e=>move(+e.target.value);
+  $("search").oninput=search;
+  $("results").onkeydown=e=>{
+    if(!["ArrowUp","ArrowDown"].includes(e.key))return;
+    e.preventDefault();
+    const b=e.target.closest("button");
+    const next=e.key==="ArrowUp"?b.previousElementSibling:b.nextElementSibling;
+    if(next){b.tabIndex=-1;next.tabIndex=0;next.focus()}
+  };
+  $("next").onclick=()=>move(pos+1);$("prev").onclick=()=>move(pos-1);
+  $("pending").onclick=()=>{
+    for(let i=1;i<=items.length;i++){const j=(pos+i)%items.length;if(reason(records[j]))return move(j)}
+  };
+  document.addEventListener("keydown",e=>{
+    if(e.altKey&&["ArrowLeft","ArrowRight"].includes(e.key)){
+      e.preventDefault();move(pos+(e.key==="ArrowLeft"?-1:1));
+    }
+  });
+  for(const id of [...notes,"issue","need","uncertain"])$(id).oninput=e=>{
+    const r=current();r[id]=e.target.type==="checkbox"?e.target.checked:e.target.value;
+    if(!r.need)r.newNote=$("newNote").value="";
+    if(!r.issue)r.issueNote=$("issueNote").value="";
+    sync();save();
+  };
+  let branch="";
+  for(const t of [...types,{code:"none",branch:"其他归属",name:"不属于单调性"},{code:"other",branch:"其他归属",name:"其他"}]){
+    if(branch!==t.branch){branch=t.branch;$("types").append(el("small",branch))}
+    const c=document.createElement("input");c.type="checkbox";c.value=t.code;
+    const label=el("label","");label.title=t.note||"";
+    label.append(c," "+(t.note?t.code+" ":"")+t.name);$("types").append(label);
+    c.onchange=()=>{
+      const r=current();
+      if(c.checked)r.types=t.note?[...r.types.filter(v=>v.startsWith("M")),t.code]:[t.code];
+      else r.types=r.types.filter(v=>v!==t.code);
+      if(!r.types.includes("other"))r.other=$("other").value="";
+      sync();save();
+    };
+  }
+  for(const g of rubric.grades){
+    const c=document.createElement("input");c.type="radio";c.name="grade";c.value=g;
+    c.onchange=()=>{current().grade=g;save()};
+    const label=el("label","","pill");label.append(c," "+g);$("grades").append(label);
+  }
+  rubric.dimensions.forEach((d,i)=>{
+    const b=el("details","");b.append(el("summary",["知识点数量","计算复杂度","条件转化与抽象"][i]),el("p",d.focus));
+    b.append(el("p",d.levels.join(" → ")),el("b","分级参考"));
+    d.detail.forEach(v=>b.append(el("p","· "+v)));$("dimensions").append(b);
+  });
+  try{
+    const json=localStorage.getItem(key);
+    if(json){const data=JSON.parse(json);records=validate(data.records);pos=Number.isInteger(data.pos)&&records[data.pos]?data.pos:0;$("save").textContent="已恢复进度"}
+  }catch{$("warning").textContent="本地进度不可用，请检查浏览器权限或导入备份。"}
+  move(pos,false);
+}
+</script>
+<script>
+function validate(list){
+  const fail=()=>{throw Error("文件与本页不匹配或记录有误，请使用本轮导出的完整文件。")};
+  if(!Array.isArray(list)||list.length!==items.length)fail();
+  const indexed=new Map(list.map(r=>[r.id,r]));
+  const allowed=new Set([...types.map(t=>t.code),"none","other"]);
+  return items.map(q=>{
+    const r=indexed.get(q.id);
+    if(!r||Object.keys(r).length!==columns.length)fail();
+    for(const k of columns){
+      if(Array.isArray(blank("")[k])){
+        if(!Array.isArray(r[k])||r[k].length!==new Set(r[k]).size)fail();
+      }else if(typeof r[k]!==typeof blank("")[k])fail();
+    }
+    if(!r.families.every(c=>byCode.has(c))||(r.families.length?!r.families.includes(r.first):r.first!==""))fail();
+    if(!r.types.every(t=>allowed.has(t))||(r.types.length>1&&r.types.some(t=>!t.startsWith("M"))))fail();
+    if(r.grade&&!rubric.grades.includes(r.grade))fail();
+    if(!Array.from($("issue").options).some(o=>o.value===r.issue))fail();
+    return r;
+  });
+}
+// 数组、布尔值及自由文本以 JSON 编码，避免表格软件把笔记当公式执行。
+const plain=new Set(["id","first","grade","issue"]);
+function csvText(){
+  const lines=records.map(r=>columns.map(k=>{
+    const s=plain.has(k)?r[k]:JSON.stringify(r[k]);
+    return '"'+s.replaceAll('"','""')+'"';
+  }).join(","));
+  return "\ufeff"+[columns.join(","),...lines].join("\r\n");
+}
+function readCSV(text){
+  const [header,...lines]=text.replace(/^\uFEFF/,"").trimEnd().split(/\r?\n/);
+  if(header!==columns.join(","))throw Error("表头不匹配");
+  return lines.map(line=>{
+    const fields=Array.from(line.matchAll(/"((?:[^"]|"")*)"(?:,|$)/g));
+    if(fields.length!==columns.length||fields.map(m=>m[0]).join("")!==line)throw Error("CSV 列格式不符");
+    return Object.fromEntries(columns.map((k,i)=>{
+      const value=fields[i][1].replaceAll('""','"');
+      return [k,plain.has(k)?value:JSON.parse(value)];
+    }));
+  });
+}
+function download(ext){
+  const content=ext==="csv"?csvText():JSON.stringify(records,null,2);
+  const url=URL.createObjectURL(new Blob([content],{type:ext==="csv"?"text/csv;charset=utf-8":"application/json"}));
+  const a=document.createElement("a");a.download="数学标注_"+round+"."+ext;a.href=url;a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),10000);
+}
+$("csv").onclick=()=>download("csv");
+$("json").onclick=()=>download("json");
+$("load").onclick=()=>$("file").click();
+$("file").onchange=async e=>{
+  const file=e.target.files[0];if(!file)return;
+  e.target.value="";
+  try{
+    const text=await file.text();
+    const next=validate(/\.csv$/i.test(file.name)?readCSV(text):JSON.parse(text));
+    if(records.some(r=>JSON.stringify(r)!==JSON.stringify(blank(r.id)))&&
+       !confirm("导入会覆盖本页当前进度。已备份并确定继续吗？"))return;
+    records=next;$("warning").textContent="";
+    move(Math.max(0,records.findIndex(r=>reason(r))));
+    $("save").textContent="已导入 · "+$("save").textContent;
+  }catch{$("warning").textContent="导入失败，原进度保留。请核对文件格式及标注轮次。"}
+};
+init();
+</script>
+</html>
