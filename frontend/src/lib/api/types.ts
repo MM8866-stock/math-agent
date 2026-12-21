@@ -3,6 +3,7 @@
  * 模块职责：前后端共享的 DTO 类型定义（导入、试卷、题目、审核与模型服务设置）。
  */
 
+import type { EnglishReadingPassageCode } from '@/lib/subjects'
 import type { AiReviewDisplay } from './ai-review-display'
 import type { MetadataCourseScope } from './question-metadata'
 
@@ -432,6 +433,8 @@ export interface PaperPilotSolution {
 
 /** 上海英语阅读理解/完形填空只读分区结构（与完整 stem_text 配套，不替代原文）。 */
 export type EnglishGroupKind = 'reading_comprehension' | 'cloze'
+/** 上海英语阅读理解明确篇别；缺失或非阅读理解一律为 null/undefined，不猜测。 */
+export type EnglishReadingPassage = EnglishReadingPassageCode
 
 export interface EnglishGroupOptionDto {
   label: string
@@ -459,6 +462,7 @@ export interface PaperQuestionDto {
   solution_source_id: UUID | null
   question_type: string
   english_question_kind?: string | null
+  english_reading_passage?: EnglishReadingPassage | null
   english_group?: EnglishGroupDto | null
   stem_text: string
   quality_status: string
@@ -884,6 +888,8 @@ export interface QuestionDto {
   question_type: QuestionType | string
   /** 英语正式题细题型；非英语或历史未识别题目可为 null/undefined。 */
   english_question_kind?: string | null
+  /** 英语阅读理解明确篇别（A/B/C）；缺省或非阅读理解时为 null/undefined。 */
+  english_reading_passage?: EnglishReadingPassage | null
   /** 阅读理解/完形填空只读分区；结构缺失或不适用时为 null/undefined。 */
   english_group?: EnglishGroupDto | null
   stem_text: string
@@ -983,6 +989,7 @@ export interface QuestionListParams extends LibrarySortParams {
   subject?: string
   question_type?: QuestionType | string
   english_question_kind?: string
+  english_reading_passage?: EnglishReadingPassage
   grade?: string
   semester?: string
   exam_year?: number
@@ -1161,6 +1168,8 @@ export interface CandidateDto {
   status: string
   /** 英语候选题细题型；非英语或未识别时可为 null/undefined。 */
   english_question_kind?: string | null
+  /** 英语阅读理解明确篇别（A/B/C）；仅审核详情返回，缺省不猜测。 */
+  english_reading_passage?: EnglishReadingPassage | null
   /** 阅读理解/完形填空只读分区；仅审核详情返回，编辑中或不一致时回退完整原文。 */
   english_group?: EnglishGroupDto | null
   question_type: string

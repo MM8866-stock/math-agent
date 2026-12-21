@@ -10,7 +10,7 @@ import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { EnglishGroupPreview } from '@/components/EnglishGroupContent'
+import { EnglishGroupPreview, EnglishReadingPassageBadge } from '@/components/EnglishGroupContent'
 import { QuestionContent } from '@/components/QuestionContent'
 import { DetailSkeleton } from '@/components/Skeleton'
 import { solutionViews } from '@/features/questions/SolutionViews'
@@ -33,7 +33,7 @@ import {
 } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { useAuth } from '@/lib/auth/AuthProvider'
-import { subjectLabel, subjectQuestionTypeLabel, supportsAiSolution } from '@/lib/subjects'
+import { isEnglishSubject, normalizeEnglishReadingPassage, subjectLabel, subjectQuestionTypeLabel, supportsAiSolution } from '@/lib/subjects'
 import { resolveEnglishGroup } from '@/lib/english-group'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toPaperView } from '@/lib/view-models/papers'
@@ -318,6 +318,9 @@ function QuestionRelations({ items, paperId, subject }: { items: PaperQuestionDt
   return (
     <PaperPilotList items={displayItems}>
       {(item) => {
+        const readingPassage = isEnglishSubject(subject)
+          ? normalizeEnglishReadingPassage(item.english_question_kind, item.english_reading_passage)
+          : null
         const englishGroup = !item.pilot_solution
           ? resolveEnglishGroup({
               kind: item.english_question_kind,
@@ -335,6 +338,7 @@ function QuestionRelations({ items, paperId, subject }: { items: PaperQuestionDt
           <>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <span className="rounded bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">{typeLabel}</span>
+              {readingPassage ? <EnglishReadingPassageBadge passage={readingPassage} compact /> : null}
               {item.question_no ? <span>原卷题号 {item.question_no}</span> : null}
             </div>
             <Link href={questionLink(paperId, item)} className="mt-2 block text-sm leading-7 text-slate-900 hover:underline">

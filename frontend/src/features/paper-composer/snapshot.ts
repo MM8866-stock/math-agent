@@ -1,10 +1,10 @@
 // 模块职责：严格收窄不可变题文投影，保留选项身份及配图归属，不猜测缺失字段。
 
-import type { EnglishGroupDto } from '@/lib/api/types'
+import type { EnglishGroupDto, EnglishReadingPassage } from '@/lib/api/types'
 import { parseEnglishGroupDto } from '@/lib/english-group'
 import { isOptionLabel, storedOptions } from '@/lib/question-options'
 
-import { englishQuestionKindLabel } from '@/lib/subjects'
+import { englishQuestionKindLabel, normalizeEnglishReadingPassage } from '@/lib/subjects'
 
 import { conditionsSubject } from './subject'
 import { QUESTION_KINDS, type PaperView, type QuestionKind } from './types'
@@ -28,6 +28,7 @@ export interface QuestionSnapshot {
   questionType: QuestionKind
   englishQuestionKind?: string | null
   englishKindLabel?: string | null
+  englishReadingPassage?: EnglishReadingPassage | null
   englishGroup?: EnglishGroupDto | null
   subject: string | null
   stage: string | null
@@ -156,6 +157,9 @@ export function parseQuestionSnapshot(value: unknown): QuestionSnapshot | null {
     englishQuestionKind,
     englishKindLabel: value.subject === 'english' && englishQuestionKind
       ? englishQuestionKindLabel(englishQuestionKind)
+      : null,
+    englishReadingPassage: value.subject === 'english'
+      ? normalizeEnglishReadingPassage(englishQuestionKind, value.english_reading_passage)
       : null,
     englishGroup: parseEnglishGroupDto(value.english_group),
     subject: value.subject,

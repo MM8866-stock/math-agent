@@ -3,9 +3,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionContent, QuestionFigures, QuestionOptions, type QuestionFigure } from '@/components/QuestionContent'
-import { EnglishGroupView, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
+import { EnglishGroupView, EnglishReadingPassageBadge, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
 import { resolveEnglishGroup } from '@/lib/english-group'
+import { normalizeEnglishReadingPassage } from '@/lib/subjects'
 import { ContentProvenance } from '@/components/ContentProvenance'
 import { storedOptions } from '@/lib/question-options'
 import { ReprintReview } from './ReprintReview'
@@ -176,6 +177,9 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
     return { ok: false, message: '当前记录缺少可对照的原图入口。' }
   }
   const layout = questionPresentation(candidate ?? { stem_text: item.stem_text }, { resolveUrl: resolveFigureUrl, renderFigureInfo: sourceInfo })
+  const readingPassage = candidate
+    ? normalizeEnglishReadingPassage(candidate.english_question_kind, candidate.english_reading_passage)
+    : null
   const resolvedEnglishGroup = candidate
     ? resolveEnglishGroup({
         kind: candidate.english_question_kind,
@@ -203,11 +207,22 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
         {englishGroup ? (
           <EnglishGroupView
             resolved={englishGroup}
+            readingPassage={readingPassage}
             density="compact"
             renderPassage={(className, renderText) => layout.renderRange('stem_text', englishGroup.passageStart, englishGroup.passageEnd, className, renderText)}
             passageFigures={stemFigureGrid}
           />
-        ) : layout.render('stem_text', item.stem_text || '暂无题干', 'text-sm leading-7')}
+        ) : (
+          <>
+            {readingPassage ? (
+              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                <span>阅读理解</span>
+                <EnglishReadingPassageBadge passage={readingPassage} compact />
+              </div>
+            ) : null}
+            {layout.render('stem_text', item.stem_text || '暂无题干', 'text-sm leading-7')}
+          </>
+        )}
         {hasOptionLabels ? (
           <QuestionOptions value={options} figures={candidate?.figures} resolveUrl={resolveFigureUrl} imageClassName="max-h-56 w-full object-contain" />
         ) : options.length ? (

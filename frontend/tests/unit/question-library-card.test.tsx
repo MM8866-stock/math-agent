@@ -58,11 +58,18 @@ describe('QuestionLibraryCard', () => {
     renderRow({
       subject: 'english', english_question_kind: 'reading_comprehension', question_type: 'subjective',
       stem_text: passage + '\n60. Where was the camp?\nA. East B. South C. North D. West\n61. When was the trip?\nA. East B. South C. North D. West',
-      english_group: { passage, items },
+      english_group: { passage, items }, english_reading_passage: 'B',
     })
     expect(screen.getByText(/Field notes from the island/)).toBeVisible()
+    expect(document.body).toHaveTextContent('B篇')
     expect(document.body).toHaveTextContent(/60\s*[–—~-]\s*61/)
     expect(document.body).not.toHaveTextContent(/Where was the camp|When was the trip|South/)
+  })
+
+  it('does not infer English reading labels for unsupported or unknown sources', () => {
+    renderRow({ subject: 'english', english_question_kind: 'cloze', english_reading_passage: 'A' })
+    renderRow({ subject: 'english', english_question_kind: 'reading_comprehension', stem_text: '60. A. East B. West' })
+    expect(document.body).not.toHaveTextContent(/[ABC]篇/)
   })
 
   it('renders the type, citations and Shanghai entry time without exposing the database number', () => {

@@ -15,7 +15,7 @@ import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { isOptionLabel } from '@/lib/question-options'
 import { FigureImage, QuestionFigures, QuestionOptions, optionEntries, questionFigures } from '@/components/QuestionContent'
-import { EnglishGroupView, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
+import { EnglishGroupView, EnglishReadingPassageBadge, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
 import { resolveEnglishGroup } from '@/lib/english-group'
 import { DetailSkeleton } from '@/components/Skeleton'
@@ -28,7 +28,7 @@ import {
   updateQuestion,
 } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
-import { isEnglishSubject, subjectLabel, subjectQuestionTypeLabel, supportsAiSolution, supportsMathTextbook, supportsQuestionMetadata } from '@/lib/subjects'
+import { isEnglishSubject, normalizeEnglishReadingPassage, subjectLabel, subjectQuestionTypeLabel, supportsAiSolution, supportsMathTextbook, supportsQuestionMetadata } from '@/lib/subjects'
 import { CopyQuestion, MoreQuestionActions } from './QuestionActions'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toQuestionView } from '@/lib/view-models/questions'
@@ -278,6 +278,9 @@ function QuestionDetailContent({
   const typeLabel = isEnglishSubject(effectiveSubject)
     ? subjectQuestionTypeLabel(effectiveSubject, question.question_type, view.typeLabel, question.english_question_kind)
     : view.typeLabel
+  const readingPassage = isEnglishSubject(effectiveSubject)
+    ? normalizeEnglishReadingPassage(question.english_question_kind, question.english_reading_passage)
+    : null
   const showMetadata = supportsQuestionMetadata(effectiveSubject)
   const showTextbook = supportsMathTextbook(effectiveSubject)
   const showAiSolution = supportsAiSolution(effectiveSubject)
@@ -380,11 +383,22 @@ function QuestionDetailContent({
                 {englishGroup ? (
                   <EnglishGroupView
                     resolved={englishGroup}
+                    readingPassage={readingPassage}
                     passageClassName="text-base leading-[1.95] text-[#192d3d] [overflow-wrap:anywhere] sm:text-[17px] [&_.katex]:text-[1.1em]"
                     renderPassage={(className, renderText) => layout.renderRange('stem_text', englishGroup.passageStart, englishGroup.passageEnd, className, renderText)}
                     passageFigures={stemFigureGrid}
                   />
-                ) : layout.render('stem_text', '', 'text-base leading-[1.95] text-[#192d3d] [overflow-wrap:anywhere] sm:text-[17px] [&_.katex]:text-[1.1em]')}
+                ) : (
+                  <>
+                    {readingPassage ? (
+                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 print:text-black">
+                        <span>阅读理解</span>
+                        <EnglishReadingPassageBadge passage={readingPassage} />
+                      </div>
+                    ) : null}
+                    {layout.render('stem_text', '', 'text-base leading-[1.95] text-[#192d3d] [overflow-wrap:anywhere] sm:text-[17px] [&_.katex]:text-[1.1em]')}
+                  </>
+                )}
                 {/* 结构化选项（含纯图选项）带配图引用：选项图挂在对应选项下，不在题干网格重复展示。 */}
                 <QuestionOptions
                   value={question.options_json}

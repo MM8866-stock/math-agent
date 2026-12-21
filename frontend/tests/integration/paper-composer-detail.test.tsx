@@ -255,7 +255,7 @@ describe('SnapshotQuestion (preview namespace)', () => {
     const snapshot = {
       ...item.snapshot, subject: 'english', question_type: 'subjective', english_question_kind: 'reading_comprehension',
       stem_text: passage + '\n56. ' + stem + '\nA. East B. West C. North D. South', options_json: null,
-      english_group: { passage, items: [{ number: '56', stem, options }] }, figures: [figure],
+      english_group: { passage, items: [{ number: '56', stem, options }] }, figures: [figure], english_reading_passage: 'C',
       content_provenance: { presentation: {
         schema: 'pdf-links-v1', sections: [],
         anchors: [{ field: 'stem_text', mode: 'place', label: null, quote, artifact_id: figure.artifact_id }],
@@ -264,6 +264,9 @@ describe('SnapshotQuestion (preview namespace)', () => {
     render(<SnapshotQuestion paperId={previewRich.id} item={{ ...item, snapshot }} state="preview" subject="english" />)
     expect(screen.getAllByRole('img')).toHaveLength(1)
     expect(screen.getByRole('article')).toHaveTextContent(/Map of the bay.*Where is the pier.*South/)
+    const printed = screen.getByRole('article').cloneNode(true) as HTMLElement
+    printed.querySelectorAll('[data-paper-print-hide]').forEach(el => el.remove())
+    expect(printed.textContent?.match(/C篇/g)).toHaveLength(1)
     if (canSplit) {
       expect(within(screen.getByRole('region', { name: '阅读原文' })).getByRole('img')).toBeVisible()
     } else {
@@ -301,6 +304,7 @@ describe('SnapshotQuestion (preview namespace)', () => {
     }
     render(<SnapshotQuestion paperId={previewRich.id} item={{ ...item, snapshot }} state="saved" subject="english" />)
     expect(screen.getByRole('article')).toHaveTextContent(/Old passage.*Incomplete item.*First option/)
+    expect(screen.getByRole('article')).not.toHaveTextContent(/[ABC]篇/)
     expect(screen.queryByText('阅读原文')).toBeNull()
   })
 

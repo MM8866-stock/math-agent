@@ -53,6 +53,15 @@ export const ENGLISH_QUESTION_KIND_OPTIONS = [
 
 export type EnglishFineQuestionKind = (typeof ENGLISH_QUESTION_KIND_OPTIONS)[number]['value']
 
+/** 上海高中英语阅读理解篇别筛选与展示选项（缺省不猜测）。 */
+export const ENGLISH_READING_PASSAGE_OPTIONS = [
+  { value: 'A', label: 'A篇' },
+  { value: 'B', label: 'B篇' },
+  { value: 'C', label: 'C篇' },
+] as const
+
+export type EnglishReadingPassageCode = (typeof ENGLISH_READING_PASSAGE_OPTIONS)[number]['value']
+
 const ENGLISH_QUESTION_KIND_LABELS = Object.fromEntries(
   ENGLISH_QUESTION_KIND_OPTIONS.map(({ value, label }) => [value, label]),
 )
@@ -149,6 +158,21 @@ export function isEnglishQuestionKind(value: string | null | undefined): value i
 /** 获取英语细题型中文名称；未知或空值返回 null 以便回退到通用分类展示。 */
 export function englishQuestionKindLabel(kind: string | null | undefined): string | null {
   return isEnglishQuestionKind(kind) ? ENGLISH_QUESTION_KIND_LABELS[kind] : null
+}
+
+/** 判断值是否为合法的英语阅读理解篇别（A/B/C）。 */
+export function isEnglishReadingPassage(value: unknown): value is EnglishReadingPassageCode {
+  return ENGLISH_READING_PASSAGE_OPTIONS.some(option => option.value === value)
+}
+
+/** 仅限明确为阅读理解且携带合法篇别（A/B/C）时返回规范值；缺省或其他题型一律返回 null，绝不按顺序或题号猜测。 */
+export function normalizeEnglishReadingPassage(
+  englishQuestionKind: string | null | undefined,
+  passage: unknown,
+): EnglishReadingPassageCode | null {
+  return englishQuestionKind === 'reading_comprehension' && isEnglishReadingPassage(passage)
+    ? passage
+    : null
 }
 
 /** 按学科展示题型名称；英语优先展示细题型，缺省时将 subjective 展示为「综合题（含整组语篇）」，物理展示为「实验与计算综合题」。 */

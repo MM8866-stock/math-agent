@@ -3,8 +3,9 @@
 import { ChevronDown, ChevronLeft, ChevronRight, LayoutGrid, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { EnglishReadingPassageBadge } from '@/components/EnglishGroupContent'
 import { englishGroupDirectoryPreview, resolveEnglishGroup } from '@/lib/english-group'
-import { subjectQuestionTypeLabel } from '@/lib/subjects'
+import { isEnglishSubject, normalizeEnglishReadingPassage, subjectQuestionTypeLabel } from '@/lib/subjects'
 import { questionTypeLabel } from '@/lib/view-models/questions'
 import { QuestionDetail } from '@/features/questions/QuestionDetail'
 import type { ReaderRow } from './PaperReaderTypes'
@@ -62,12 +63,19 @@ export function PaperReader({ items, paperId, paperTitle, paperSubject, onRefres
     questionTypeLabel(item.question_type),
     item.english_question_kind,
   )
+  const rowReadingPassage = (item: ReaderRow) => (
+    isEnglishSubject(paperSubject)
+      ? normalizeEnglishReadingPassage(item.english_question_kind, item.english_reading_passage)
+      : null
+  )
   const types = [...new Set(items.map(rowTypeLabel))]
   const keyword = search.trim().toLowerCase()
   const matches = items.map((item, position) => ({ item, position })).filter(({ item }) => {
     if (filter && rowTypeLabel(item) !== filter) return false
     const number = String(item.question_no || item.source_order)
-    return /^\d+$/.test(keyword) ? number === keyword : `第${number}题 ${item.stem_text}`.toLowerCase().includes(keyword)
+    const passage = rowReadingPassage(item)
+    const searchable = `第${number}题 ${passage ? `${passage}篇 ` : ''}${item.stem_text}`.toLowerCase()
+    return /^\d+$/.test(keyword) ? number === keyword : searchable.includes(keyword)
   })
   return <>
     <nav ref={nav} aria-label="卷内题目导航" className="flex items-center justify-between gap-1 py-3">
@@ -94,6 +102,7 @@ export function PaperReader({ items, paperId, paperTitle, paperSubject, onRefres
       <div className="max-h-[55dvh] overflow-auto text-sm">
         {!matches.length && <p className="p-4 text-center text-slate-500">没有匹配的题目</p>}
         {matches.map(({ item, position }) => {
+          const readingPassage = rowReadingPassage(item)
           const englishGroup = resolveEnglishGroup({
             kind: item.english_question_kind,
             group: item.english_group,
@@ -104,7 +113,10 @@ export function PaperReader({ items, paperId, paperTitle, paperSubject, onRefres
               className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left hover:bg-slate-50 aria-current:bg-teal-50 aria-current:text-teal-800">
               <strong className="shrink-0">第 {item.question_no || item.source_order} 题</strong>
               <span className="truncate">{englishGroup ? englishGroupDirectoryPreview(englishGroup) : item.stem_text}</span>
-              <span className="ml-auto shrink-0 text-xs text-slate-500">{rowTypeLabel(item)}</span>
+              <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-slate-500">
+                {readingPassage ? <EnglishReadingPassageBadge passage={readingPassage} compact /> : null}
+                <span>{rowTypeLabel(item)}</span>
+              </span>
             </button>
           )
         })}

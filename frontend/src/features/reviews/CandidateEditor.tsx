@@ -11,7 +11,7 @@ import { isAxiosError } from 'axios'
 import type { CandidateDto, QuestionFigureDto, ReviewContextDto } from '@/lib/api'
 import { getCandidateFigure } from '@/lib/api'
 import { figureCaption, QuestionContent, QuestionFigures } from '@/components/QuestionContent'
-import { EnglishGroupView, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
+import { EnglishGroupView, EnglishReadingPassageBadge, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
 import { resolveEnglishGroup } from '@/lib/english-group'
 import { ContentProvenance } from '@/components/ContentProvenance'
@@ -21,6 +21,7 @@ import {
   englishQuestionKindLabel,
   isEnglishQuestionKind,
   isEnglishSubject,
+  normalizeEnglishReadingPassage,
   type EnglishFineQuestionKind,
 } from '@/lib/subjects'
 import { toErrorView } from '@/lib/view-models/errors'
@@ -195,6 +196,9 @@ export function CandidateEditor({
   const optionLabels = [...new Set(draft.options.map((option) => option.label).filter((label): label is string => label !== null && isOptionLabel(label)))]
   const isEnglish = isEnglishSubject(context.paper.subject)
   const savedEnglishKind = isEnglish ? savedEnglishQuestionKind(context.candidate) : null
+  const savedReadingPassage = isEnglish
+    ? normalizeEnglishReadingPassage(savedEnglishKind, context.candidate.english_reading_passage)
+    : null
   const englishWrittenKindLabel = isEnglish ? englishQuestionKindLabel(savedEnglishKind) : null
   const englishAudioLabel = isEnglish ? englishAudioKindLabel(savedEnglishKind) : null
   const canSupplementEnglishKind = canSupplementEnglishQuestionKind(context.paper.subject, context.candidate)
@@ -307,8 +311,9 @@ export function CandidateEditor({
           <h2 className="font-semibold text-slate-950">题目预览</h2>
           <p className="mt-1 text-xs text-slate-500">{context.candidate.question_no ? `原卷题号 ${context.candidate.question_no}` : '原卷题号未知'}</p>
           {englishWrittenKindLabel ? (
-            <p className="mt-1 text-xs text-slate-600">
-              英语笔试题型：<span className="font-medium text-slate-900">{englishWrittenKindLabel}</span>
+            <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+              <span>英语笔试题型：<span className="font-medium text-slate-900">{englishWrittenKindLabel}</span></span>
+              {savedReadingPassage ? <EnglishReadingPassageBadge passage={savedReadingPassage} compact /> : null}
             </p>
           ) : null}
         </div>
@@ -711,6 +716,10 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
     const problem = current?.errors[entry.artifactId]
     return problem ? [{ entry, problem }] : []
   })
+  const candidateReadingPassage = normalizeEnglishReadingPassage(
+    candidate.english_question_kind,
+    candidate.english_reading_passage,
+  )
   const resolvedEnglishGroup = !editing && !inlinePaths.size && preview.stem === candidate.stem_text
     ? resolveEnglishGroup({
         kind: candidate.english_question_kind,
@@ -741,11 +750,22 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
         {englishGroup ? (
           <EnglishGroupView
             resolved={englishGroup}
+            readingPassage={candidateReadingPassage}
             density="compact"
             renderPassage={(className, renderText) => layout.renderRange('stem_text', englishGroup.passageStart, englishGroup.passageEnd, className, renderText)}
             passageFigures={stemFigureGrid}
           />
-        ) : !inlinePaths.size ? layout.render('stem_text', '暂无题干') : pieces.map((piece, index) => {
+        ) : !inlinePaths.size ? (
+          <>
+            {!editing && candidateReadingPassage ? (
+              <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                <span>阅读理解</span>
+                <EnglishReadingPassageBadge passage={candidateReadingPassage} compact />
+              </div>
+            ) : null}
+            {layout.render('stem_text', '暂无题干')}
+          </>
+        ) : pieces.map((piece, index) => {
           const match = imageRefs[index]
           if (!match) return <QuestionContent key={index} text={piece || (pieces.length === 1 ? '暂无题干' : '')} />
           const imagePath = match[2] || match[3]

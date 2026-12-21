@@ -6,9 +6,10 @@ import { useState, type ReactElement } from 'react'
 import Link from 'next/link'
 
 import { QuestionFigures, QuestionOptions, type QuestionFigure } from '@/components/QuestionContent'
-import { EnglishGroupView, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
+import { EnglishGroupView, EnglishReadingPassageBadge, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
 import { resolveEnglishGroup } from '@/lib/english-group'
+import { normalizeEnglishReadingPassage } from '@/lib/subjects'
 
 import { hasSnapshotFormulas, parseQuestionSnapshot, snapshotFigureUrl, type QuestionSnapshot } from './snapshot'
 import { isShanghaiComposerSubject, MATH_QUESTION_KIND_LABELS, questionKindLabel } from './subject'
@@ -63,6 +64,9 @@ function SnapshotContent({
   const answerRegionId = `snapshot-answer-${item.id}`
   const effectiveSubject: ComposerSubject = subject
     ?? (snapshot.subject === 'english' ? 'english' : snapshot.subject === 'physics' ? 'physics' : 'math')
+  const readingPassage = effectiveSubject === 'english'
+    ? normalizeEnglishReadingPassage(snapshot.englishQuestionKind, snapshot.englishReadingPassage)
+    : null
   const resolvedEnglishGroup = resolveEnglishGroup({
     kind: snapshot.englishQuestionKind,
     group: snapshot.englishGroup,
@@ -96,6 +100,7 @@ function SnapshotContent({
           <span data-paper-print-hide className="rounded-md bg-indigo-50 px-2 py-1 text-xs font-medium text-indigo-700">
             {snapshot.englishKindLabel ?? questionKindLabel(snapshot.questionType, effectiveSubject)}
           </span>
+          {readingPassage && !englishGroup ? <EnglishReadingPassageBadge passage={readingPassage} /> : null}
           {snapshot.questionNumber !== null ? <span data-paper-print-hide className="text-xs text-slate-500">原题号 {snapshot.questionNumber}</span> : null}
         </div>
         {item.source_available ? (
@@ -108,6 +113,7 @@ function SnapshotContent({
         {englishGroup ? (
           <EnglishGroupView
             resolved={englishGroup}
+            readingPassage={readingPassage}
             renderPassage={(className, renderText) => layout.renderRange('stem_text', englishGroup.passageStart, englishGroup.passageEnd, className, renderText)}
             passageFigures={stemFigureGrid}
           />

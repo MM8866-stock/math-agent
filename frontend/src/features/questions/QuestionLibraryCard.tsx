@@ -8,10 +8,10 @@ import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { QuestionContent } from '@/components/QuestionContent'
-import { EnglishGroupPreview } from '@/components/EnglishGroupContent'
+import { EnglishGroupPreview, EnglishReadingPassageBadge } from '@/components/EnglishGroupContent'
 import type { QuestionDto } from '@/lib/api'
 import { resolveEnglishGroup } from '@/lib/english-group'
-import { subjectLabel, subjectQuestionTypeLabel, supportsAiSolution } from '@/lib/subjects'
+import { isEnglishSubject, normalizeEnglishReadingPassage, subjectLabel, subjectQuestionTypeLabel, supportsAiSolution } from '@/lib/subjects'
 import { toQuestionView, type QuestionSourceView } from '@/lib/view-models/questions'
 import type { StatusTone } from '@/lib/view-models/status'
 import { processingLabel } from '@/lib/view-models/question-processing'
@@ -75,6 +75,9 @@ export function QuestionLibraryCard({
     primarySource?.examType ?? null,
   ].filter((item): item is string => Boolean(item))
 
+  const readingPassage = isEnglishSubject(question.subject)
+    ? normalizeEnglishReadingPassage(question.english_question_kind, question.english_reading_passage)
+    : null
   const englishGroup = resolveEnglishGroup({
     kind: question.english_question_kind,
     group: question.english_group,
@@ -111,6 +114,7 @@ export function QuestionLibraryCard({
           <span className="rounded bg-blue-50 px-2 py-0.5 font-medium text-blue-700">
             {subjectQuestionTypeLabel(question.subject, question.question_type, view.typeLabel, question.english_question_kind)}
           </span>
+          {readingPassage ? <EnglishReadingPassageBadge passage={readingPassage} compact /> : null}
           {metaTags.map((tag) => (
             <span key={tag} className="rounded bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
               {tag}

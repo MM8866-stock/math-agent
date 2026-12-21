@@ -165,6 +165,34 @@ describe('question library listing', () => {
     }
   })
 
+  it('keeps English reading A/B/C filters in the URL and clears them outside reading', async () => {
+    const original = window.location.href
+    const user = userEvent.setup()
+    const requests = trackListRequests(() => pageOf([]))
+    try {
+      window.history.replaceState(null, '', '/questions?subject=english&english_question_kind=reading_comprehension&english_reading_passage=B')
+      render(<QuestionLibrary />)
+      await waitForListReady('题目列表')
+      expect(requests.at(-1)?.get('english_reading_passage')).toBe('B')
+      expect(screen.getByRole('button', { name: 'B篇' })).toHaveAttribute('aria-pressed', 'true')
+      for (const letter of ['C', 'A']) {
+        const button = screen.getByRole('button', { name: letter + '篇' })
+        await waitFor(() => expect(button).toBeEnabled())
+        await user.click(button)
+        await waitFor(() => expect(requests.at(-1)?.get('english_reading_passage')).toBe(letter))
+        expect(requests.at(-1)?.get('english_question_kind')).toBe('reading_comprehension')
+        await waitFor(() => expect(new URL(window.location.href).searchParams.get('english_reading_passage')).toBe(letter))
+      }
+      await waitFor(() => expect(screen.getByRole('button', { name: '完形填空' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: '完形填空' }))
+      await waitFor(() => expect(requests.at(-1)?.get('english_question_kind')).toBe('cloze'))
+      expect(requests.at(-1)?.has('english_reading_passage')).toBe(false)
+      expect(screen.queryByRole('button', { name: 'B篇' })).toBeNull()
+    } finally {
+      window.history.replaceState(null, '', original)
+    }
+  })
+
   it('restores a written English kind, switches kind and clears it on subject change', async () => {
     const original = window.location.href
     const user = userEvent.setup()
@@ -557,10 +585,12 @@ describe('question library and detail', () => {
       [`${item.number}. ${item.stem}`, ...item.options.map(o => `${o.label}. ${o.text}`)].join('\n'))].join('\n\n')
     server.use(http.get(`${BASE}/questions/q-1`, () => HttpResponse.json({
       ...question, subject: 'english', question_type: 'subjective', english_question_kind: 'reading_comprehension',
-      english_group: { passage, items }, stem_text: stem, options_json: null, answer_text: null, solution_text: null,
+      english_reading_passage: 'B', english_group: { passage, items }, stem_text: stem,
+      options_json: null, answer_text: null, solution_text: null,
     })))
     render(<QuestionDetail questionId="q-1" />)
     const article = (await screen.findByText('阅读原文')).closest('section')!
+    expect(within(article).getByText('B篇')).toBeVisible()
     expect(article).toHaveTextContent(/Camp rules.*1\. Bring a pen.*2\. Read the timetable/)
     expect(within(article).getByRole('table')).toHaveTextContent('Pier')
     expect(article).not.toHaveTextContent('What should you bring?')

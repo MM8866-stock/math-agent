@@ -7,13 +7,14 @@
 import { Fragment, type ReactNode } from 'react'
 
 import { QuestionContent } from '@/components/QuestionContent'
-import type { EnglishGroupDto, EnglishGroupItemDto, EnglishGroupKind } from '@/lib/api/types'
+import type { EnglishGroupDto, EnglishGroupItemDto, EnglishGroupKind, EnglishReadingPassage } from '@/lib/api/types'
 import {
   CLOZE_BLANK_PATTERN,
   clozeBlankRanges,
   englishGroupRangeLabel,
   type ValidatedEnglishGroup,
 } from '@/lib/english-group'
+import { normalizeEnglishReadingPassage } from '@/lib/subjects'
 import { questionPreview } from '@/lib/view-models/question-preview'
 
 const HTML_TABLE_SPLIT_PATTERN = /(<table\b[^>]*>[\s\S]*?<\/table\s*>)/gi
@@ -120,8 +121,32 @@ function hasLongClozeOption(item: EnglishGroupItemDto): boolean {
   })
 }
 
+/** 统一突出展示阅读理解「A篇 / B篇 / C篇」标签；打印时保持清晰可见。 */
+export function EnglishReadingPassageBadge({
+  passage,
+  compact = false,
+}: {
+  passage: EnglishReadingPassage
+  compact?: boolean
+}) {
+  return (
+    <span
+      data-english-reading-passage={passage}
+      className={
+        compact
+          ? 'inline-flex shrink-0 items-center rounded border border-teal-200/90 bg-teal-50 px-1.5 py-0.5 text-xs font-semibold leading-4 text-teal-800 print:border-black print:bg-transparent print:text-black'
+          : 'inline-flex shrink-0 items-center rounded-md border border-teal-200/90 bg-teal-50 px-2 py-0.5 text-xs font-semibold text-teal-800 print:border-black print:bg-transparent print:text-black'
+      }
+    >
+      {passage}篇
+    </span>
+  )
+}
+
 export interface EnglishGroupViewProps {
   resolved: ValidatedEnglishGroup
+  /** 仅阅读理解且后端显式提供时展示「A篇/B篇/C篇」；缺省不猜测。 */
+  readingPassage?: EnglishReadingPassage | null
   /** 若存在已核验的 pdf-links-v1 布局，可传入范围渲染器以保真插入 passage 内的定位配图与标记。 */
   renderPassage?: (className: string, renderText?: (slice: string, inline: boolean) => ReactNode) => ReactNode
   /** 未被内联定位的题干配图，随原文区块一并展示，不丢图、不重复。 */
@@ -135,6 +160,7 @@ export interface EnglishGroupViewProps {
 /** 完整分区视图：阅读理解分为「阅读原文」+「小题」；完形填空分为「完形原文」+「分空选项」。 */
 export function EnglishGroupView({
   resolved,
+  readingPassage,
   renderPassage,
   passageFigures,
   density = 'default',
@@ -145,6 +171,7 @@ export function EnglishGroupView({
   const isReading = kind === 'reading_comprehension'
   const passageTitle = isReading ? '阅读原文' : '完形原文'
   const itemsTitle = isReading ? '小题' : '分空选项'
+  const passageBadge = normalizeEnglishReadingPassage(kind, readingPassage)
   const rangeLabel = englishGroupRangeLabel(kind, group.items)
 
   const resolvedPassageClass = passageClassName ?? (
@@ -181,7 +208,10 @@ export function EnglishGroupView({
     <div className={compact ? 'min-w-0 space-y-4' : 'min-w-0 space-y-5'} data-english-group={kind}>
       <section aria-label={passageTitle} className={passageBoxClass}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2 print:mb-2 print:border-slate-300 print:pb-1">
-          <h4 className="text-xs font-semibold tracking-wide text-slate-600 print:text-black">{passageTitle}</h4>
+          <div className="flex flex-wrap items-center gap-2">
+            <h4 className="text-xs font-semibold tracking-wide text-slate-600 print:text-black">{passageTitle}</h4>
+            {passageBadge ? <EnglishReadingPassageBadge passage={passageBadge} compact={compact} /> : null}
+          </div>
           <span data-paper-print-hide className="text-xs tabular-nums text-slate-500">{rangeLabel}</span>
         </div>
         {passageNode}
