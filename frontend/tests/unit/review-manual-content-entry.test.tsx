@@ -163,6 +163,28 @@ describe.each<SourceType>(['pdf_manual', 'zjw_question'])('%s 待补录候选的
     vi.restoreAllMocks()
   })
 
+  it('英语待补录题不预选题型，选择笔试类别后连同原始材料摘要一起保存', async () => {
+    const user = userEvent.setup()
+    const initial = context(CONTENT, { stem_text: 'Translate this sentence.' }, sourceType)
+    server.use(http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json({
+      ...initial, paper: { ...initial.paper, subject: 'english' },
+    })))
+    render(<ReviewWorkbench initialPaperId="paper-1" onExit={vi.fn()} />)
+    const select = await screen.findByRole('combobox', { name: /英语笔试题型/ })
+    expect(select).toHaveValue('')
+    expect(screen.queryByRole('option', { name: /听力|口语/ })).toBeNull()
+    expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled()
+    await user.selectOptions(select, 'translation')
+    await user.click(screen.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]).toMatchObject({
+      method: 'PATCH', body: {
+        english_question_kind: 'translation', question_type: 'subjective',
+        bundle_hash: BUNDLE, content_hash: CONTENT, stem_text: 'Translate this sentence.',
+      },
+    })
+  })
+
   it('默认展开编辑；材料就绪且题型未知时按钮与快捷键都不能批准；补录保存只走 PATCH', async () => {
     const user = userEvent.setup()
     render(<ReviewWorkbench initialPaperId="paper-1" onExit={vi.fn()} />)

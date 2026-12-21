@@ -15,7 +15,14 @@ import type { CandidateDto, CandidatePatchDto, ReviewBatchDto, ReviewContextDto,
 import { approveCandidate, batchReviews, getImportRegions, getReviewContext, getSourceComparison, linkDuplicateCandidate, listReviews, rejectCandidate, reopenImportRegions, retryCandidateAiReview, saveSolutionFigures, updateCandidate } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
-import { CandidateEditor, type CandidateDraft } from './CandidateEditor'
+import { isEnglishQuestionKind } from '@/lib/subjects'
+import {
+  CandidateEditor,
+  canSupplementEnglishQuestionKind,
+  englishQuestionKindApprovalBlockReason,
+  savedEnglishQuestionKind,
+  type CandidateDraft,
+} from './CandidateEditor'
 import { extractSourceLocateTarget, type AiReviewSourceLocateResult } from './aiReviewDisplayModel'
 import { ReprintReview } from './ReprintReview'
 import { DuplicateDialog } from './DuplicateDialog'
@@ -409,8 +416,13 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     && sourceGate.generation === sourceMaterialCacheGeneration()
   const sourceBlockReason = sourceGate.identity === sourceIdentity ? sourceGate.reason : null
   const reviewDecision = context ? reviewTokens(context.candidate) : null
+  const englishKindBlockedReason = context
+    ? englishQuestionKindApprovalBlockReason(context.paper.subject, context.candidate, draft?.englishQuestionKind)
+    : null
   const approveBlockedReason = context && manualSourceCandidate(context.candidate) && draft?.questionType === 'unknown'
     ? '人工恢复题的题型尚未确认，请补录并保存后再审核。'
+    : englishKindBlockedReason
+      ? englishKindBlockedReason
     : context && draft && manualFigureRolesPending(context.candidate, draft.figures)
       ? '请先在配图归属中确认题干图或解析图，保存后再审核。'
     : !reviewDecision || reviewDecision.kind === 'legacy'
@@ -570,6 +582,10 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
             setBatchCheck({ status: 'blocked', reason: '有待补录题的配图归属尚未确认，请逐题保存后再审核。' })
             return
           }
+          if (action === 'approve' && englishQuestionKindApprovalBlockReason(loaded.paper.subject, loaded.candidate)) {
+            setBatchCheck({ status: 'blocked', reason: '有英语题尚未确认有效笔试题型，请逐题核对补录并保存后再审核。不会自动批准。' })
+            return
+          }
           if (action === 'approve' && decision.kind === 'confirmed') {
             // 批量通过必须和逐题审核共用同一份材料门禁：材料没加载完成就不能批量批准。
             const problem = await batchMaterialProblem(
@@ -689,7 +705,12 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   const keepSavedDraft = (candidateId: string, candidate: CandidateDto, snapshot: CandidateDraft) => {
     setContext((current) => current && current.candidate.id === candidateId ? { ...current, candidate } : current)
     // 恢复时的显式 null 和归因等只读字段以服务端回显为准，避免误判草稿未保存。
-    const saved = { ...snapshot, figures: candidate.figures ?? [] }
+    const savedEnglishKind = savedEnglishQuestionKind(candidate)
+    const saved = {
+      ...snapshot,
+      ...(savedEnglishKind !== null ? { questionType: candidate.question_type, englishQuestionKind: savedEnglishKind } : {}),
+      figures: candidate.figures ?? [],
+    }
     setDraft(saved)
     setBaseline(serializeDraft(saved))
     // 展示稿可能还没写回候选（补图和刷新都不写正文）。这里只能记候选真正存的内容，
@@ -706,7 +727,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     setBusy(true)
     setError(null)
     try {
-      const candidate = await updateCandidate(candidateId, toPatch(snapshot, context.candidate))
+      const candidate = await updateCandidate(candidateId, toPatch(snapshot, context.candidate, context.paper.subject))
       if (selectedIdRef.current !== candidateId) return null
       if (before.kind === 'confirmed' || reviewTokens(candidate).kind === 'confirmed') keepSavedDraft(candidateId, candidate, snapshot)
       else applyCandidate(candidate)
@@ -770,6 +791,10 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     if (!context || !draft || busy || approvalChecking) return
     if (manualSourceCandidate(context.candidate) && draft.questionType === 'unknown') {
       setError('人工恢复题的题型尚未确认，请补录并保存后再审核。')
+      return
+    }
+    if (englishKindBlockedReason) {
+      setError(englishKindBlockedReason)
       return
     }
     if (manualFigureRolesPending(context.candidate, draft.figures)) {
@@ -1483,6 +1508,7 @@ function PanelPlaceholder({ label }: { label: string }) {
 function toDraft(candidate: CandidateDto, presentation?: ReviewPresentationDto | null): CandidateDraft {
   return {
     questionType: presentation?.question_type || candidate.question_type,
+    englishQuestionKind: savedEnglishQuestionKind(candidate) ?? '',
     stem: presentation?.stem_text || candidate.stem_text,
     options: draftOptions(candidate, presentation),
     answer: candidate.answer_text || '',
@@ -1518,7 +1544,11 @@ function serializeDraft(draft: CandidateDraft) {
   return JSON.stringify(draft)
 }
 
-function toPatch(draft: CandidateDraft, candidate: CandidateDto): CandidatePatchDto {
+function toPatch(
+  draft: CandidateDraft,
+  candidate: CandidateDto,
+  subject?: string | null,
+): CandidatePatchDto {
   // 结构化（任一选项带标签）保留标签与空文本纯图选项；旧字符串数组形态沿用文本数组。
   const anyLabeled = draft.options.some((option) => option.label !== null)
     || storedOptions(candidate.options_json).some((option) => option.label !== null)
@@ -1528,9 +1558,14 @@ function toPatch(draft: CandidateDraft, candidate: CandidateDto): CandidatePatch
       options: draft.options.map((option) => ({ label: option.label, text: option.text.trim() })),
     }
     : legacyTexts
+  const supplementedEnglishKind = canSupplementEnglishQuestionKind(subject, candidate)
+    && isEnglishQuestionKind(draft.englishQuestionKind)
+    ? draft.englishQuestionKind
+    : undefined
   return {
     version: candidate.version,
     question_type: draft.questionType,
+    ...(supplementedEnglishKind ? { english_question_kind: supplementedEnglishKind } : {}),
     stem_text: draft.stem,
     options_json: draft.options.length && (anyLabeled || legacyTexts.length) ? optionsJson : null,
     answer_text: draft.answer || null,

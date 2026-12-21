@@ -8,12 +8,19 @@
 import { useEffect, useMemo, useState } from 'react'
 import { isAxiosError } from 'axios'
 
-import type { QuestionFigureDto, ReviewContextDto } from '@/lib/api'
+import type { CandidateDto, QuestionFigureDto, ReviewContextDto } from '@/lib/api'
 import { getCandidateFigure } from '@/lib/api'
 import { figureCaption, QuestionContent, QuestionFigures } from '@/components/QuestionContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
 import { ContentProvenance } from '@/components/ContentProvenance'
 import { isOptionLabel, optionBindingProblem, type OptionDraft } from '@/lib/question-options'
+import {
+  ENGLISH_QUESTION_KIND_OPTIONS,
+  englishQuestionKindLabel,
+  isEnglishQuestionKind,
+  isEnglishSubject,
+  type EnglishFineQuestionKind,
+} from '@/lib/subjects'
 import { toErrorView } from '@/lib/view-models/errors'
 
 import { duplicateTargetProblem, FigureComparison, type ReviewFigure } from './FigureComparison'
@@ -24,9 +31,11 @@ import { AiReviewStatus } from './AiReviewStatus'
 import type { AiReviewSourceLocateResult } from './aiReviewDisplayModel'
 import { QuestionSourceField } from './QuestionSourceField'
 
-/** 候选题编辑草稿：题型、题干、选项（含标签与空文本纯图选项）、答案、分析、解析、点睛、原文备注与配图。 */
+/** 候选题编辑草稿：题型、英语细题型（仅人工补录）、题干、选项（含标签与空文本纯图选项）、答案、分析、解析、点睛、原文备注与配图。 */
 export interface CandidateDraft {
   questionType: string
+  /** 可选以兼容旧调用；仅待审核英语题缺失细题型时用于人工补录。 */
+  englishQuestionKind?: string
   stem: string
   options: OptionDraft[]
   answer: string
@@ -36,6 +45,70 @@ export interface CandidateDraft {
   /** 可选以兼容旧调用；工作台草稿始终读取已保存的原文备注。 */
   notes?: string
   figures: QuestionFigureDto[]
+}
+
+const ENGLISH_FILL_BLANK_KINDS = new Set<EnglishFineQuestionKind>([
+  'grammar_fill',
+  'vocabulary_bank',
+  'cloze',
+  'sentence_restoration',
+  'blank_filling',
+])
+
+const ENGLISH_AUDIO_KIND_LABELS: Record<string, string> = {
+  listening_choice: '听力选择',
+  listening_fill: '听力填空',
+  listening_group: '听力题组',
+  speaking: '口语',
+}
+
+function englishAudioKindLabel(kind: string | null | undefined): string | null {
+  return typeof kind === 'string' && Object.hasOwn(ENGLISH_AUDIO_KIND_LABELS, kind)
+    ? ENGLISH_AUDIO_KIND_LABELS[kind]
+    : null
+}
+
+/** 读取候选顶层已保存的英语细题型；空值返回 null。 */
+export function savedEnglishQuestionKind(candidate: Pick<CandidateDto, 'english_question_kind'>): string | null {
+  const raw = candidate.english_question_kind
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null
+}
+
+/** 仅英语待审核且尚未识别出细题型（不含听说及已入库记录）时允许人工补录笔试题型。 */
+export function canSupplementEnglishQuestionKind(
+  subject: string | null | undefined,
+  candidate: Pick<CandidateDto, 'status' | 'english_question_kind' | 'split_evidence'>,
+): boolean {
+  return isEnglishSubject(subject)
+    && candidate.status === 'review_required'
+    && savedEnglishQuestionKind(candidate) === null
+    && !candidate.split_evidence?.published_question_id
+}
+
+/** 补选英语笔试细题型时联动的粗题型；不清除任何已有题目内容。 */
+export function coarseQuestionTypeForEnglishKind(kind: EnglishFineQuestionKind): 'choice' | 'fill_blank' | 'subjective' {
+  if (kind === 'single_choice') return 'choice'
+  if (ENGLISH_FILL_BLANK_KINDS.has(kind)) return 'fill_blank'
+  return 'subjective'
+}
+
+/** 英语候选题缺少已确认有效笔试题型时阻止批准，不阻止保存其他编辑；非英语返回 null。 */
+export function englishQuestionKindApprovalBlockReason(
+  subject: string | null | undefined,
+  candidate: Pick<CandidateDto, 'status' | 'english_question_kind' | 'split_evidence'>,
+  draftKind?: string,
+): string | null {
+  if (!isEnglishSubject(subject)) return null
+  const saved = savedEnglishQuestionKind(candidate)
+  if (isEnglishQuestionKind(saved)) return null
+  if (englishAudioKindLabel(saved)) return '听说题型不支持改为笔试，也不能批准入库。'
+  if (saved !== null) return '当前英语题型不属于可入库的笔试题型，不能批准。'
+  if (canSupplementEnglishQuestionKind(subject, candidate)) {
+    return isEnglishQuestionKind(draftKind)
+      ? '已补选英语笔试题型但尚未保存，请先保存后再批准。'
+      : '英语笔试题型尚未确认，请先补选并保存后再批准。'
+  }
+  return '英语笔试题型尚未确认，不能批准。'
 }
 
 interface CandidateEditorProps {
@@ -118,8 +191,28 @@ export function CandidateEditor({
   const optionProblem = optionBindingProblem(draft.options, draft.figures)
   // 实际存在的选项标签是配图关联的唯一合法目标；不按图数量或顺序猜标签。
   const optionLabels = [...new Set(draft.options.map((option) => option.label).filter((label): label is string => label !== null && isOptionLabel(label)))]
+  const isEnglish = isEnglishSubject(context.paper.subject)
+  const savedEnglishKind = isEnglish ? savedEnglishQuestionKind(context.candidate) : null
+  const englishWrittenKindLabel = isEnglish ? englishQuestionKindLabel(savedEnglishKind) : null
+  const englishAudioLabel = isEnglish ? englishAudioKindLabel(savedEnglishKind) : null
+  const canSupplementEnglishKind = canSupplementEnglishQuestionKind(context.paper.subject, context.candidate)
+  const effectiveApproveBlockedReason = approveBlockedReason ?? englishQuestionKindApprovalBlockReason(
+    context.paper.subject,
+    context.candidate,
+    draft.englishQuestionKind,
+  )
 
   const change = (values: Partial<CandidateDraft>) => onDraftChange({ ...draft, ...values })
+  const changeEnglishQuestionKind = (nextKind: string) => {
+    if (isEnglishQuestionKind(nextKind)) {
+      change({
+        englishQuestionKind: nextKind,
+        questionType: coarseQuestionTypeForEnglishKind(nextKind),
+      })
+      return
+    }
+    change({ englishQuestionKind: '' })
+  }
   const changeOptionText = (index: number, text: string) => {
     const options = draft.options.map((option, position) => position === index ? { ...option, text } : option)
     change({ options })
@@ -211,6 +304,11 @@ export function CandidateEditor({
         <div>
           <h2 className="font-semibold text-slate-950">题目预览</h2>
           <p className="mt-1 text-xs text-slate-500">{context.candidate.question_no ? `原卷题号 ${context.candidate.question_no}` : '原卷题号未知'}</p>
+          {englishWrittenKindLabel ? (
+            <p className="mt-1 text-xs text-slate-600">
+              英语笔试题型：<span className="font-medium text-slate-900">{englishWrittenKindLabel}</span>
+            </p>
+          ) : null}
         </div>
         <span className={reviewBadgeClass}>{reviewBadge.label}</span>
       </div>
@@ -259,6 +357,43 @@ export function CandidateEditor({
         <CandidateFigures key={context.candidate.id} candidate={context.candidate} value={draft.figures}
           preview={draft} optionLabels={optionLabels} disabled={disabled} editing={editing}
           onRoleChange={changeFigureRole} onOptionLabelChange={changeFigureOption} onDuplicateChange={changeDuplicate} onRemoveToggle={changeRemoved} />
+        {canSupplementEnglishKind ? (
+          <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+            <p className="font-medium">英语笔试题型未识别，请人工补录</p>
+            <p className="mt-1 text-xs text-amber-900">
+              请对照来源选择英语笔试题型并保存；补选会自动联动粗题型且不清除已有内容。未确认细题型前不能批准，但不影响保存其他编辑。
+            </p>
+            <label className="mt-2.5 grid gap-1.5 text-sm font-medium text-slate-700">
+              英语笔试题型
+              <select
+                value={draft.englishQuestionKind ?? ''}
+                disabled={disabled}
+                onChange={(event) => changeEnglishQuestionKind(event.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal text-slate-900"
+              >
+                <option value="">请选择英语笔试题型</option>
+                {ENGLISH_QUESTION_KIND_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+        ) : isEnglish && !englishWrittenKindLabel ? (
+          <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+            <p className="font-medium">
+              {englishAudioLabel
+                ? `英语题型：${englishAudioLabel}（听说题不入库）`
+                : savedEnglishKind
+                  ? `英语题型：${savedEnglishKind}（非可入库笔试题型）`
+                  : '英语笔试题型尚未确认'}
+            </p>
+            <p className="mt-1 text-xs text-amber-900">
+              {englishAudioLabel
+                ? '听说题不支持改为笔试题型，也不能批准入库。'
+                : '当前状态不支持人工补录英语笔试题型，未确认有效笔试题型前不能批准。'}
+            </p>
+          </div>
+        ) : null}
         <button type="button" aria-expanded={editing} aria-controls="question-editor-fields" onClick={() => setEditing((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">{editing ? '收起编辑' : '编辑题目'}</button>
         <div id="question-editor-fields" hidden={!editing} className="space-y-4">
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
@@ -334,9 +469,9 @@ export function CandidateEditor({
       ) : null}
 
       <div className="mt-6 grid gap-2 sm:grid-cols-2">
-        {approveBlockedReason ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950 sm:col-span-2">{approveBlockedReason}</p> : null}
+        {effectiveApproveBlockedReason ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950 sm:col-span-2">{effectiveApproveBlockedReason}</p> : null}
         <button type="button" disabled={disabled || !draft.stem.trim()} onClick={onSave} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-50">{busy ? '处理中' : '保存修改'}</button>
-        <button type="button" disabled={disabled || !draft.stem.trim() || (manualSource && draft.questionType === 'unknown') || Boolean(approveBlockedReason) || optionProblem !== null} onClick={onApprove} className="rounded-lg bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">通过并保存</button>
+        <button type="button" disabled={disabled || !draft.stem.trim() || (manualSource && draft.questionType === 'unknown') || Boolean(effectiveApproveBlockedReason) || optionProblem !== null} onClick={onApprove} className="rounded-lg bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">通过并保存</button>
         <button type="button" disabled={disabled} onClick={onDuplicate} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-50">关联相似题</button>
         <button type="button" disabled={disabled} onClick={() => setRejecting(true)} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 disabled:opacity-50">拒绝候选</button>
         <button type="button" disabled={busy} onClick={onNext} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium sm:col-span-2">下一题</button>

@@ -1136,6 +1136,8 @@ export interface CandidateDto {
   ai_review?: AiReviewDto | null
   id: UUID
   status: string
+  /** 英语候选题细题型；非英语或未识别时可为 null/undefined。 */
+  english_question_kind?: string | null
   question_type: string
   stem_text: string
   options_json: unknown
@@ -1222,6 +1224,7 @@ export interface ReviewContextDto {
   paper: {
     id: UUID
     paper_title: string
+    subject?: string | null
     standard_file_id: UUID | null
     source_url: string | null
   }
@@ -1239,6 +1242,8 @@ export interface ReviewContextDto {
 export interface CandidatePatchDto {
   version: number
   question_type?: QuestionType | string
+  /** 人工补录的英语笔试细题型；仅在待审核英语题缺失细题型时发送。 */
+  english_question_kind?: string
   stem_text?: string
   options_json?: unknown
   answer_text?: string | null
