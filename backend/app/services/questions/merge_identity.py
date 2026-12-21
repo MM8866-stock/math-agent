@@ -408,19 +408,21 @@ def _option_text_map(options_json) -> dict[str, str]:
     return mapping
 
 
-def stem_option_math_keys(row: Mapping) -> set[tuple]:
-    """提取题干与选项中所有有效完整数学段的规范键，仅用于识别纯冗余独立公式。"""
-    keys: set[tuple] = set()
+def stem_option_math_keys(row: Mapping) -> Counter[tuple]:
+    """按原始数学段计数，避免正文数字提升或相邻数学段拼接产生额外抵扣凭证。"""
+    keys: Counter[tuple] = Counter()
     texts: list[str] = []
     stem = row.get('stem_text')
     if isinstance(stem, str) and stem:
         texts.append(stem)
     texts.extend(_option_text_map(row.get('options_json')).values())
     for text in texts:
-        parsed = formal_display_key(text)
-        for seg in parsed[1::2]:
-            if seg:
-                keys.add(seg)
+        if _DELIMITER.search(_MATH.sub('', text)):
+            continue
+        for match in _MATH.finditer(text):
+            key = _math_key(next(part for part in match.groups() if part is not None))
+            if key:
+                keys[key] += 1
     return keys
 
 
@@ -438,12 +440,11 @@ def effective_formula_key(row: Mapping) -> tuple:
         return formula_key(formulas)
     remaining: list[str] = []
     for item in items:
-        parsed = (
-            formal_display_key(item)
-            if re.search(r'\$|\\[()\[\]]', item)
-            else ('', _math_key(item), '')
-        )
-        if len(parsed) == 3 and not parsed[0] and not parsed[2] and parsed[1] and parsed[1] in present:
+        match = _MATH.fullmatch(item.strip())
+        body = next(part for part in match.groups() if part is not None) if match else item
+        key = _math_key(body)
+        if key and present[key] > 0:
+            present[key] -= 1
             continue
         remaining.append(item)
     return formula_key(remaining)

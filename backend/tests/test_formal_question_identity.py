@@ -280,3 +280,103 @@ def test_effective_formula_and_choice_option_compatibility():
         question_type="choice",
         options_json=opts,
     ) == "answer_conflict"
+
+
+def test_redundant_formulas_consume_one_complete_math_segment_each():
+    row = dict(stem_text="已知 $x$，求 $x+y$ 的值", options_json={"options": ["$x$", "$y$"]})
+    formulas = {"items": ["x", "$x$", "z", "x", "y", "y"]}
+    assert effective_formula_key(dict(row, formulas=formulas)) == formula_key(["z", "x", "y"])
+    assert effective_formula_key(dict(row, formulas=["x", "x", "x+y", "y"])) == ()
+    assert extended_compatibility_issue([dict(row, formulas=["x"] * 3), row]) == "formula_conflict"
+
+
+@pytest.mark.parametrize(("stem", "formulas"), [
+    ("已知 $x+y$", ["x"]),
+    ("已知 $x$，$y$", ["x,y"]),
+    ("有 12 个数", ["12"]),
+    ("已知 $x$", {"items": ["x"], "source": "unknown"}),
+    ("已知 $x$", ["x", None]),
+    ("已知 $x$", ["$x"]),
+    ("已知 $x$", [r"\frac{x"]),
+])
+def test_partial_or_opaque_formula_is_not_redundant(stem, formulas):
+    assert effective_formula_key(dict(stem_text=stem, formulas=formulas)) == formula_key(formulas) != ()
+
+
+def test_preview_checks_alias_answers_and_preserves_protected_records():
+    choice = dict(question_type="choice", options_json=["2个", "3个"], stem_text="有几个解？")
+    a, b = _row(answer_text="B", **choice), _row(2, **choice)
+    alias = _row(3, answer_text="B（3个）", **choice)
+    aliases = {b["id"]: [alias]}
+
+    def preview(busy=(), protected=()):
+        return group_issue([a, b], aliases, busy, protected, preview_import_rules=True)
+
+    assert group_issue([a, b], aliases, set(), set()) == "answer_conflict"
+    assert preview() is None
+    assert preview({alias["id"]}) == "busy"
+    assert preview(protected={str(alias["id"])}) == "in_flight_offline"
+    alias["answer_text"] = "A"
+    assert preview() == "answer_conflict"
+    a["answer_text"] = None
+    alias["answer_text"] = "按题意选 B，否则选 A。"
+    assert group_issue([a, b], aliases, set(), set()) is None
+    assert preview() == "answer_conflict"
+    a["manual"] = b["edited"] = True
+    assert preview() == "manual_conflict"
+
+
+@pytest.mark.parametrize("switches", [
+    ["--apply"], ["--approved-plan", "invalid.json"], ["--apply", "--approved-plan", "invalid.json"],
+])
+def test_import_preview_rejects_write_flags_before_connecting(monkeypatch, tmp_path, switches, capsys):
+    from scripts import merge_questions as cli
+
+    monkeypatch.setattr(cli.sys, "argv", [
+        "merge_questions", "--database", "isolated_test", "--report-dir", str(tmp_path),
+        "--preview-import-rules", *switches,
+    ])
+    monkeypatch.setattr(cli, "create_engine", lambda *_a, **_kw: pytest.fail("must reject before connecting"))
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 2
+    assert "仅限只读" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+def test_import_preview_is_independent_of_choice_row_order():
+    fields = dict(question_type="choice", stem_text="甲乙两数之比为（ ）")
+    a = _row(1, options_json=["1:2", "3"], answer_text="A（1:2）", **fields)
+    b = _row(2, options_json=["$1$:$2$", "3"], answer_text="A", **fields)
+    assert formal_identity(a, ()) == formal_identity(b, ()) is not None
+    for formulas in (None, ["x=1"]):
+        a["formulas"] = formulas
+        for group in ([a, b], [b, a]):
+            assert group_issue(group, {}, set(), set(), preview_import_rules=True) == "answer_conflict"
+
+
+def test_import_preview_reports_final_decisions_after_result_protection(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from scripts import merge_questions as cli
+
+    fields = dict(stem_text="求 $x+1$ 的值", options_json=None, figures=None, content_fingerprint="one", version=1)
+    a = _row(1, formulas=["x+1"], ready=True, **fields)
+    b = _row(2, linked=True, **fields)
+    db = MagicMock()
+    db.execute.return_value.mappings.return_value = [a, b]
+    monkeypatch.setattr(cli, "aliases_for", lambda *_: {})
+    monkeypatch.setattr(cli, "image_refs", lambda *_: {})
+    monkeypatch.setattr(cli, "links_for", lambda *_: {row["id"]: [] for row in (a, b)})
+    monkeypatch.setattr(cli, "explicit_high_school_math", lambda _: False)
+    comparison = []
+    _, stages, excluded, _ = cli.plan(db, preview_import_rules=True, comparison=comparison)
+    assert stages == [[], []]
+    assert excluded["complementary_results"] == [a["id"], b["id"]]
+    assert comparison == [dict(question_numbers=[1, 2], before="formula_conflict", after="complementary_results")]
+    a["linked"] = True
+    comparison.clear()
+    _, stages, _, _ = cli.plan(db, preview_import_rules=True, comparison=comparison)
+    assert [(r["old_no"], r["final_no"]) for r in cli.mappings(stages)] == [(2, 1)]
+    assert comparison == [dict(question_numbers=[1, 2], before="formula_conflict", after=None)]
+    assert cli.plan(db)[1] == [[], []]

@@ -21,7 +21,9 @@ from app.models import ImportJob, Paper, Question, QuestionCandidate, QuestionSo
 from app.services.paper_composer.eligibility import explicit_high_school_math  # noqa: E402
 from app.services.question_processing.jobs import SCHEMA_VERSION  # noqa: E402
 from app.services.composer_snapshots.storage import read_storage_bytes, validate_image  # noqa: E402
-from app.services.questions.merge_identity import choose, compatibility_issue, formal_identity  # noqa: E402
+from app.services.questions.merge_identity import (  # noqa: E402
+    choose, compatibility_issue, extended_compatibility_issue, formal_identity, has_hard_answer_conflict,
+)
 from app.services.questions.option_figures import require_option_figure_binding  # noqa: E402
 from app.services.questions.publication import bump_question_corpus_revision, lock_question_embedding_purpose  # noqa: E402
 from app.services.questions.solution_sources import annotated_job_clause, published_target_clause  # noqa: E402
@@ -133,7 +135,7 @@ def verify_files(refs):
     return True
 
 
-def group_issue(group, aliases, busy, protected):
+def group_issue(group, aliases, busy, protected, *, preview_import_rules=False):
     history = [a for r in group for a in aliases.get(r['id'], ())]
     members = [*group, *history]
     if any(r['id'] in busy for r in members):
@@ -146,6 +148,26 @@ def group_issue(group, aliases, busy, protected):
         return 'alias_type_conflict'
     if sum(r['manual'] or r['edited'] for r in group) > 1:
         return 'manual_conflict'
+    if preview_import_rules:
+        # 兼容检查遇到无效字段会提前返回，固定成员顺序以稳定冲突原因。
+        members.sort(key=lambda row: str(row['id']))
+        qtype = group[0]['question_type']
+        if getattr(qtype, 'value', qtype) != 'choice':
+            return extended_compatibility_issue(members, question_type=qtype)
+        # 同题面键的选项原文未必有相同的答案键。每种主记录写法都须通过，答案冲突优先。
+        options = {}
+        for row in group:
+            value = row.get('options_json')
+            options[json.dumps(value, sort_keys=True, ensure_ascii=False)] = value
+        issue = None
+        for value in options.values():
+            if has_hard_answer_conflict(members, question_type=qtype, options_json=value):
+                return 'answer_conflict'
+            current = extended_compatibility_issue(members, question_type=qtype, options_json=value)
+            if current == 'answer_conflict':
+                return current
+            issue = issue or current
+        return issue
     return compatibility_issue(members)
 
 
@@ -202,7 +224,7 @@ def links_for(db, ids):
     return links
 
 
-def plan(db, protected=()):
+def plan(db, protected=(), *, preview_import_rules=False, comparison=None):
     rows = {r['id']: dict(r) for r in db.execute(text(ROWS), {'schema':SCHEMA_VERSION}).mappings()}
     busy = set(db.scalars(text(BUSY)))
     refs = image_refs(db)
@@ -229,18 +251,26 @@ def plan(db, protected=()):
         if not all(aliases_match(key, aliases.get(r['id'], ()), refs) for r in group):
             excluded['alias_identity_conflict'].extend(r['id'] for r in group)
             continue
-        issue = group_issue(group, aliases, busy, protected)
+        before = group_issue(group, aliases, busy, protected)
+        issue = group_issue(group, aliases, busy, protected, preview_import_rules=True) if preview_import_rules else before
+        # 任一规则初筛通过时，都要核完图片与主记录，才能判定最终放行差异。
+        if not before or not issue:
+            shared_issue = None
+            if not all(verify_files(refs.get(r['id'], ())) for r in group):
+                shared_issue = 'image_mismatch'
+            else:
+                for r in group:
+                    r['composer_eligible'] = explicit_high_school_math(SimpleNamespace(**r))
+                winner = complete_winner(group)
+                if winner is None:
+                    shared_issue = 'complementary_results'
+            before = before or shared_issue
+            issue = issue or shared_issue
+        if comparison is not None and before != issue:
+            comparison.append(dict(question_numbers=sorted(r['question_number'] for r in group),
+                                   before=before, after=issue))
         if issue:
             excluded[issue].extend(r['id'] for r in group)
-            continue
-        if not all(verify_files(refs.get(r['id'], ())) for r in group):
-            excluded['image_mismatch'].extend(r['id'] for r in group)
-            continue
-        for r in group:
-            r['composer_eligible'] = explicit_high_school_math(SimpleNamespace(**r))
-        winner = complete_winner(group)
-        if winner is None:
-            excluded['complementary_results'].extend(r['id'] for r in group)
             continue
         for r in group:
             if r is not winner:
@@ -419,8 +449,12 @@ def main():
     parser.add_argument('--report-dir', type=Path, required=True)
     parser.add_argument('--protect-ids', type=Path, help='在途离线任务的题目 UUID 列表（JSON）')
     parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--preview-import-rules', action='store_true',
+                        help='只读对比导入确定性规则，不生成可执行的归并计划')
     parser.add_argument('--approved-plan', type=Path, help='只读预演生成的 plan.json，须保留同目录 summary.json')
     args = parser.parse_args()
+    if args.preview_import_rules and (args.apply or args.approved_plan):
+        parser.error('--preview-import-rules 仅限只读，不能与 --apply 或 --approved-plan 一起使用')
     if args.apply != bool(args.approved_plan):
         parser.error('--apply 和 --approved-plan 必须一起使用')
     url = sync_engine.url
@@ -432,12 +466,14 @@ def main():
     entries = json.loads(args.protect_ids.read_text()) if args.protect_ids else []
     check(isinstance(entries, list) and all(isinstance(i, str) for i in entries), '保护名单应为 UUID 字符串列表')
     protected = {str(UUID(i)) for i in entries}
+    comparison = []
     with Session(engine) as db, db.begin():
         db.execute(text('set transaction isolation level repeatable read, read only'))
         db.execute(text("set local lock_timeout='3000ms'"))
         check(db.scalar(text('select current_database()')) == args.database, '数据库身份错误')
-        rows, stages, excluded, mixed = plan(db, protected)
-    groups = group_digests(rows, stages)
+        rows, stages, excluded, mixed = plan(db, protected, preview_import_rules=args.preview_import_rules,
+                                             comparison=comparison)
+    groups = {} if args.preview_import_rules else group_digests(rows, stages)
     if args.apply:
         stages, approved_digest = approved_stages(args.approved_plan, args.database, protected, stages, groups)
     pairs = mappings(stages)
@@ -446,7 +482,13 @@ def main():
                    stages=[{'groups':len({b['id'] for a,b in stage}), 'archived':len(stage)} for stage in stages])
     save(report / 'pairs.json', pairs)
     save(report / 'excluded.json', excluded)
-    if args.apply:
+    if args.preview_import_rules:
+        comparison.sort(key=lambda item: item['question_numbers'])
+        save(report / 'comparison.json', comparison)
+        summary.update(preview_import_rules=True,
+                       newly_allowed_groups=sum(item['after'] is None for item in comparison),
+                       newly_blocked_groups=sum(item['before'] is None for item in comparison))
+    elif args.apply:
         summary['plan_sha256'] = approved_digest
         summary['unapproved_groups'] = len(groups) - summary['groups']
         with Session(engine) as db, db.begin():
