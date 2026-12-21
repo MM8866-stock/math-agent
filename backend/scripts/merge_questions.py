@@ -22,7 +22,8 @@ from app.services.paper_composer.eligibility import explicit_high_school_math  #
 from app.services.question_processing.jobs import SCHEMA_VERSION  # noqa: E402
 from app.services.composer_snapshots.storage import read_storage_bytes, validate_image  # noqa: E402
 from app.services.questions.merge_identity import (  # noqa: E402
-    choose, compatibility_issue, extended_compatibility_issue, formal_identity, formal_stem_key, has_hard_answer_conflict,
+    choose, compatibility_issue, extended_compatibility_issue, formal_identity, formal_options_key, formal_stem_key,
+    has_hard_answer_conflict,
 )
 from app.services.questions.option_figures import require_option_figure_binding  # noqa: E402
 from app.services.questions.publication import bump_question_corpus_revision, lock_question_embedding_purpose  # noqa: E402
@@ -32,7 +33,7 @@ from app.utils.errors import BusinessError  # noqa: E402
 RULE = 'formal-merge-v2'
 
 STEMS = """
-select id, question_number, stem_text from questions
+select id, question_number, stem_text, options_json, question_type, created_by_job_id from questions
 where merged_into_id is null and quality_status='active' and subject in ('math','数学')
 order by question_number, id
 """
@@ -187,9 +188,10 @@ def complete_winner(group):
     return choose(eligible) if eligible else None
 
 
-def image_refs(db):
+def image_refs(db, *, options_only=False):
     refs = defaultdict(list)
-    for ref in db.execute(text(IMAGES + ' order by r.question_id,r.position')):
+    clause = " where r.role='stem' and r.option_label is not null" if options_only else ""
+    for ref in db.execute(text(IMAGES + clause + ' order by r.question_id,r.position')):
         refs[ref.question_id].append(ref)
     return refs
 
@@ -230,17 +232,25 @@ def links_for(db, ids):
     return links
 
 
-def stem_groups(rows):
-    """只按题干归组。组内按题号展示，不指定归档方向。"""
+def stem_groups(rows, option_refs):
+    """按题干和有序选项归组。题型只用于检查选择题是否缺选项。"""
     buckets = defaultdict(list)
     incomplete = []
     for row in rows:
-        key = formal_stem_key(row['stem_text'])
+        stem = formal_stem_key(row['stem_text'])
         member = dict(id=row['id'], question_number=row['question_number'])
-        if key is None:
-            incomplete.append(member)
+        files = option_refs.get(row['id'], ())
+        if files and (any(not f.sha256 or f.sha256 != f.checksum or not f.import_job_id
+                          or f.import_job_id != row['created_by_job_id'] for f in files) or not verify_files(files)):
+            incomplete.append(dict(member, reason='invalid_option_image'))
+            continue
+        # 跨选项的文件存放次序不影响题意，同一选项内的图序仍须保留。
+        images = tuple((f.option_label, f.sha256) for f in sorted(files, key=lambda f: f.option_label))
+        options = formal_options_key(row['options_json'], choice=row['question_type'] == 'choice', images=images)
+        if stem is None or options is None:
+            incomplete.append(dict(member, reason='invalid_stem' if stem is None else 'invalid_options'))
         else:
-            buckets[key].append(member)
+            buckets[stem, options, images].append(member)
     groups = [members for members in buckets.values() if len(members) > 1]
     return groups, incomplete, len(buckets) - len(groups)
 
@@ -471,7 +481,7 @@ def main():
     parser.add_argument('--protect-ids', type=Path, help='在途离线任务的题目 UUID 列表（JSON）')
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--stems-only', action='store_true',
-                        help='仅按题干正文及内嵌公式查重，输出同题干组，不生成归并计划')
+                        help='按题干正文、内嵌公式和有序选项查重，不生成归并计划')
     parser.add_argument('--preview-import-rules', action='store_true',
                         help='只读对比导入确定性规则，不生成可执行的归并计划')
     parser.add_argument('--approved-plan', type=Path, help='只读预演生成的 plan.json，须保留同目录 summary.json')
@@ -497,13 +507,14 @@ def main():
         db.execute(text("set local lock_timeout='3000ms'"))
         check(db.scalar(text('select current_database()')) == args.database, '数据库身份错误')
         if args.stems_only:
-            matches, incomplete, unique = stem_groups(db.execute(text(STEMS)).mappings())
+            option_refs = image_refs(db, options_only=True)
+            matches, incomplete, unique = stem_groups(db.execute(text(STEMS)).mappings(), option_refs)
         else:
             rows, stages, excluded, mixed = plan(db, protected, preview_import_rules=args.preview_import_rules,
                                                  comparison=comparison)
     if args.stems_only:
         matched = sum(map(len, matches))
-        summary = dict(database=args.database, apply=False, trace=trace, stems_only=True,
+        summary = dict(database=args.database, apply=False, trace=trace, stems_only=True, includes_options=True,
                        scanned=matched + unique + len(incomplete), groups=len(matches), matched=matched,
                        excess=matched - len(matches), unique=unique, incomplete=len(incomplete))
         save(report / 'stem_groups.json', matches)

@@ -382,19 +382,68 @@ def test_import_preview_reports_final_decisions_after_result_protection(monkeypa
     assert cli.plan(db)[1] == [[], []]
 
 
-def test_stem_groups_only_use_visible_stem_text_and_inline_math():
+def test_stem_groups_include_ordered_options_and_ignore_answers_and_resources():
     from scripts.merge_questions import stem_groups
 
-    a = _row(1, stem_text=r"求 $x\leq 1$ 的解集。", question_type="choice", options_json=["1", "2"],
+    a = _row(1, stem_text=r"求 $x\leq 1$ 的解集。", question_type="choice", options_json=[r"$x\leq 1$", "无解"],
              answer_text="A", solution_text="作图", formulas=["y=2"], figures=[{"role": "stem"}], manual=True)
-    b = _row(2, stem_text="求 $x≤1$ 的解集", answer_text="B", solution_text="代数", edited=True)
-    c = dict(id=uuid4(), question_number=3, stem_text="求 $x≤1$ 的解集")
-    different = [_row(4, stem_text="求 $x<1$ 的解集"), _row(5, stem_text="求 $x≤2$ 的解集")]
-    incomplete = [_row(6, stem_text=None), _row(7, stem_text="___"), _row(8, stem_text="求 $x")]
-    groups, skipped, unique = stem_groups([a, b, c, *different, *incomplete])
-    assert groups == [[dict(id=q["id"], question_number=q["question_number"]) for q in [a, b, c]]]
-    assert [row["question_number"] for row in skipped] == [6, 7, 8]
+    opts = [{"label": "A", "text": "$x≤1$"}, {"label": "B", "text": "无解"}]
+    b = _row(2, stem_text="求 $x≤1$ 的解集", question_type="choice", options_json={"options": opts},
+             answer_text="B", solution_text="代数", edited=True)
+    c = dict(id=uuid4(), question_number=3, stem_text=b["stem_text"], question_type="subjective", options_json=None)
+    d = dict(c, id=uuid4(), question_number=4, options_json=[])
+    variants = [
+        dict(stem_text="求 $x<1$ 的解集"), dict(stem_text="求 $x≤2$ 的解集"),
+        dict(options_json=opts[::-1]), dict(options_json=["无解", "$x≤1$"]),
+        dict(options_json=["$x<1$", "无解"]), dict(options_json=[opts[0], dict(opts[1], label="C")]),
+    ]
+    others = [dict(b | v, id=uuid4(), question_number=i) for i, v in enumerate(variants, 5)]
+    groups, skipped, unique = stem_groups([a, b, c, d, *others], {})
+    assert [[q["id"] for q in group] for group in groups] == [[a["id"], b["id"]], [c["id"], d["id"]]]
+    assert not skipped
+    assert unique == len(variants)
+
+
+@pytest.mark.parametrize("options", [None, [], ["1"], ["", "2"], ["$x", "2"],
+                                     [{"label": "A", "text": "1"}, {"label": "A", "text": "2"}]])
+def test_missing_or_invalid_choices_cannot_match_by_generic_stem(options):
+    from scripts.merge_questions import stem_groups
+
+    rows = [_row(n, stem_text="下列说法正确的是（）", question_type="choice", options_json=options)
+            for n in (1, 2)]
+    groups, skipped, unique = stem_groups(rows, {})
+    assert not groups and unique == 0
+    assert [q["reason"] for q in skipped] == ["invalid_options", "invalid_options"]
+
+
+def test_invalid_stem_still_excluded_with_valid_options():
+    from scripts.merge_questions import stem_groups
+
+    rows = [_row(n, stem_text=t, options_json=["1", "2"]) for n, t in enumerate([None, "___", "求 $x"])]
+    groups, skipped, unique = stem_groups(rows, {})
+    assert not groups and unique == 0
+    assert [q["reason"] for q in skipped] == ["invalid_stem"] * 3
+
+
+def test_stem_groups_keep_images_bound_to_each_option(monkeypatch):
+    from types import SimpleNamespace
+
+    from scripts import merge_questions as cli
+
+    def ref(label, sha):
+        return SimpleNamespace(option_label=label, sha256=sha, checksum=sha, import_job_id="job")
+
+    opts = [{"label": "A", "text": ""}, {"label": "B", "text": ""}]
+    rows = [_row(n, question_type="choice", stem_text="下列图形正确的是（）", options_json=opts,
+                 created_by_job_id="job") for n in range(1, 7)]
+    a, b, c = ref("A", "a"), ref("B", "b"), ref("A", "c")
+    files = [[a, c, b], [b, a, c], [c, a, b], [ref("A", "b"), ref("B", "a")], [a], [a, ref("B", "bad")]]
+    refs = {q["id"]: images for q, images in zip(rows, files, strict=True)}
+    monkeypatch.setattr(cli, "verify_files", lambda items: all(f.sha256 != "bad" for f in items))
+    groups, skipped, unique = cli.stem_groups(rows, refs)
+    assert [[q["question_number"] for q in group] for group in groups] == [[1, 2]]
     assert unique == 2
+    assert [q["reason"] for q in skipped] == ["invalid_options", "invalid_option_image"]
 
 
 @pytest.mark.parametrize("switches", [

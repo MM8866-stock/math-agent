@@ -311,14 +311,21 @@ def formal_identity(row, images: tuple) -> tuple | None:
     stem = formal_stem_key(row['stem_text'])
     if stem is None:
         return None
-    options = row['options_json']
+    entries = formal_options_key(row['options_json'], choice=qtype == 'choice', images=images)
+    if entries is None:
+        return None
+    return row['subject'], qtype, stem, entries, images
+
+
+def formal_options_key(options, *, choice: bool, images: tuple = ()) -> tuple | None:
+    """保留选项标签、顺序与正文。只有已绑定题图的选项可以缺少文字。"""
     if isinstance(options, dict):
         if set(options) != {'options'} or not isinstance(options['options'], list):
             return None
         options = options['options']
     if options is None:
         options = []
-    if not isinstance(options, list) or (qtype == 'choice' and len(options) < 2):
+    if not isinstance(options, list) or (choice and len(options) < 2):
         return None
     bound = {label for label, _ in images if label is not None}
     legacy = all(isinstance(item, str) for item in options)
@@ -344,7 +351,7 @@ def formal_identity(row, images: tuple) -> tuple | None:
         labels.add(label)
     if not bound.issubset(labels):
         return None
-    return row['subject'], qtype, stem, tuple(entries), images
+    return tuple(entries)
 
 
 def answer_key(text: str | None) -> tuple | None:
