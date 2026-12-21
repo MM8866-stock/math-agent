@@ -22,7 +22,7 @@ from app.services.paper_composer.eligibility import explicit_high_school_math  #
 from app.services.question_processing.jobs import SCHEMA_VERSION  # noqa: E402
 from app.services.composer_snapshots.storage import read_storage_bytes, validate_image  # noqa: E402
 from app.services.questions.merge_identity import (  # noqa: E402
-    choose, compatibility_issue, extended_compatibility_issue, formal_identity, has_hard_answer_conflict,
+    choose, compatibility_issue, extended_compatibility_issue, formal_identity, formal_stem_key, has_hard_answer_conflict,
 )
 from app.services.questions.option_figures import require_option_figure_binding  # noqa: E402
 from app.services.questions.publication import bump_question_corpus_revision, lock_question_embedding_purpose  # noqa: E402
@@ -30,6 +30,12 @@ from app.services.questions.solution_sources import annotated_job_clause, publis
 from app.utils.errors import BusinessError  # noqa: E402
 
 RULE = 'formal-merge-v2'
+
+STEMS = """
+select id, question_number, stem_text from questions
+where merged_into_id is null and quality_status='active' and subject in ('math','数学')
+order by question_number, id
+"""
 
 ROWS = r"""
 select q.id, q.question_number, q.version, q.content_fingerprint, q.subject, q.question_type,
@@ -222,6 +228,21 @@ def links_for(db, ids):
         for link in db.execute(text(LINKS), {'ids': list(ids)}):
             links[link.question_id].append(tuple(link))
     return links
+
+
+def stem_groups(rows):
+    """只按题干归组。组内按题号展示，不指定归档方向。"""
+    buckets = defaultdict(list)
+    incomplete = []
+    for row in rows:
+        key = formal_stem_key(row['stem_text'])
+        member = dict(id=row['id'], question_number=row['question_number'])
+        if key is None:
+            incomplete.append(member)
+        else:
+            buckets[key].append(member)
+    groups = [members for members in buckets.values() if len(members) > 1]
+    return groups, incomplete, len(buckets) - len(groups)
 
 
 def plan(db, protected=(), *, preview_import_rules=False, comparison=None):
@@ -449,10 +470,14 @@ def main():
     parser.add_argument('--report-dir', type=Path, required=True)
     parser.add_argument('--protect-ids', type=Path, help='在途离线任务的题目 UUID 列表（JSON）')
     parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--stems-only', action='store_true',
+                        help='仅按题干正文及内嵌公式查重，输出同题干组，不生成归并计划')
     parser.add_argument('--preview-import-rules', action='store_true',
                         help='只读对比导入确定性规则，不生成可执行的归并计划')
     parser.add_argument('--approved-plan', type=Path, help='只读预演生成的 plan.json，须保留同目录 summary.json')
     args = parser.parse_args()
+    if args.stems_only and (args.apply or args.approved_plan or args.preview_import_rules or args.protect_ids):
+        parser.error('--stems-only 仅用于只读查重，不能与归并参数一起使用')
     if args.preview_import_rules and (args.apply or args.approved_plan):
         parser.error('--preview-import-rules 仅限只读，不能与 --apply 或 --approved-plan 一起使用')
     if args.apply != bool(args.approved_plan):
@@ -471,8 +496,21 @@ def main():
         db.execute(text('set transaction isolation level repeatable read, read only'))
         db.execute(text("set local lock_timeout='3000ms'"))
         check(db.scalar(text('select current_database()')) == args.database, '数据库身份错误')
-        rows, stages, excluded, mixed = plan(db, protected, preview_import_rules=args.preview_import_rules,
-                                             comparison=comparison)
+        if args.stems_only:
+            matches, incomplete, unique = stem_groups(db.execute(text(STEMS)).mappings())
+        else:
+            rows, stages, excluded, mixed = plan(db, protected, preview_import_rules=args.preview_import_rules,
+                                                 comparison=comparison)
+    if args.stems_only:
+        matched = sum(map(len, matches))
+        summary = dict(database=args.database, apply=False, trace=trace, stems_only=True,
+                       scanned=matched + unique + len(incomplete), groups=len(matches), matched=matched,
+                       excess=matched - len(matches), unique=unique, incomplete=len(incomplete))
+        save(report / 'stem_groups.json', matches)
+        save(report / 'incomplete.json', incomplete)
+        save(report / 'summary.json', summary)
+        sys.stdout.write(json.dumps(summary, ensure_ascii=False) + '\n')
+        return
     groups = {} if args.preview_import_rules else group_digests(rows, stages)
     if args.apply:
         stages, approved_digest = approved_stages(args.approved_plan, args.database, protected, stages, groups)

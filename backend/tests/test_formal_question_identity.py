@@ -380,3 +380,35 @@ def test_import_preview_reports_final_decisions_after_result_protection(monkeypa
     assert [(r["old_no"], r["final_no"]) for r in cli.mappings(stages)] == [(2, 1)]
     assert comparison == [dict(question_numbers=[1, 2], before="formula_conflict", after=None)]
     assert cli.plan(db)[1] == [[], []]
+
+
+def test_stem_groups_only_use_visible_stem_text_and_inline_math():
+    from scripts.merge_questions import stem_groups
+
+    a = _row(1, stem_text=r"求 $x\leq 1$ 的解集。", question_type="choice", options_json=["1", "2"],
+             answer_text="A", solution_text="作图", formulas=["y=2"], figures=[{"role": "stem"}], manual=True)
+    b = _row(2, stem_text="求 $x≤1$ 的解集", answer_text="B", solution_text="代数", edited=True)
+    c = dict(id=uuid4(), question_number=3, stem_text="求 $x≤1$ 的解集")
+    different = [_row(4, stem_text="求 $x<1$ 的解集"), _row(5, stem_text="求 $x≤2$ 的解集")]
+    incomplete = [_row(6, stem_text=None), _row(7, stem_text="___"), _row(8, stem_text="求 $x")]
+    groups, skipped, unique = stem_groups([a, b, c, *different, *incomplete])
+    assert groups == [[dict(id=q["id"], question_number=q["question_number"]) for q in [a, b, c]]]
+    assert [row["question_number"] for row in skipped] == [6, 7, 8]
+    assert unique == 2
+
+
+@pytest.mark.parametrize("switches", [
+    ["--apply", "--approved-plan", "plan.json"], ["--preview-import-rules"], ["--protect-ids", "ids.json"],
+])
+def test_stem_groups_reject_merge_options(monkeypatch, tmp_path, switches, capsys):
+    from scripts import merge_questions as cli
+
+    monkeypatch.setattr(cli.sys, "argv", [
+        "merge_questions", "--database", "isolated_test", "--report-dir", str(tmp_path), "--stems-only", *switches,
+    ])
+    monkeypatch.setattr(cli, "create_engine", lambda *_a, **_kw: pytest.fail("must reject before connecting"))
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 2
+    assert "--stems-only 仅用于只读查重" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())

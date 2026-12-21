@@ -288,8 +288,10 @@ def identity(row, images: tuple) -> tuple | None:
     return row['subject'], row['question_type'], display_key(stem), opts, images
 
 
-def _complete_key(text: str) -> tuple | None:
+def formal_stem_key(text: str | None) -> tuple | None:
     # 纯标点、孤立命令、无内容的填空线不提供可确认同题的题面证据。
+    if not text:
+        return None
     visible = re.sub(r'\\hspace\*?\s*\{[^{}]*\}|\\[a-zA-Z]+', '', text)
     if not re.search(r'[^\W_]', visible):
         return None
@@ -306,7 +308,7 @@ def formal_identity(row, images: tuple) -> tuple | None:
     qtype = getattr(row['question_type'], 'value', row['question_type'])
     if not qtype or qtype == 'unknown' or not _has_material(row, images, formal=True):
         return None
-    stem = _complete_key(row['stem_text'])
+    stem = formal_stem_key(row['stem_text'])
     if stem is None:
         return None
     options = row['options_json']
