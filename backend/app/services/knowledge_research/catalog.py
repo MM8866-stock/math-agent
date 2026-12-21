@@ -1,4 +1,14 @@
-"""S5-B 发布字典。保留讲义证据与发现集统计，按原冻结字段编译规则。"""
+"""S5-B 发布字典。保留讲义证据与发现集统计，按原冻结字段编译规则。
+
+发布 JSONL 去掉 domain_name 和 empirical_s5b 后与签署的冻结数组逐条一致。
+冻结文件 SHA-256 为 4f055440d561bf96f76a4bbb1d4a4dae0a3108d5ed0f52e396e7ef75ff3ca0f3。
+编译字段来自 S5-C 签署的 s5c_final_evaluate.py 的 frozen()，原脚本 SHA-256
+为 a2f0d79ce0e5498fb7386c0e11cf0fb4159470765ca9a31ae72569f0d516cc95。
+
+字典同目录 artifacts.csv 记录 S0–S7 研究产物，s0_inputs.csv.gz 记录
+S0 历史分表、补解析和归并三个上游目录（含同批辅助文件）。两表路径均相对
+仓库根目录，大小为字节数，SHA-256 按文件原始字节计算。
+"""
 
 from pathlib import Path
 import re
