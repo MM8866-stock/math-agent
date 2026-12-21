@@ -8,7 +8,9 @@ import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { QuestionContent } from '@/components/QuestionContent'
+import { EnglishGroupPreview } from '@/components/EnglishGroupContent'
 import type { QuestionDto } from '@/lib/api'
+import { resolveEnglishGroup } from '@/lib/english-group'
 import { subjectLabel, subjectQuestionTypeLabel, supportsAiSolution } from '@/lib/subjects'
 import { toQuestionView, type QuestionSourceView } from '@/lib/view-models/questions'
 import type { StatusTone } from '@/lib/view-models/status'
@@ -73,13 +75,23 @@ export function QuestionLibraryCard({
     primarySource?.examType ?? null,
   ].filter((item): item is string => Boolean(item))
 
+  const englishGroup = resolveEnglishGroup({
+    kind: question.english_question_kind,
+    group: question.english_group,
+    stemText: question.stem_text,
+  })
+
   const stem = (
     <div
       role="heading"
       aria-level={2}
       className="max-h-32 min-w-0 overflow-hidden text-sm font-medium leading-6 text-slate-900 [overflow-wrap:anywhere]"
     >
-      <QuestionContent text={view.stemPreview} className="min-w-0 break-words" />
+      {englishGroup ? (
+        <EnglishGroupPreview kind={englishGroup.kind} group={englishGroup.group} />
+      ) : (
+        <QuestionContent text={view.stemPreview} className="min-w-0 break-words" />
+      )}
     </div>
   )
 

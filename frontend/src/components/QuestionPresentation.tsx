@@ -92,18 +92,52 @@ export function questionPresentation(source: Source, options: Options) {
     }
   }
 
-  function render(field: Field, fallback = '', className = '') {
-    const text = source[field] || fallback
+  function orderedInserts(field: Field) {
+    return inserts.filter((entry) => entry.field === field).sort((a, b) => a.at - b.at)
+  }
+
+  /** 判断某字段的全部已声明图文锚点/分区标记是否都安全落在指定区间内且不切开禁区（如完形空位）。 */
+  function canRenderRange(field: Field, start: number, end: number, forbiddenRanges?: Array<[number, number]>): boolean {
+    for (const entry of inserts) {
+      if (entry.field !== field) continue
+      if (entry.at < start || entry.at > end) return false
+      if (forbiddenRanges?.some(([fStart, fEnd]) => fStart < entry.at && entry.at < fEnd)) return false
+    }
+    return true
+  }
+
+  /** 仅当 canRenderRange 为 true 时使用，按相对偏移在字段子区间内保真渲染锚定配图与标记。 */
+  function renderRange(
+    field: Field,
+    start: number,
+    end: number,
+    className = '',
+    renderText?: (slice: string, inline: boolean) => ReactNode,
+  ): ReactNode {
+    const slice = (source[field] || '').slice(start, end)
     const mathProps = options.legacySourceMath && field === 'stem_text' ? { legacySourceArcs: true, legacySourceSqrtFraction: true } : {}
-    const ordered = inserts.filter((entry) => entry.field === field).sort((a, b) => a.at - b.at)
-    if (!ordered.length) return <QuestionContent {...mathProps} text={text} className={className} />
+    const ordered = orderedInserts(field)
+    if (!ordered.length) {
+      return renderText ? renderText(slice, false) : <QuestionContent {...mathProps} text={slice} className={className} />
+    }
+    const tail = slice.slice(ordered[ordered.length - 1].at - start)
     return <div className={`min-w-0 whitespace-pre-wrap ${className}`}>
       {ordered.map(({ at, node }, index) => {
-        const before = text.slice(ordered[index - 1]?.at ?? 0, at)
-        return <Fragment key={index}>{before && <QuestionContent {...mathProps} text={before} className="inline" />}{node()}</Fragment>
+        const previous = index > 0 ? ordered[index - 1].at - start : 0
+        const before = slice.slice(previous, at - start)
+        return <Fragment key={index}>
+          {before ? (renderText ? renderText(before, true) : <QuestionContent {...mathProps} text={before} className="inline" />) : null}
+          {node()}
+        </Fragment>
       })}
-      <QuestionContent {...mathProps} text={text.slice(ordered[ordered.length - 1].at)} className="inline" />
+      {tail ? (renderText ? renderText(tail, true) : <QuestionContent {...mathProps} text={tail} className="inline" />) : null}
     </div>
   }
-  return { render, remaining: figures.filter((f) => !placed.has(f?.artifact_id)) }
+
+  function render(field: Field, fallback = '', className = '') {
+    const text = source[field]
+    if (text) return renderRange(field, 0, text.length, className)
+    return <QuestionContent text={fallback} className={className} />
+  }
+  return { render, canRenderRange, renderRange, remaining: figures.filter((f) => !placed.has(f?.artifact_id)) }
 }

@@ -3,7 +3,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionContent, QuestionFigures, QuestionOptions, type QuestionFigure } from '@/components/QuestionContent'
+import { EnglishGroupView, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
+import { resolveEnglishGroup } from '@/lib/english-group'
 import { ContentProvenance } from '@/components/ContentProvenance'
 import { storedOptions } from '@/lib/question-options'
 import { ReprintReview } from './ReprintReview'
@@ -174,6 +176,19 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
     return { ok: false, message: '当前记录缺少可对照的原图入口。' }
   }
   const layout = questionPresentation(candidate ?? { stem_text: item.stem_text }, { resolveUrl: resolveFigureUrl, renderFigureInfo: sourceInfo })
+  const resolvedEnglishGroup = candidate
+    ? resolveEnglishGroup({
+        kind: candidate.english_question_kind,
+        group: candidate.english_group,
+        stemText: candidate.stem_text,
+      })
+    : null
+  const englishGroup = candidate && canUseEnglishGroupLayout(resolvedEnglishGroup, candidate.stem_text, layout.canRenderRange)
+    ? resolvedEnglishGroup
+    : null
+  const stemFigureGrid = (
+    <QuestionFigures value={layout.remaining} role="stem" label="题干配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
+  )
   return <main className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
     <header>
       <button type="button" disabled={busy} onClick={close} className="text-sm font-medium text-indigo-700 disabled:opacity-50">← 返回本卷</button>
@@ -185,7 +200,14 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
     {loading ? <p role="status">正在加载题目记录…</p> : null}
     <div className="grid gap-5 xl:grid-cols-2">
       <section aria-label="候选题记录" className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
-        {layout.render('stem_text', item.stem_text || '暂无题干', 'text-sm leading-7')}
+        {englishGroup ? (
+          <EnglishGroupView
+            resolved={englishGroup}
+            density="compact"
+            renderPassage={(className, renderText) => layout.renderRange('stem_text', englishGroup.passageStart, englishGroup.passageEnd, className, renderText)}
+            passageFigures={stemFigureGrid}
+          />
+        ) : layout.render('stem_text', item.stem_text || '暂无题干', 'text-sm leading-7')}
         {hasOptionLabels ? (
           <QuestionOptions value={options} figures={candidate?.figures} resolveUrl={resolveFigureUrl} imageClassName="max-h-56 w-full object-contain" />
         ) : options.length ? (
@@ -193,7 +215,7 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
             {options.map((option, index) => <li key={index}><QuestionContent text={option.text || '选项内容缺失'} /></li>)}
           </ul>
         ) : null}
-        <QuestionFigures value={layout.remaining} role="stem" label="题干配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
+        {!englishGroup ? stemFigureGrid : null}
         <QuestionFigures value={candidate?.figures} role="unclassified" label="未分类配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
         <AiReviewStatus
           review={candidate?.ai_review}

@@ -1,5 +1,7 @@
 // 模块职责：严格收窄不可变题文投影，保留选项身份及配图归属，不猜测缺失字段。
 
+import type { EnglishGroupDto } from '@/lib/api/types'
+import { parseEnglishGroupDto } from '@/lib/english-group'
 import { isOptionLabel, storedOptions } from '@/lib/question-options'
 
 import { englishQuestionKindLabel } from '@/lib/subjects'
@@ -24,7 +26,9 @@ export interface QuestionSnapshot {
   presentation?: unknown
   questionNumber: number | null
   questionType: QuestionKind
+  englishQuestionKind?: string | null
   englishKindLabel?: string | null
+  englishGroup?: EnglishGroupDto | null
   subject: string | null
   stage: string | null
   grade: string | null
@@ -142,13 +146,18 @@ export function parseQuestionSnapshot(value: unknown): QuestionSnapshot | null {
     // option_label 是明确的关联身份；null role 不将配图重新猜成题干或解析。
     if (!option.text.trim() && !figures.some((figure) => figure.option_label === option.label)) return null
   }
+  const englishQuestionKind = typeof value.english_question_kind === 'string'
+    ? value.english_question_kind
+    : null
   return {
     presentation: value.content_provenance?.presentation,
     questionNumber: value.question_number,
     questionType: kind,
-    englishKindLabel: value.subject === 'english' && typeof value.english_question_kind === 'string'
-      ? englishQuestionKindLabel(value.english_question_kind)
+    englishQuestionKind,
+    englishKindLabel: value.subject === 'english' && englishQuestionKind
+      ? englishQuestionKindLabel(englishQuestionKind)
       : null,
+    englishGroup: parseEnglishGroupDto(value.english_group),
     subject: value.subject,
     stage: value.stage,
     grade: value.grade,

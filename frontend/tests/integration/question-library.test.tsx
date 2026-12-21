@@ -547,6 +547,27 @@ describe('question library listing', () => {
 })
 
 describe('question library and detail', () => {
+  it('英语阅读将原文内编号和表格留在原文，各小题只显示自己的题干与选项', async () => {
+    const passage = 'Camp rules\n\n1. Bring a pen.\n\n2. Read the timetable.\n\n| Time | Place |\n| --- | --- |\n| 9 am | Pier |'
+    const items = [
+      { number: '60', stem: 'What should you bring?', words: ['A hat', 'A pen', 'A map', 'A book'] },
+      { number: '61', stem: 'When do we meet?', words: ['Eight', 'Nine', 'Ten', 'Eleven'] },
+    ].map(({ words, ...item }) => ({ ...item, options: words.map((text, n) => ({ label: 'ABCD'[n], text })) }))
+    const stem = [passage, ...items.map(item =>
+      [`${item.number}. ${item.stem}`, ...item.options.map(o => `${o.label}. ${o.text}`)].join('\n'))].join('\n\n')
+    server.use(http.get(`${BASE}/questions/q-1`, () => HttpResponse.json({
+      ...question, subject: 'english', question_type: 'subjective', english_question_kind: 'reading_comprehension',
+      english_group: { passage, items }, stem_text: stem, options_json: null, answer_text: null, solution_text: null,
+    })))
+    render(<QuestionDetail questionId="q-1" />)
+    const article = (await screen.findByText('阅读原文')).closest('section')!
+    expect(article).toHaveTextContent(/Camp rules.*1\. Bring a pen.*2\. Read the timetable/)
+    expect(within(article).getByRole('table')).toHaveTextContent('Pier')
+    expect(article).not.toHaveTextContent('What should you bring?')
+    expect(document.body).toHaveTextContent(/60.*What should you bring\?.*A hat.*A book.*61.*When do we meet\?.*Eight.*Eleven/)
+    expect(document.body.textContent?.match(/What should you bring/g)).toHaveLength(1)
+  })
+
   it('无解答时只读展示暂未收录，不再提供人工补充入口，整题仍可编辑', async () => {
     const user = userEvent.setup()
     server.use(http.get(`${BASE}/questions/q-1`, () => HttpResponse.json({

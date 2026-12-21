@@ -11,7 +11,9 @@ import { isAxiosError } from 'axios'
 import type { CandidateDto, QuestionFigureDto, ReviewContextDto } from '@/lib/api'
 import { getCandidateFigure } from '@/lib/api'
 import { figureCaption, QuestionContent, QuestionFigures } from '@/components/QuestionContent'
+import { EnglishGroupView, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
+import { resolveEnglishGroup } from '@/lib/english-group'
 import { ContentProvenance } from '@/components/ContentProvenance'
 import { isOptionLabel, optionBindingProblem, type OptionDraft } from '@/lib/question-options'
 import {
@@ -709,6 +711,26 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
     const problem = current?.errors[entry.artifactId]
     return problem ? [{ entry, problem }] : []
   })
+  const resolvedEnglishGroup = !editing && !inlinePaths.size && preview.stem === candidate.stem_text
+    ? resolveEnglishGroup({
+        kind: candidate.english_question_kind,
+        group: candidate.english_group,
+        stemText: preview.stem,
+      })
+    : null
+  const englishGroup = canUseEnglishGroupLayout(resolvedEnglishGroup, preview.stem, layout.canRenderRange)
+    ? resolvedEnglishGroup
+    : null
+  const stemFigureGrid = ready.length ? (
+    <QuestionFigures
+      value={layout.remaining}
+      renderFigureInfo={figureInfo}
+      role="stem"
+      label="题干配图"
+      imageClassName={REVIEW_FIGURE_CLASS}
+      resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''}
+    />
+  ) : null
 
   return (
     <div className="space-y-3">
@@ -716,7 +738,14 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
         <span aria-label="题干配图数" className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600">配图 {stemCount} 张</span>
       </h3>
       <div aria-label="题干预览" className="min-w-0 rounded-lg bg-slate-50 p-3 text-sm leading-7 text-slate-800">
-        {!inlinePaths.size ? layout.render('stem_text', '暂无题干') : pieces.map((piece, index) => {
+        {englishGroup ? (
+          <EnglishGroupView
+            resolved={englishGroup}
+            density="compact"
+            renderPassage={(className, renderText) => layout.renderRange('stem_text', englishGroup.passageStart, englishGroup.passageEnd, className, renderText)}
+            passageFigures={stemFigureGrid}
+          />
+        ) : !inlinePaths.size ? layout.render('stem_text', '暂无题干') : pieces.map((piece, index) => {
           const match = imageRefs[index]
           if (!match) return <QuestionContent key={index} text={piece || (pieces.length === 1 ? '暂无题干' : '')} />
           const imagePath = match[2] || match[3]
@@ -768,7 +797,7 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
         未分类配图 {unknownCount} 张，请对照原图，在“编辑题目”中核对归属。
       </p> : null}
       {ready.length ? <>
-        <QuestionFigures value={layout.remaining} renderFigureInfo={figureInfo} role="stem" label="题干配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
+        {!englishGroup ? stemFigureGrid : null}
         <QuestionFigures value={ready} renderFigureInfo={figureInfo} role="unclassified" label="未分类配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
       </> : null}
       {failed.length ? (

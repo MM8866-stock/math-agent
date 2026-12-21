@@ -6,7 +6,9 @@ import { useState, type ReactElement } from 'react'
 import Link from 'next/link'
 
 import { QuestionFigures, QuestionOptions, type QuestionFigure } from '@/components/QuestionContent'
+import { EnglishGroupView, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
+import { resolveEnglishGroup } from '@/lib/english-group'
 
 import { hasSnapshotFormulas, parseQuestionSnapshot, snapshotFigureUrl, type QuestionSnapshot } from './snapshot'
 import { isShanghaiComposerSubject, MATH_QUESTION_KIND_LABELS, questionKindLabel } from './subject'
@@ -61,7 +63,16 @@ function SnapshotContent({
   const answerRegionId = `snapshot-answer-${item.id}`
   const effectiveSubject: ComposerSubject = subject
     ?? (snapshot.subject === 'english' ? 'english' : snapshot.subject === 'physics' ? 'physics' : 'math')
-  const allowPageBreak = isShanghaiComposerSubject(effectiveSubject) && snapshot.questionType === 'subjective'
+  const resolvedEnglishGroup = resolveEnglishGroup({
+    kind: snapshot.englishQuestionKind,
+    group: snapshot.englishGroup,
+    stemText: snapshot.stem,
+  })
+  const englishGroup = canUseEnglishGroupLayout(resolvedEnglishGroup, snapshot.stem, layout.canRenderRange)
+    ? resolvedEnglishGroup
+    : null
+  const stemFigureGrid = <QuestionFigures value={unboundFigures} role="stem" label="题干配图" resolveUrl={resolveUrl} />
+  const allowPageBreak = isShanghaiComposerSubject(effectiveSubject) && (snapshot.questionType === 'subjective' || Boolean(englishGroup))
 
   return (
     <article
@@ -94,9 +105,17 @@ function SnapshotContent({
 
       {failedImages.length ? <p data-paper-print-hide role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">题图加载失败，请重新加载确认；当前图片不能视为已完整展示。</p> : null}
       <div data-student-question-content className="space-y-4">
-        {snapshot.stem?.trim() ? layout.render('stem_text') : <p className="text-sm text-amber-800">题干缺失</p>}
+        {englishGroup ? (
+          <EnglishGroupView
+            resolved={englishGroup}
+            renderPassage={(className, renderText) => layout.renderRange('stem_text', englishGroup.passageStart, englishGroup.passageEnd, className, renderText)}
+            passageFigures={stemFigureGrid}
+          />
+        ) : (
+          snapshot.stem?.trim() ? layout.render('stem_text') : <p className="text-sm text-amber-800">题干缺失</p>
+        )}
         <QuestionOptions value={snapshot.options} figures={snapshot.figures} resolveUrl={resolveUrl} />
-        <QuestionFigures value={unboundFigures} role="stem" label="题干配图" resolveUrl={resolveUrl} />
+        {!englishGroup ? stemFigureGrid : null}
         {effectiveSubject === 'math' ? <QuestionFigures value={unboundFigures} role="unclassified" label="未分类配图" resolveUrl={resolveUrl} /> : null}
       </div>
       {isShanghaiComposerSubject(effectiveSubject) && hasUnclassifiedFigures ? (

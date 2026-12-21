@@ -10,6 +10,7 @@ import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { EnglishGroupPreview } from '@/components/EnglishGroupContent'
 import { QuestionContent } from '@/components/QuestionContent'
 import { DetailSkeleton } from '@/components/Skeleton'
 import { solutionViews } from '@/features/questions/SolutionViews'
@@ -32,7 +33,8 @@ import {
 } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { useAuth } from '@/lib/auth/AuthProvider'
-import { subjectLabel, supportsAiSolution } from '@/lib/subjects'
+import { subjectLabel, subjectQuestionTypeLabel, supportsAiSolution } from '@/lib/subjects'
+import { resolveEnglishGroup } from '@/lib/english-group'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toPaperView } from '@/lib/view-models/papers'
 import { questionPreview } from '@/lib/view-models/question-preview'
@@ -316,15 +318,30 @@ function QuestionRelations({ items, paperId, subject }: { items: PaperQuestionDt
   return (
     <PaperPilotList items={displayItems}>
       {(item) => {
+        const englishGroup = !item.pilot_solution
+          ? resolveEnglishGroup({
+              kind: item.english_question_kind,
+              group: item.english_group,
+              stemText: item.stem_text,
+            })
+          : null
+        const typeLabel = subjectQuestionTypeLabel(
+          subject,
+          item.question_type,
+          questionTypeLabel(item.question_type),
+          item.english_question_kind,
+        )
         return (
           <>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              <span className="rounded bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">{questionTypeLabel(item.question_type)}</span>
+              <span className="rounded bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">{typeLabel}</span>
               {item.question_no ? <span>原卷题号 {item.question_no}</span> : null}
             </div>
             <Link href={questionLink(paperId, item)} className="mt-2 block text-sm leading-7 text-slate-900 hover:underline">
               {item.pilot_solution ? (
                 <QuestionContent text={item.stem_text} legacySourceArcs legacySourceSqrtFraction className="text-base leading-8 print:max-h-28 print:overflow-hidden" />
+              ) : englishGroup ? (
+                <EnglishGroupPreview kind={englishGroup.kind} group={englishGroup.group} />
               ) : (
                 <QuestionContent text={questionPreview(item.stem_text)} legacySourceArcs legacySourceSqrtFraction className="max-h-28 overflow-hidden" />
               )}

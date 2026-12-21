@@ -49,6 +49,22 @@ function renderRow(overrides: Partial<QuestionDto> = {}, props: Partial<{
 }
 
 describe('QuestionLibraryCard', () => {
+  it('summarizes English reading by passage and original numbers without appending local questions', () => {
+    const passage = 'Field notes from the island.'
+    const items = ['Where was the camp?', 'When was the trip?'].map((stem, index) => ({
+      number: String(60 + index), stem,
+      options: ['East', 'South', 'North', 'West'].map((text, n) => ({ label: 'ABCD'[n], text })),
+    }))
+    renderRow({
+      subject: 'english', english_question_kind: 'reading_comprehension', question_type: 'subjective',
+      stem_text: passage + '\n60. Where was the camp?\nA. East B. South C. North D. West\n61. When was the trip?\nA. East B. South C. North D. West',
+      english_group: { passage, items },
+    })
+    expect(screen.getByText(/Field notes from the island/)).toBeVisible()
+    expect(document.body).toHaveTextContent(/60\s*[–—~-]\s*61/)
+    expect(document.body).not.toHaveTextContent(/Where was the camp|When was the trip|South/)
+  })
+
   it('renders the type, citations and Shanghai entry time without exposing the database number', () => {
     renderRow()
 

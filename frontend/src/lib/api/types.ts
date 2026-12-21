@@ -430,6 +430,25 @@ export interface PaperPilotSolution {
   figures: QuestionFigureDto[]
 }
 
+/** 上海英语阅读理解/完形填空只读分区结构（与完整 stem_text 配套，不替代原文）。 */
+export type EnglishGroupKind = 'reading_comprehension' | 'cloze'
+
+export interface EnglishGroupOptionDto {
+  label: string
+  text: string
+}
+
+export interface EnglishGroupItemDto {
+  number: string
+  stem: string
+  options: EnglishGroupOptionDto[]
+}
+
+export interface EnglishGroupDto {
+  passage: string
+  items: EnglishGroupItemDto[]
+}
+
 /** 试卷详情页的题目条目：题号、类型与质量/重复状态。 */
 export interface PaperQuestionDto {
   question_id: UUID
@@ -439,6 +458,8 @@ export interface PaperQuestionDto {
   has_zjw_annotated_source: boolean
   solution_source_id: UUID | null
   question_type: string
+  english_question_kind?: string | null
+  english_group?: EnglishGroupDto | null
   stem_text: string
   quality_status: string
   candidate_id: UUID | null
@@ -863,6 +884,8 @@ export interface QuestionDto {
   question_type: QuestionType | string
   /** 英语正式题细题型；非英语或历史未识别题目可为 null/undefined。 */
   english_question_kind?: string | null
+  /** 阅读理解/完形填空只读分区；结构缺失或不适用时为 null/undefined。 */
+  english_group?: EnglishGroupDto | null
   stem_text: string
   quality_status: QuestionQuality | string
   subject: string | null
@@ -1138,6 +1161,8 @@ export interface CandidateDto {
   status: string
   /** 英语候选题细题型；非英语或未识别时可为 null/undefined。 */
   english_question_kind?: string | null
+  /** 阅读理解/完形填空只读分区；仅审核详情返回，编辑中或不一致时回退完整原文。 */
+  english_group?: EnglishGroupDto | null
   question_type: string
   stem_text: string
   options_json: unknown

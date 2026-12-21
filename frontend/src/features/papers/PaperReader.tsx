@@ -3,6 +3,8 @@
 import { ChevronDown, ChevronLeft, ChevronRight, LayoutGrid, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { englishGroupDirectoryPreview, resolveEnglishGroup } from '@/lib/english-group'
+import { subjectQuestionTypeLabel } from '@/lib/subjects'
 import { questionTypeLabel } from '@/lib/view-models/questions'
 import { QuestionDetail } from '@/features/questions/QuestionDetail'
 import type { ReaderRow } from './PaperReaderTypes'
@@ -54,10 +56,16 @@ export function PaperReader({ items, paperId, paperTitle, paperSubject, onRefres
 
   const row = items[index]
   if (!row) return <p className="py-8 text-center text-sm text-slate-500">暂无题目</p>
-  const types = [...new Set(items.map(item => questionTypeLabel(item.question_type)))]
+  const rowTypeLabel = (item: ReaderRow) => subjectQuestionTypeLabel(
+    paperSubject,
+    item.question_type,
+    questionTypeLabel(item.question_type),
+    item.english_question_kind,
+  )
+  const types = [...new Set(items.map(rowTypeLabel))]
   const keyword = search.trim().toLowerCase()
   const matches = items.map((item, position) => ({ item, position })).filter(({ item }) => {
-    if (filter && questionTypeLabel(item.question_type) !== filter) return false
+    if (filter && rowTypeLabel(item) !== filter) return false
     const number = String(item.question_no || item.source_order)
     return /^\d+$/.test(keyword) ? number === keyword : `第${number}题 ${item.stem_text}`.toLowerCase().includes(keyword)
   })
@@ -85,14 +93,21 @@ export function PaperReader({ items, paperId, paperTitle, paperSubject, onRefres
       </div>
       <div className="max-h-[55dvh] overflow-auto text-sm">
         {!matches.length && <p className="p-4 text-center text-slate-500">没有匹配的题目</p>}
-        {matches.map(({ item, position }) => (
-          <button type="button" key={item.source_order} onClick={() => move(position)} aria-current={index === position}
-            className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left hover:bg-slate-50 aria-current:bg-teal-50 aria-current:text-teal-800">
-            <strong className="shrink-0">第 {item.question_no || item.source_order} 题</strong>
-            <span className="truncate">{item.stem_text}</span>
-            <span className="ml-auto shrink-0 text-xs text-slate-500">{questionTypeLabel(item.question_type)}</span>
-          </button>
-        ))}
+        {matches.map(({ item, position }) => {
+          const englishGroup = resolveEnglishGroup({
+            kind: item.english_question_kind,
+            group: item.english_group,
+            stemText: item.stem_text,
+          })
+          return (
+            <button type="button" key={item.source_order} onClick={() => move(position)} aria-current={index === position}
+              className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left hover:bg-slate-50 aria-current:bg-teal-50 aria-current:text-teal-800">
+              <strong className="shrink-0">第 {item.question_no || item.source_order} 题</strong>
+              <span className="truncate">{englishGroup ? englishGroupDirectoryPreview(englishGroup) : item.stem_text}</span>
+              <span className="ml-auto shrink-0 text-xs text-slate-500">{rowTypeLabel(item)}</span>
+            </button>
+          )
+        })}
       </div>
     </dialog>
     <QuestionDetail

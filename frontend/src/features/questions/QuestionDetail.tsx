@@ -15,7 +15,9 @@ import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { isOptionLabel } from '@/lib/question-options'
 import { FigureImage, QuestionFigures, QuestionOptions, optionEntries, questionFigures } from '@/components/QuestionContent'
+import { EnglishGroupView, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
+import { resolveEnglishGroup } from '@/lib/english-group'
 import { DetailSkeleton } from '@/components/Skeleton'
 import type { PaperQuestionDto, ProcessingFeatureCardDto, QuestionFigureDto, QuestionDetailParams, QuestionDto, QuestionPaperDto, QuestionPatchDto } from '@/lib/api'
 import {
@@ -283,6 +285,22 @@ function QuestionDetailContent({
   const resolveUrl = ({ artifactId }: { artifactId: string }) =>
     `${API_BASE_URL}/questions/${encodeURIComponent(questionId)}/figures/${encodeURIComponent(artifactId)}`
   const layout = questionPresentation({ ...question, figures }, { resolveUrl, legacySourceMath: true })
+  const resolvedEnglishGroup = resolveEnglishGroup({
+    kind: question.english_question_kind,
+    group: question.english_group,
+    stemText: question.stem_text,
+  })
+  const englishGroup = canUseEnglishGroupLayout(resolvedEnglishGroup, question.stem_text, layout.canRenderRange)
+    ? resolvedEnglishGroup
+    : null
+  const stemFigureGrid = (
+    <QuestionFigures
+      value={layout.remaining}
+      role="stem"
+      label="题干配图"
+      resolveUrl={resolveUrl}
+    />
+  )
 
   return (
     <Root className={embedded ? 'min-w-0 space-y-4' : 'mx-auto max-w-6xl space-y-4 p-4 sm:space-y-5 sm:px-6 sm:py-5 lg:px-8'}>
@@ -359,19 +377,21 @@ function QuestionDetailContent({
               }
             }}>
               <div data-student-question-content className={`${printStyles.studentPaper} ${printStyles.paperQuestions} question-math-layout space-y-4 [&_ol[aria-label='题目选项']]:grid [&_ol[aria-label='题目选项']]:grid-cols-1 [&_ol[aria-label='题目选项']]:gap-2.5 [&_ol[aria-label='题目选项']]:space-y-0 [&_ol[aria-label='题目选项']]:bg-transparent [&_ol[aria-label='题目选项']]:p-0 [&_ol[aria-label='题目选项']]:text-[15px] [&_ol[aria-label='题目选项']]:leading-[1.8] [&_ol[aria-label='题目选项']]:sm:grid-cols-2 [&_ol[aria-label='题目选项']>li]:grid-cols-[1.25rem_minmax(0,1fr)] [&_ol[aria-label='题目选项']>li]:rounded-[9px] [&_ol[aria-label='题目选项']>li]:border [&_ol[aria-label='题目选项']>li]:border-[#dee6e9] [&_ol[aria-label='题目选项']>li]:px-3.5 [&_ol[aria-label='题目选项']>li]:py-2.5`}>
-                {layout.render('stem_text', '', 'text-base leading-[1.95] text-[#192d3d] [overflow-wrap:anywhere] sm:text-[17px] [&_.katex]:text-[1.1em]')}
+                {englishGroup ? (
+                  <EnglishGroupView
+                    resolved={englishGroup}
+                    passageClassName="text-base leading-[1.95] text-[#192d3d] [overflow-wrap:anywhere] sm:text-[17px] [&_.katex]:text-[1.1em]"
+                    renderPassage={(className, renderText) => layout.renderRange('stem_text', englishGroup.passageStart, englishGroup.passageEnd, className, renderText)}
+                    passageFigures={stemFigureGrid}
+                  />
+                ) : layout.render('stem_text', '', 'text-base leading-[1.95] text-[#192d3d] [overflow-wrap:anywhere] sm:text-[17px] [&_.katex]:text-[1.1em]')}
                 {/* 结构化选项（含纯图选项）带配图引用：选项图挂在对应选项下，不在题干网格重复展示。 */}
                 <QuestionOptions
                   value={question.options_json}
                   figures={stemFigures}
                   resolveUrl={resolveUrl}
                 />
-                <QuestionFigures
-                  value={layout.remaining}
-                  role="stem"
-                  label="题干配图"
-                  resolveUrl={resolveUrl}
-                />
+                {!englishGroup ? stemFigureGrid : null}
               </div>
               {unbound.length > 0 && (
                 <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">

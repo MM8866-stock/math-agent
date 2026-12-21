@@ -244,6 +244,66 @@ describe('PaperDetail (saved papers only)', () => {
 describe('SnapshotQuestion (preview namespace)', () => {
   const item = previewRich.items[0]
 
+  it.each([
+    ['Map of the bay', true],
+    ['Where is the pier?', false],
+  ] as const)('keeps the English figure anchored once at “%s”', (quote, canSplit) => {
+    const passage = 'Map of the bay'
+    const stem = 'Where is the pier?'
+    const options = ['East', 'West', 'North', 'South'].map((text, i) => ({ label: 'ABCD'[i], text }))
+    const figure = { artifact_id: '00000000-0000-0000-0000-0000000000f1', role: 'stem', path: 'map.png', option_label: null }
+    const snapshot = {
+      ...item.snapshot, subject: 'english', question_type: 'subjective', english_question_kind: 'reading_comprehension',
+      stem_text: passage + '\n56. ' + stem + '\nA. East B. West C. North D. South', options_json: null,
+      english_group: { passage, items: [{ number: '56', stem, options }] }, figures: [figure],
+      content_provenance: { presentation: {
+        schema: 'pdf-links-v1', sections: [],
+        anchors: [{ field: 'stem_text', mode: 'place', label: null, quote, artifact_id: figure.artifact_id }],
+      } },
+    }
+    render(<SnapshotQuestion paperId={previewRich.id} item={{ ...item, snapshot }} state="preview" subject="english" />)
+    expect(screen.getAllByRole('img')).toHaveLength(1)
+    expect(screen.getByRole('article')).toHaveTextContent(/Map of the bay.*Where is the pier.*South/)
+    if (canSplit) {
+      expect(within(screen.getByRole('region', { name: '阅读原文' })).getByRole('img')).toBeVisible()
+    } else {
+      expect(screen.queryByRole('region', { name: '阅读原文' })).toBeNull()
+    }
+  })
+
+  it('keeps English cloze blank numbers and each choice set together in the printable question', () => {
+    const passage = 'We ___41___ to the _____42_____ every Sunday.'
+    const items = [['go', 'start', 'take', 'walk'], ['park', 'farm', 'river', 'beach']].map((words, index) => ({
+      number: String(41 + index), stem: '',
+      options: words.map((text, n) => ({ label: 'ABCD'[n], text })),
+    }))
+    const snapshot = {
+      ...item.snapshot, subject: 'english', question_type: 'subjective', english_question_kind: 'cloze',
+      stem_text: passage + '\n41.A. go  B. start  C. take  D. walk\n42.A. park  B. farm  C. river  D. beach',
+      options_json: null, figures: [], english_group: { passage, items },
+    }
+    render(<SnapshotQuestion paperId={previewRich.id} item={{ ...item, snapshot }} state="preview" subject="english" />)
+    const student = document.querySelector('[data-student-question-content]')!.cloneNode(true) as HTMLElement
+    student.querySelectorAll('[data-paper-print-hide]').forEach(el => el.remove())
+    expect(student).toHaveTextContent(/完形原文.*41.*42.*分空选项.*41.*go.*walk.*42.*park.*beach/)
+    expect(student.textContent?.match(/every Sunday/g)).toHaveLength(1)
+    expect(student.textContent?.match(/41/g)).toHaveLength(2)
+    expect(student.textContent?.match(/42/g)).toHaveLength(2)
+    expect(Array.from(student.querySelectorAll('[data-cloze-blank]'), el => el.textContent)).toEqual(['41', '42'])
+    expect(student.querySelector('[aria-label="第 41 空选项"]')).toHaveTextContent(/go.*start.*take.*walk/)
+    expect(student.querySelector('[aria-label="第 42 空选项"]')).toHaveTextContent(/park.*farm.*river.*beach/)
+  })
+
+  it('keeps the full text of English snapshots without a verified split', () => {
+    const snapshot = {
+      ...item.snapshot, subject: 'english', question_type: 'subjective', english_question_kind: 'reading_comprehension',
+      stem_text: 'Old passage.\n56. Incomplete item?\nA. First option', figures: [], options_json: null,
+    }
+    render(<SnapshotQuestion paperId={previewRich.id} item={{ ...item, snapshot }} state="saved" subject="english" />)
+    expect(screen.getByRole('article')).toHaveTextContent(/Old passage.*Incomplete item.*First option/)
+    expect(screen.queryByText('阅读原文')).toBeNull()
+  })
+
   it('shows the written English kind frozen with a selected question', () => {
     const snapshot = {
       ...item.snapshot, subject: 'english', question_type: 'subjective', english_question_kind: 'reading_comprehension',
