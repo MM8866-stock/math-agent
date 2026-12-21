@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 import os
@@ -26,6 +27,7 @@ from app.services.questions.merge_identity import (  # noqa: E402
     has_hard_answer_conflict,
 )
 from app.services.questions.option_figures import require_option_figure_binding  # noqa: E402
+from app.services.questions.preview_identity import candidate_display_key, preview_display_key  # noqa: E402
 from app.services.questions.publication import bump_question_corpus_revision, lock_question_embedding_purpose  # noqa: E402
 from app.services.questions.solution_sources import annotated_job_clause, published_target_clause  # noqa: E402
 from app.utils.errors import BusinessError  # noqa: E402
@@ -232,6 +234,20 @@ def links_for(db, ids):
     return links
 
 
+@dataclass
+class StemPreview:
+    matches: list
+    incomplete: list
+    unique: int
+    baseline: list
+    review: list
+
+
+def _normalize_question(key, normalize):
+    stem, options, images = key
+    return normalize(stem), tuple((label, normalize(body)) for label, body in options), images
+
+
 def stem_groups(rows, option_refs):
     """按题干和有序选项归组。题型只用于检查选择题是否缺选项。"""
     buckets = defaultdict(list)
@@ -251,8 +267,21 @@ def stem_groups(rows, option_refs):
             incomplete.append(dict(member, reason='invalid_stem' if stem is None else 'invalid_options'))
         else:
             buckets[stem, options, images].append(member)
-    groups = [members for members in buckets.values() if len(members) > 1]
-    return groups, incomplete, len(buckets) - len(groups)
+    # 每层都以完整上层组为单位。候选只供复核，不把相似关系传递到查重结果。
+    baseline = [group for group in buckets.values() if len(group) > 1]
+    normalized = defaultdict(list)
+    for key, group in buckets.items():
+        normalized[_normalize_question(key, preview_display_key)].extend(group)
+    buckets.clear()
+    matches = []
+    candidates = defaultdict(list)
+    for key, group in normalized.items():
+        if len(group) > 1:
+            group.sort(key=lambda row: row['question_number'])
+            matches.append(group)
+        candidates[_normalize_question(key, candidate_display_key)].append(group)
+    review = [parts for parts in candidates.values() if len(parts) > 1]
+    return StemPreview(matches, incomplete, len(normalized) - len(matches), baseline, review)
 
 
 def plan(db, protected=(), *, preview_import_rules=False, comparison=None):
@@ -508,17 +537,23 @@ def main():
         check(db.scalar(text('select current_database()')) == args.database, '数据库身份错误')
         if args.stems_only:
             option_refs = image_refs(db, options_only=True)
-            matches, incomplete, unique = stem_groups(db.execute(text(STEMS)).mappings(), option_refs)
+            preview = stem_groups(db.execute(text(STEMS)).mappings(), option_refs)
         else:
             rows, stages, excluded, mixed = plan(db, protected, preview_import_rules=args.preview_import_rules,
                                                  comparison=comparison)
     if args.stems_only:
-        matched = sum(map(len, matches))
+        matched = sum(map(len, preview.matches))
         summary = dict(database=args.database, apply=False, trace=trace, stems_only=True, includes_options=True,
-                       scanned=matched + unique + len(incomplete), groups=len(matches), matched=matched,
-                       excess=matched - len(matches), unique=unique, incomplete=len(incomplete))
-        save(report / 'stem_groups.json', matches)
-        save(report / 'incomplete.json', incomplete)
+                       scanned=matched + preview.unique + len(preview.incomplete),
+                       groups=len(preview.matches), matched=matched, excess=matched - len(preview.matches),
+                       unique=preview.unique, incomplete=len(preview.incomplete),
+                       baseline_groups=len(preview.baseline),
+                       baseline_excess=sum(len(g) - 1 for g in preview.baseline),
+                       review_groups=len(preview.review))
+        save(report / 'stem_groups.json', preview.matches)
+        save(report / 'baseline_groups.json', preview.baseline)
+        save(report / 'review_candidates.json', preview.review)
+        save(report / 'incomplete.json', preview.incomplete)
         save(report / 'summary.json', summary)
         sys.stdout.write(json.dumps(summary, ensure_ascii=False) + '\n')
         return

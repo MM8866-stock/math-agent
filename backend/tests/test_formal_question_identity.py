@@ -398,10 +398,10 @@ def test_stem_groups_include_ordered_options_and_ignore_answers_and_resources():
         dict(options_json=["$x<1$", "无解"]), dict(options_json=[opts[0], dict(opts[1], label="C")]),
     ]
     others = [dict(b | v, id=uuid4(), question_number=i) for i, v in enumerate(variants, 5)]
-    groups, skipped, unique = stem_groups([a, b, c, d, *others], {})
-    assert [[q["id"] for q in group] for group in groups] == [[a["id"], b["id"]], [c["id"], d["id"]]]
-    assert not skipped
-    assert unique == len(variants)
+    result = stem_groups([a, b, c, d, *others], {})
+    assert [[q["id"] for q in group] for group in result.matches] == [[a["id"], b["id"]], [c["id"], d["id"]]]
+    assert not result.incomplete
+    assert result.unique == len(variants)
 
 
 @pytest.mark.parametrize("options", [None, [], ["1"], ["", "2"], ["$x", "2"],
@@ -411,18 +411,18 @@ def test_missing_or_invalid_choices_cannot_match_by_generic_stem(options):
 
     rows = [_row(n, stem_text="下列说法正确的是（）", question_type="choice", options_json=options)
             for n in (1, 2)]
-    groups, skipped, unique = stem_groups(rows, {})
-    assert not groups and unique == 0
-    assert [q["reason"] for q in skipped] == ["invalid_options", "invalid_options"]
+    result = stem_groups(rows, {})
+    assert not result.matches and result.unique == 0
+    assert [q["reason"] for q in result.incomplete] == ["invalid_options", "invalid_options"]
 
 
 def test_invalid_stem_still_excluded_with_valid_options():
     from scripts.merge_questions import stem_groups
 
     rows = [_row(n, stem_text=t, options_json=["1", "2"]) for n, t in enumerate([None, "___", "求 $x"])]
-    groups, skipped, unique = stem_groups(rows, {})
-    assert not groups and unique == 0
-    assert [q["reason"] for q in skipped] == ["invalid_stem"] * 3
+    result = stem_groups(rows, {})
+    assert not result.matches and result.unique == 0
+    assert [q["reason"] for q in result.incomplete] == ["invalid_stem"] * 3
 
 
 def test_stem_groups_keep_images_bound_to_each_option(monkeypatch):
@@ -440,10 +440,10 @@ def test_stem_groups_keep_images_bound_to_each_option(monkeypatch):
     files = [[a, c, b], [b, a, c], [c, a, b], [ref("A", "b"), ref("B", "a")], [a], [a, ref("B", "bad")]]
     refs = {q["id"]: images for q, images in zip(rows, files, strict=True)}
     monkeypatch.setattr(cli, "verify_files", lambda items: all(f.sha256 != "bad" for f in items))
-    groups, skipped, unique = cli.stem_groups(rows, refs)
-    assert [[q["question_number"] for q in group] for group in groups] == [[1, 2]]
-    assert unique == 2
-    assert [q["reason"] for q in skipped] == ["invalid_options", "invalid_option_image"]
+    result = cli.stem_groups(rows, refs)
+    assert [[q["question_number"] for q in group] for group in result.matches] == [[1, 2]]
+    assert result.unique == 2
+    assert [q["reason"] for q in result.incomplete] == ["invalid_options", "invalid_option_image"]
 
 
 @pytest.mark.parametrize("switches", [
@@ -461,3 +461,116 @@ def test_stem_groups_reject_merge_options(monkeypatch, tmp_path, switches, capsy
     assert exc.value.code == 2
     assert "--stems-only 仅用于只读查重" in capsys.readouterr().err
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    (r"求 $x=\underline{\quad\quad}$。", "求 $x=$______"),
+    (r"面积为 $\underline{\hspace{2em}}$ 平方米", "面积为______平方米"),
+    (r"求 $f(x)\ (x>0)$ 的最小值", "求 $f(x)$（$x>0$）的最小值"),
+    (r"曲线 $C\colon y=x^2$。", "曲线 $C$：$y=x^2$"),
+])
+def test_preview_recognizes_math_layout_without_changing_formal_identity(left, right):
+    from app.services.questions.preview_identity import preview_display_key
+
+    keys = [formal_display_key(t) for t in (left, right)]
+    assert keys[0] != keys[1]
+    assert preview_display_key(keys[0]) == preview_display_key(keys[1])
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    ("$x=1$", "$x=2$"), ("$x>0$", "$x≥0$"), ("一定成立", "不一定成立"),
+    ("$x$（$t>0$）", "$x$（$t<0$）"), ("$1 2$", "$12$"),
+    ("$x^2$", "$x_2$"), ("$A$", "$a$"), ("$(-1,2]$", "$[-1,2]$"),
+    (r"$\frac{12}3$", r"$\frac1{23}$"), (r"$\sqrt{12}$", r"$\sqrt12$"),
+    ("$x=$___", "$x=$"), ("$x=$___米", "$x=$___厘米"), (r"$1\,2$", "$12$"),
+    (r"$\mathbf{v}$", "$v$"), ("$x$ $y$", "$xy$"), ("$1/0$", "$0$"),
+])
+def test_preview_does_not_erase_mathematical_conditions(left, right):
+    from app.services.questions.preview_identity import candidate_display_key, preview_display_key
+
+    a, b = (preview_display_key(formal_display_key(t)) for t in (left, right))
+    assert a != b
+    assert candidate_display_key(a) != candidate_display_key(b)
+
+
+def test_candidate_only_equivalence_never_links_distinct_options_or_changes_duplicate_counts():
+    from scripts.merge_questions import stem_groups
+
+    def question(n, stem, options):
+        return _row(n, question_type="choice", stem_text=stem, options_json=options)
+
+    a = question(1, r"曲线 $C\colon y=x^2$ 的斜率为（）", [r"$\frac12$", "$1$"])
+    b = question(2, "曲线 $C$：$y=x^2$ 的斜率为（）", ["$0.5$", "$1$"])
+    c = question(3, b["stem_text"], a["options_json"])
+    d = question(4, b["stem_text"], ["$1$", "$0.5$"])
+    e = question(5, a["stem_text"], a["options_json"])
+    result = stem_groups([a, b, c, d, e], {})
+    assert [[q["question_number"] for q in g] for g in result.baseline] == [[1, 5]]
+    assert [[q["question_number"] for q in g] for g in result.matches] == [[1, 3, 5]]
+    assert result.unique == 2
+    assert [[[q["question_number"] for q in g] for g in parts] for parts in result.review] == [[[1, 3, 5], [2]]]
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    (r"半径 $2\mathrm{cm}$", r"半径 $2\text{ cm}$"),
+    (r"$\frac{12}{24}$", "$0.5$"),
+    ("$-1/2$", r"$-\frac12$"),
+    ("在 $R$ 上", "在R上"),
+])
+def test_relaxed_rendering_or_exact_fraction_only_suggests_review(left, right):
+    from app.services.questions.preview_identity import candidate_display_key, preview_display_key
+
+    a, b = (preview_display_key(formal_display_key(t)) for t in (left, right))
+    assert a != b
+    assert candidate_display_key(a) == candidate_display_key(b)
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    (r"$x^\mathrm{ab}$", "$x^ab$"), (r"$\sqrt\mathrm{ab}$", r"$\sqrt ab$"),
+    (r"$\frac\mathrm{ab}2$", r"$\frac ab2$"), (r"$1/2$", "$0.4999999999$"),
+    ("$0.50$ 米", "$0.50$ 厘米"), (r"$x\in A$", r"$x\notin A$"),
+])
+def test_review_preserves_grouped_arguments_and_avoids_approximate_numeric_equality(left, right):
+    from app.services.questions.preview_identity import candidate_display_key, preview_display_key
+
+    a, b = [candidate_display_key(preview_display_key(formal_display_key(t))) for t in (left, right)]
+    assert a != b
+
+
+def test_preview_table_preserves_boundaries_order_and_empty_cells():
+    from app.services.questions.preview_identity import candidate_display_key, preview_display_key
+
+    def table(row):
+        return "已知下表。\n\n| 甲 | 乙 | 丙 |\n|---|---|---|\n" + row + "\n求总数。"
+
+    def key(value):
+        return preview_display_key(formal_display_key(value))
+
+    a = key(table("| 1 |  | $2$ |"))
+    assert a == key(table("|$1$||2|"))
+    for row in ["| 1 | 2 | |", "| 2 | | 1 |", "| 12 | | |", "| 1 | | 3 |", "| 1 | 2 |"]:
+        assert a != key(table(row))
+        assert candidate_display_key(a) != candidate_display_key(key(table(row)))
+    assert key(table("| 1 |  | 2 |\n| 3 | | 4 |")) != key(table("| 3 | | 4 |\n| 1 | | 2 |"))
+    assert key(table("| 1 |  | 2 |")) != key(table("| 1 |  | 2 |").replace("求总数", "求差"))
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    (r"已知 $AB=3\text{ m}$，$BC=5\text{ m}$", r"已知 $AB=3\mathrm{m}, BC=5\mathrm{m}$"),
+    (r"若 $a=\underline{\quad}$，$b=\underline{\quad}$", "若 $a=$___，$b=$___"),
+    (r"数列 $1,2,\cdots,9$", "数列1，2，⋯，9"),
+    ("表格\n| 甲 | 乙 |\n|---|---|\n| $1/2$ | 2 |", "表格\n|甲|乙|\n|---|---|\n|0.5|2|"),
+])
+def test_review_preserves_structure_while_matching_format_variants(left, right):
+    from app.services.questions.preview_identity import candidate_display_key, preview_display_key
+
+    a, b = [candidate_display_key(preview_display_key(formal_display_key(t))) for t in (left, right)]
+    assert a == b
+
+
+def test_unparsed_table_with_embedded_vertical_bars_keeps_original_data():
+    from app.services.questions.preview_identity import preview_display_key
+
+    for value in [r"$|x|$", r"甲\|乙", "甲|乙", "$x", "`x`"]:
+        table = f"表格\n|甲|乙|\n|---|---|\n|{value}|2|"
+        assert preview_display_key(formal_display_key(table)) == (table,)
