@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import settings
-from app.models import ImportJobStage, ImportJobStatus, PaperQuestion, QuestionCandidate
+from app.models import AiConcurrencyConfig, ImportJobStage, ImportJobStatus, PaperQuestion, QuestionCandidate
 from app.services.imports import ai_review
 from app.services.imports.stages import embed
 from app.services.questions.source_review import (
@@ -148,6 +148,20 @@ def test_english_source_excludes_listening_and_speaking_before_model(db, monkeyp
     if not written:
         assert job.error_code == "QUESTION_EXTRACT_EMPTY"
         assert job.error_detail["retryable"] is False
+
+
+def test_english_source_province_conflict_cannot_overwrite_the_batch(db):
+    from app.services.imports.stages.prepare_pdf import ImportStageError
+    from app.services.imports.submission import apply_zjw_source_title
+
+    _, paper = make_job(db)
+    paper.subject, paper.stage, paper.grade, paper.region = "english", "high_school", "高二", "上海"
+    db.commit()
+    with pytest.raises(ImportStageError) as error:
+        apply_zjw_source_title(db, paper, "高二英语期末试卷", province="北京", raw_grade="高二")
+    assert error.value.code == "ZJW_SOURCE_REGION_CONFLICT"
+    assert not error.value.retryable
+    assert paper.region == "上海" and paper.paper_title == "mock paper"
 
 
 def test_one_invalid_question_keeps_siblings_materials_and_retry_cache(db, monkeypatch):
@@ -995,3 +1009,64 @@ def test_concurrent_pipeline_retries_uncertain_errors_boundedly_and_recovers(db,
     assert chat_fail.await_count == 3
     q_state = job_fail.stage_states["extracting_questions"]["questions"]["q0001"]
     assert q_state["substage"] == "interrupted" and q_state["receipt_unconfirmed"] is True
+
+
+@pytest.mark.parametrize(
+    ("environment", "stored", "expected_peak", "expected_calls"),
+    [("1", 2, 2, None), ("3", 1, 1, ["q0001", "q0002", "q0003"])],
+)
+def test_vision_concurrency_reads_persisted_setting_over_environment(
+    db, monkeypatch, environment, stored, expected_peak, expected_calls,
+):
+    """主识别并发读库内设置而非部署环境；环境只在未配置时兜底。"""
+    import threading
+
+    job, _ = make_job(db)
+    kwargs = source(monkeypatch, count=3)
+    db.add(AiConcurrencyConfig(id=1, recognition_concurrency=stored))
+    db.commit()
+    monkeypatch.setenv("ZJW_EXTRACT_MAX_CONCURRENCY", environment)
+    monkeypatch.setattr(pipeline, "load_frozen_model", lambda *_args, **_kwargs: _fake_vision_model())
+
+    lock = threading.Lock()
+    both_entered = threading.Event()
+    active = 0
+    peak = 0
+    call_order: list[str] = []
+
+    async def fake_chat(**chat_kwargs):
+        nonlocal active, peak
+        qkey = _question_key_from_chat_kwargs(chat_kwargs)
+        with lock:
+            call_order.append(qkey)
+            active += 1
+            peak = max(peak, active)
+            if active >= 2:
+                both_entered.set()
+        try:
+            if expected_peak >= 2:
+                assert both_entered.wait(timeout=5), "expected concurrent gateway.chat calls"
+            order = int(qkey[1:])
+            payload_obj = {
+                "question_key": qkey,
+                "stem_markdown": f"第{order}题正文",
+                "answer": "",
+                "solution": "",
+                "figure_refs": [{"figure_id": f"{qkey}-f0001", "source_part_id": "stem", "role": "stem"}],
+                "asset_decisions": [{"figure_id": f"{qkey}-f0001", "kind": "figure"}],
+                "source_refs": {"stem_markdown": ["stem"], "answer": [], "solution": []},
+            }
+            return response(json.dumps(payload_obj, ensure_ascii=False))
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: SimpleNamespace(chat=fake_chat))
+    pipeline.run_zjw_question_extract(db, job.id, **kwargs)
+    db.refresh(job)
+    assert job.current_stage == ImportJobStage.embedding, job.error_detail
+    assert peak == expected_peak
+    if expected_calls is not None:
+        assert call_order == expected_calls
+    rows = candidates(db, job)
+    assert [row.source_order for row in rows] == [1, 2, 3]

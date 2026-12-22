@@ -16,6 +16,7 @@ from app.models import (
     QuestionCandidate,
     QuestionSolutionSource,
 )
+from app.services.papers.metadata_inference import resolve_school_search_terms
 from app.services.questions.english_group import with_english_group
 from app.services.questions.english_passage import READING, formal_reading_passages
 from app.services.questions.normalization import strip_original_question_no
@@ -34,14 +35,54 @@ async def paper_or_404(db, paper_id: uuid.UUID, *, for_update: bool = False) -> 
     return paper
 
 
+def paper_source_predicates(
+    *,
+    grade=None,
+    semester=None,
+    exam_year=None,
+    exam_year_max=None,
+    region=None,
+    school=None,
+    exam_type=None,
+) -> list:
+    """构造试卷维度通用筛选条件；选「上海」时同时匹配精确到区的「上海*区」。"""
+    predicates: list = []
+    if grade is not None:
+        predicates.append(Paper.grade == grade)
+    if semester is not None:
+        predicates.append(Paper.semester == semester)
+    if exam_year is not None:
+        predicates.append(Paper.exam_year == exam_year)
+    if exam_year_max is not None:
+        predicates.append(Paper.exam_year <= exam_year_max)
+    if region is not None:
+        if region == "上海":
+            predicates.append(Paper.region.startswith("上海"))
+        else:
+            predicates.append(Paper.region == region)
+    school_terms = resolve_school_search_terms(school)
+    if school_terms:
+        school_clauses = []
+        for term in school_terms:
+            escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            school_clauses.append(Paper.school.ilike(f"%{escaped}%", escape="\\"))
+        predicates.append(school_clauses[0] if len(school_clauses) == 1 else or_(*school_clauses))
+    if exam_type is not None:
+        predicates.append(Paper.exam_type == exam_type)
+    return predicates
+
+
 async def list_papers(
     db,
     *,
     q=None,
     subject=None,
     grade=None,
+    semester=None,
     exam_year=None,
+    exam_year_max=None,
     region=None,
+    school=None,
     exam_type=None,
     source=None,
     created_from: datetime | None = None,
@@ -70,20 +111,8 @@ async def list_papers(
         if sort_order == "asc"
         else (sort_column.desc(), Paper.id.desc())
     )
-    counts = (
-        select(
-            PaperQuestion.paper_id.label("paper_id"),
-            func.count(PaperQuestion.id).label("question_count"),
-        )
-        .group_by(PaperQuestion.paper_id)
-        .subquery()
-    )
-    statement = select(
-        Paper,
-        func.coalesce(counts.c.question_count, 0),
-    ).outerjoin(counts, counts.c.paper_id == Paper.id)
     # 试卷库只收录已经导入成功的试卷。成功收尾时才会写入 current_result_job_id。
-    statement = statement.where(Paper.current_result_job_id.is_not(None))
+    statement = select(Paper).where(Paper.current_result_job_id.is_not(None))
     if q:
         escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         pattern = f"%{escaped}%"
@@ -94,31 +123,40 @@ async def list_papers(
                 Paper.original_filename.ilike(pattern, escape="\\"),
             )
         )
-    filters = {
-        Paper.subject: subject,
-        Paper.grade: grade,
-        Paper.exam_year: exam_year,
-        Paper.region: region,
-        Paper.exam_type: exam_type,
-        Paper.source_provider: source,
-    }
-    for column, value in filters.items():
+    for column, value in ((Paper.subject, subject), (Paper.source_provider, source)):
         if value is not None:
             statement = statement.where(column == value)
+    for predicate in paper_source_predicates(
+        grade=grade,
+        semester=semester,
+        exam_year=exam_year,
+        exam_year_max=exam_year_max,
+        region=region,
+        school=school,
+        exam_type=exam_type,
+    ):
+        statement = statement.where(predicate)
     if created_from is not None:
         statement = statement.where(Paper.created_at >= created_from)
     if created_to is not None:
         statement = statement.where(Paper.created_at < created_to)
     total = await db.scalar(select(func.count()).select_from(statement.subquery()))
+    question_count = (
+        select(func.count(PaperQuestion.id))
+        .where(PaperQuestion.paper_id == Paper.id)
+        .correlate(Paper)
+        .scalar_subquery()
+    )
     rows = (
         await db.execute(
-            statement.order_by(*ordering)
+            statement.add_columns(question_count)
+            .order_by(*ordering)
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
     ).all()
     return {
-        "items": [serialize_paper(paper, question_count=count) for paper, count in rows],
+        "items": [serialize_paper(paper, question_count=count or 0) for paper, count in rows],
         "total": total or 0,
     }
 
@@ -279,6 +317,7 @@ def serialize_paper(paper: Paper, *, detail=False, question_count=0):
         "semester": paper.semester,
         "exam_year": paper.exam_year,
         "region": paper.region,
+        "school": paper.school,
         "exam_type": paper.exam_type,
         "source_citation": source_citation(paper),
         "question_count": question_count,

@@ -599,6 +599,116 @@ async def _start_recollected(batch_id, factory):
         return job_id
 
 
+@pytest.mark.parametrize("subject", ["math", "english"])
+def test_english_and_math_reject_missing_automatic_review_snapshot(subject):
+    from app.services.imports.submission import build_zjw_stage_inputs
+    from app.services.imports.zjw_discovery import DiscoveredPaper
+    from app.utils.errors import BusinessError
+
+    with pytest.raises(BusinessError):
+        build_zjw_stage_inputs(
+            {
+                "subject": subject, "grade": "高二", "pipeline_version": "zjw-question-llm-v1",
+                "recognition_mode": "vision_llm", "review_mode": "automatic",
+                "source_edition": "student", "extract_binding": {"purpose": "question_extract_vision"},
+            },
+            paper=DiscoveredPaper(DETAIL_1, DETAIL_1, "1", "高二试卷", None),
+            snapshot={}, source_request_policy=None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_english_manifest_preserves_grade_for_detail_and_list(_capture_dispatch, sync_session_factory):
+    """列表发现、直接提交与随后显式启动都应沿用批次的上海英语范围。"""
+    from app.api.dependencies import Identity, UserRole
+    from app.services.imports.batch_execution import advance_batch, start_batch_execution
+    from app.services.imports.recognition import freeze_region_selection
+    from tests.test_execution_config import seed_chat
+
+    list_url = LIST_1.replace("gzsx", "gzyy")
+    first = "https://zujuan.xkw.com/gzyy/shijuan/12p960021.html"
+    second = "https://zujuan.xkw.com/gzyy/shijuan/12p960022.html"
+    batch_id = await _create_batch([list_url, second], subject="english")
+    async with TestSessionLocal() as session:
+        await seed_chat(session)
+        frozen = await freeze_region_selection(
+            session, "vision_llm", version="zjw-question-llm-v1",
+            source_edition="student", review_mode="automatic",
+        )
+        batch = await session.get(ImportBatch, batch_id)
+        batch.input_payload = {
+            **batch.input_payload, **frozen, "grade": "高二", "region": "上海", "stage": "high_school",
+        }
+        await session.commit()
+    fetch = FakeFetcher({list_url: _page(first)})
+    await run_zjw_discovery_worker(
+        batch_id, fetch=fetch, session_factory=TestSessionLocal, sleeper=lambda _: None,
+    )
+    entries = await _manifest_items(batch_id)
+    assert {item.source_url for item in entries} == {first, second}
+    assert all(item.status == ImportBatchItemStatus.discovered for item in entries), [
+        (item.status, item.error_code, item.error_detail) for item in entries
+    ]
+    assert fetch.calls == [list_url]
+    assert _capture_dispatch == []
+    async with TestSessionLocal() as session:
+        for item in entries:
+            paper = await session.get(Paper, item.paper_id)
+            assert (paper.subject, paper.stage, paper.grade, paper.region) == (
+                "english", "high_school", "高二", "上海",
+            )
+        await start_batch_execution(
+            session, batch_id=batch_id, identity=Identity(user_id=USER_ID, role=UserRole.admin),
+        )
+    with sync_session_factory() as db:
+        first_id = advance_batch(db, batch_id)
+        assert first_id is not None
+        job = db.get(ImportJob, first_id)
+        assert job.stage_inputs["subject"] == "english"
+        assert job.stage_inputs["grade"] == "高二"
+        assert job.stage_inputs["review_mode"] == "automatic"
+        assert job.stage_inputs["ai_review"] == frozen["ai_review"]
+
+
+@pytest.mark.asyncio
+async def test_english_manifest_keeps_valid_sibling_and_blocks_conflicting_rebuild():
+    from app.api.dependencies import Identity, UserRole
+    from app.models import ImportBatchExecutionStatus
+    from app.services.imports.batch_execution import retry_batch_item
+    from app.services.imports.submission import persist_zjw_discovered_papers
+    from app.services.imports.zjw_discovery import DiscoveredPaper
+    from app.utils.errors import BusinessError, ErrorCode
+
+    urls = [f"https://zujuan.xkw.com/gzyy/shijuan/12p{number}.html" for number in range(960031, 960034)]
+    batch_id = await _create_batch(urls, subject="english")
+    identity = Identity(user_id=USER_ID, role=UserRole.admin)
+    async with TestSessionLocal() as db:
+        batch = await db.get(ImportBatch, batch_id)
+        batch.input_payload = {**batch.input_payload, "grade": "高一", "region": "上海"}
+        batch.discovery_status = ImportBatchDiscoveryStatus.completed
+        batch.execution_status = ImportBatchExecutionStatus.completed
+        summary = await persist_zjw_discovered_papers(
+            db, batch_id=batch_id, normalized_subject="english", identity=identity, grade="高一",
+            papers=[
+                DiscoveredPaper(urls[0], urls[0], "960031", "高一英语", None, source_province="北京"),
+                DiscoveredPaper(urls[1], urls[1], "960032", "上海高二英语", None),
+                DiscoveredPaper(urls[2], urls[2], "960033", "上海高一英语", None),
+            ],
+        )
+        assert (summary.created_count, summary.conflict_count) == (1, 2)
+        await db.commit()
+    outside, other_grade, valid = await _manifest_items(batch_id)
+    assert outside.error_code == "ZJW_SOURCE_REGION_CONFLICT"
+    assert other_grade.error_code == "ZJW_SOURCE_GRADE_CONFLICT"
+    assert valid.status == ImportBatchItemStatus.discovered and valid.paper_id
+    for row in (outside, other_grade):
+        assert row.paper_id is None and row.job_id is None
+        async with TestSessionLocal() as db:
+            with pytest.raises(BusinessError) as error:
+                await retry_batch_item(db, item_id=row.id, identity=identity, rebuild_missing=True)
+            assert error.value.code == ErrorCode.TASK_NOT_RETRYABLE
+
+
 async def _seed_zjw_dedup_history(*statuses: ImportJobStatus):
     """准备同来源历史任务；不调用待测的重复判定代码。"""
     batch_id = await _create_batch([DETAIL_1])

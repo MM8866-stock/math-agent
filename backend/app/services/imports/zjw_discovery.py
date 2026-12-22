@@ -65,6 +65,8 @@ class DiscoveredPaper:
     source_external_id: str | None
     source_title: str | None
     discovered_from_url: str | None
+    source_grade: str | None = None
+    source_province: str | None = None
 
 
 @dataclass(frozen=True)

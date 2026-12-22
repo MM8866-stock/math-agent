@@ -92,6 +92,31 @@ def _ids(response):
 
 
 @pytest.mark.asyncio
+async def test_english_matches_options_and_requires_one_source_for_grade_and_region(client, db_session):
+    question, original, job = await _make_question_with_source(db_session, region="上海浦东新区")
+    other = await _add_reference(
+        db_session, question, job, marker="other-grade", title="高二英语",
+        exam_year=2026, region="上海徐汇区", exam_type="期末",
+    )
+    question.subject = original.subject = other.subject = "english"
+    question.grade = original.grade = "高一"
+    other.grade = "高二"
+    question.options_json = {"options": [{"label": "A", "text": "Independent evidence"}]}
+    math, _, _ = await _make_question_with_source(db_session, region="上海徐汇区")
+    math.options_json = question.options_json
+    await db_session.flush()
+
+    async def search(grade, region):
+        return _ids(await client.get("/api/v1/questions", params={
+            "q": "independent evidence", "subject": "english", "grade": grade, "region": region,
+        }))
+
+    assert await search("高二", "上海徐汇区") == {str(question.id)}
+    assert await search("高一", "上海浦东新区") == {str(question.id)}
+    assert await search("高一", "上海徐汇区") == set()
+
+
+@pytest.mark.asyncio
 async def test_english_written_kind_is_stored_and_filterable(client, db_session):
     question, paper, _ = await _make_question_with_source(db_session, region="上海")
     question.subject = paper.subject = "english"
@@ -107,6 +132,22 @@ async def test_english_written_kind_is_stored_and_filterable(client, db_session)
     assert _ids(await search("grammar_fill", subject="english")) == set()
     assert (await search("translation", subject="math")).status_code in (400, 422)
     assert (await search("speaking")).status_code in (400, 422)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entity", ["papers", "questions"])
+async def test_english_linked_source_cannot_change_subject_unilaterally(client, db_session, entity):
+    question, paper, _ = await _make_question_with_source(db_session)
+    question.subject = paper.subject = "english"
+    await db_session.commit()
+    target = paper if entity == "papers" else question
+    response = await client.patch(
+        f"/api/v1/{entity}/{target.id}",
+        json={"version": target.version, "subject": "math"},
+    )
+    assert response.status_code in (400, 409), response.text
+    await db_session.refresh(target)
+    assert target.subject == "english"
 
 
 @pytest.mark.asyncio
@@ -538,9 +579,11 @@ async def test_source_filters_require_one_matching_paper_and_count_question_once
     assert body["total"] == 1
     assert [item["id"] for item in body["items"]] == [str(matched.id)]
     assert body["items"][0]["paper_count"] == 4
-    assert [source["paper_id"] for source in body["items"][0]["sources"]] == sorted(
-        str(paper.id) for paper in (matched_paper, another_matching_paper, nonmatching_paper)
-    )
+    # 来源按年份降序，同年才按 ID 排序。旧年份不能因随机 UUID 较小而排到前面。
+    assert [source["paper_id"] for source in body["items"][0]["sources"]] == [
+        *sorted((str(matched_paper.id), str(another_matching_paper.id))),
+        str(nonmatching_paper.id),
+    ]
 
     for params, expected in (
         ({"source_title": title}, {only_title_on_first, matched}),

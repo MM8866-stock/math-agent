@@ -17,6 +17,7 @@ class PaperPatch(BaseModel):
     semester: str | None = Field(default=None, max_length=64)
     exam_year: int | None = Field(default=None, ge=0, le=9999)
     region: str | None = Field(default=None, max_length=128)
+    school: str | None = Field(default=None, max_length=128)
     exam_type: str | None = Field(default=None, max_length=128)
 
     @field_validator("paper_title", "subject")
@@ -26,6 +27,15 @@ class PaperPatch(BaseModel):
         if value is not None and not value.strip():
             raise ValueError("value must not be blank")
         return value.strip() if value is not None else None
+
+    @field_validator("school")
+    @classmethod
+    def normalize_school(cls, value: str | None) -> str | None:
+        """规范化学校字段；空白文本归一为 None 以便清空。"""
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
 
 
 # 批量删除一次最多接受的试卷数：一次请求只处理一页选择，避免超长事务。

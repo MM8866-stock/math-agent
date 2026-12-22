@@ -33,6 +33,7 @@ async def _make_question_with_source(
     quality_status=QuestionQuality.active,
     exam_year=2026,
     region=None,
+    school=None,
     exam_type="期末",
     question_no="二、1",
     created_at=None,
@@ -51,6 +52,7 @@ async def _make_question_with_source(
         grade="grade_11",
         exam_year=exam_year,
         region=region or f"区域-{marker}",
+        school=school,
         exam_type=exam_type,
     )
     db_session.add_all([batch, paper])
@@ -126,6 +128,7 @@ async def test_list_questions_filters_through_paper_sources(client, db_session):
     question, _, _ = await _make_question_with_source(
         db_session,
         region=region,
+        school="复旦大学附属中学",
         exam_year=2025,
         exam_type="期中",
     )
@@ -138,6 +141,7 @@ async def test_list_questions_filters_through_paper_sources(client, db_session):
             "grade": "grade_11",
             "exam_year": 2025,
             "region": region,
+            "school": "复旦附中",
             "exam_type": "期中",
         },
     )
@@ -145,6 +149,7 @@ async def test_list_questions_filters_through_paper_sources(client, db_session):
     assert response.status_code == 200
     assert [item["id"] for item in response.json()["items"]] == [str(question.id)]
     assert response.json()["items"][0]["paper_count"] == 1
+    assert response.json()["items"][0]["sources"][0]["school"] == "复旦大学附属中学"
 
 
 @pytest.mark.asyncio
@@ -335,6 +340,7 @@ async def test_question_papers_return_every_occurrence_and_original_number(
         source_external_id=marker,
         exam_year=2024,
         region="浦东",
+        school="建平中学",
         exam_type="一模",
     )
     db_session.add(second_paper)
@@ -356,6 +362,7 @@ async def test_question_papers_return_every_occurrence_and_original_number(
     items = {item["paper_id"]: item for item in response.json()["items"]}
     assert items[str(first_paper.id)]["question_no"] == "二、1"
     assert items[str(second_paper.id)]["question_no"] == "18"
+    assert items[str(second_paper.id)]["school"] == "建平中学"
     assert items[str(second_paper.id)]["source_citation"] == "2024年浦东一模"
 
 

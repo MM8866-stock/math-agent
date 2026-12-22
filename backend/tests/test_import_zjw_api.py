@@ -143,6 +143,29 @@ async def test_post_only_commits_pending_batch_then_dispatches_and_returns_202(
 
 
 @pytest.mark.asyncio
+async def test_english_batch_retains_grade_and_rejects_math_scope(unauthenticated_client, db_session):
+    dispatcher = CommitCheckingDispatcher()
+    _override_dispatcher(dispatcher)
+    route = "/api/v1/imports/zjw-batches"
+    body = {
+        "subject": "english", "grade": "高二", "review_mode": "automatic",
+        "urls": ["https://zujuan.xkw.com/gzyy/shijuan/123p1.html",
+                 "https://zujuan.xkw.com/gzyy/shijuan/bk/t12a310000"],
+    }
+    for change in ({"grade": None}, {"grade": "初二"}, {"metadata_course_scope": "hs_required"}):
+        rejected = await unauthenticated_client.post(route, headers=_headers(USER_ID), json=body | change)
+        assert rejected.status_code == 422, rejected.text
+    assert not dispatcher.calls
+    response = await unauthenticated_client.post(route, headers=_headers(USER_ID), json=body)
+    assert response.status_code == 202, response.text
+    batch = await db_session.get(ImportBatch, response.json()["batch_id"])
+    assert batch.input_payload["subject"] == "english"
+    assert batch.input_payload["grade"] == "高二"
+    assert not batch.input_payload["metadata_analysis"]["enabled"]
+    assert dispatcher.calls == [batch.id]
+
+
+@pytest.mark.asyncio
 async def test_source_edition_is_frozen_in_zjw_batch(unauthenticated_client, db_session):
     """确认 source_edition 被冻结进批次 input_payload。"""
     _override_dispatcher(CommitCheckingDispatcher())

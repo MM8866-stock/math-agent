@@ -37,6 +37,7 @@ async def _make_paper(
     original_filename="高二数学期末卷.pdf",
     exam_year=2026,
     region="徐汇",
+    school=None,
     exam_type="期末",
     source_provider="zjw",
     created_at=None,
@@ -63,6 +64,7 @@ async def _make_paper(
         semester="second",
         exam_year=exam_year,
         region=region,
+        school=school,
         exam_type=exam_type,
     )
     if created_at is not None:
@@ -207,7 +209,7 @@ async def test_list_papers_searches_source_title_and_filename(client, db_session
 @pytest.mark.asyncio
 async def test_list_papers_applies_structured_filters(client, db_session):
     """确认试卷列表应用结构化筛选条件。"""
-    paper, _ = await _make_paper(db_session, title="筛选目标试卷")
+    paper, _ = await _make_paper(db_session, title="筛选目标试卷", school="上海市位育中学")
 
     response = await client.get(
         "/api/v1/papers",
@@ -216,6 +218,7 @@ async def test_list_papers_applies_structured_filters(client, db_session):
             "grade": "grade_11",
             "exam_year": 2026,
             "region": "徐汇",
+            "school": "位育",
             "exam_type": "期末",
             "source": "zjw",
             "q": "筛选目标",
@@ -225,6 +228,7 @@ async def test_list_papers_applies_structured_filters(client, db_session):
     assert response.status_code == 200
     assert response.json()["items"][0]["id"] == str(paper.id)
     assert response.json()["items"][0]["paper_title"] == "筛选目标试卷"
+    assert response.json()["items"][0]["school"] == "上海市位育中学"
 
 
 @pytest.mark.asyncio
@@ -277,12 +281,14 @@ async def test_patch_paper_updates_metadata_with_optimistic_version(
             "paper_title": "2026届高二数学期末试卷",
             "exam_year": 2025,
             "region": "长宁",
+            "school": "延安中学",
             "exam_type": "期中",
         },
     )
 
     assert response.status_code == 200
     assert response.json()["paper_title"] == "2026届高二数学期末试卷"
+    assert response.json()["school"] == "延安中学"
     assert response.json()["source_citation"] == "2025年长宁期中"
     assert response.json()["version"] == current_version + 1
 

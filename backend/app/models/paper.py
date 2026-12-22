@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, SmallInteger, String, func, text
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, SmallInteger, String, desc, func, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -43,6 +43,27 @@ class Paper(Base):
             postgresql_ops={"paper_title": "gin_trgm_ops"},
         ),
         Index("idx_papers_exam_filters", "exam_year", "region", "exam_type"),
+        Index("idx_papers_school", "school"),
+        Index(
+            "idx_papers_published_created",
+            desc("created_at"),
+            desc("id"),
+            postgresql_where=text("current_result_job_id IS NOT NULL"),
+        ),
+        Index(
+            "idx_papers_source_title_trgm",
+            "source_title",
+            postgresql_using="gin",
+            postgresql_ops={"source_title": "gin_trgm_ops"},
+            postgresql_where=text("source_title IS NOT NULL"),
+        ),
+        Index(
+            "idx_papers_filename_trgm",
+            "original_filename",
+            postgresql_using="gin",
+            postgresql_ops={"original_filename": "gin_trgm_ops"},
+            postgresql_where=text("original_filename IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -67,6 +88,7 @@ class Paper(Base):
     semester: Mapped[str | None] = mapped_column(String(64))
     exam_year: Mapped[int | None] = mapped_column(SmallInteger)
     region: Mapped[str | None] = mapped_column(String(128))
+    school: Mapped[str | None] = mapped_column(String(128))
     exam_type: Mapped[str | None] = mapped_column(String(128))
     current_result_job_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
