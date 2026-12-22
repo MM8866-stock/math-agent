@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 import hashlib
 import json
+import logging
 from pathlib import Path
 import re
 from typing import Any, Literal
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 from bs4.element import Tag
@@ -25,12 +27,13 @@ from app.services.safe_http import (
 )
 
 from app.services.zjw.javascript_challenge import (
+    JavaScriptChallengeResult,
     JavaScriptChallengeRunner,
     ZjwOfflineJavaScriptChallengeRunner,
-    build_cookie_header,
     resolve_javascript_challenge,
 )
 from app.services.zjw.restrictions import RESTRICTED_STATUS_REASONS, restriction_reason_from_html
+from app.services.zjw.session_cookies import BROWSER_USER_AGENT, PageCookies, clear_shared_challenge_cookies
 from app.services.zjw.url_rules import (
     UnsupportedSourceUrl,
     classify_source_url,
@@ -41,7 +44,10 @@ from app.services.zjw.url_rules import (
 )
 
 
-DEFAULT_USER_AGENT = "MathAgent-ZJW-Discovery/1.0"
+logger = logging.getLogger(__name__)
+
+DEFAULT_USER_AGENT = BROWSER_USER_AGENT
+_MAX_CHALLENGE_HOPS = 2
 DEFAULT_TIMEOUT_SECONDS = 20.0
 DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MIN_CHALLENGE_RETRY_INTERVAL_SECONDS = 10.0
@@ -68,10 +74,11 @@ class UnexpectedContentType(CollectorFetchError):
 class FetchedHtml:
     """One safely fetched HTML response."""
 
-    url: str
-    html: str
+    url: str = field(repr=False)
+    html: str = field(repr=False)
     status_code: int
-    headers: dict[str, str]
+    headers: dict[str, str] = field(repr=False)
+    restriction_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -144,9 +151,13 @@ class SafeHtmlFetcher:
         async with source_gate.page_timeout(self._total_timeout) as deadline:
             return await self._fetch_with_client(normalized, deadline=deadline)
 
-    async def _fetch_with_client(self, url: str, *, deadline: float) -> FetchedHtml:
+    async def _fetch_with_client(
+        self, url: str, *, deadline: float, session: PageCookies | None = None,
+        retry: Callable[[float], Awaitable[None]] | None = None,
+    ) -> FetchedHtml:
+        session = session or PageCookies()
         if self._client is not None:
-            return await self._fetch(self._client, url, deadline=deadline)
+            return await self._fetch(self._client, url, deadline=deadline, session=session, retry=retry)
         target = await resolve_public_https_target(
             url,
             resolver=self._resolver,
@@ -159,59 +170,63 @@ class SafeHtmlFetcher:
             follow_redirects=False,
             trust_env=False,
         ) as client:
-            return await self._fetch(client, url, deadline=deadline)
+            return await self._fetch(client, url, deadline=deadline, session=session, retry=retry)
 
     async def _fetch(
-        self, client: httpx.AsyncClient, url: str, *, deadline: float
+        self, client: httpx.AsyncClient, url: str, *, deadline: float, session: PageCookies,
+        retry: Callable[[float], Awaitable[None]] | None,
     ) -> FetchedHtml:
-        first_response = await self._fetch_once(client, url)
-        first_response_at = asyncio.get_running_loop().time()
-        soup = BeautifulSoup(first_response.html, "html.parser")
-        if _restriction_reason(soup) != "javascript_challenge":
-            return first_response
+        loop = asyncio.get_running_loop()
+        for hop in range(_MAX_CHALLENGE_HOPS + 1):
+            started = loop.time()
+            response = await self._fetch_once(client, url, session=session)
+            text = BeautifulSoup(response.html, "html.parser").get_text(" ", strip=True)
+            reason = restriction_reason_from_html(text, response.html)
+            if reason is None:
+                session.publish()
+                return response
+            if session.share:
+                clear_shared_challenge_cookies()
+            if reason != "javascript_challenge" or hop == _MAX_CHALLENGE_HOPS:
+                logger.warning("ZJW page restricted reason=%s hops=%d", reason, hop)
+                return replace(response, restriction_reason=reason)
 
-        # Leave room for the shielded process cleanup before the fetch deadline.
-        challenge_budget = (
-            source_gate.page_deadline(deadline)
-            - CHALLENGE_CLEANUP_RESERVE_SECONDS
-            - asyncio.get_running_loop().time()
-        )
-        if challenge_budget <= 0:
-            return first_response
-        try:
-            challenge_result = await asyncio.wait_for(
-                resolve_javascript_challenge(
-                    self._challenge_runner,
-                    url=url,
-                    html=first_response.html,
-                    user_agent=self._headers["User-Agent"],
-                ),
-                timeout=challenge_budget,
-            )
-        except TimeoutError:
-            return first_response
-        cookie_header = build_cookie_header(challenge_result)
-        if cookie_header is None:
-            return first_response
-
-        retry_delay = (
-            first_response_at
-            + MIN_CHALLENGE_RETRY_INTERVAL_SECONDS
-            - asyncio.get_running_loop().time()
-        )
-        if retry_delay > 0:
-            await asyncio.sleep(retry_delay)
-        return await self._fetch_once(client, url, cookie_header=cookie_header)
+            # 为取消后的离线进程清理留出预算。所有跳转始终使用同一目标和已钉扎连接。
+            budget = source_gate.page_deadline(deadline) - CHALLENGE_CLEANUP_RESERVE_SECONDS - loop.time()
+            try:
+                if budget <= 0:
+                    raise TimeoutError
+                result = await asyncio.wait_for(
+                    resolve_javascript_challenge(
+                        self._challenge_runner, url=url, html=response.html, user_agent=self._headers["User-Agent"],
+                    ),
+                    timeout=budget,
+                )
+            except TimeoutError:
+                result = JavaScriptChallengeResult((), timed_out=True)
+            if isinstance(result, JavaScriptChallengeResult) and result.timed_out:
+                logger.warning("ZJW page challenge_runner_timeout")
+                return replace(response, restriction_reason="challenge_runner_timeout")
+            if not session.accept_script(result, urlsplit(url).path or "/"):
+                logger.warning("ZJW page challenge_runner_empty")
+                return replace(response, restriction_reason=reason)
+            logger.info("ZJW page challenge retry hop=%d", hop + 1)
+            if retry is not None:
+                await retry(MIN_CHALLENGE_RETRY_INTERVAL_SECONDS)
+            else:
+                retry_at = started + MIN_CHALLENGE_RETRY_INTERVAL_SECONDS
+                if retry_at >= deadline:
+                    logger.warning("ZJW page challenge retry deadline exceeded")
+                    return replace(response, restriction_reason=reason)
+                await asyncio.sleep(max(0, retry_at - loop.time()))
+        raise AssertionError("unreachable challenge loop")
 
     async def _fetch_once(
-        self,
-        client: httpx.AsyncClient,
-        url: str,
-        *,
-        cookie_header: str | None = None,
+        self, client: httpx.AsyncClient, url: str, *, session: PageCookies,
     ) -> FetchedHtml:
         request_headers = dict(self._headers)
-        if cookie_header is not None:
+        path = urlsplit(url).path or "/"
+        if cookie_header := session.header(path):
             request_headers["Cookie"] = cookie_header
         client.cookies.clear()
         try:
@@ -252,11 +267,12 @@ class SafeHtmlFetcher:
                     if len(body) > self._max_response_bytes:
                         raise ResponseTooLarge("decompressed_body_exceeded")
                 encoding = response.encoding or "utf-8"
+                session.accept(response.headers.get_list("set-cookie"), path)
                 return FetchedHtml(
                     url=url,
                     html=bytes(body).decode(encoding, errors="replace"),
                     status_code=response.status_code,
-                    headers={key.lower(): value for key, value in response.headers.items()},
+                    headers={key.lower(): value for key, value in response.headers.items() if key.lower() != "set-cookie"},
                 )
         finally:
             client.cookies.clear()

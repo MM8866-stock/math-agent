@@ -142,7 +142,7 @@ async def test_valid_check_rotates_legacy_cookie_and_publishes_only_safe_state(c
     state_text = _state(cookie_file).read_text()
     state = json.loads(state_text)
     assert set(state) == {
-        "status", "checked_at", "refreshed_at", "cookie_mtime", "reason",
+        "status", "checked_at", "authenticated_at", "refreshed_at", "cookie_mtime", "reason",
         "consecutive_failures", "auth_expires_at",
         "renew_attempted_at", "renew_consecutive_failures", "credentials_mtime",
     }
@@ -697,72 +697,6 @@ async def test_replaced_cookie_file_clears_stale_refreshed_at_when_no_set_cookie
     second = await cookie_session.check_cookie_session(OWNER, force=True)
     assert second.status == "valid"
     assert second.refreshed_at is None
-
-
-async def test_auto_renew_triggers_on_expired_when_enabled_and_skips_when_disabled(
-    cookie_file, network, monkeypatch, tmp_path,
-):
-    cred_file = tmp_path / "zjw-credentials.json"
-    cred_file.write_text(json.dumps({"username": "u-sentinel", "password": "p-sentinel"}), encoding="utf-8")
-    cred_file.chmod(0o600)
-    profile_dir = tmp_path / "profile"
-    monkeypatch.setattr(settings, "ZJW_CREDENTIALS_FILE", str(cred_file))
-    monkeypatch.setattr(settings, "ZJW_BROWSER_PROFILE_DIR", str(profile_dir))
-
-    calls = []
-
-    def fake_renew(*, cookie_path, credentials_path, profile_dir):
-        calls.append((cookie_path, credentials_path, profile_dir))
-        cookie_path.write_text(
-            json.dumps({
-                "cookies": [{
-                    "domain": "zujuan.xkw.com",
-                    "path": "/",
-                    "name": "user_token",
-                    "value": RENEWED,
-                    "expires": time.time() + 7200,
-                    "secure": True,
-                }],
-            }),
-            encoding="utf-8",
-        )
-        cookie_path.chmod(0o600)
-        bumped = cookie_path.stat().st_mtime_ns + 2_000_000_000
-        os.utime(cookie_path, ns=(bumped, bumped))
-        return RenewalResult(outcome="renewed_by_password")
-
-    monkeypatch.setattr(cookie_session, "run_zjw_cookie_renewal", fake_renew)
-
-    # 开关关闭时，expired 仅返回 expired，不启动续登。
-    network.reply(status=401)
-    disabled_res = await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
-    assert disabled_res.status == "expired"
-    assert calls == []
-
-    # 开启后，expired 触发一次续登并在写入新 Cookie 后立即复核为 valid。
-    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_RENEW_ENABLED", True)
-    network.reply()
-    renewed = await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
-    assert len(calls) == 1
-    assert calls[0] == (cookie_file, cred_file, profile_dir)
-    assert renewed.status == "valid"
-    assert renewed.credentials_configured is True
-    assert renewed.auto_renew_enabled is True
-    assert renewed.refreshed_at is not None
-    assert renewed.renew_attempted_at is not None
-    assert load_cookie_jar(OWNER).header_for("zujuan.xkw.com") == f"user_token={RENEWED}"
-    assert disabled_res.maintenance.history[0].action == "check"
-    assert disabled_res.maintenance.history[0].source == "manual"
-    assert disabled_res.maintenance.history[0].outcome == "expired"
-    assert disabled_res.maintenance.history[0].reason
-    assert [(event.action, event.source, event.outcome)
-            for event in renewed.maintenance.history[:4]] == [
-        ("renew", "manual", "valid"),
-        ("check", "renew", "valid"),
-        ("check", "manual", "skipped"),
-        ("check", "manual", "expired"),
-    ]
-    assert renewed.maintenance.history[0].reason is None
 
 
 async def test_auto_renew_triggers_within_lead_window_and_skips_when_not_expiring_soon(
@@ -2101,3 +2035,67 @@ async def test_interactive_login_frame_streaming_input_and_cancel(
         if hang_proc.poll() is None:
             hang_proc.kill()
             hang_proc.wait(timeout=2.0)
+
+
+@pytest.mark.parametrize("source", ["login", "renew"])
+async def test_student_cookie_requires_recent_confirmed_login(cookie_file, network, source):
+    def optional():
+        return cookie_session.student_cookie_jar(OWNER)
+
+    assert optional() is None
+    network.reply()
+    await cookie_session.check_cookie_session(OWNER, force=True)
+    assert optional() is None  # 仅有成功巡检，无法确认登录时间。
+    network.reply()
+    await cookie_session.check_cookie_session(OWNER, force=True, source=source)
+    assert optional().header_for("zujuan.xkw.com") == f"user_token={ORIGINAL}; stale=old"
+    assert cookie_session.student_cookie_jar(OTHER_ADMIN) is None
+    state = json.loads(_state(cookie_file).read_text())
+    state["authenticated_at"] = (datetime.now(UTC) - timedelta(hours=6)).isoformat()
+    _state(cookie_file).write_text(json.dumps(state))
+    network.reply(headers=[("Set-Cookie", "stale=new; Path=/; Secure")])
+    assert (await cookie_session.check_cookie_session(OWNER, force=True)).status == "valid"
+    assert optional() is None
+    network.reply()
+    await cookie_session.check_cookie_session(OWNER, force=True, source=source)
+    assert optional() is not None
+    network.reply(status=401)
+    await cookie_session.check_cookie_session(OWNER, force=True)
+    assert optional() is None
+
+
+@pytest.mark.parametrize("expire_at", ["admission", "retry"])
+async def test_student_credentials_are_rechecked_after_page_wait(cookie_file, network, monkeypatch, expire_at):
+    from types import SimpleNamespace
+    from app.services.zjw import collector, question_fetch
+    from app.services.zjw.javascript_challenge import ChallengeCookie, JavaScriptChallengeResult
+    from tests.test_zjw_fetch_resilience import _FakeResolver, _waf_challenge_html
+
+    network.reply()
+    await cookie_session.check_cookie_session(OWNER, force=True, source="login")
+    assert cookie_session.student_cookie_jar(OWNER) is not None
+    seen = []
+
+    async def check_page():
+        if (not seen and expire_at == "admission") or (seen and expire_at == "retry"):
+            state = json.loads(_state(cookie_file).read_text())
+            state["authenticated_at"] = (datetime.now(UTC) - timedelta(hours=6)).isoformat()
+            _state(cookie_file).write_text(json.dumps(state))
+
+    def handler(request):
+        seen.append(request.headers.get("cookie", ""))
+        return httpx.Response(
+            200, text=_waf_challenge_html() if len(seen) == 1 else "<p>ok</p>", headers={"content-type": "text/html"},
+        )
+
+    monkeypatch.setattr(collector, "MIN_CHALLENGE_RETRY_INTERVAL_SECONDS", 0)
+    fetcher = question_fetch.QuestionFetcher(
+        resolver=_FakeResolver(), transport=httpx.MockTransport(handler), check_page=check_page,
+        page_interval=lambda: 0, share_challenge_cookies=False,
+        challenge_runner=SimpleNamespace(resolve=lambda **_: JavaScriptChallengeResult((ChallengeCookie("acw_tc", "ok"),))),
+    )
+    fetcher.student_cookie_reader = lambda: cookie_session.student_cookie_jar(OWNER)
+    assert await fetcher._html("https://zujuan.xkw.com/11p12345.html", None, paper=True) == "<p>ok</p>"
+    assert (ORIGINAL in seen[0]) == (expire_at == "retry")
+    assert seen[1] == "acw_tc=ok"
+    assert ORIGINAL not in fetcher.page_cookie

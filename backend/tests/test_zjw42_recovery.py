@@ -21,7 +21,7 @@ from tests.test_zjw_ready_pipeline import INPUTS, _png, _questions, SHARED
     httpx.ReadTimeout("sensitive"), httpx.WriteTimeout("sensitive"), httpx.ReadError("sensitive"),
     TimeoutError(), ValueError("incomplete_sse_stream"),
 ])
-async def test_uncertain_paid_request_stops_without_second_submit(monkeypatch, error):
+async def test_uncertain_paid_request_has_bounded_retries(monkeypatch, error):
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
     recovered = SimpleNamespace(chat=AsyncMock(side_effect=[error, {"ok": True}]))
     assert await pipeline._chat_with_retry(recovered, cancelled=lambda: False) == {"ok": True}
@@ -112,7 +112,7 @@ def test_no_unexplained_running_or_overwritten_result(cancelled):
 
 
 @pytest.mark.parametrize("status", [408, 500, 504])
-async def test_unconfirmed_proxy_error_does_not_reissue(monkeypatch, status):
+async def test_unconfirmed_proxy_error_stops_after_two_retries(monkeypatch, status):
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
     request = httpx.Request("POST", "https://invalid.example")
     err_resp = httpx.HTTPStatusError("private", request=request, response=httpx.Response(status, request=request))
@@ -127,21 +127,24 @@ async def test_unconfirmed_proxy_error_does_not_reissue(monkeypatch, status):
     assert gateway.chat.await_count == 3 and str(status) in err.value.safe_message
 
 
-@pytest.mark.parametrize("status", [502, 503])
-async def test_transient_gateway_unavailable_502_503_retries_and_recovers(monkeypatch, status):
-    monkeypatch.setattr(pipeline, "_retry_delay_seconds", lambda *_a: 0.01)
+@pytest.mark.parametrize("status", [429, 502, 503])
+async def test_transient_gateway_backoff_recovers_and_has_four_call_cap(monkeypatch, status):
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(pipeline.random, "uniform", lambda *_: 0)
     request = httpx.Request("POST", "https://invalid.example")
     err_resp = httpx.HTTPStatusError("gateway", request=request, response=httpx.Response(status, request=request))
 
-    gateway_ok = SimpleNamespace(chat=AsyncMock(side_effect=[err_resp, {"ok": True}]))
+    gateway_ok = SimpleNamespace(chat=AsyncMock(side_effect=[err_resp] * 3 + [{"ok": True}]))
     assert await pipeline._chat_with_retry(gateway_ok, cancelled=lambda: False) == {"ok": True}
-    assert gateway_ok.chat.await_count == 2
+    assert gateway_ok.chat.await_count == 4
+    assert [call.args[0] for call in sleep.await_args_list] == [3, 8, 18]
 
-    gateway_fail = SimpleNamespace(chat=AsyncMock(side_effect=[err_resp, err_resp]))
+    gateway_fail = SimpleNamespace(chat=AsyncMock(side_effect=err_resp))
     with pytest.raises(ImportStageError) as err:
         await pipeline._chat_with_retry(gateway_fail, cancelled=lambda: False)
     assert err.value.code == "QUESTION_EXTRACT_FAILED" and err.value.retryable
-    assert gateway_fail.chat.await_count == 2 and str(status) in err.value.safe_message
+    assert gateway_fail.chat.await_count == 4 and str(status) in err.value.safe_message
 
 
 def test_late_dispatch_requires_explicit_retry_generation():
@@ -245,18 +248,17 @@ def test_cached_broken_shared_asset_reports_affected_questions_and_never_fetches
     assert "http_status" not in diagnostic
 
 
-def _setup_extract_harness(monkeypatch, *, num_questions: int, concurrency: int, chat_fn):
+def _setup_extract_harness(monkeypatch, *, num_questions: int, concurrency: int, chat_fn, source_questions=None):
     from collections import Counter
     from app.models import ImportJobStage, ImportJobStatus, ImportJobType
 
     inputs = {
         "pipeline_version": "zjw-question-llm-v1",
-        "extract_prompt_version": "zjw-question-vision-v6",
+        "extract_prompt_version": "zjw-question-vision-v3",
         "source_edition": "student",
         "source_url": "https://zujuan.xkw.com/11p1.html",
-        "solution_locator": "none",
     }
-    questions = _questions(num_questions)
+    questions = source_questions or _questions(num_questions)
     events = []
     calls = Counter()
     job_id = uuid.uuid4()
@@ -276,6 +278,7 @@ def _setup_extract_harness(monkeypatch, *, num_questions: int, concurrency: int,
         error_code=None,
         error_detail=None,
         finished_at=None,
+        progress=None,
     )
     db = cast(
         Session,
@@ -304,19 +307,22 @@ def _setup_extract_harness(monkeypatch, *, num_questions: int, concurrency: int,
         }
         for q in questions
     }
-    monkeypatch.setenv("ZJW_QUESTION_EXTRACT_CONCURRENCY", str(concurrency))
+    monkeypatch.setenv("ZJW_EXTRACT_MAX_CONCURRENCY", str(concurrency))
     monkeypatch.delenv("ZJW_QUESTION_PAUSE_ENABLED", raising=False)
-    monkeypatch.setattr(pipeline, "require_zjw_solution_locator", lambda *_: False)
     monkeypatch.setattr(pipeline, "_load_cached_paper_html", lambda *_: "<html></html>")
     monkeypatch.setattr(pipeline, "_questions", lambda *_: questions)
     monkeypatch.setattr(pipeline, "_sync_paper_title_from_html", lambda *_: None)
     monkeypatch.setattr(pipeline, "_check_saved_materials", lambda *_: None)
-    monkeypatch.setattr(pipeline, "_prepare_question", lambda q, **kw: prepared_map[q["question_key"]])
-    monkeypatch.setattr(pipeline, "_prepare_question_material", lambda q, **kw: {"document": "<p>x</p>", **prepared_map[q["question_key"]]})
-    monkeypatch.setattr(pipeline, "_finalize_prepared", lambda q, mat, _img: prepared_map[q["question_key"]])
+    if source_questions is None:
+        monkeypatch.setattr(pipeline, "_prepare_question", lambda q, **kw: prepared_map[q["question_key"]])
+        monkeypatch.setattr(pipeline, "_prepare_question_material", lambda q, **kw: {"document": "<p>x</p>", **prepared_map[q["question_key"]]})
+        monkeypatch.setattr(pipeline, "_finalize_prepared", lambda q, mat, _img: prepared_map[q["question_key"]])
+    else:
+        monkeypatch.setattr(pipeline, "_persist_png", lambda *a, **kw: SimpleNamespace(id=uuid.uuid4()))
     monkeypatch.setattr(pipeline, "_build_vision_request", lambda _db, _jid, src, **kw: {"question_key": src["bundle"]["question_key"]})
     monkeypatch.setattr(pipeline, "parse_question_response", lambda raw: raw)
-    monkeypatch.setattr(pipeline, "_validate_parsed_response", lambda _bundle, raw, **kw: raw)
+    if source_questions is None:
+        monkeypatch.setattr(pipeline, "_validate_parsed_response", lambda _bundle, raw, **kw: raw)
     monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: Gateway())
     monkeypatch.setattr(pipeline, "_should_pause_between_questions", lambda *_: False)
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
@@ -345,12 +351,12 @@ def _make_error(kind: str):
 
 
 _SETTLEMENT_CASES = [
-    ("429", "rejected", True, False, 2, "QUESTION_EXTRACT_FAILED"),
+    ("429", "rejected", True, False, 4, "QUESTION_EXTRACT_FAILED"),
     ("ConnectTimeout", "not_sent", True, False, 2, "QUESTION_EXTRACT_FAILED"),
     ("PoolTimeout", "not_sent", True, False, 2, "QUESTION_EXTRACT_FAILED"),
     ("ReadTimeout", "interrupted", False, True, 3, "ZJW_VISION_RESULT_UNKNOWN"),
-    ("502", "rejected", True, False, 2, "QUESTION_EXTRACT_FAILED"),
-    ("503", "rejected", True, False, 2, "QUESTION_EXTRACT_FAILED"),
+    ("502", "rejected", True, False, 4, "QUESTION_EXTRACT_FAILED"),
+    ("503", "rejected", True, False, 4, "QUESTION_EXTRACT_FAILED"),
     ("504", "interrupted", False, True, 3, "ZJW_VISION_RESULT_UNKNOWN"),
 ]
 
@@ -415,6 +421,8 @@ def test_concurrent_other_question_failure_during_backoff_does_not_reissue_and_p
 ):
     from app.models import ImportJobStatus
 
+    # 第二题已到回执重发上限，验证终态失败会终止第一题的退避队列。
+    monkeypatch.setattr(pipeline, "_MAX_UNCERTAIN_RETRIES", 0)
     q1_settled = threading.Event()
     orig_settle = pipeline._settle_question_call
 
@@ -453,3 +461,144 @@ def test_concurrent_other_question_failure_during_backoff_does_not_reissue_and_p
     assert job.error_code == ("ZJW_VISION_RESULT_UNKNOWN" if other_kind == "ReadTimeout" else "QUESTION_EXTRACT_FAILED")
     assert job.error_detail["retryable"] is False
     assert len(events) == 1 and events[0].action == "import.zjw_extraction_failed"
+
+
+@pytest.mark.parametrize("concurrency", [1, 3])
+def test_static_404_only_missing_question_requires_manual_content(monkeypatch, concurrency):
+    from app.models import CandidateStatus, ImportJobStage, QuestionCandidate
+    from app.services.questions.source_review import approval_blockers, manual_content_missing
+    from app.services.zjw.question_fetch import QuestionFetcher
+    from tests.test_zjw_ready_pipeline import Resolver
+
+    questions = _questions(20)
+    for q in questions:
+        q["content_html"] = f'<p>{q["source_order"]}. 求值</p>'
+    questions[1]["content_html"] += '<img src="https://staticzujuan.xkw.com/quesimg/Upload/formula/lost.png">'
+    requests, documents = [], []
+
+    def handle(request):
+        requests.append(request.url.path)
+        return httpx.Response(404, text="private-response")
+
+    async def recognize(key, attempt):
+        if key == "q0003" and attempt < 4:
+            raise _make_error("502")
+        return {"question_key": key, "stem_markdown": "求值", "answer": "", "solution": "",
+                "figure_refs": [], "asset_decisions": [],
+                "source_refs": {"stem_markdown": ["stem"], "answer": [], "solution": []}}
+
+    def render(document, **_):
+        documents.append(document)
+        return _png(40)
+
+    db, job, calls, events = _setup_extract_harness(
+        monkeypatch, num_questions=len(questions), concurrency=concurrency, chat_fn=recognize,
+        source_questions=questions,
+    )
+    delays = []
+
+    def backoff(err, idx):
+        delays.append((err.response.status_code, idx))
+        return 0
+
+    monkeypatch.setattr(pipeline, "_retry_delay_seconds", backoff)
+    fetcher = QuestionFetcher(transport=httpx.MockTransport(handle), resolver=Resolver())
+    pipeline.run_zjw_question_extract(db, job.id, fetcher=fetcher, renderer=render)
+    assert job.current_stage == ImportJobStage.embedding, job.error_detail
+    assert requests == ["/quesimg/Upload/formula/lost.png"]
+    assert sum("来源图片缺失（HTTP 404）" in doc for doc in documents) == 1
+    assert len(calls) == 19 and calls["q0002"] == 0 and calls["q0003"] == 4
+    assert delays == [(502, 0), (502, 1), (502, 2)]
+    state = job.stage_states["extracting_questions"]
+    assert state["manual_content_count"] == 1 and state["finished_count"] == 20
+    assert state["questions"]["q0002"]["substage"] == "manual_content_required"
+    assert state["questions"]["q0003"]["model_calls"] == 4
+    candidates = [item for item in events if isinstance(item, QuestionCandidate)]
+    assert len(candidates) == 20
+    assert all(item.stem_text == "求值" for item in candidates if item.source_order != 2)
+    manual = candidates[1]
+    assert manual.source_order == 2 and manual.status == CandidateStatus.review_required
+    assert manual.hard_gate_failed and manual_content_missing(manual)
+    assert {"missing_stem", "unknown_question_type"} <= set(approval_blockers(manual))
+    assert manual.split_evidence["requires_human_review"] is True
+    assert "figure_asset_missing" in manual.split_evidence["problems"]
+    assert manual.split_evidence["recognition_failure"]["diagnostics"] == {"http_status": 404, "missing_images": 1}
+    assert "private-response" not in str(job.stage_outputs)
+    assert pipeline._cached(job, questions[1])["recognition_failure"] == manual.split_evidence["recognition_failure"]
+
+
+@pytest.mark.parametrize("attr", ["latex", "data-latex"])
+def test_ready_static_404_handles_shared_image_per_question(attr):
+    from contextlib import closing
+    from app.services.zjw.question_fetch import QuestionFetcher
+    from app.services.zjw.question_ready import ReadySourceWindow
+    from tests.test_zjw_ready_pipeline import HEADER, Resolver, Traffic
+
+    traffic = Traffic()
+    requests = []
+
+    async def handle(request):
+        if str(request.url) == SHARED:
+            requests.append(request.url.path)
+            return httpx.Response(404)
+        return await traffic(request)
+
+    fetcher = QuestionFetcher(transport=httpx.MockTransport(handle), resolver=Resolver())
+    questions = _questions(2)
+    questions[1]["content_html"] = f'<img src="{SHARED}" {attr}="x &lt; y &lt;script&gt;">'
+    materials = {}
+    with closing(ReadySourceWindow(fetcher, HEADER, [(q, [SHARED]) for q in questions])) as window:
+        while window.waiting:
+            for item in window.poll(2):
+                materials[item.question["source_order"]] = pipeline._prepare_question_material(
+                    item.question, edition="annotated", jar=None, fetcher=item, cancel_requested=lambda: False,
+                )
+    assert requests == ["/figure.png"]
+    assert materials[1]["missing_images"] == 1 and "HTTP 404" in materials[1]["document"]
+    assert materials[2]["missing_images"] == 0 and "x &lt; y &lt;script&gt;" in materials[2]["document"]
+    assert all(m["answer_png"] and not m["assets"] for m in materials.values())
+
+
+@pytest.mark.parametrize(("url", "status", "retryable"), [
+    (SHARED, 503, True), (SHARED, None, True), (SHARED, 403, False),
+    ("https://zujuan.xkw.com/private.png", 404, False),
+])
+def test_other_image_failures_do_not_create_manual_drafts(url, status, retryable):
+    question = _questions(1)[0]
+    question["content_html"] = f'<img src="{url}" data-latex="x">'
+
+    def fail(*_):
+        raise ZjwQuestionFetchError(
+            "fetch_failed", request_kind="image", http_status=status, cause_code="http_error" if status else "timeout",
+        )
+
+    with pytest.raises(ImportStageError) as caught:
+        pipeline._prepare_question_material(
+            question, edition="student", jar=None, fetcher=SimpleNamespace(fetch_image=fail), cancel_requested=lambda: False,
+        )
+    assert caught.value.retryable is retryable
+    assert caught.value.asset_diagnostic.get("http_status") == status
+
+
+async def test_vision_without_import_reservation_keeps_single_gateway_retry(monkeypatch):
+    chat = AsyncMock(side_effect=_make_error("502"))
+    monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: SimpleNamespace(chat=chat))
+    monkeypatch.setattr(pipeline, "_build_vision_request", lambda *a, **kw: {})
+    monkeypatch.setattr(pipeline, "_cancel_requested", lambda *_: False)
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    with pytest.raises(ImportStageError, match="502"):
+        await pipeline._vision(None, 1, {})
+    assert chat.await_count == 2
+
+
+async def test_cancel_during_gateway_backoff_never_reserves_again(monkeypatch):
+    chat = AsyncMock(side_effect=_make_error("502"))
+    reservations = []
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    with pytest.raises(ImportStageSuperseded):
+        await pipeline._chat_with_retry(
+            SimpleNamespace(chat=chat), cancelled=lambda: bool(sleep.await_count),
+            before_call=lambda: reservations.append(True),
+        )
+    assert reservations == [True] and chat.await_count == 1

@@ -10,7 +10,16 @@ import ssl
 import httpx
 
 from app.services.zjw.question_cookie import ANSWER_IMAGE_HOST, PAGE_HOST
+from app.services.zjw.restrictions import RESTRICTED_STATUS_REASONS
 from app.services.zjw.url_rules import STATIC_ASSET_HOSTS
+
+_RESTRICTION_MESSAGES = {
+    "login_required": "需要重新登录",
+    "captcha_required": "需要人工完成验证码验证",
+    "access_restricted": "访问受限，请检查来源权限",
+    "javascript_challenge": "需要浏览器验证，请人工确认来源访问状态",
+    "challenge_runner_timeout": "浏览器验证超时，请人工确认来源访问状态",
+}
 
 _NAMES = {
     "stem_formula": "题面公式图", "stem_image": "题面配图", "answer_image": "答案解析图",
@@ -89,6 +98,9 @@ def safe_diagnostic(exc, *, resource="asset", host=None, affected=(), elapsed_ms
         "attempt_number": _number(getattr(exc, "attempt_number", None), 1, 100),
         "cache_hit": cache_hit if type(cache_hit) is bool else None,
     }
+    reason = getattr(exc, "restriction_reason", None) or RESTRICTED_STATUS_REASONS.get(status)
+    if code == "source_restricted" and isinstance(reason, str) and reason in _RESTRICTION_MESSAGES:
+        detail["restriction_reason"] = reason
     orders = sorted({q["source_order"] for q in affected if _number(q.get("source_order"), 1, 99999)})
     if orders:
         detail["source_orders"] = orders
@@ -114,6 +126,8 @@ def describe(detail):
     if labels:
         prefix = ("第" if nums else "来源第") + "、".join(map(str, labels[:5])) + ("等" if len(labels) > 5 else "") + "题"
     reason = _CAUSES[cause]
+    if cause == "source_restricted":
+        reason = _RESTRICTION_MESSAGES.get(detail.get("restriction_reason"), reason)
     if cause == "unexpected_content" and detail["resource_type"] in {"answer_endpoint", "answer_authorization", "paper_html"}:
         reason = "返回非预期内容，请检查来源"
     msg = prefix + _NAMES[detail["resource_type"]] + reason

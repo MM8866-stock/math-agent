@@ -58,7 +58,7 @@ def test_shared_stem_failure_identifies_only_dependents_including_later_question
 
     def handle(request):
         calls.append(request.url.host)
-        return httpx.Response(404, text="fixture-body")
+        return httpx.Response(410, text="fixture-body")
 
     fetcher = _fetcher(handle)
     tasks = [(_question(i), [_FIGURE] if i in (1, 7) else []) for i in range(1, 8)]
@@ -67,13 +67,13 @@ def test_shared_stem_failure_identifies_only_dependents_including_later_question
     error = _failure(fetcher, tasks, caplog)
     assert calls == ["img.xkw.com"]
     assert error.code == "ZJW_ASSET_UNAVAILABLE" and not error.retryable
-    assert "21、27" in error.safe_message and "HTTP 404" in error.safe_message
+    assert "21、27" in error.safe_message and "HTTP 410" in error.safe_message
     detail = error.asset_diagnostic
     assert detail["source_orders"] == [1, 7]
     assert detail["question_keys"] == ["q0001", "q0007"]
     assert detail["question_numbers"] == ["21", "27"]
     assert detail["resource_type"] == "stem_image" and detail["request_kind"] == "image"
-    assert detail["hostname"] == "img.xkw.com" and detail["http_status"] == 404
+    assert detail["hostname"] == "img.xkw.com" and detail["http_status"] == 410
     assert detail["cause_code"] == "http_error" and detail["cache_hit"] is False
     assert detail["attempt_number"] == 1 and detail["elapsed_ms"] >= 0
 
@@ -84,6 +84,7 @@ def test_shared_stem_failure_identifies_only_dependents_including_later_question
         ("answer_authorization", 401, "application/json", "source_restricted"),
         ("answer_authorization", 429, "text/plain", "source_restricted"),
         ("answer_authorization", 503, "text/plain", "http_error"),
+        ("answer_image", 404, "text/html", "http_error"),
         ("answer_image", 403, "text/html", "source_restricted"),
         ("answer_image", 200, "text/html", "unexpected_content"),
         ("answer_image", 302, "text/html", "unsafe_redirect"),
@@ -265,7 +266,7 @@ def test_http200_rate_limit_answer_image_stops_without_retry(monkeypatch, caplog
 
 def test_shared_dependency_reports_source_question_numbers_and_fallback_orders(caplog):
     def handle(_request):
-        return httpx.Response(404, text="fixture-body")
+        return httpx.Response(410, text="fixture-body")
 
     fetcher = _fetcher(handle)
     many_tasks = [(_question(i), [_FIGURE]) for i in range(1, 7)]

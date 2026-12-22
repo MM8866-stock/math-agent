@@ -144,3 +144,42 @@ def test_asset_metadata_is_bounded_and_does_not_echo_external_text():
     assert "secret-sample" not in str(detail)
     assert detail["content_type"] == "other" and detail["http_status"] == 200
     assert "非预期内容" in describe(detail)[1]
+
+
+@pytest.mark.parametrize(("backup", "hint", "wait", "budget"), [
+    ("https://MODEL.example:443/other", None, 1, 120),
+    ("https://model.example/v2", "5", 5, 120),
+    ("https://model.example/v2", "5", None, 4),
+    ("https://backup.example/v1", None, 0, 120),
+    ("https://model.example/v1", "90", None, 120),
+])
+async def test_confirmed_vision_fallback_respects_same_gateway_wait(monkeypatch, backup, hint, wait, budget):
+    from unittest.mock import AsyncMock
+    from app.services.settings.provider_gateway import ModelProviderHttpGateway, _ApprovedFallbackTarget
+
+    request = httpx.Request("POST", "https://model.example/v1")
+    headers = {"retry-after": hint} if hint else {}
+    error = httpx.HTTPStatusError("private", request=request, response=httpx.Response(502, headers=headers))
+    target = _ApprovedFallbackTarget(
+        provider_id=uuid.uuid4(), revision_id=uuid.uuid4(), api_url=backup, api_key="fake",
+        api_style="chat_completions", custom_headers={}, model="backup", max_output_tokens=100,
+        default_thinking_level=None, supports_reasoning=False, parameters={},
+    )
+    gateway = ModelProviderHttpGateway(enable_fallback=True)
+    attempt = AsyncMock(side_effect=[error, "ok"])
+    sleep = AsyncMock()
+    monkeypatch.setattr(gateway, "_execute_chat_attempt", attempt)
+    monkeypatch.setattr(gateway, "_load_approved_fallback", lambda *a, **kw: target)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    call = gateway.chat(
+        api_url="https://model.example/v1", api_key="fake", model="primary", messages=[], timeout_seconds=budget,
+        context=usage.ModelCallContext(purpose="question_extract_vision", binding_id=uuid.uuid4(),
+                                       require_confirmed_failure=True),
+    )
+    if wait is None:
+        with pytest.raises(httpx.HTTPStatusError):
+            await call
+        assert attempt.await_count == 1
+    else:
+        assert await call == "ok" and attempt.await_count == 2
+    assert [item.args[0] for item in sleep.await_args_list] == ([wait] if wait else [])

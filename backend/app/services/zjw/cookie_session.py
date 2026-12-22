@@ -57,6 +57,8 @@ from app.services.zjw.question_cookie import (
     MAX_COOKIE_FILE_BYTES,
     PAGE_HOST,
     ZjwCookieError,
+    ZjwCookieJar,
+    parse_cookie_text,
     ZjwCookieFileMissing,
     configured_cookie_owner,
     decode_cookie_file,
@@ -66,6 +68,7 @@ from app.services.zjw.question_cookie import (
 )
 from app.services.zjw.restrictions import RESTRICTED_STATUS_REASONS, restriction_reason_from_html
 from app.services.zjw.session_cookies import (
+    BROWSER_USER_AGENT,
     SessionCookie,
     merge_set_cookies,
     parse_session_cookies,
@@ -76,10 +79,7 @@ from app.services.zjw.session_cookies import (
 LOGIN_COMMAND = "node scripts/zjw/login-cookie.mjs"
 PROBE_PATH = "/zujuan-api/user"
 PROBE_URL = f"https://{PAGE_HOST}{PROBE_PATH}"
-PROBE_USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
+PROBE_USER_AGENT = BROWSER_USER_AGENT
 _BODY_LIMIT = 128 * 1024
 _TOTAL_TIMEOUT = 10
 _VISITOR_SCRIPT = re.compile(r"\A\s*var\s+isvisitor\s*=\s*true\s*[,;]")
@@ -87,6 +87,7 @@ _USER_SCRIPT = re.compile(r"\A\s*var\s+isvisitor\s*=\s*false\s*,\s*userinfo\s*=\
 _LOGIN_PATH = re.compile(r"(?:^|[/_.-])(?:login|sign-?in|sso|passport)(?:$|[/_.-])", re.I)
 _RESTRICTED_RETRY_COOLDOWN = timedelta(minutes=90)
 _MAX_RESTRICTED_RETRIES = 3
+_STUDENT_SESSION_TTL = timedelta(hours=6)
 _RENEW_RETRY_COOLDOWN = timedelta(hours=6)
 _MAX_RENEW_RETRIES = 2
 _REQUIRED_AUTH_COOKIE = "user_token"
@@ -140,6 +141,7 @@ class ZjwSessionResponse(BaseModel):
 class _SessionState(BaseModel):
     status: CheckedStatus
     checked_at: AwareDatetime
+    authenticated_at: AwareDatetime | None = None
     refreshed_at: AwareDatetime | None = None
     cookie_mtime: int
     reason: ProbeReason | None = None
@@ -604,6 +606,31 @@ def _apply_login_projection(
     return view
 
 
+def student_cookie_jar(user_id: uuid.UUID | None) -> ZjwCookieJar | None:
+    """仅复用当前文件版本已确认的登录。普通巡检和 Cookie 轮换不延长登录期限。"""
+    _, path = _configuration(user_id)
+    if path is None:
+        return None
+    try:
+        with _open_directory(path) as directory, _session_lock(directory, path.name):
+            state = _load_state(path.name, directory)
+            now = datetime.now(UTC)
+            if (
+                state is None or state.status != "valid" or state.reason is not None
+                or state.authenticated_at is None
+                or not state.authenticated_at <= state.checked_at <= now
+                or now - state.authenticated_at >= _STUDENT_SESSION_TTL
+                or (state.auth_expires_at is not None and now >= state.auth_expires_at)
+            ):
+                return None
+            raw, version = read_private_file(path.name, dir_fd=directory)
+            if version.st_mtime_ns != state.cookie_mtime:
+                return None
+            return ZjwCookieJar(headers=parse_cookie_text(decode_cookie_file(raw), hostwide_only=True))
+    except (ZjwCookieError, OSError):
+        return None
+
+
 def get_cookie_session(user_id: uuid.UUID | None) -> ZjwSessionResponse:
     """设置页只读查询，检查文件元数据和本地巡检记录。"""
     view, path = _configuration(user_id)
@@ -992,8 +1019,12 @@ async def _check_locked(
         if status == "valid"
         else (state.auth_expires_at if same_file and state is not None else None)
     )
+    authenticated_at = state.authenticated_at if same_file and state is not None else None
+    if status == "valid" and source in {"login", "renew"}:
+        authenticated_at = now
     state = _SessionState(
         status=status,
+        authenticated_at=authenticated_at,
         checked_at=now,
         refreshed_at=refreshed_at,
         cookie_mtime=version.st_mtime_ns,

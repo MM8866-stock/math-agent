@@ -17,7 +17,7 @@ from app.services.zjw.question_cookie import ANSWER_IMAGE_HOST, PAGE_HOST
 from app.services.zjw.question_figures import source_image_kind
 from app.services.zjw.question_fetch import (
     QuestionFetcher, ZjwQuestionFetchError, _FETCH_TIMEOUT_SECONDS, _IMAGE_POOL_CONCURRENCY, _TransientFetchError,
-    _parse_image_url,
+    _parse_image_url, is_missing_static_image,
 )
 from app.services.safe_http import PinnedAsyncHTTPTransport
 
@@ -36,14 +36,17 @@ class QuestionInputs:
     """仅允许读取已完成的资源，禁止缺图后偷偷走同步二次请求。"""
 
     question: dict
-    data: dict[_Resource, bytes]
+    data: dict[_Resource, bytes | None]
     receipts: dict[_Resource, dict] = field(default_factory=dict, repr=False)
 
     def receipt_for(self, kind, url):
         return self.receipts.get((kind, url), {})
 
     def fetch_image(self, url, _header):
-        return self.data["image", url]
+        data = self.data["image", url]
+        if data is None:
+            raise ZjwQuestionFetchError("fetch_failed", request_kind="image", http_status=404, cause_code="http_error")
+        return data
 
     def fetch_answer(self, detail_url, _html, _header):
         return self.data["answer", detail_url]
@@ -64,12 +67,12 @@ class ReadySourceWindow:
         self.completed_resources = 0
         self.cache_hits = 0
         self.fetcher = fetcher
-        self.header = header
         self.runner = asyncio.Runner()
         self.stack = AsyncExitStack()
         self.clients = {}
         self.pending: dict[_Resource, asyncio.Task] = {}
-        self.data: dict[_Resource, bytes] = {}
+        # 仅静态题图明确 404 可记为 None，未完成的依赖没有键。共享图片按题分别消费。
+        self.data: dict[_Resource, bytes | None] = {}
         self.receipts = {}
         self.waiting = [
             (q, [("answer", q["detail_url"]), *(("image", url) for url in images)])
@@ -125,7 +128,7 @@ class ReadySourceWindow:
         )
         return exc
 
-    async def _read(self, key: _Resource) -> bytes:
+    async def _read(self, key: _Resource) -> bytes | None:
         kind, url = key
         async with self.answer_slots if kind == "answer" else self.image_slots, self.total_slots:
             if self.first_restriction is not None:
@@ -139,11 +142,14 @@ class ReadySourceWindow:
                     self.cache_hits += 1
                 return data
             except ZjwQuestionFetchError as exc:
+                if kind == "image" and is_missing_static_image(exc, url):
+                    return None
                 # 共用连接/基址任务可能把同一异常传播给多题；创建副本避免互相覆盖。
                 error = ZjwQuestionFetchError(
                     exc.code, request_kind=exc.request_kind, http_status=exc.http_status,
                     cause_code=exc.cause_code, content_type=exc.content_type,
                     response_bytes=exc.response_bytes, attempt_number=exc.attempt_number,
+                    restriction_reason=exc.restriction_reason,
                 )
                 self._diagnose(error, key, started)
                 if exc.code in {"source_restricted", "rate_limited"} and self.first_restriction is None:
@@ -169,7 +175,7 @@ class ReadySourceWindow:
             client, target = await self._pool(url)
             data = await self.fetcher._fetch_image_on_client(
                 client, url, target=target, cancel_requested=self.restricted.is_set, receipt=receipt,
-                cookie_header=(self.fetcher.page_cookie or self.header) if target.hostname == PAGE_HOST else None,
+                cookie_header=self.fetcher._image_cookie(url, None),
             )
             self.fetcher._remember_image(url, data)
             return data
@@ -206,7 +212,7 @@ class ReadySourceWindow:
     async def _poll(self, limit: int) -> list[QuestionInputs]:
         window = self.waiting[:_MAX_WINDOW]
         # 按来源题序为尚未获知大小的响应预留最大字节，同一依赖仅一次在途。
-        remaining = _MAX_BYTES - sum(map(len, self.data.values())) - len(self.pending) * MAX_ASSET_BYTES
+        remaining = _MAX_BYTES - sum(len(data) for data in self.data.values() if data is not None) - len(self.pending) * MAX_ASSET_BYTES
         for _, resources in window:
             for key in resources:
                 if key in self.pending or key in self.data:

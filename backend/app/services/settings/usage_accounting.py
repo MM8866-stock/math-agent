@@ -13,6 +13,7 @@ from functools import wraps
 import httpx
 from sqlalchemy import null
 
+from app.clients.retry_policy import TRANSIENT_GATEWAY_STATUSES
 from app.models.model_call_attempt import ModelCallAttempt
 from app.utils.tracing import get_trace_id, normalize_trace_id
 
@@ -55,7 +56,7 @@ class ModelCallContext:
         if not self.require_confirmed_failure:
             return True
         if isinstance(error, httpx.HTTPStatusError):
-            return error.response.status_code in {401, 402, 403, 429, 502, 503}
+            return error.response.status_code in {401, 402, 403} or error.response.status_code in TRANSIENT_GATEWAY_STATUSES
         return isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
 
 

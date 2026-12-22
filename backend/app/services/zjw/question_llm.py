@@ -33,7 +33,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.clients.split_constants import VISION_PURPOSE
-from app.clients.retry_policy import extract_retry_after_seconds
+from app.clients.retry_policy import (
+    GATEWAY_RETRY_AFTER_LIMIT,
+    TRANSIENT_GATEWAY_STATUSES,
+    extract_retry_after_seconds,
+)
 from app.models import (
     AuditEvent,
     CandidateStatus,
@@ -95,10 +99,11 @@ from app.services.settings.model_providers import get_model_http_gateway
 from app.services.zjw.html_sanitizer import sanitize_html_fragment
 from app.services.settings.usage_accounting import BeforeModelSendTimeout, ModelCallContext
 from app.services.zjw.collector import DEFAULT_MAX_RESPONSE_BYTES, parse_detail_page
+from app.services.zjw.cookie_session import student_cookie_jar
 from app.services.zjw.parser import parse_zjw_html
 from app.services.zjw.question_cookie import ANSWER_IMAGE_HOST, PAGE_HOST, ZjwCookieError, ZjwCookieJar, load_cookie_jar
 from app.services.zjw.asset_diagnostics import describe, network_cause, safe_diagnostic
-from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError
+from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError, is_missing_static_image
 from app.services.zjw.question_ready import QuestionInputs, ReadySourceWindow
 from app.services.zjw.question_render import (
     ZjwQuestionRenderError,
@@ -628,11 +633,17 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
         page_interval=lambda: _interval(policy), check_page=check_page,
     )
     cached_html = _load_cached_paper_html(db, job, source_url, edition)
-    # 只剩远端定位的任务消费封存材料，不依赖原站登录仍然有效；普通版在归属账号已有本地 Cookie 时优先复用，缺失则回退匿名。
+    # 只剩远端定位的任务消费封存材料，不依赖原站登录仍然有效；普通版只复用近期确认的归属账号登录态。
     if edition == "annotated":
         jar = _cookie_for(db, job) if (not use_mineru or cached_html is None) else None
     else:
-        jar = _optional_cookie_for(db, job)
+        owner = getattr(db.get(ImportBatch, job.batch_id), "created_by", None)
+        if isinstance(fetcher, QuestionFetcher):
+            # 排队时间不受 HTTP 预算限制。只把归属传给抓取器，在主站发送前重新检查。
+            fetcher.student_cookie_reader = lambda: student_cookie_jar(owner)
+            jar = None
+        else:
+            jar = student_cookie_jar(owner)
     if cached_html is None:
         _set_substage(db, job, token, "collecting")
         db.commit()
@@ -708,7 +719,7 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
             if exc.code == "cancelled":
                 raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False) from None
             if exc.code == "source_restricted":
-                raise ImportStageError("ZJW_SOURCE_RESTRICTED", "来源需要登录或访问受限", retryable=False) from None
+                raise _ready_failure(exc) from None
 
     if not ready and edition == "annotated" and hasattr(fetcher, "prefetch_answers"):
         job = _locked(db, job_id, token)
@@ -732,9 +743,7 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
                         "ZJW_RATE_LIMITED", "组卷网解析接口触发频率限制，已自动熔断暂停", retryable=False,
                     ) from None
                 if exc.code == "source_restricted":
-                    raise ImportStageError(
-                        "ZJW_SOURCE_RESTRICTED", "来源需要登录或访问受限", retryable=False,
-                    ) from None
+                    raise _ready_failure(exc) from None
 
     page_host_keys = _page_host_image_question_keys(questions)
     image_cache: dict[str, bytes] = _BoundedImageCache(_MAX_IMAGE_CACHE_BYTES)
@@ -800,6 +809,13 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
             _set_substage(db, job, token, "recognizing")
             fingerprint = _input_fingerprint(prepared["bundle"], prepared["content_hash"], frozen_inputs)
             db.commit()
+            manual = _missing_image_result(prepared, question["source_order"])
+            if manual is not None:
+                result = _with_fingerprint(manual, prepared, frozen_inputs)
+                _save_question(db, job_id, token, question["question_key"], prepared, result, frozen_inputs)
+                results.append(result)
+                continue
+
             def before_call():
                 _reserve_question_call(db, job_id, token, question["question_key"], fingerprint, frozen_inputs)
             def on_settled(outcome):
@@ -932,6 +948,7 @@ def _prepare_question_material(
     if "data-zjw-missing-asset" in sanitized.html:
         raise ImportStageError("ZJW_ASSET_UNAVAILABLE", "题目包含无法安全获取的图片", retryable=False)
     assets = []
+    missing_images = 0
     local_cache = image_cache if image_cache is not None else {}
     localized = BeautifulSoup(sanitized.html, "html.parser")
     for index, node in enumerate(localized.select("img[src]"), start=1):
@@ -946,6 +963,14 @@ def _prepare_question_material(
             try:
                 image = _fetch_image(fetcher, source, jar)
             except ZjwQuestionFetchError as exc:
+                if is_missing_static_image(exc, source):
+                    formula = node.get("data-latex") or node.get("latex")
+                    if isinstance(formula, str) and formula:
+                        node.replace_with(formula)
+                    else:
+                        missing_images += 1
+                        node.replace_with("【来源图片缺失（HTTP 404），请人工补录】")
+                    continue
                 kind = "stem_formula" if source_image_kind(source) == "formula_asset" else "stem_image"
                 raise _material_error(exc, question, kind, urlsplit(source).hostname) from None
             except ImportStageError as exc:
@@ -990,6 +1015,7 @@ def _prepare_question_material(
         solution_state = "selected"
     return {
         "document": _document(html),
+        "missing_images": missing_images,
         "assets": assets,
         "answer_png": answer_png,
         "answer_state": answer_state,
@@ -1018,6 +1044,7 @@ def _finalize_prepared(question: dict, material: dict, stem_png: bytes) -> dict:
         "images": [part.pop("_bytes") for part in parts],
         "assets": assets,
         "content_hash": material["content_hash"],
+        "missing_images": material.get("missing_images", 0),
     }
 
 
@@ -1214,6 +1241,18 @@ _RECOVERABLE_RESPONSE_CODES = frozenset({
     "QUESTION_EXTRACT_INVALID", "QUESTION_EXTRACT_EMPTY_STEM", "ZJW_FIGURE_UNCERTAIN",
     "ZJW_QUESTION_BUDGET_EXHAUSTED",
 })
+
+
+def _missing_image_result(prepared: dict, source_order: int) -> dict | None:
+    count = prepared.get("missing_images")
+    if not count:
+        return None
+    error = ImportStageError("ZJW_ASSET_UNAVAILABLE", "题面图片缺失，请人工补录", retryable=False)
+    error.diagnostics = {"http_status": 404, "missing_images": count}
+    result = _manual_result(prepared["bundle"], source_order, error)
+    if "figure_asset_missing" not in result["problems"]:
+        result["problems"].append("figure_asset_missing")
+    return result
 
 
 def _manual_result(bundle: dict, source_order: int, error: ImportStageError) -> dict:
@@ -1481,6 +1520,12 @@ def _ready_failure(exc: ZjwQuestionFetchError) -> ImportStageError:
         return ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False)
     diagnostic = getattr(exc, "asset_diagnostic", None) or safe_diagnostic(exc)
     code, message, retryable = describe(diagnostic)
+    if code == "ZJW_SOURCE_RESTRICTED":
+        logger.warning(
+            "ZJW restricted source_order=%s question_key=%s request_kind=%s http_status=%s restriction_reason=%s",
+            (diagnostic.get("source_orders") or [None])[0], (diagnostic.get("question_keys") or [None])[0],
+            diagnostic.get("request_kind"), diagnostic.get("http_status"), diagnostic.get("restriction_reason"),
+        )
     error = ImportStageError(code, message, retryable=retryable)
     error.asset_diagnostic = diagnostic
     return error
@@ -1588,11 +1633,16 @@ def _run_concurrent_pipeline(
         finalized = _with_fingerprint(result, task.prepared, frozen_inputs)
         _save_question(db, job_id, token, task.question["question_key"], task.prepared, finalized, frozen_inputs)
         results_by_order[task.question["source_order"]] = finalized
-        calls += 1
+        if not task.prepared.get("missing_images"):
+            calls += 1
 
     def _submit_task(pool: ThreadPoolExecutor, task: _PendingVisionTask) -> None:
         if _cancel_requested(db, job_id):
             raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False)
+        manual = _missing_image_result(task.prepared, task.question["source_order"])
+        if manual is not None:
+            _persist_result(task, manual)
+            return
         call_kwargs = _build_vision_request(db, job_id, task.prepared, correction=task.correction)
         try:
             _reserve_question_call(
@@ -1617,7 +1667,7 @@ def _run_concurrent_pipeline(
     def _retry_uncertain(task: _PendingVisionTask, exc: BaseException) -> None:
         _settle(task, "interrupted")
         if (isinstance(exc, httpx.HTTPStatusError)
-                and (extract_retry_after_seconds(exc) or 0) > _RETRY_MAX_AFTER_SECONDS):
+                and (extract_retry_after_seconds(exc) or 0) > GATEWAY_RETRY_AFTER_LIMIT):
             raise _uncertain_vision(exc) from None
         if task.uncertain_attempt < _MAX_UNCERTAIN_RETRIES:
             attempt_idx = task.uncertain_attempt
@@ -1638,13 +1688,13 @@ def _run_concurrent_pipeline(
                 return
             _settle(task, "rejected")
             retryable = _is_retryable_status(status)
-            if retryable and (extract_retry_after_seconds(exc) or 0) > _RETRY_MAX_AFTER_SECONDS:
+            if retryable and (extract_retry_after_seconds(exc) or 0) > GATEWAY_RETRY_AFTER_LIMIT:
                 raise ImportStageError(
                     "QUESTION_EXTRACT_FAILED", "模型限流等待超过本轮预算，请按上游要求稍后再试", retryable=False,
                 ) from None
-            if task.network_attempt == 0 and retryable:
-                task.network_attempt = 1
-                task.ready_at = time.monotonic() + _retry_delay_seconds(exc, 0)
+            if retryable and task.network_attempt < len(_GATEWAY_BACKOFF_SECONDS):
+                task.ready_at = time.monotonic() + _retry_delay_seconds(exc, task.network_attempt)
+                task.network_attempt += 1
                 retry_queue.append(task)
                 return
             raise ImportStageError(
@@ -2008,26 +2058,27 @@ async def _vision(db, job_id, prepared, *, correction=None, before_call=None, on
     call_kwargs = _build_vision_request(db, job_id, prepared, correction=correction)
     payload = await _chat_with_retry(
         get_model_http_gateway(), cancelled=lambda: _cancel_requested(db, job_id), before_call=before_call,
+        # 人工重生成不做导入调用预占，维持原来的单次网络补试上限。
+        gateway_retries=len(_GATEWAY_BACKOFF_SECONDS) if before_call is not None else 1,
         on_settled=on_settled, **call_kwargs,
     )
     return parse_question_response(payload)
 
 
-_TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503})
+_GATEWAY_BACKOFF_SECONDS = (3.0, 8.0, 18.0)
 _TRANSIENT_STREAM_ERRORS = frozenset({"incomplete_sse_stream", "sse_stream_error"})
 _RETRY_BASE_SECONDS = 2.0
 _RETRY_MAX_SECONDS = 15.0
-_RETRY_MAX_AFTER_SECONDS = 30.0
 _MAX_UNCERTAIN_RETRIES = 2
 _MAX_AUTO_RECEIPT_RECOVERIES = 2
 
 
 def _is_retryable_status(status: int) -> bool:
-    return status in _TRANSIENT_HTTP_STATUSES
+    return status in TRANSIENT_GATEWAY_STATUSES
 
 
 def _is_uncertain_http_status(status: int) -> bool:
-    return status == 408 or (500 <= status < 600 and status not in _TRANSIENT_HTTP_STATUSES)
+    return status == 408 or (500 <= status < 600 and status not in TRANSIENT_GATEWAY_STATUSES)
 
 
 def _is_transient_stream_error(exc: ValueError) -> bool:
@@ -2040,14 +2091,18 @@ def _retry_delay_seconds(exc: object, attempt: int) -> float:
     """按 Retry-After（受限）或指数退避计算补试等待，不读取响应正文。"""
 
     retry_after = extract_retry_after_seconds(exc)
+    if isinstance(exc, httpx.HTTPStatusError) and _is_retryable_status(exc.response.status_code):
+        return max(_GATEWAY_BACKOFF_SECONDS[attempt] + random.uniform(0, 0.25), retry_after or 0)
     if retry_after is not None:
         return retry_after
     delay = min(_RETRY_BASE_SECONDS * (2**attempt), _RETRY_MAX_SECONDS)
     return delay + random.uniform(0, 0.25)
 
 
-async def _chat_with_retry(gateway, *, cancelled, before_call=None, on_settled=None, **kwargs):
-    """可重试网络/限流补试 1 次；回执不确定/读超时/流中断有界重发最多 2 次，不无限重发。
+async def _chat_with_retry(
+    gateway, *, cancelled, before_call=None, on_settled=None, gateway_retries=len(_GATEWAY_BACKOFF_SECONDS), **kwargs,
+):
+    """网关明确拒绝最多补试 3 次，建连失败补试 1 次，回执不确定最多补试 2 次。
 
     单轮总调用受网络+不确定补试上限及 ``_reserve_question_call`` 的 4 次硬上限双重约束。
     错误信息只带状态码或固定文案，不携带请求 URL、查询串或密钥。
@@ -2061,7 +2116,7 @@ async def _chat_with_retry(gateway, *, cancelled, before_call=None, on_settled=N
         if on_settled is not None:
             on_settled("interrupted")
         if (isinstance(exc, httpx.HTTPStatusError)
-                and (extract_retry_after_seconds(exc) or 0) > _RETRY_MAX_AFTER_SECONDS):
+                and (extract_retry_after_seconds(exc) or 0) > GATEWAY_RETRY_AFTER_LIMIT):
             raise _uncertain_vision(exc) from None
         if uncertain_attempt >= _MAX_UNCERTAIN_RETRIES:
             raise _uncertain_vision(exc) from None
@@ -2084,13 +2139,13 @@ async def _chat_with_retry(gateway, *, cancelled, before_call=None, on_settled=N
             if on_settled is not None:
                 on_settled("rejected")
             retryable = _is_retryable_status(status)
-            if retryable and (extract_retry_after_seconds(exc) or 0) > _RETRY_MAX_AFTER_SECONDS:
+            if retryable and (extract_retry_after_seconds(exc) or 0) > GATEWAY_RETRY_AFTER_LIMIT:
                 raise ImportStageError(
                     "QUESTION_EXTRACT_FAILED", "模型限流等待超过本轮预算，请按上游要求稍后再试", retryable=False,
                 ) from None
-            if network_attempt == 0 and retryable:
-                network_attempt = 1
-                await asyncio.sleep(_retry_delay_seconds(exc, 0))
+            if retryable and network_attempt < gateway_retries:
+                await asyncio.sleep(_retry_delay_seconds(exc, network_attempt))
+                network_attempt += 1
                 continue
             raise ImportStageError(
                 "QUESTION_EXTRACT_FAILED",
@@ -2360,7 +2415,7 @@ def _insert_candidate(db, job, result: dict, *, created_uploads: list[StoredUplo
 
 
 def _reserve_question_call(db, job_id, token, key, fingerprint, frozen_inputs) -> None:
-    """每次外发前持久化；自动恢复不能突破原两轮×两次的请求上限。"""
+    """每次外发前持久化；跨重入、格式纠正和网络补试合计最多四次逻辑调用。"""
     db.rollback()
     job = _locked(db, job_id, token)
     states = dict(job.stage_states or {})
@@ -2788,16 +2843,6 @@ def _cookie_for(db, job) -> ZjwCookieJar:
         raise ImportStageError("ZJW_COOKIE_UNAVAILABLE", exc.reason, retryable=False) from exc
 
 
-def _optional_cookie_for(db, job) -> ZjwCookieJar | None:
-    """普通版仅在归属账号存在有效本地 Cookie 时复用，缺失、过期或归属不匹配时保持匿名抓取。"""
-    batch = db.get(ImportBatch, job.batch_id)
-    owner = getattr(batch, "created_by", None)
-    try:
-        return load_cookie_jar(owner)
-    except ZjwCookieError:
-        return None
-
-
 def _fetch_page(fetcher, url: str, jar: ZjwCookieJar | None) -> str:
     header = jar.header_for(urlsplit(url).hostname or "") if jar is not None else None
     try:
@@ -2894,7 +2939,10 @@ def _ensure_not_restricted(html: str) -> None:
     text = BeautifulSoup(html, "html.parser").get_text(" ", strip=True)
     reason = restriction_reason_from_html(text, html)
     if reason or (not BeautifulSoup(html, "html.parser").select(".exam-item__cnt, .zjw-question") and any(marker in text for marker in _PAYWALL)):
-        raise ImportStageError("ZJW_SOURCE_RESTRICTED", "组卷网页面需要登录、验证码或付费权限，未继续采集", retryable=False)
+        exc = ZjwQuestionFetchError("source_restricted", request_kind="page",
+                                    restriction_reason=reason or "access_restricted")
+        exc.asset_diagnostic = safe_diagnostic(exc, resource="paper_html", host=PAGE_HOST)
+        raise _ready_failure(exc)
 
 
 def _policy(job) -> dict:

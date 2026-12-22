@@ -9,25 +9,26 @@ import json
 import logging
 import os
 from pathlib import Path
-import re
 import shutil
+import subprocess
 import tempfile
 import threading
 from typing import Protocol
 
 from app.services.zjw.paper_renderer import run_process_group
 from app.services.zjw.script_runtime import zjw_script_path
+from app.services.zjw.session_cookies import (
+    MAX_COOKIE_COUNT,
+    ChallengeCookie,
+    JavaScriptChallengeResult,
+    checked_challenge_cookies,
+)
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_CHROMIUM_TIMEOUT_SECONDS = 8.0
 DEFAULT_TERMINATE_GRACE_SECONDS = 0.5
 MAX_RUNNER_OUTPUT_BYTES = 4096
-MAX_COOKIE_HEADER_BYTES = 2048
-MAX_COOKIE_COUNT = 32
-
-_COOKIE_NAME_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
-_COOKIE_VALUE_RE = re.compile(r"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*\Z")
 _ALLOWED_ENV_KEYS = (
     "HOME",
     "LANG",
@@ -41,21 +42,6 @@ _ALLOWED_ENV_KEYS = (
     "TMPDIR",
     "XDG_CACHE_HOME",
 )
-
-
-@dataclass(frozen=True)
-class ChallengeCookie:
-    """One in-memory cookie emitted by the isolated challenge context."""
-
-    name: str
-    value: str
-
-
-@dataclass(frozen=True)
-class JavaScriptChallengeResult:
-    """Validated structural result from the fixed offline Node runner."""
-
-    cookies: tuple[ChallengeCookie, ...]
 
 
 class JavaScriptChallengeRunner(Protocol):
@@ -87,7 +73,7 @@ class ZjwOfflineJavaScriptChallengeRunner:
         user_agent: str,
         cancel_requested: Callable[[], bool] | None = None,
     ) -> JavaScriptChallengeResult | None:
-        """离线执行 JS 挑战解析，出现任何异常时返回 None。"""
+        """仅返回受控结果，不传播进程输出或异常正文。"""
         try:
             return self._resolve(
                 url=url,
@@ -95,7 +81,11 @@ class ZjwOfflineJavaScriptChallengeRunner:
                 user_agent=user_agent,
                 cancel_requested=cancel_requested,
             )
+        except (subprocess.TimeoutExpired, TimeoutError):
+            logger.warning("ZJW challenge_runner_timeout")
+            return JavaScriptChallengeResult((), timed_out=True)
         except Exception:
+            logger.warning("ZJW challenge_runner_failed")
             return None
 
     def _resolve(
@@ -151,7 +141,10 @@ class ZjwOfflineJavaScriptChallengeRunner:
                 os.close(output_write_fd)
             os.close(output_read_fd)
 
-        return _parse_runner_output(raw_output)
+        result = _parse_runner_output(raw_output)
+        if result is not None and result.timed_out:
+            logger.warning("ZJW challenge_runner_timeout")
+        return result
 
 
 async def resolve_javascript_challenge(
@@ -189,47 +182,12 @@ async def resolve_javascript_challenge(
             if failure is not None:
                 logger.debug("JavaScript challenge worker failed during cancellation: %s", type(failure).__name__)
         raise
+    except (subprocess.TimeoutExpired, TimeoutError):
+        logger.warning("ZJW challenge_runner_timeout")
+        return JavaScriptChallengeResult((), timed_out=True)
     except Exception:
+        logger.warning("ZJW challenge_runner_failed")
         return None
-
-
-def build_cookie_header(result: JavaScriptChallengeResult | None) -> str | None:
-    """Build a small RFC 6265 Cookie header from an untrusted runner result."""
-
-    if not isinstance(result, JavaScriptChallengeResult):
-        return None
-    cookies = result.cookies
-    if not cookies or len(cookies) > MAX_COOKIE_COUNT:
-        return None
-
-    names: set[str] = set()
-    parts: list[str] = []
-    for cookie in cookies:
-        if not isinstance(cookie, ChallengeCookie):
-            return None
-        name = cookie.name
-        value = cookie.value
-        if (
-            not isinstance(name, str)
-            or not isinstance(value, str)
-            or len(name) > MAX_COOKIE_HEADER_BYTES
-            or len(value) > MAX_COOKIE_HEADER_BYTES
-            or _COOKIE_NAME_RE.fullmatch(name) is None
-            or _COOKIE_VALUE_RE.fullmatch(value) is None
-            or name in names
-        ):
-            return None
-        names.add(name)
-        parts.append(f"{name}={value}")
-
-    header = "; ".join(parts)
-    try:
-        encoded = header.encode("ascii")
-    except UnicodeEncodeError:
-        return None
-    if not encoded or len(encoded) > MAX_COOKIE_HEADER_BYTES:
-        return None
-    return header
 
 
 def _runner_environment() -> dict[str, str]:
@@ -264,7 +222,11 @@ def _parse_runner_output(raw_output: bytes) -> JavaScriptChallengeResult | None:
         payload = json.loads(raw_output.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
-    if not isinstance(payload, dict) or payload.get("ok") is not True:
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("ok") is False and payload.get("timedOut") is True:
+        return JavaScriptChallengeResult((), timed_out=True)
+    if payload.get("ok") is not True:
         return None
     raw_cookies = payload.get("cookies")
     if not isinstance(raw_cookies, list) or not raw_cookies or len(raw_cookies) > MAX_COOKIE_COUNT:
@@ -274,10 +236,11 @@ def _parse_runner_output(raw_output: bytes) -> JavaScriptChallengeResult | None:
     for item in raw_cookies:
         if not isinstance(item, dict):
             return None
-        name = item.get("name")
-        value = item.get("value")
-        if not isinstance(name, str) or not isinstance(value, str):
+        if not {"name", "value", "domain", "path", "expires"} <= item.keys():
             return None
-        cookies.append(ChallengeCookie(name=name, value=value))
+        cookies.append(ChallengeCookie(
+            name=item["name"], value=item["value"], domain=item["domain"],
+            path=item["path"], expires=item["expires"],
+        ))
     result = JavaScriptChallengeResult(cookies=tuple(cookies))
-    return result if build_cookie_header(result) is not None else None
+    return result if checked_challenge_cookies(result) else None

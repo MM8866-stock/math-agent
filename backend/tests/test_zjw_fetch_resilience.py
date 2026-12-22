@@ -144,7 +144,7 @@ async def test_question_fetcher_html_retries_dns_oserror_and_wraps_exhausted_ose
 
 
 @pytest.mark.asyncio
-async def test_zjw_vision_model_429_is_retried_once(monkeypatch):
+async def test_zjw_vision_model_429_recovers_on_first_retry(monkeypatch):
     """单题视觉识别遇到上游 HTTP 429 瞬时限流时补试一次并恢复。"""
     request = httpx.Request("POST", "https://model.example/chat?token=private")
     response = httpx.Response(429, request=request)
@@ -159,18 +159,21 @@ async def test_zjw_vision_model_429_is_retried_once(monkeypatch):
     assert sleep_mock.await_args is not None and sleep_mock.await_args.args[0] > 0
 
 
-def test_aliyun_waf_challenge_page_is_classified_as_access_restricted():
-    """含隐藏 textarea 的 Aliyun WAF 挑战页识别为 access_restricted（不触发脚本绕过，也不误报无法分题）。"""
+def test_scripted_waf_challenge_respects_explicit_restrictions_and_question_dom():
+    """隐藏参数不妨碍脚本挑战判定，明确的限制文案优先。"""
     waf_html = (
         '<textarea id="renderData" style="display:none">{"l1":"var arg1=\'abc\';"}</textarea>'
         '<!doctype html><html><head><meta name="aliyun_waf_aa" content="1234"></head>'
         '<script>function reload(e){setCookie("acw_sc__v2",e)}</script></html>'
     )
     visible = '{"l1":"var arg1=\'abc\';"}'
-    assert restriction_reason_from_html(visible, waf_html) == "access_restricted"
+    assert restriction_reason_from_html(visible, waf_html) == "javascript_challenge"
+    assert restriction_reason_from_html("访问限制", waf_html) == "access_restricted"
+    assert restriction_reason_from_html("请先登录", waf_html) == "login_required"
+    assert restriction_reason_from_html("请输入验证码", waf_html) == "captcha_required"
 
     normal_html = '<section class="exam-list"><div class="tk-quest-item quesroot"><div class="exam-item__cnt">1. 求值</div></div></section>'
-    assert restriction_reason_from_html("1. 求值", normal_html) is None
+    assert restriction_reason_from_html("1. 求值", normal_html + waf_html) is None
 
 
 def test_question_fetcher_prefetch_reuses_single_host_resolve_and_deduplicates_urls(monkeypatch):
@@ -778,3 +781,192 @@ async def test_cancellation_drains_failed_worker_without_logging_exception_text(
     assert secret not in caplog.text
 
 
+@pytest.mark.parametrize(("html", "reason"), [
+    ("<p>请先登录</p>", "login_required"),
+    ("<p>请输入验证码</p>", "captcha_required"),
+    ("<p>访问限制</p>", "access_restricted"),
+    ("<script>function check(){}</script>", "javascript_challenge"),
+    ("<script>function check(){}</script>", "challenge_runner_timeout"),
+])
+def test_restricted_paper_preserves_only_safe_reason(html, reason, caplog):
+    from app.services.zjw import source_gate
+    from app.services.zjw.asset_diagnostics import safe_diagnostic
+
+    def resolve(**_):
+        if reason == "challenge_runner_timeout":
+            raise TimeoutError("private-exception")
+        return None
+
+    fetcher = QuestionFetcher(
+        resolver=_FakeResolver(), challenge_runner=SimpleNamespace(resolve=resolve),
+        transport=httpx.MockTransport(lambda _: httpx.Response(
+            200, text=html + "<!-- private-body -->", headers={"content-type": "text/html"},
+        )),
+    )
+    with pytest.raises(question_llm.ImportStageError) as caught:
+        question_llm._fetch_page(fetcher, "https://zujuan.xkw.com/11p12345.html?token=private-url", None)
+    assert caught.value.code == "ZJW_SOURCE_RESTRICTED" and not caught.value.retryable
+    detail = caught.value.asset_diagnostic
+    assert detail["restriction_reason"] == reason and detail["http_status"] == 200
+    assert source_gate.restricted()
+    if reason == "javascript_challenge":
+        assert "challenge_runner_empty" in caplog.text
+    if reason == "challenge_runner_timeout":
+        assert reason in caplog.text
+    assert "private-" not in str(detail) + str(caught.value) + caplog.text
+    bad = ZjwQuestionFetchError("source_restricted", restriction_reason="private-body")
+    assert "restriction_reason" not in safe_diagnostic(bad)
+
+
+def test_paper_two_challenges_share_only_short_lived_tickets(monkeypatch, caplog):
+    from app.services.zjw import cookie_session, session_cookies
+
+    monkeypatch.setattr(collector, "MIN_CHALLENGE_RETRY_INTERVAL_SECONDS", 0)
+    clock = [1000.0]
+    monkeypatch.setattr(session_cookies, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], time=session_cookies.time.time,
+    ))
+    requests, agents = [], []
+    url = "https://zujuan.xkw.com/11p12345.html"
+
+    def resolve(**kwargs):
+        agents.append(kwargs["user_agent"])
+        return JavaScriptChallengeResult((
+            ChallengeCookie("acw_sc__v2", f"ticket-{len(agents)}"),
+            ChallengeCookie("user_token", "private-injected"),
+        ))
+
+    def handle(request):
+        assert request.headers["user-agent"] == cookie_session.PROBE_USER_AGENT
+        requests.append(request.headers.get("cookie", ""))
+        if len(requests) <= 2:
+            return httpx.Response(200, text=_waf_challenge_html(), headers=[
+                ("content-type", "text/html"),
+                ("set-cookie", "acw_tc=private-tc; Secure; Path=/"),
+                ("set-cookie", "sid=private-session; HttpOnly; Path=/"),
+                ("set-cookie", "other=private-foreign; Domain=other.example; Path=/"),
+                ("set-cookie", "wrong=private-path; Path=/elsewhere"),
+                ("set-cookie", "gone=private-deleted; Max-Age=0; Path=/"),
+                ("set-cookie", "user_token=private-overwrite; Path=/"),
+            ])
+        return httpx.Response(200, text="<p>ok</p>", headers={"content-type": "text/html"})
+
+    def load(header=None, *, share=True):
+        fetcher = QuestionFetcher(
+            resolver=_FakeResolver(), page_interval=lambda: 0, transport=httpx.MockTransport(handle),
+            challenge_runner=SimpleNamespace(resolve=resolve), share_challenge_cookies=share,
+        )
+        assert fetcher.fetch_html(url, header) == "<p>ok</p>"
+
+    session_cookies.clear_shared_challenge_cookies()
+    try:
+        with caplog.at_level(logging.INFO, logger="app.services.zjw"):
+            load("user_token=private-owner; acw_sc__v2=stale")
+            assert agents == [cookie_session.PROBE_USER_AGENT] * 2
+            for index in (1, 2):
+                assert set(requests[index].split("; ")) == {
+                    "user_token=private-owner", "sid=private-session", "acw_tc=private-tc", f"acw_sc__v2=ticket-{index}",
+                }
+            load(share=False)
+            assert not requests[-1]
+            clock[0] += session_cookies.CHALLENGE_COOKIE_TTL_SECONDS - 1
+            load()
+            assert set(requests[-1].split("; ")) == {"acw_sc__v2=ticket-2", "acw_tc=private-tc"}
+            clock[0] += 1
+            load()
+            assert not requests[-1]
+        assert "private-" not in caplog.text and "ticket-" not in caplog.text
+        assert len(requests) == 6
+    finally:
+        session_cookies.clear_shared_challenge_cookies()
+
+
+def test_persistent_paper_challenge_stops_after_two_hops(monkeypatch):
+    from app.services.zjw import source_gate
+
+    monkeypatch.setattr(collector, "MIN_CHALLENGE_RETRY_INTERVAL_SECONDS", 0)
+    requests = []
+
+    def handle(request):
+        requests.append(request.url.path)
+        return httpx.Response(200, text=_waf_challenge_html(), headers={"content-type": "text/html"})
+
+    fetcher = QuestionFetcher(
+        resolver=_FakeResolver(), transport=httpx.MockTransport(handle), page_interval=lambda: 0,
+        challenge_runner=SimpleNamespace(resolve=lambda **_: JavaScriptChallengeResult((
+            ChallengeCookie("acw_sc__v2", "ticket"),
+        ))),
+    )
+    with pytest.raises(ZjwQuestionFetchError) as caught:
+        fetcher.fetch_html("https://zujuan.xkw.com/11p12345.html", None)
+    assert len(requests) == 3 and source_gate.restricted()
+    assert caught.value.restriction_reason == "javascript_challenge"
+
+
+def test_page_cookie_scope_expiry_and_deletion_survive_followup_requests(monkeypatch):
+    from app.services.zjw import session_cookies
+
+    now = [1000]
+    monkeypatch.setattr(session_cookies, "time", SimpleNamespace(time=lambda: now[0]))
+    seen = []
+
+    def handle(request):
+        seen.append(request.headers.get("cookie", ""))
+        if request.url.path.endswith(".html"):
+            return httpx.Response(200, text="<p>ok</p>", headers=[
+                ("content-type", "text/html"),
+                ("set-cookie", "acw_tc=new; Path=/; Max-Age=5"),
+                ("set-cookie", "sid=gone; Path=/; Max-Age=0"),
+                ("set-cookie", "local=scoped; Path=/paper"),
+            ])
+        return httpx.Response(200, content=_PNG_1X1, headers={"content-type": "image/png"})
+
+    fetcher = QuestionFetcher(
+        resolver=_FakeResolver(), transport=httpx.MockTransport(handle), page_interval=lambda: 0,
+        share_challenge_cookies=False,
+    )
+    header = "user_token=owner; sid=stale; acw_tc=old"
+    host = "https://zujuan.xkw.com"
+    fetcher.fetch_html(host + "/paper/11p1.html", header)
+    fetcher.fetch_image(host + "/paper/1.png", header)
+    assert set(seen[-1].split("; ")) == {"user_token=owner", "acw_tc=new", "local=scoped"}
+    now[0] += 5
+    fetcher._answer_credentials(header, {"11"})
+    fetcher.fetch_image(host + "/paper-other/2.png", header)
+    assert seen[-1] == "user_token=owner"
+
+
+def test_runner_timeout_is_an_explicit_boolean_only():
+    parse = javascript_challenge._parse_runner_output
+    assert parse(b'{"ok":false,"timedOut":true}') == javascript_challenge.JavaScriptChallengeResult((), timed_out=True)
+    assert parse(b'{"ok":false,"timedOut":"true"}') is None
+    assert parse(b'{"ok":false}') is None
+
+
+def test_browser_ticket_path_expiry_and_server_revocation(monkeypatch):
+    from app.services.zjw import session_cookies as session
+
+    now = [1000]
+    monkeypatch.setattr(session, "time", SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0]))
+    session.clear_shared_challenge_cookies()
+    try:
+        result = javascript_challenge._parse_runner_output(b'''{"ok":true,"cookies":[
+            {"name":"acw_sc__v2","value":"scoped","domain":"zujuan.xkw.com","path":"/paper","expires":-1},
+            {"name":"acw_tc","value":"short","domain":"zujuan.xkw.com","path":"/","expires":1015}
+        ]}''')
+        jar = session.PageCookies(share=True)
+        assert jar.accept_script(result, "/paper/1")
+        assert jar.header("/paper/1") == "acw_sc__v2=scoped; acw_tc=short"
+        assert jar.header("/paper-other") == "acw_tc=short"
+        jar.publish()
+        assert session.PageCookies(share=True).header("/paper/1") == "acw_tc=short"
+        now[0] += 15
+        assert not session.PageCookies(share=True).header()
+        assert jar.accept(["acw_tc=rotated; Path=/; Max-Age=20"], "/")
+        jar.publish()
+        assert session.PageCookies(share=True).header() == "acw_tc=rotated"
+        jar.accept(["acw_tc=gone; Path=/; Max-Age=0"], "/")
+        jar.publish()
+        assert not session.PageCookies(share=True).header()
+    finally:
+        session.clear_shared_challenge_cookies()

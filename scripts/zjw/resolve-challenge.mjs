@@ -5,6 +5,7 @@ import { closeSync, readFileSync, writeSync } from "node:fs";
 
 const MAX_OUTPUT_BYTES = 4096;
 const FAILURE_RESULT = Object.freeze({ ok: false });
+const TIMEOUT_RESULT = Object.freeze({ ok: false, timedOut: true });
 const inputFd = fdArgument("input-fd");
 const outputFd = fdArgument("output-fd");
 
@@ -16,8 +17,8 @@ try {
   const rawInput = readFileSync(inputFd, "utf8");
   closeQuietly(inputFd);
   result = await resolveChallenge(parseInput(rawInput));
-} catch {
-  result = FAILURE_RESULT;
+} catch (error) {
+  result = error?.name === "TimeoutError" ? TIMEOUT_RESULT : FAILURE_RESULT;
 }
 writeResult(outputFd, result);
 closeQuietly(outputFd);
@@ -98,15 +99,21 @@ async function resolveChallenge({ url, html, userAgent }) {
       void popup.close().catch(() => undefined);
     });
 
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 4000 }).catch(() => undefined);
-    const didReload = await withTimeout(reloadSignal, 4000, false);
+    try {
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 4000 });
+    } catch (error) {
+      // 成功触发重载也可能中断初次导航，最终以拦截到的同页重载信号为准。
+      if (!reloadSettled && error?.name === "TimeoutError") return TIMEOUT_RESULT;
+    }
+    const didReload = await withTimeout(reloadSignal, 4000, null);
+    if (didReload === null) return TIMEOUT_RESULT;
     if (!didReload) {
       return FAILURE_RESULT;
     }
     const cookies = await context.cookies(url);
     return {
       ok: true,
-      cookies: cookies.map(({ name, value }) => ({ name, value }))
+      cookies: cookies.map(({ name, value, domain, path, expires }) => ({ name, value, domain, path, expires }))
     };
   } finally {
     if (context) {

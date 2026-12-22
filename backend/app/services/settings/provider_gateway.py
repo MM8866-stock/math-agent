@@ -18,7 +18,11 @@ from app.clients.concurrency_limiter import (
     get_outbound_concurrency_limiter,
 )
 from app.clients.provider_targets import credential_required
+from app.clients.split_constants import VISION_PURPOSE
 from app.clients.retry_policy import (
+    GATEWAY_RETRY_AFTER_LIMIT,
+    TRANSIENT_GATEWAY_STATUSES,
+    extract_retry_after_seconds,
     is_fallback_eligible_error,
     is_retryable_transport_error,
 )
@@ -861,11 +865,29 @@ class ModelProviderHttpGateway:
             )
             if fallback is None:
                 raise
+            delayed_fallback = False
+            if (
+                context.purpose == VISION_PURPOSE and context.require_confirmed_failure
+                and isinstance(primary_exc, httpx.HTTPStatusError)
+                and primary_exc.response.status_code in TRANSIENT_GATEWAY_STATUSES
+            ):
+                primary_url, backup_url = httpx.URL(api_url), httpx.URL(fallback.api_url)
+                if (primary_url.scheme, primary_url.host, primary_url.port) == (
+                    backup_url.scheme, backup_url.host, backup_url.port,
+                ):
+                    # 同一网关切换模型也要遵守来源等待窗口，不能靠备用超时预算延长等待。
+                    delay = max(1.0, extract_retry_after_seconds(primary_exc) or 0.0)
+                    if delay > GATEWAY_RETRY_AFTER_LIMIT or loop.time() + delay >= overall_deadline:
+                        raise
+                    await asyncio.sleep(delay)
+                    delayed_fallback = True
             remaining = overall_deadline - loop.time()
+            if delayed_fallback and remaining <= 0:
+                raise
             min_useful_budget = min(timeout_seconds * 0.25, 30.0)
             fallback_timeout = (
                 remaining
-                if remaining >= min_useful_budget
+                if delayed_fallback or remaining >= min_useful_budget
                 else min(timeout_seconds, _FALLBACK_EMERGENCY_TIMEOUT_CAP_SECONDS)
             )
             fallback_context = replace(

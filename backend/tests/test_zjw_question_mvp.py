@@ -11,7 +11,7 @@ from sqlalchemy.pool import NullPool
 
 from app.config import settings
 from app.models import ImportBatch, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper, QuestionCandidate
-from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError, _merge_cookies
+from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError
 from app.services.zjw.question_cookie import load_cookie_jar, ZjwCookieError
 from app.services.zjw import question_llm as pipeline
 from app.services.questions.source_review import build_source_comparison, load_current_bundle, read_source_material, assert_mineru_actor
@@ -66,7 +66,7 @@ def test_dynamic_answer_normal_permission_flow(allowed):
         with pytest.raises(ZjwQuestionFetchError, match="source_restricted"):
             fetcher.fetch_answer(DETAIL, "", "user_token=fake-token; bankId=11")
         assert len(requests) == 1
-    assert "user_token=original" in _merge_cookies("user_token=original", "user_token=other; challenge=ok")
+    assert "user_token=fake-token" in fetcher.page_cookie
 
 
 def test_cookie_owner_and_private_mode(monkeypatch, tmp_path):
@@ -478,8 +478,8 @@ def test_oversized_svg_is_rejected_before_rasterizing():
 
 
 @pytest.mark.asyncio
-async def test_model_rejected_http_request_retries_once(monkeypatch):
-    """验证模型瞬时 HTTP 失败只重试一次并返回结果。"""
+async def test_model_rejected_http_request_stops_after_first_success(monkeypatch):
+    """验证首次补试成功后不再继续请求。"""
     from unittest.mock import AsyncMock
     import asyncio
     import httpx
@@ -581,31 +581,6 @@ def test_xkw_editor_image_host_is_asset_only():
     assert is_supported_asset_host("img.xkw.com")
     assert not is_supported_asset_host("img.xkw.com.evil.example")
     assert not classify_source_url("https://img.xkw.com/11p123.html").accepted
-
-
-def test_student_edition_reuses_owner_cookie_when_available_and_falls_back_when_missing(db, monkeypatch):
-    """验证普通版在归属账号有本地 Cookie 时优先复用，不可用时回退匿名抓取。"""
-    from app.services.zjw.question_cookie import ZjwCookieError, ZjwCookieJar
-
-    job, _ = make_job(db)
-    batch = db.get(ImportBatch, job.batch_id)
-    seen_owners = []
-
-    def fake_load_ok(owner):
-        seen_owners.append(owner)
-        return ZjwCookieJar(headers={"zujuan.xkw.com": "user_token=ok; acw_tc=123"})
-
-    monkeypatch.setattr(pipeline, "load_cookie_jar", fake_load_ok)
-    jar = pipeline._optional_cookie_for(db, job)
-    assert seen_owners == [batch.created_by]
-    assert jar is not None
-    assert jar.header_for("zujuan.xkw.com") == "user_token=ok; acw_tc=123"
-
-    def fake_load_missing(_owner):
-        raise ZjwCookieError("组卷网授权 Cookie 文件不存在")
-
-    monkeypatch.setattr(pipeline, "load_cookie_jar", fake_load_missing)
-    assert pipeline._optional_cookie_for(db, job) is None
 
 
 def test_page_fetch_sends_browser_accept_headers_with_host_only_cookie(monkeypatch):

@@ -39,22 +39,20 @@ from app.services.zjw.collector import (
     SafeHtmlFetcher,
 )
 from app.services.zjw.javascript_challenge import (
-    MAX_COOKIE_HEADER_BYTES,
     JavaScriptChallengeResult,
     JavaScriptChallengeRunner,
     ZjwOfflineJavaScriptChallengeRunner,
-    build_cookie_header,
     resolve_javascript_challenge,
 )
-from app.services.zjw.question_cookie import ANSWER_IMAGE_HOST, PAGE_HOST
+from app.services.zjw.question_cookie import ANSWER_IMAGE_HOST, PAGE_HOST, ZjwCookieJar
 from app.services.zjw.question_figures import source_image_kind
 from app.services.zjw.asset_diagnostics import network_cause
 from app.services.zjw.restrictions import (
+    RESTRICTED_STATUS_REASONS,
     is_rate_limited_answer_image,
-    restriction_reason,
     restriction_reason_from_html,
 )
-from app.services.zjw.session_cookies import _parse_set_cookie
+from app.services.zjw.session_cookies import PageCookies, clear_shared_challenge_cookies
 from app.services.zjw.url_rules import STATIC_ASSET_HOSTS
 
 logger = logging.getLogger(__name__)
@@ -75,9 +73,6 @@ _FORMULA_CACHE_MAX_BYTES = 512 * 1024 * 1024
 _FORMULA_MAX_PIXELS = 8_000_000
 _FETCH_TIMEOUT_SECONDS = 50.0
 _CHALLENGE_RETRY_INTERVAL_SECONDS = MIN_CHALLENGE_RETRY_INTERVAL_SECONDS
-_CHALLENGE_COOKIE_NAMES = frozenset({"acw_sc__v2", "acw_sc__v3", "acw_tc"})
-_PROTECTED_AUTH_COOKIE_NAMES = frozenset({"user_token", "zujuan-core", "bankid"})
-_WAF_CHALLENGE_SCRIPT_MARKERS = ("acw_sc__v2", "acw_sc__v3", "aliyun_waf_")
 
 
 @dataclass(frozen=True)
@@ -382,70 +377,31 @@ class ZjwQuestionFetchError(RuntimeError):
     """组卷网题目抓取失败异常，携带错误码。"""
     def __init__(
         self, code: str, *, request_kind: str | None = None, http_status: int | None = None,
-        content_type=None, response_bytes=None, cause_code=None, attempt_number=None,
+        content_type=None, response_bytes=None, cause_code=None, attempt_number=None, restriction_reason=None,
     ) -> None:
         super().__init__(code)
         self.code = code
         self.content_type = content_type
         self.response_bytes = response_bytes
         self.cause_code = cause_code
+        self.restriction_reason = restriction_reason
         self.attempt_number = attempt_number
         self.request_kind = request_kind
         self.http_status = http_status
 
 
-def _is_challenge_cookie_name(name: str) -> bool:
-    lowered = name.lower()
-    return lowered in _CHALLENGE_COOKIE_NAMES or lowered.startswith("acw_")
+def is_missing_static_image(exc: ZjwQuestionFetchError, url: str) -> bool:
+    """只有已准入的静态题面图片返回明确 404 时才可逐题交人工。"""
+    return (
+        exc.code == "fetch_failed" and exc.request_kind == "image" and exc.http_status == 404
+        and (target := _parse_image_url(url)) is not None and target[0] in STATIC_ASSET_HOSTS
+    )
 
 
-def _strip_protected_auth_cookies(cookie_header: str | None) -> tuple[str, bool]:
-    """剔除挑战输出里的鉴权凭据键，返回安全 Cookie 头与是否含挑战类 Cookie。"""
-    cookies = SimpleCookie()
-    cookies.load(cookie_header or "")
-    parts: list[str] = []
-    has_challenge_cookie = False
-    for name, value in cookies.items():
-        if name.lower() in _PROTECTED_AUTH_COOKIE_NAMES:
-            continue
-        if _is_challenge_cookie_name(name):
-            has_challenge_cookie = True
-        parts.append(f"{name}={value.value}")
-    return "; ".join(parts), has_challenge_cookie
-
-
-def _extract_challenge_set_cookies(
-    set_cookie_headers: Sequence[str],
-    *,
-    request_path: str,
-) -> str | None:
-    """仅从同域 PAGE_HOST 的合法 Set-Cookie 响应头中提取存活的挑战类 Cookie。"""
-    if not set_cookie_headers:
-        return None
-    now = time.time()
-    extracted: dict[str, str] = {}
-    for raw_header in set_cookie_headers:
-        if not isinstance(raw_header, str) or not raw_header.strip():
-            continue
-        parsed = _parse_set_cookie(raw_header, request_path, now)
-        if parsed is None or parsed.domain != PAGE_HOST or not parsed.is_live(now):
-            continue
-        if not _is_challenge_cookie_name(parsed.name) or not parsed.value:
-            continue
-        path_prefix = parsed.path if parsed.path.endswith("/") else parsed.path + "/"
-        if request_path != parsed.path and not request_path.startswith(path_prefix):
-            continue
-        extracted[parsed.name] = parsed.value
-    if not extracted:
-        return None
-    header = "; ".join(f"{name}={value}" for name, value in extracted.items())
-    try:
-        encoded = header.encode("ascii")
-    except UnicodeEncodeError:
-        return None
-    if len(encoded) > MAX_COOKIE_HEADER_BYTES:
-        return None
-    return header
+def _restricted_body_reason(body: bytes) -> str | None:
+    html = body[:65536].decode("utf-8", errors="replace")
+    text = BeautifulSoup(html, "html.parser").get_text(" ", strip=True)
+    return restriction_reason_from_html(text, html)
 
 
 def _is_check_parse_javascript_challenge(body: bytes, content_type: str) -> str | None:
@@ -457,22 +413,8 @@ def _is_check_parse_javascript_challenge(body: bytes, content_type: str) -> str 
     html = body.decode("utf-8", errors="replace")
     if "<" not in html:
         return None
-    soup = BeautifulSoup(html, "html.parser")
-    visible_text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
-    # 明确包含验证码、登录失效或限流文案的受限页直接拒绝，不走挑战求解。
-    if restriction_reason(visible_text) is not None:
-        return None
-    reason = restriction_reason_from_html(visible_text, html)
-    if reason == "javascript_challenge":
-        return html
-    normalized_html = " ".join(html.lower().split())
-    if (
-        reason == "access_restricted"
-        and "<script" in normalized_html
-        and any(marker in normalized_html for marker in _WAF_CHALLENGE_SCRIPT_MARKERS)
-    ):
-        return html
-    return None
+    text = BeautifulSoup(html, "html.parser").get_text(" ", strip=True)
+    return html if restriction_reason_from_html(text, html) == "javascript_challenge" else None
 
 
 async def _await_challenge_resolution(
@@ -507,7 +449,8 @@ async def _await_challenge_resolution(
             if remaining <= 0:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-                return None
+                logger.warning("ZJW answer challenge_runner_timeout")
+                return JavaScriptChallengeResult((), timed_out=True)
             await asyncio.wait({task}, timeout=min(0.1, remaining))
         return task.result()
     except asyncio.CancelledError:
@@ -516,63 +459,18 @@ async def _await_challenge_resolution(
         raise
 
 
-def _merge_cookies(
-    authorization: str | None,
-    challenge: str | None,
-    *,
-    allow_auth_from_challenge: bool = True,
-) -> str:
-    cookies = SimpleCookie()
-    cookies.load(authorization or "")
-    existing_by_lower = {name.lower(): name for name in cookies}
-    # The challenge must not replace an authorization credential of the same name,
-    # while refreshed challenge cookies (e.g. acw_sc__v2/acw_sc__v3/acw_tc) supersede stale values.
-    extra = SimpleCookie()
-    extra.load(challenge or "")
-    for name, value in extra.items():
-        lowered = name.lower()
-        if not allow_auth_from_challenge and lowered in _PROTECTED_AUTH_COOKIE_NAMES:
-            continue
-        if _is_challenge_cookie_name(name):
-            existing_name = existing_by_lower.get(lowered)
-            if existing_name is not None and existing_name != name:
-                del cookies[existing_name]
-            cookies[name] = value.value
-            existing_by_lower[lowered] = name
-            continue
-        if lowered not in existing_by_lower:
-            cookies[name] = value.value
-            existing_by_lower[lowered] = name
-    return "; ".join(f"{name}={value.value}" for name, value in cookies.items())
-
-
 class _AuthorizedHtmlFetcher(SafeHtmlFetcher):
-    def __init__(self, cookie_header, **kwargs):
-        super().__init__(timeout_seconds=50, **kwargs)
-        self.cookie_header = cookie_header
+    def __init__(self, *, request_cookie, **kwargs):
+        super().__init__(**kwargs)
+        self._request_cookie = request_cookie
 
-    async def _fetch_once(self, client, url, *, cookie_header=None):
-        if cookie_header is not None:
-            self.cookie_header = _merge_cookies(
-                self.cookie_header,
-                cookie_header,
-                allow_auth_from_challenge=False,
-            )
+    async def _fetch_once(self, client, url, *, session):
+        path = urlsplit(url).path or "/"
         response = await _request_with_cookies(
-            url, cookie_header=self.cookie_header, kind="page", client=client,
+            url, cookie_header=lambda: self._request_cookie(session, path), kind="page", client=client,
             resolver=self._resolver,
         )
-        if response.set_cookies:
-            extracted = _extract_challenge_set_cookies(
-                response.set_cookies,
-                request_path=urlsplit(url).path or "/",
-            )
-            if extracted:
-                self.cookie_header = _merge_cookies(
-                    self.cookie_header,
-                    extracted,
-                    allow_auth_from_challenge=False,
-                )
+        session.accept(response.set_cookies, path)
         if response.content_type not in {"text/html", "application/xhtml+xml", "text/plain", "application/javascript", "text/javascript"}:
             raise ZjwQuestionFetchError(
                 "unexpected_content", request_kind="page", http_status=response.status_code,
@@ -585,24 +483,36 @@ class _AuthorizedHtmlFetcher(SafeHtmlFetcher):
 class QuestionFetcher:
     """Job-local session; no cookie or URL is stored in a job or model prompt."""
     def __init__(self, *, transport=None, resolver=None, challenge_runner=None, enable_disk_cache: bool | None = None,
-                 page_interval=None, check_page=None):
+                 page_interval=None, check_page=None, share_challenge_cookies: bool = True):
+        self.share_challenge_cookies = share_challenge_cookies
         self.page_interval = page_interval or (lambda: random.randint(10, 20))
         self.check_page = check_page
         self.transport = transport
         self.resolver = resolver or SystemPublicResolver()
         self.challenge_runner = challenge_runner
+        self.student_cookie_reader: Callable[[], ZjwCookieJar | None] | None = None
         self.page_cookie = None
         self.answer_base = None
         self._challenge_epoch = 0
         self._last_challenge_succeeded = False
+        self._last_challenge_timeout = False
         self._challenge_lock: asyncio.Lock | None = None
         self._challenge_lock_loop: asyncio.AbstractEventLoop | None = None
         # 注入测试 transport 时默认关闭磁盘缓存，避免污染或读取宿主 STORAGE_ROOT；真实运行时开启公式缓存。
         self._disk_cache_enabled = (transport is None) if enable_disk_cache is None else bool(enable_disk_cache)
         self._image_cache: dict[str, bytes] = {}
+        self._missing_static_images: set[str] = set()
         self._image_cache_bytes = 0
         self._answer_cache: dict[str, bytes] = {}
         self._answer_cache_bytes = 0
+
+    @property
+    def page_cookie(self) -> str:
+        return self._page_session.header()
+
+    @page_cookie.setter
+    def page_cookie(self, header: str | None) -> None:
+        self._page_session = PageCookies(header)
 
     def _get_challenge_lock(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
@@ -656,7 +566,7 @@ class QuestionFetcher:
         return bank, question
 
     def _answer_credentials(self, header: str | None, banks: set[str]) -> str:
-        self.page_cookie = _merge_cookies(header, self.page_cookie)
+        self._page_session = PageCookies(header, previous=self._page_session)
         cookies = SimpleCookie()
         cookies.load(self.page_cookie or "")
         user_token = cookies.get("user_token")
@@ -666,13 +576,13 @@ class QuestionFetcher:
             or not user_token.value
             or (cookie_bank and any(cookie_bank.value != bank for bank in banks))
         ):
-            raise ZjwQuestionFetchError("source_restricted", request_kind="session")
+            raise ZjwQuestionFetchError("source_restricted", request_kind="session", restriction_reason="login_required")
         return user_token.value
 
     async def _ensure_answer_base(self) -> str:
         if self.answer_base is not None:
             return self.answer_base
-        base_script = await self._html(f"https://{PAGE_HOST}/zujuan-api/base", self.page_cookie)
+        base_script = await self._html(f"https://{PAGE_HOST}/zujuan-api/base", None)
         found = re.search(r'''["']?answerAndParse["']?\s*[:=]\s*["']([^"']+)["']''', base_script)
         if not found:
             raise ZjwQuestionFetchError("answer_endpoint_unavailable")
@@ -707,7 +617,10 @@ class QuestionFetcher:
         key = cls._try_parse_answer_key(body)
         if key is None:
             source_gate.pause(retry_after)
-            raise ZjwQuestionFetchError("source_restricted", request_kind="json", http_status=status)
+            raise ZjwQuestionFetchError(
+                "source_restricted", request_kind="json", http_status=status,
+                restriction_reason=_restricted_body_reason(body),
+            )
         return key
 
     @staticmethod
@@ -729,6 +642,8 @@ class QuestionFetcher:
         self._image_cache_bytes += len(data)
 
     def _lookup_cached_image(self, url: str) -> bytes | None:
+        if url in self._missing_static_images:
+            raise ZjwQuestionFetchError("fetch_failed", request_kind="image", http_status=404, cause_code="http_error")
         if _is_memory_cacheable_image_url(url):
             cached = self._image_cache.get(url)
             if cached is not None:
@@ -740,34 +655,60 @@ class QuestionFetcher:
                 return disk
         return None
 
+    def _request_cookie(self, session: PageCookies, path: str, header: str | None = None) -> str:
+        """普通版鉴权只在发请求时合并，不进入可跨请求复用的页面会话。"""
+        if self.student_cookie_reader is not None:
+            jar = self.student_cookie_reader()
+            header = jar.header_for(PAGE_HOST) if jar else None
+        return session.header(path, authorization=header)
+
+    def _image_cookie(self, url: str, header: str | None) -> Callable[[], str]:
+        path = urlsplit(url).path or "/"
+        return lambda: self._request_cookie(self._page_session, path, header)
+
     def fetch_html(self, url, header):
         """抓取题目页 HTML。"""
         return run_fetch(self._html(url, header, paper=True))
 
     async def _html(self, url, header, *, paper=False):
-        self.page_cookie = _merge_cookies(header, self.page_cookie)
         total_attempts = len(_RETRY_DELAYS) + 1
         host = _safe_host(url)
         for attempt in range(total_attempts):
             fetcher = _AuthorizedHtmlFetcher(
-                self.page_cookie, transport=self.transport, resolver=self.resolver,
+                request_cookie=self._request_cookie,
+                timeout_seconds=_FETCH_TIMEOUT_SECONDS, transport=self.transport, resolver=self.resolver,
                 challenge_runner=self.challenge_runner,
             )
             # Single-question URLs are not paper discovery URLs; use the bounded
             # existing challenge flow after explicit host/public-IP validation.
             try:
                 with source_gate.page_policy(self.page_interval, check=self.check_page):
-                    async with source_gate.page_timeout(50) as deadline:
-                        response = await fetcher._fetch_with_client(url, deadline=deadline)
-                if paper:
-                    text = BeautifulSoup(response.html, "html.parser").get_text(" ", strip=True)
-                    if restriction_reason_from_html(text, response.html):
-                        source_gate.pause(response.headers.get("retry-after"))
-                        raise ZjwQuestionFetchError("source_restricted", request_kind="page",
-                                                    http_status=response.status_code)
-                self.page_cookie = fetcher.cookie_header
-                return response.html
+                    async with source_gate.page_timeout(_FETCH_TIMEOUT_SECONDS) as deadline:
+                        if urlsplit(url).port not in (None, 443):
+                            raise ZjwQuestionFetchError("unapproved_target", request_kind="page")
+                        session = PageCookies(
+                            header, previous=self._page_session,
+                            share=paper and self.share_challenge_cookies,
+                        )
+                        response = await fetcher._fetch_with_client(
+                            url, deadline=deadline, session=session,
+                        )
+                    reason = response.restriction_reason
+                    if paper and reason is None:
+                        text = BeautifulSoup(response.html, "html.parser").get_text(" ", strip=True)
+                        reason = restriction_reason_from_html(text, response.html)
+                    if reason:
+                        if paper:
+                            source_gate.pause(response.headers.get("retry-after"))
+                        raise ZjwQuestionFetchError(
+                            "source_restricted", request_kind="page" if paper else "answer_endpoint",
+                            http_status=response.status_code, restriction_reason=reason,
+                        )
+                    self._page_session = session
+                    return response.html
             except ZjwQuestionFetchError as exc:
+                if paper and self.share_challenge_cookies and exc.code == "source_restricted":
+                    clear_shared_challenge_cookies()
                 exc.attempt_number = attempt + 1
                 if (exc.code == "fetch_failed" and exc.http_status in {None, *_RETRYABLE_HTTP_STATUS}
                         and exc.cause_code not in {"tls", "unapproved_target"} and attempt < len(_RETRY_DELAYS)
@@ -818,15 +759,24 @@ class QuestionFetcher:
         async def download():
             return await fetch_image(
                 url, transport=self.transport, resolver=self.resolver,
-                cookie_header=(_merge_cookies(header, self.page_cookie) or None) if urlsplit(url).hostname == PAGE_HOST else None,
+                cookie_header=self._image_cookie(url, header),
             )
 
         data = run_fetch(self._load_image(url, download))
         self._remember_image(url, data)
         return data
 
-    async def _load_image(self, url, download, *, deadline=None, cancel_requested=None, receipt=None):
+    async def _load_image(self, url, fetch, *, deadline=None, cancel_requested=None, receipt=None):
         """同一公式只允许一个下载者，等候方拿锁后重新验证磁盘原图。"""
+        async def download():
+            try:
+                return await fetch()
+            except ZjwQuestionFetchError as exc:
+                # 仅任务内记忆确定的静态死链，预取之后按题消费时不再发起同一请求。
+                if is_missing_static_image(exc, url) and len(self._missing_static_images) < _MAX_MEMORY_CACHE_ENTRIES:
+                    self._missing_static_images.add(url)
+                raise
+
         target = _formula_cache_path(url) if self._disk_cache_enabled else None
         if target is None:
             return await download()
@@ -892,7 +842,7 @@ class QuestionFetcher:
             parsed = _parse_image_url(url)
             if parsed is None:
                 continue
-            if self._lookup_cached_image(url) is not None:
+            if url in self._missing_static_images or self._lookup_cached_image(url) is not None:
                 continue
             by_target.setdefault(parsed, []).append(url)
 
@@ -913,7 +863,6 @@ class QuestionFetcher:
                 )
                 if target is None:
                     continue
-                cookie_for_host = (_merge_cookies(header, self.page_cookie) or None) if host == PAGE_HOST else None
                 transport = self.transport or PinnedAsyncHTTPTransport(
                     target,
                     max_connections=_IMAGE_POOL_CONCURRENCY,
@@ -935,7 +884,7 @@ class QuestionFetcher:
                                     client,
                                     url,
                                     target=target,
-                                    cookie_header=cookie_for_host,
+                                    cookie_header=self._image_cookie(url, header),
                                     deadline=deadline,
                                     cancel_requested=cancel_requested,
                                     semaphore=semaphore,
@@ -965,7 +914,7 @@ class QuestionFetcher:
         url: str,
         *,
         target,
-        cookie_header: str | None,
+        cookie_header: str | Callable[[], str | None] | None,
         deadline: float,
         cancel_requested: Callable[[], bool] | None,
         semaphore: asyncio.Semaphore,
@@ -1070,7 +1019,7 @@ class QuestionFetcher:
         url: str,
         *,
         target,
-        cookie_header: str | None,
+        cookie_header: str | Callable[[], str | None] | None,
         deadline: float | None = None,
         cancel_requested: Callable[[], bool] | None,
         receipt=None,
@@ -1223,7 +1172,9 @@ class QuestionFetcher:
 
             loop = asyncio.get_running_loop()
             challenge_budget = deadline - CHALLENGE_CLEANUP_RESERVE_SECONDS - loop.time()
+            self._last_challenge_timeout = challenge_budget <= 0
             if challenge_budget <= 0:
+                logger.warning("ZJW answer challenge_runner_timeout")
                 self._challenge_epoch += 1
                 self._last_challenge_succeeded = False
                 return False
@@ -1241,38 +1192,15 @@ class QuestionFetcher:
                 timeout=challenge_budget,
                 cancel_requested=cancel_requested,
             )
-            cookie_header = build_cookie_header(challenge_result)
-            if cookie_header is None:
-                logger.warning("ZJW check_ques_parse challenge failed: host=%s reason=runner_failed", PAGE_HOST)
-                self._challenge_epoch += 1
-                self._last_challenge_succeeded = False
-                return False
-
-            sanitized_cookie, has_challenge_cookie = _strip_protected_auth_cookies(cookie_header)
-            if not sanitized_cookie:
-                logger.warning("ZJW check_ques_parse challenge failed: host=%s reason=no_usable_cookie", PAGE_HOST)
-                self._challenge_epoch += 1
-                self._last_challenge_succeeded = False
-                return False
-
-            set_cookie_header = _extract_challenge_set_cookies(
-                set_cookies,
-                request_path=urlsplit(url).path or "/",
-            )
-            merged_cookie = self.page_cookie
-            if set_cookie_header:
-                merged_cookie = _merge_cookies(
-                    merged_cookie,
-                    set_cookie_header,
-                    allow_auth_from_challenge=False,
-                )
-            merged_cookie = _merge_cookies(
-                merged_cookie,
-                sanitized_cookie,
-                allow_auth_from_challenge=False,
-            )
-            if merged_cookie == self.page_cookie and not has_challenge_cookie and not set_cookie_header:
-                logger.warning("ZJW check_ques_parse challenge failed: host=%s reason=cookie_unchanged", PAGE_HOST)
+            session = PageCookies(previous=self._page_session)
+            request_path = urlsplit(url).path or "/"
+            session.accept(set_cookies, request_path)
+            if not session.accept_script(challenge_result, request_path):
+                self._last_challenge_timeout = isinstance(challenge_result, JavaScriptChallengeResult) and challenge_result.timed_out
+                if self._last_challenge_timeout:
+                    logger.warning("ZJW answer challenge_runner_timeout")
+                else:
+                    logger.warning("ZJW answer challenge_runner_empty")
                 self._challenge_epoch += 1
                 self._last_challenge_succeeded = False
                 return False
@@ -1291,7 +1219,7 @@ class QuestionFetcher:
                     self._last_challenge_succeeded = False
                     return False
 
-            self.page_cookie = merged_cookie
+            self._page_session = session
             self._challenge_epoch += 1
             self._last_challenge_succeeded = True
             logger.info("ZJW check_ques_parse challenge resolved: host=%s", PAGE_HOST)
@@ -1310,7 +1238,10 @@ class QuestionFetcher:
         cancel_requested: Callable[[], bool] | None = None,
     ) -> str:
         """执行 check_ques_parse 授权检查；命中 WAF JS 挑战时单飞续签并仅重试一次。"""
-        async def _post_once(cookie_header: str | None) -> _HttpResponse:
+        def cookie_header() -> str:
+            return self._page_session.header(urlsplit(check_url).path or "/")
+
+        async def _post_once() -> _HttpResponse:
             if page_client is not None:
                 try:
                     return await _stream_on_client_with_cookies(
@@ -1342,7 +1273,7 @@ class QuestionFetcher:
             )
 
         seen_epoch = self._challenge_epoch
-        response = await _post_once(self.page_cookie)
+        response = await _post_once()
         key = self._try_parse_answer_key(response.body)
         if key is not None:
             return key
@@ -1352,6 +1283,7 @@ class QuestionFetcher:
             source_gate.pause(response.retry_after)
             raise ZjwQuestionFetchError(
                 "source_restricted", request_kind="json", http_status=response.status_code,
+                restriction_reason=_restricted_body_reason(response.body),
                 content_type=response.content_type, response_bytes=len(response.body),
             )
 
@@ -1370,12 +1302,13 @@ class QuestionFetcher:
             source_gate.pause(response.retry_after)
             raise ZjwQuestionFetchError(
                 "source_restricted", request_kind="json", http_status=response.status_code,
+                restriction_reason="challenge_runner_timeout" if self._last_challenge_timeout else "javascript_challenge",
                 content_type=response.content_type, response_bytes=len(response.body),
             )
 
         if cancel_requested is not None and cancel_requested():
             raise ZjwQuestionFetchError("cancelled")
-        retry_response = await _post_once(self.page_cookie)
+        retry_response = await _post_once()
         return self._answer_key(
             retry_response.body, status=retry_response.status_code, retry_after=retry_response.retry_after,
         )
@@ -1628,8 +1561,10 @@ async def _stream_on_client_with_cookies(client, url, *, target, cookie_header, 
         if kind == "page":
             headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
             headers["Accept-Language"] = "zh-CN,zh;q=0.9"
-        if cookie_header and target.hostname == PAGE_HOST:
-            headers["Cookie"] = cookie_header
+        if target.hostname == PAGE_HOST:
+            current_header = cookie_header() if callable(cookie_header) else cookie_header
+            if current_header:
+                headers["Cookie"] = current_header
         if referer:
             headers["Referer"] = referer
         client.cookies.clear()
@@ -1637,9 +1572,12 @@ async def _stream_on_client_with_cookies(client, url, *, target, cookie_header, 
             content_type = response.headers.get("content-type", "").split(";", 1)[0].lower().strip()
             if response.is_redirect:
                 raise ZjwQuestionFetchError("unsafe_redirect", request_kind=kind, http_status=response.status_code, content_type=content_type)
-            if response.status_code in {401, 403, 429}:
+            if response.status_code in RESTRICTED_STATUS_REASONS:
                 source_gate.pause(response.headers.get("retry-after"))
-                raise ZjwQuestionFetchError("source_restricted", request_kind=kind, http_status=response.status_code, content_type=content_type)
+                raise ZjwQuestionFetchError(
+                    "source_restricted", request_kind=kind, http_status=response.status_code, content_type=content_type,
+                    restriction_reason=RESTRICTED_STATUS_REASONS[response.status_code],
+                )
             if response.status_code in _RETRYABLE_HTTP_STATUS:
                 raise _TransientFetchError(
                     f"http_{response.status_code}", http_status=response.status_code,
@@ -1660,12 +1598,11 @@ async def _stream_on_client_with_cookies(client, url, *, target, cookie_header, 
                         content_type=content_type, response_bytes=len(body),
                     )
             if kind == "image" and (content_type == "text/html" or b"<html" in body[:160].lower()):
-                preview = body[:65536].decode("utf-8", errors="replace")
-                if restriction_reason_from_html(preview, preview):
+                if reason := _restricted_body_reason(body):
                     source_gate.pause(response.headers.get("retry-after"))
                     raise ZjwQuestionFetchError(
                         "source_restricted", request_kind=kind, http_status=response.status_code,
-                        content_type=content_type, response_bytes=len(body),
+                        content_type=content_type, response_bytes=len(body), restriction_reason=reason,
                     )
             set_cookies = tuple(response.headers.get_list("set-cookie")) if target.hostname == PAGE_HOST else ()
             return _HttpResponse(

@@ -124,6 +124,12 @@ def sanitize_html_fragment(html: str, *, base_url: str | None = None) -> Sanitiz
             if attr_key.startswith("on"):
                 warnings.append(f"removed_event_attr:{attr_key}")
                 continue
+            if name == "img" and attr_key in {"data-latex", "latex"}:
+                # 只保留来源明确声明的公式文本，缺图时作为转义文本展示。
+                formula = _attr_to_text(attr_value).strip()
+                if formula and len(formula) <= 4096:
+                    cleaned_attrs[attr_key] = formula
+                continue
             if attr_key not in ALLOWED_ATTRS:
                 continue
             # Missing-asset metadata is derived below from the sanitized src. Never

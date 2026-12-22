@@ -215,3 +215,5 @@ def test_manual_pause_keeps_current_materials_but_holds_new_papers():
     with pytest.raises(fetch.ZjwQuestionFetchError, match="source_restricted"):
         client.fetch_image(FORMULA.replace("shared", "other"), None)
     assert calls == [FORMULA]
+
+

@@ -9,6 +9,8 @@ from email.utils import parsedate_to_datetime
 
 import httpx
 
+TRANSIENT_GATEWAY_STATUSES = frozenset({429, 502, 503})
+GATEWAY_RETRY_AFTER_LIMIT = 30.0
 TRANSIENT_STREAM_ERROR_CODES = frozenset({"incomplete_sse_stream", "sse_stream_error"})
 
 

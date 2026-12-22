@@ -72,7 +72,8 @@ def test_known_rate_limit_digests_and_helper(monkeypatch):
     assert restrictions.is_rate_limited_answer_image(normal_png) is False
 
 
-def test_question_fetcher_aborts_on_rate_limit_image_and_skips_cache(monkeypatch):
+@pytest.mark.parametrize("prefetch", [False, True])
+def test_question_fetcher_aborts_on_rate_limit_image_and_skips_cache(monkeypatch, prefetch):
     """单题抓取与预取遇到风控拦截图时均立即以 rate_limited 失败，且不写入答案缓存。"""
     bogus_png = _png(120, 24, rect_fill=(0.9, 0.1, 0.1))
     monkeypatch.setattr(
@@ -101,8 +102,12 @@ def test_question_fetcher_aborts_on_rate_limit_image_and_skips_cache(monkeypatch
     fetcher.page_cookie = "challenge=ok"
     cookie = "user_token=fake-token; bankId=11"
 
+    # 两条路径都从独立的未暂停环境开始，首次命中风控后所有后续请求都应被拦下。
     with pytest.raises(ZjwQuestionFetchError) as exc_info:
-        fetcher.fetch_answer(DETAIL, "", cookie)
+        if prefetch:
+            fetcher.prefetch_answers([DETAIL, DETAIL_2], cookie)
+        else:
+            fetcher.fetch_answer(DETAIL, "", cookie)
     assert exc_info.value.code == "rate_limited"
     assert exc_info.value.request_kind == "image"
     assert exc_info.value.http_status == 200
