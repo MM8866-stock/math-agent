@@ -908,6 +908,30 @@ def _classify_response(
         return ("expired" if restriction == "login_required" else "restricted"), restriction
     if status != 200:
         return "pending", "request_failed"
+    if body.lstrip().startswith("<"):
+        return _classify_probe_html(body)
+    return "pending", "unconfirmed"
+
+
+def _classify_probe_html(body: str) -> tuple[CheckedStatus, ProbeReason | None]:
+    """仅处理 /zujuan-api/user 的独立提示或挑战页，HTML 永远不能证明已登录。"""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(body, "html.parser")
+    content = soup.body or soup
+    text = content.get_text(" ", strip=True).casefold().rstrip("。！!")
+    if text in {"请先登录", "登录已失效", "login required", "session expired"}:
+        return "expired", "login_required"
+    if text in {"请输入验证码", "人机验证", "captcha"}:
+        return "restricted", "captcha_required"
+    for hidden in content.select("textarea[hidden]"):
+        if hidden.get_text(strip=True) in {"acw_sc__v2", "acw_sc__v3"}:
+            return "restricted", "access_restricted"
+    if not text:
+        for script in soup.find_all("script"):
+            code = script.string or ""
+            if re.search(r"\bfunction\s+check\s*\(\s*\)", code) and re.search(r"\bdocument\.cookie\s*=", code):
+                return "restricted", "javascript_challenge"
     return "pending", "unconfirmed"
 
 

@@ -721,7 +721,10 @@ def test_manual_pause_and_source_restriction_apply_across_processes(tmp_path):
 # 真实入口接线：模拟 HTTP 观察名额、重试计数、预取与缓存
 # ---------------------------------------------------------------------------
 
-PAGE_HTML = "<html><body><section class='exam-box'>组卷网模拟试卷</section></body></html>"
+PAGE_HTML = (
+    "<html><body><section class='exam-box'>组卷网模拟试卷"
+    "<div class='tk-quest-item'><div class='exam-item__cnt'>1. 求值。</div></div></section></body></html>"
+)
 ANSWER_BASE = "https://imzujuan.xkw.com/answer"
 ANSWER_HEADER = "user_token=probe-token; bankId=11"
 

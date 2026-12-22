@@ -231,6 +231,18 @@ async def test_non_authenticated_responses_never_write_cookies(
     assert len(network.requests) == 1
 
 
+@pytest.mark.parametrize(("body", "expected"), [
+    ("<body><p>请先登录！</p></body>", ("expired", "login_required")),
+    ("<body>请输入验证码。</body>", ("restricted", "captcha_required")),
+    ("<body>例题中出现了「请输入验证码」</body>", ("pending", "unconfirmed")),
+    ("<body>这不是登录提示，请先登录只是示例。</body>", ("pending", "unconfirmed")),
+    ("<body><p>登录成功</p></body>", ("pending", "unconfirmed")),
+    ("<body><script>function check(){return true}</script></body>", ("pending", "unconfirmed")),
+])
+def test_probe_html_only_recognizes_standalone_prompts(body, expected):
+    assert cookie_session._classify_probe_html(body) == expected
+
+
 @pytest.mark.parametrize("failed_status", [401, 403])
 async def test_beat_pauses_failed_version_manual_runs_and_changed_mtime_resumes(
     cookie_file, network, failed_status,
