@@ -34,6 +34,7 @@ from app.models import (
     QuestionCandidate,
     QuestionQuality,
     QuestionType,
+    ReviewedFigurePairProof,
 )
 from app.services.imports.ai_review_recovery import (
     assert_recovery_current_sync,
@@ -65,7 +66,7 @@ from app.services.questions.import_identity import (
     deterministic_group_compatible,
     deterministic_keys_match,
     eligible_target_for,
-    reviewed_figure_pairs,
+    unreviewed_figure_twin,
     semantic_bucket_md5,
     semantic_keys,
     inspect_question_images,
@@ -692,13 +693,14 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
                 sample.update({key: value for key, value in extra.items() if value is not None})
                 figure_diagnostic_samples.append(sample)
 
+        has_proofs = model_target is None and db.scalar(select(select(ReviewedFigurePairProof.id).exists()))
         for cand in target_cands:
             proxy = _prepare_candidate_proxy(cand, paper=paper, job=job)
             if proxy.question_type in (None, QuestionType.unknown):
                 continue
             if any(isinstance(fig, dict) and fig.get("role") == "stem" for fig in proxy.figures or []):
                 figure_candidates += 1
-            elif model_target is None and not reviewed_figure_pairs(ctx):
+            elif model_target is None and not has_proofs:
                 continue
             proxies.append((cand, proxy, semantic_bucket_md5(proxy.stem_text)))
             for fig in proxy.figures or []:
@@ -787,14 +789,15 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
                         continue
                     bq_imgs = tuple((item.option_label, item.digest) for item in bq_details)
                     if bq_imgs != cand_images:
-                        if (
-                            len(bq_imgs) != len(cand_images)
-                            and eligible_target_for(proxy, bq)
-                            and deterministic_keys_match(ctx, cand_formal, _key(db, bq, ctx=ctx, images_override=bq_imgs))
-                        ):
-                            det_hits.append(bq)
-                            reviewed_target = bq.id
-                            continue
+                        if len(bq_imgs) != len(cand_images):
+                            other_key = _key(db, bq, ctx=ctx, images_override=bq_imgs)
+                            matched = deterministic_keys_match(db, ctx, cand_formal, other_key, root_id=bq.id)
+                            if unreviewed_figure_twin(cand_formal, other_key, matched=matched):
+                                diff_reasons.add("figure_count_twin_unreviewed")
+                            if matched and eligible_target_for(proxy, bq):
+                                det_hits.append(bq)
+                                reviewed_target = bq.id
+                                continue
                         if policy != "none" or bq_imgs:
                             reason = figure_difference_reason(cand_images, bq_imgs)
                             diff_reasons.add(reason)
@@ -868,6 +871,10 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
                         diff_reasons=sorted(diff_reasons)[:5] or None,
                         **block_extra,
                     )
+                    continue
+
+                if "figure_count_twin_unreviewed" in diff_reasons:
+                    _record_figure_diagnostic("figure_count_twin_unreviewed", cand, figure_count=0)
                     continue
 
                 if model_target is None:

@@ -634,7 +634,7 @@ def test_math_figures_use_rules_only(sync_session_factory, tmp_path, monkeypatch
                           if row["candidate_id"] == str(cand.id))
             assert sample["reason"] == {
                 "one_pixel": "figure_pixel_mismatch",
-                "missing": "missing_figure_on_candidate",
+                "missing": "figure_count_twin_unreviewed",
                 "option": "option_figure_skipped",
                 "order": "figure_order_changed",
                 "extra": "figure_count_mismatch",
@@ -654,9 +654,8 @@ def test_reviewed_count_rules_at_preview_and_publish(
     sync_session_factory, tmp_path, monkeypatch, stored, incoming, revoke
 ):
     from app.config import settings
-    from app.services.imports.stages.deduplicate import _prepare_candidate_proxy
-    from app.services.questions.import_identity import _key
-    from tests.test_import_identity import _marked_png, _seed_image_figure, _write_count_proofs
+    from app.models import Question
+    from tests.test_import_identity import _marked_png, _seed_image_figure, _write_count_proof
 
     _stub_enqueues(monkeypatch)
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
@@ -674,10 +673,12 @@ def test_reviewed_count_rules_at_preview_and_publish(
                                  kind="active", embedding_version=None, copy_embedding=False)
         paper, job = _seed_job(db, "核图卷")
         cand = make(job, incoming)
-        path = _write_count_proofs(tmp_path, (
-            _key(db, _prepare_candidate_proxy(original, paper=p0, job=j0)),
-            _key(db, _prepare_candidate_proxy(cand, paper=paper, job=job)),
-        ))
+        ph, jh = _seed_job(db, "历史卷", stage=ImportJobStage.routing)
+        old = publish_candidate(db, candidate=make(jh, incoming), paper_id=ph.id, job_id=jh.id,
+                                kind="active", embedding_version=None, copy_embedding=False)
+        alias = db.get(Question, old.question_id)
+        alias.merged_into_id = root.question_id
+        proof = _write_count_proof(db, db.get(Question, root.question_id), alias)
         db.commit()
         run_deduplicating(db, job.id)
         db.refresh(job)
@@ -686,18 +687,18 @@ def test_reviewed_count_rules_at_preview_and_publish(
         assert result["stats"]["deterministic_ready"] == 1
         assert result["stats"]["figure_diagnostics"]["figure_reviewed_count_match"] == 1
         if revoke:
-            path.unlink()
+            db.delete(proof)
         db.commit()
         publication = publish_candidate(db, candidate=cand, paper_id=paper.id, job_id=job.id,
                                         kind="active", embedding_version=None, copy_embedding=False)
         assert (publication.question_id == root.question_id) is not revoke
 
 
-def test_old_semantic_receipt_cannot_override_new_reviewed_target(sync_session_factory, tmp_path, monkeypatch):
+@pytest.mark.parametrize("reviewed", [True, False])
+def test_old_semantic_receipt_cannot_override_figure_twin(sync_session_factory, tmp_path, monkeypatch, reviewed):
     from app.config import settings
-    from app.services.imports.stages.deduplicate import _prepare_candidate_proxy
-    from app.services.questions.import_identity import _key
-    from tests.test_import_identity import _marked_png, _seed_image_figure, _write_count_proofs
+    from app.models import Question
+    from tests.test_import_identity import _marked_png, _seed_image_figure, _write_count_proof
 
     _stub_enqueues(monkeypatch)
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
@@ -726,10 +727,30 @@ def test_old_semantic_receipt_cannot_override_new_reviewed_target(sync_session_f
         new.figures = [_seed_image_figure(db, tmp_path, job_id=j1.id, data=_marked_png())]
         image_root = publish(new, p1, j1)
         assert image_root.created_question
-        _write_count_proofs(tmp_path, (
-            _key(db, _prepare_candidate_proxy(new, paper=p1, job=j1)),
-            _key(db, _prepare_candidate_proxy(cand, paper=paper, job=job)),
-        ))
+        if reviewed:
+            ph, jh = _seed_job(db, "历史卷", stage=ImportJobStage.routing)
+            old = publish(_add_cand(db, jh, stem_text=cand.stem_text, answer_text="2"), ph, jh)
+            alias = db.get(Question, old.question_id)
+            alias.merged_into_id = image_root.question_id
+            _write_count_proof(db, db.get(Question, image_root.question_id), alias)
+        else:
+            _, next_job = _seed_job(db, "另一待查卷")
+            _add_cand(db, next_job, stem_text=cand.stem_text, answer_text="2")
+            db.commit()
+
+            class NoCalls:
+                async def chat(self, **kwargs):
+                    pytest.fail("未核图的同文题不应送模")
+
+            run_deduplicating(db, next_job.id, gateway=NoCalls())
+            db.refresh(next_job)
+            output = next_job.stage_outputs["deduplicating"]
+            assert not output["semantic_matches"]
+            assert output["stats"]["figure_diagnostics"]["figure_count_twin_unreviewed"] == 1
         db.commit()
         result = publish(cand, paper, job)
-        assert result.question_id == image_root.question_id != text_root.question_id
+        if reviewed:
+            assert result.question_id == image_root.question_id != text_root.question_id
+        else:
+            assert result.created_question
+            assert result.question_id not in (image_root.question_id, text_root.question_id)

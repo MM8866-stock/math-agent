@@ -11,6 +11,7 @@ import fitz
 from app.services.imports.limits import MAX_RENDER_PIXELS
 
 MATH_SUBJECTS = frozenset({"math", "数学"})
+FIGURE_IDENTITY_VERSION = "white-rgb-sha256-v1"
 PIXEL_DIGEST_PREFIX = "rgb-sha256:"
 MAX_MATH_IMAGE_PIXELS = MAX_RENDER_PIXELS
 _BLOCK_GRID = 8

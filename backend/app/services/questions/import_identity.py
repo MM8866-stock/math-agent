@@ -7,12 +7,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from hashlib import md5, sha256
 import json
-import logging
 import re
 from uuid import UUID
 
-from sqlalchemy import event, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy import event, func, select, text
+from sqlalchemy.orm import Session, aliased
 
 from app.config import settings
 from app.models import (
@@ -25,11 +24,13 @@ from app.models import (
     QuestionFigureReference,
     QuestionQuality,
     QuestionType,
+    ReviewedFigurePairProof,
 )
 from app.services.composer_snapshots.storage import read_storage_bytes, validate_image
 from app.services.imports.limits import MAX_ASSET_BYTES
 from app.services.paper_composer.eligibility import explicit_high_school_math
 from app.services.questions.figure_identity import (
+    FIGURE_IDENTITY_VERSION,
     MathImageFingerprint,
     figure_policy,
     is_math_subject,
@@ -76,8 +77,6 @@ _SEMANTIC_BUCKET = text(f"{_SEMANTIC_BUCKET_SQL_EXPR} = md5(:bucket)")
 _SEMANTIC_BUCKET_ANY = text(f"{_SEMANTIC_BUCKET_SQL_EXPR} = ANY(:bucket_md5s)")
 _WORDING_DROP = str.maketrans("", "", "已知若试的值")
 _CTX_KEY = "_import_identity_ctx"
-_REVIEWED_PAIRS_KEY = "dedup/reviewed_figure_pairs_v1.json"
-_logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -91,7 +90,7 @@ class _ImportIdentityContext:
     """绑定到当前事务的轻量缓存：去重锁往返、批量分桶预取与磁盘题图核验记忆化。"""
 
     transaction: object
-    reviewed_figure_pairs: frozenset[str] | None = None
+    proof_matches: dict[tuple[str, UUID], tuple[UUID, UUID] | None] = field(default_factory=dict)
     locked_keys: set[int] = field(default_factory=set)
     # (import_job_id, target_id) -> 同一事务中本卷已通过锁内核验的归档
     verified_groups: dict[tuple[UUID, UUID], _VerifiedGroup] = field(default_factory=dict)
@@ -616,38 +615,17 @@ def reviewed_figure_pair_digest(strict_key: tuple, left_images: tuple, right_ima
     ):
         raise ValueError("核图凭证仅适用于数学题干图张数不同的题对")
     return _snapshot_hash({
-        "version": 1,
+        "identity_version": IDENTITY_VERSION,
+        "figure_version": FIGURE_IDENTITY_VERSION,
         "identity": strict_key[:-1],
         "ordered_images": sorted((left_images, right_images), key=len),
     })
 
 
-def reviewed_figure_pairs(ctx: _ImportIdentityContext) -> frozenset[str]:
-    """每事务只读一次本地凭证。未配置或任一条损坏时整份停用，原严格规则仍可用。"""
-    if ctx.reviewed_figure_pairs is None:
-        try:
-            raw = read_storage_bytes(
-                storage_root=settings.STORAGE_ROOT, storage_key=_REVIEWED_PAIRS_KEY, max_bytes=4 * 1024 * 1024
-            )
-            payload = json.loads(raw.decode("utf-8"))
-            if (
-                not isinstance(payload, dict)
-                or set(payload) != {"version", "pairs"}
-                or type(payload["version"]) is not int
-                or payload["version"] != 1
-                or not isinstance(payload["pairs"], list)
-                or not all(isinstance(d, str) and re.fullmatch("[0-9a-f]{64}", d) for d in payload["pairs"])
-            ):
-                raise ValueError("核图凭证格式不合法")
-            ctx.reviewed_figure_pairs = frozenset(payload["pairs"])
-        except (BusinessError, ValueError, RecursionError) as exc:
-            if not isinstance(exc.__cause__, FileNotFoundError):
-                _logger.warning("本事务停用题图张数复核凭证：%s", type(exc).__name__)
-            ctx.reviewed_figure_pairs = frozenset()
-    return ctx.reviewed_figure_pairs
-
-
-def deterministic_keys_match(ctx: _ImportIdentityContext, left: tuple | None, right: tuple | None) -> bool:
+def deterministic_keys_match(
+    db: Session, ctx: _ImportIdentityContext, left: tuple | None, right: tuple | None, *, root_id: UUID,
+    member_ids: set[UUID] | None = None,
+) -> bool:
     """严格相等或有直接核图凭证；绝不由第三种图片组合推导等价。"""
     if left is None or right is None or left[:-1] != right[:-1]:
         return False
@@ -660,8 +638,37 @@ def deterministic_keys_match(ctx: _ImportIdentityContext, left: tuple | None, ri
         return True
     if len(a) == len(b):
         return False
-    proofs = reviewed_figure_pairs(ctx)
-    return bool(proofs) and reviewed_figure_pair_digest(left, a, b) in proofs
+    digest = reviewed_figure_pair_digest(left, a, b)
+    cache_key = (digest, root_id)
+    if cache_key not in ctx.proof_matches:
+        short, long = aliased(Question), aliased(Question)
+        proof = ReviewedFigurePairProof
+        bound = (
+            select(proof.short_question_id, proof.long_question_id)
+            .join(short, short.id == proof.short_question_id)
+            .join(long, long.id == proof.long_question_id)
+            .where(
+                proof.digest == digest,
+                func.coalesce(short.merged_into_id, short.id) == root_id,
+                func.coalesce(long.merged_into_id, long.id) == root_id,
+            )
+        )
+        row = db.execute(bound.execution_options(include_merged_questions=True)).one_or_none()
+        ctx.proof_matches[cache_key] = (row[0], row[1]) if row else None
+    pair = ctx.proof_matches[cache_key]
+    # 初筛与加锁之间可能发生撤销。复用查询结果时仍以本次取得的整组成员为准。
+    return pair is not None and (member_ids is None or member_ids.issuperset(pair))
+
+
+def unreviewed_figure_twin(
+    candidate: tuple | None, other: tuple | None, *, matched: bool
+) -> bool:
+    """无图数学题与严格同文的带图主记录冲突时，不允许走语义归并。"""
+    return (
+        candidate is not None and other is not None and is_math_subject(candidate[0])
+        and not candidate[-1] and bool(other[-1]) and candidate[:-1] == other[:-1]
+        and not matched
+    )
 
 
 def candidate_snapshot_hash(q: Question, images: tuple) -> str:
@@ -764,12 +771,16 @@ def deterministic_group_compatible(
             return False
         # 所有不同图序列须两两直接核过。相同图序列只去掉重复比较，逐题文件与题面仍分别校验。
         variants = {cand_key}
+        member_ids = {target.id, *(alias.id for alias in aliases)}
         for member in (target, *aliases):
             key = _key(db, member, ctx=ctx, prefetched_refs=fig_map.get(member.id, []))
             if key is None:
                 return False
             if key not in variants:
-                if not all(deterministic_keys_match(ctx, known, key) for known in variants):
+                if not all(
+                    deterministic_keys_match(db, ctx, known, key, root_id=target.id, member_ids=member_ids)
+                    for known in variants
+                ):
                     return False
                 variants.add(key)
         return True
@@ -876,11 +887,12 @@ def _try_semantic_receipt_target(
             other_images = verify_question_images(db, other, ctx=ctx, prefetched_refs=other_fig_map[other.id])
             if other_images == images and not cand_keys.isdisjoint(semantic_keys(other, other_images)):
                 return None
-            if other_images and deterministic_keys_match(
-                ctx, _strict_identity(question, images), _strict_identity(other, other_images)
-            ):
-                # 已复核的有图主记录也构成歧义，不能用旧的纯文字回执绕过。
-                return None
+            if other_images:
+                left, right = _strict_identity(question, images), _strict_identity(other, other_images)
+                matched = deterministic_keys_match(db, ctx, left, right, root_id=other.id)
+                if matched or unreviewed_figure_twin(left, right, matched=matched):
+                    # 已复核的竞争目标和未复核的同文带图题均阻断旧回执。
+                    return None
 
     # PostgreSQL FOR SHARE 锁住全部归档别名，阻断并发编辑非键字段。
     aliases = db.scalars(
@@ -986,8 +998,9 @@ def find_exact_target(db: Session, question: Question) -> tuple[Question, str] |
                     or candidate.merged_into_id is not None
                     or not eligible_target_for(question, candidate)
                     or not deterministic_keys_match(
-                        ctx, key,
+                        db, ctx, key,
                         _key(db, candidate, ctx=ctx, prefetched_refs=ctx.prefetched_fig_rows.get(candidate.id, [])),
+                        root_id=candidate.id,
                     )
                 ):
                     continue

@@ -1002,52 +1002,88 @@ def test_oversized_math_png_is_not_reusable(sync_session_factory, tmp_path, monk
         assert verify_question_images(db, q) is None
 
 
-def _write_count_proofs(root, *pairs):
-    import json
+def _write_count_proof(db, first, second):
+    from app.models import ReviewedFigurePairProof
+    from app.services.questions import import_identity as identity
 
-    from app.services.questions.import_identity import reviewed_figure_pair_digest
-
-    path = root / "dedup" / "reviewed_figure_pairs_v1.json"
-    path.parent.mkdir(exist_ok=True)
-    digests = [reviewed_figure_pair_digest(left, left[-1], right[-1]) for left, right in pairs]
-    path.write_text(json.dumps({"version": 1, "pairs": digests}))
-    return path
-
-
-def test_reviewed_counts_scoped_to_full_question_and_transaction(tmp_path, monkeypatch):
-    from app.services.questions.import_identity import (
-        _ImportIdentityContext,
-        deterministic_keys_match,
-        reviewed_figure_pair_digest,
+    (a, short), (b, long) = sorted(
+        [(q, identity._key(db, q)) for q in (first, second)], key=lambda item: len(item[1][-1])
     )
+    proof = ReviewedFigurePairProof(
+        digest=identity.reviewed_figure_pair_digest(short, short[-1], long[-1]),
+        short_question_id=a.id, long_question_id=b.id,
+        short_figure_count=len(short[-1]), long_figure_count=len(long[-1]),
+        identity_version=identity.IDENTITY_VERSION, figure_version=identity.FIGURE_IDENTITY_VERSION,
+        source="test",
+    )
+    db.add(proof)
+    db.flush()
+    return proof
 
+
+def _published_variant(db, tmp_path, count, stem="求函数的零点个数。"):
+    paper, job = _seed_paper_and_job(db)
+    figures = [_seed_image_figure(db, tmp_path, job_id=job.id, data=_marked_png(width=20 + i),
+                                  filename=f"{i}.png") for i in range(count)]
+    cand = _add_candidate(db, job, stem_text=stem, figures=figures or None)
+    result = _publish(db, paper=paper, job=job, candidate=cand)
+    assert result.created_question
+    return db.get(Question, result.question_id)
+
+
+def test_reviewed_counts_scoped_to_group_versions_and_transaction(sync_session_factory, tmp_path, monkeypatch):
+    from app.models import ReviewedFigurePairProof
+    from app.services.questions import import_identity as identity
+
+    _stub_enqueues(monkeypatch)
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
-    base = ("math", "choice", ("甲",), (("A", "1"), ("B", "2")))
-    a, b = (None, "a" * 64), (None, "b" * 64)
-    left, right = (*base, ()), (*base, (a, b))
-    path = _write_count_proofs(tmp_path, (left, right))
-    ctx = _ImportIdentityContext(transaction=object())
-    assert deterministic_keys_match(ctx, right, left)
-    for key in ((*base, (b, a)), (*base, (a,)), (*base, (a, a))):
-        assert not deterministic_keys_match(ctx, left, key)
-    for other in (("math", "choice", ("乙",), base[3]), (*base[:3], base[3][::-1])):
-        assert not deterministic_keys_match(ctx, (*other, ()), (*other, (a, b)))
-    with pytest.raises(ValueError):
-        reviewed_figure_pair_digest(left, (), (("A", a[1]),))
-    with pytest.raises(ValueError):
-        reviewed_figure_pair_digest(left, (a,), (b,))
-    for bad in ('{', '{"version":true,"pairs":[]}', path.read_text().replace(']}', ', "bad"]}')):
-        path.write_text(bad)
-        assert not deterministic_keys_match(_ImportIdentityContext(transaction=object()), left, right)
-    assert deterministic_keys_match(ctx, left, right)
-    path.unlink()
-    assert not deterministic_keys_match(_ImportIdentityContext(transaction=object()), left, right)
+    with sync_session_factory() as db:
+        root = _published_variant(db, tmp_path, 2)
+        alias = Question(subject=root.subject, question_type=root.question_type, stem_text=root.stem_text,
+                         content_fingerprint="a" * 64, created_by_job_id=root.created_by_job_id)
+        db.add(alias)
+        other = _published_variant(db, tmp_path, 2, "不同题面")
+        other.stem_text = root.stem_text
+        alias.merged_into_id = root.id
+        db.flush()
+        left, right = identity._key(db, alias), identity._key(db, root)
+        assert identity._key(db, other) == right
+        proof_id = _write_count_proof(db, alias, root).id
+        db.commit()
+
+        def matches(target, key=right):
+            return identity.deterministic_keys_match(db, identity._get_ctx(db), key, left, root_id=target.id)
+
+        assert matches(root)
+        assert not matches(other)
+        assert not matches(root, (*right[:-1], right[-1][::-1]))
+        assert not matches(root, (*right[:-1], right[-1][:1]))
+        assert not matches(root, (*right[:2], ("乙",), *right[3:]))
+        for version in ("IDENTITY_VERSION", "FIGURE_IDENTITY_VERSION"):
+            with monkeypatch.context() as patch:
+                patch.setattr(identity, version, "future")
+                assert not matches(root)
+        with pytest.raises(ValueError):
+            identity.reviewed_figure_pair_digest(left, (), (("A", "a" * 64),))
+        with pytest.raises(ValueError):
+            identity.reviewed_figure_pair_digest(left, (), ())
+        alias.merged_into_id = None
+        db.flush()
+        # 模拟初筛后重新加锁发现别名已撤销，不能沿用本事务缓存的阳性结果。
+        assert not identity.deterministic_group_compatible(
+            db, question=alias, cand_key=left, target=root, aliases=[], ctx=identity._get_ctx(db),
+            fig_map=identity.batch_load_figure_rows(db, [root.id]),
+        )
+        db.commit()
+        assert not matches(root)
+        assert db.scalar(select(ReviewedFigurePairProof.id)) == proof_id
+        db.delete(alias)
+        db.commit()
+        assert db.scalar(select(ReviewedFigurePairProof.id)) is None
 
 
 @pytest.mark.parametrize("same_job", [False, True])
 def test_count_proof_cannot_chain_through_an_alias(sync_session_factory, tmp_path, monkeypatch, same_job):
-    from app.services.questions.import_identity import _key
-
     _stub_enqueues(monkeypatch)
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
     with sync_session_factory() as db:
@@ -1057,16 +1093,95 @@ def test_count_proof_cannot_chain_through_an_alias(sync_session_factory, tmp_pat
                                           filename=f"{i}.png") for i in range(count)]
             cand = _add_candidate(db, job, stem_text="求函数的零点个数。", figures=figures or None,
                                   source_order=2 if prior else 1)
-            q = Question(subject="math", question_type=cand.question_type, stem_text=cand.stem_text,
-                         figures=cand.figures, created_by_job_id=job.id)
-            return dict(paper=paper, job=job, candidate=cand), _key(db, q)
+            return dict(paper=paper, job=job, candidate=cand)
 
-        root, one = make(1)
-        empty, zero = make(0)
-        extra, two = make(2, empty if same_job else None)
-        _write_count_proofs(tmp_path, (one, zero), (one, two))
+        root = make(1)
+        empty = make(0)
+        extra = make(2, empty if same_job else None)
         target = _publish(db, **root)
+        main = db.get(Question, target.question_id)
+        historical = _published_variant(db, tmp_path, 0)
+        historical.merged_into_id = main.id
+        _write_count_proof(db, main, historical)
+        db.commit()
         assert _publish(db, **empty).question_id == target.question_id
+        third = _published_variant(db, tmp_path, 2, "另一道题")
+        third.stem_text = main.stem_text
+        third.merged_into_id = main.id
+        _write_count_proof(db, main, third)
         if not same_job:
             db.commit()
         assert _publish(db, **extra).created_question
+
+
+def test_archive_issues_all_direct_pairs_and_skips_unmapped(sync_session_factory, tmp_path, monkeypatch):
+    import json
+
+    from app.models import ReviewedFigurePairProof
+    from app.services.questions import import_identity as identity
+    from scripts.build_reviewed_figure_pairs import build
+
+    _stub_enqueues(monkeypatch)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    with sync_session_factory() as db:
+        zero, root, two = [_published_variant(db, tmp_path, n) for n in range(3)]
+        zero.merged_into_id = two.merged_into_id = root.id
+        db.flush()
+        members = [zero, root, two]
+        refs = identity.batch_load_figure_rows(db, [q.id for q in members])
+        figures = {str(q.question_number): [[r.option_label, r.sha256] for r in refs[q.id]] for q in members}
+        figures["999999999"] = []
+        pairs = [dict(stage=1, old_id=str(q.id), old_no=q.question_number,
+                      final_id=str(root.id), new_id=str(root.id),
+                      final_no=root.question_number, new_no=root.question_number) for q in (zero, two)]
+        archive = tmp_path / "strict-test"
+        (archive / "live-strict").mkdir(parents=True)
+        checksums = {}
+
+        def write(name, data):
+            raw = json.dumps(data).encode()
+            (archive / name).write_bytes(raw)
+            checksums[name] = sha256(raw).hexdigest()
+
+        write("figures.json", [dict(same=True, figures=figures)])
+        write("live-strict/pairs.json", pairs)
+        write("live-strict/rollback.json", dict(
+            tier="strict", pairs_sha256=checksums["live-strict/pairs.json"],
+            state={"versions": {str(q.id): q.version for q in members}},
+        ))
+        (archive / "SHA256SUMS").write_text("".join(f"{v}  ./{k}\n" for k, v in checksums.items()))
+        db.commit()
+        skipped = {"未参与严格归并": 3}
+        assert build(db, archive) == (3, 0, skipped)
+        assert db.scalar(select(ReviewedFigurePairProof.id)) is None
+        assert build(db, archive, apply=True) == (3, 0, skipped)
+        db.commit()
+        assert build(db, archive, apply=True) == (0, 3, skipped)
+        proofs = db.scalars(select(ReviewedFigurePairProof)).all()
+        assert {(p.short_question_id, p.long_question_id) for p in proofs} == {
+            (zero.id, root.id), (zero.id, two.id), (root.id, two.id),
+        }
+        assert all(p.source == archive.name for p in proofs)
+
+        def compatible():
+            return identity.deterministic_group_compatible(
+                db, question=zero, cand_key=identity._key(db, zero), target=root,
+                aliases=[zero, two], ctx=identity._get_ctx(db), fig_map=refs,
+            )
+
+        assert compatible()
+        db.commit()
+        for proof in proofs:
+            with db.begin_nested() as savepoint:
+                db.delete(proof)
+                db.flush()
+                assert not compatible()
+                savepoint.rollback()
+        assert compatible()
+        zero.version += 1
+        db.flush()
+        with pytest.raises(ValueError, match="版本或核图记录"):
+            build(db, archive, apply=True)
+        (archive / "figures.json").write_text("[]")
+        with pytest.raises(ValueError, match="归档校验失败"):
+            build(db, archive)
