@@ -12,10 +12,14 @@ from sqlalchemy import select
 
 from app.clients.split_constants import SECONDARY_REVIEW_PURPOSE
 from app.models import (
-    CandidateStatus, ModelBinding, ModelBindingStatus, PaperQuestion, Question, QuestionQuality, QuestionType,
+    CandidateStatus, ImportBatch, ImportBatchExecutionStatus, ImportBatchItem, ImportBatchItemStatus,
+    ImportJob, ImportJobStatus, ModelBinding, ModelBindingStatus, PaperQuestion, Question,
+    QuestionQuality, QuestionType,
 )
 from app.services.imports import ai_review
 from app.services.imports.ai_review_safeguards import POST_REPAIR_VERIFY_SCHEMA
+from app.services.imports.stages.embed import run_embedding
+from app.services.imports.stages.prepare_pdf import ImportStageFailurePersisted
 from app.services.questions.automatic_review import valid_system_decision
 from app.utils.errors import BusinessError, ErrorCode
 from tests.test_ai_review_current_model_recovery import _submit as _recover_current
@@ -35,6 +39,19 @@ def _repair(request):
 
 def _timeout(_request):
     raise httpx.ReadTimeout("private")
+
+
+def _simulate_historical_unblocked_review(db, job: ImportJob) -> None:
+    """历史版本二审技术故障曾放行进入下游；显式恢复端点专门覆盖该历史终态。"""
+    states = deepcopy(job.stage_states or {})
+    states["ai_review"] = {**dict(states.get("ai_review") or {}), "status": "succeeded", "error": None}
+    job.stage_states = states
+    job.status = ImportJobStatus.running
+    job.finished_at = job.error_code = job.error_detail = None
+    db.commit()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("app.services.imports.ai_review.run_ai_review", lambda *_a, **_k: None)
+        _embed_and_route(db, job.id)
 
 
 def _run(db, job, monkeypatch, primary, secondary, *, parallel):
@@ -71,11 +88,18 @@ def test_timeout_retry_reuses_primary_and_routes_repaired_and_missing_page_quest
         assert record["status"] == "needs_review" and not record.get("result")
         meta = record["post_repair_verification"]
         assert meta["failure_kind"] == "technical" and meta["failure_code"] == "ai_review_timeout"
-        assert record["model_calls"] == 2  # 冻结二审预算为一次
+        assert record["model_calls"] == 3  # 冻结二审预算为两次（1 次初审 + 2 次二审瞬时补试）
         assert record["_attempts"][-1]["code"] == "ai_review_timeout"
         assert not ai_review.current_ai_review_passed(row, job)
-    _embed_and_route(db, job.id)
+    db.refresh(job)
+    assert job.status is ImportJobStatus.failed and job.error_code == "AI_REVIEW_FAILED"
+    assert job.stage_states["ai_review"]["status"] == "failed"
+    assert "独立二审报错" in job.stage_states["ai_review"]["error"]["message"]
+    with pytest.raises(ImportStageFailurePersisted):
+        run_embedding(db, job.id)
+    _simulate_historical_unblocked_review(db, db.get(ImportJob, job.id))
     db.expire_all()
+    job = db.get(ImportJob, job.id)
     assert job.stage_outputs["question_review"]["pending_count"] == 2
     versions = {row.id: row.version for row in (repair, page)}
     before = deepcopy(job.stage_inputs)
@@ -206,7 +230,13 @@ def test_current_model_recovery_uses_active_secondary_without_reissuing_primary(
     assert meta["failure_kind"] == "technical"
     assert ai_review.is_ai_review_retryable(row, job, current_model=True)
     assert ai_review.is_ai_review_retryable(row, job) == (not missing)
-    _embed_and_route(db, job.id)
+    db.refresh(job)
+    assert job.status is ImportJobStatus.failed and job.error_code == "AI_REVIEW_FAILED"
+    with pytest.raises(ImportStageFailurePersisted):
+        run_embedding(db, job.id)
+    _simulate_historical_unblocked_review(db, db.get(ImportJob, job.id))
+    db.expire_all()
+    job = db.get(ImportJob, job.id)
     before = deepcopy(job.stage_inputs)
     old.is_enabled = False
     old.status = ModelBindingStatus.retired
@@ -247,7 +277,9 @@ def test_current_model_recovery_uses_active_secondary_without_reissuing_primary(
 def test_secondary_retry_requires_intact_primary_and_unpublished_unfinalized_candidate(db, frozen, monkeypatch):
     job, [row] = _extract(db, monkeypatch, frozen, [_block("text", 0)])
     _run(db, job, monkeypatch, _repair, lambda _: (_ for _ in ()).throw(OSError("offline")), parallel=False)
-    _embed_and_route(db, job.id)
+    db.refresh(job)
+    assert job.status is ImportJobStatus.failed and job.error_code == "AI_REVIEW_FAILED"
+    _simulate_historical_unblocked_review(db, job)
     db.expire_all()
     assert asyncio.run(_counts(job.id))[job.id] == 1
     original = deepcopy(row.split_evidence)
@@ -350,3 +382,114 @@ def test_serialize_ai_review_exposes_verification_and_translates_legacy_evidence
         "model_name": "gpt-6.2-sol",
     }
     assert "_attempts" not in public and "secret" not in str(public) and "thinking_level" not in verify
+
+
+def test_secondary_error_blocks_pipeline_pauses_batch_and_stage_retry_reuses_primary(
+    db, frozen, monkeypatch, client,
+):
+    """独立二审报错直接阻断导入管线并暂停批次；点击「重试失败阶段」复用已通过题与初审回执继续完成入库。"""
+    from app.services.imports.batch_execution import advance_batch, sync_item_from_job
+    from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot_sync
+    from app.services.imports.submission import build_zjw_stage_inputs
+
+    job, (passed_q, repair_q) = _extract(db, monkeypatch, frozen, [_block("text", 0), _block("text", 1)], 2)
+    url = job.source_url or job.stage_inputs["source_url"]
+    job.source_url = url
+    batch = db.get(ImportBatch, job.batch_id)
+    batch.source = "zjw"
+    batch.execution_status = ImportBatchExecutionStatus.running
+    emb_snapshot = freeze_embedding_binding_snapshot_sync(db)
+    payload = {**deepcopy(job.stage_inputs), "embedding_binding_snapshot": emb_snapshot}
+    batch.input_payload = payload
+    item = ImportBatchItem(
+        batch_id=batch.id,
+        paper_id=job.paper_id,
+        job_id=job.id,
+        source_order=1,
+        source_url=url,
+        canonical_url=url,
+        source_external_id="901",
+        paper_title="独立二审阻断与重试测试卷",
+        status=ImportBatchItemStatus.running,
+    )
+    db.add(item)
+    job.stage_inputs = build_zjw_stage_inputs(
+        payload,
+        paper=item,
+        snapshot=emb_snapshot,
+        source_request_policy=payload.get("source_request_policy"),
+    )
+    db.commit()
+
+    primary_calls: list[str] = []
+
+    def primary(request):
+        primary_calls.append(request["candidate_id"])
+        return _repair(request) if request["candidate_id"] == str(repair_q.id) else _zjw_v7_response(request)
+
+    def verify_503(_request):
+        req = httpx.Request("POST", "https://example.invalid")
+        raise httpx.HTTPStatusError("503", request=req, response=httpx.Response(503, request=req))
+
+    _run(db, job, monkeypatch, primary, verify_503, parallel=False)
+    job = db.get(ImportJob, job.id)
+    assert sorted(primary_calls) == sorted([str(passed_q.id), str(repair_q.id)])
+    assert job.status is ImportJobStatus.failed
+    assert job.error_code == "AI_REVIEW_FAILED"
+    ai_state = job.stage_states["ai_review"]
+    assert ai_state["status"] == "failed"
+    assert ai_state["finished_count"] == 1
+    assert ai_state["passed_count"] == 1
+    assert ai_state["failed_count"] == 1
+    assert ai_state["error"]["phase"] == "secondary_review"
+    assert "独立二审报错（第 2 题）" in ai_state["error"]["message"]
+    assert "HTTP 503" in ai_state["error"]["message"]
+
+    with pytest.raises(ImportStageFailurePersisted):
+        run_embedding(db, job.id)
+
+    sync_item_from_job(db, db.get(ImportJob, job.id))
+    db.commit()
+    db.expire_all()
+    item = db.get(ImportBatchItem, item.id)
+    batch = db.get(ImportBatch, batch.id)
+    assert item.status is ImportBatchItemStatus.failed
+    assert item.error_code == "AI_REVIEW_FAILED"
+    assert batch.execution_status is ImportBatchExecutionStatus.paused
+    assert "独立二审报错" in batch.execution_error["message"]
+
+    dispatched: list[str] = []
+    monkeypatch.setattr("app.api.imports.try_advance_batch", lambda bid: dispatched.append(str(bid)))
+    res = asyncio.run(
+        client.post(
+            f"/api/v1/imports/batch-items/{item.id}/retry",
+            params={"expected_job_id": str(job.id)},
+        )
+    )
+    assert res.status_code == 202, res.text
+    db.expire_all()
+    resumed_job_id = advance_batch(db, batch.id)
+    assert resumed_job_id == job.id
+
+    verify_calls: list[str] = []
+    _run(
+        db,
+        db.get(ImportJob, job.id),
+        monkeypatch,
+        lambda _: pytest.fail("重试失败阶段不得重复调用已完成初审或已通过题"),
+        lambda req: verify_calls.append(req["candidate_id"]) or _verified(req),
+        parallel=False,
+    )
+    assert verify_calls == [str(repair_q.id)]
+    _embed_and_route(db, job.id)
+    db.expire_all()
+    job = db.get(ImportJob, job.id)
+    repair_q = db.get(type(repair_q), repair_q.id)
+    passed_q = db.get(type(passed_q), passed_q.id)
+    assert job.stage_states["ai_review"]["status"] == "succeeded"
+    assert repair_q.stem_text == "试题正文。"
+    assert all(row.status is CandidateStatus.approved for row in (passed_q, repair_q))
+    assert set(db.scalars(select(PaperQuestion.candidate_id).where(PaperQuestion.paper_id == job.paper_id))) == {
+        passed_q.id,
+        repair_q.id,
+    }

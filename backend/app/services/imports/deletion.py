@@ -46,6 +46,12 @@ class DeletionSummary:
 
 # 试卷库直接删除试卷时，审计记在试卷上；按导入任务删除的审计在写入处使用 import.deleted。
 _PAPER_DELETED_ACTION = "paper.deleted"
+# 已终止且不再由批次调度的历史清单项不应阻止清理被成功结果替代的旧失败任务。
+_INACTIVE_BATCH_ITEM_STATUSES = (
+    ImportBatchItemStatus.cancelled,
+    ImportBatchItemStatus.duplicate,
+    ImportBatchItemStatus.skipped,
+)
 
 
 async def delete_job_result(db, job_id: uuid.UUID, *, actor: Identity):
@@ -73,7 +79,11 @@ async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
         and job.status in {ImportJobStatus.queued, ImportJobStatus.running}
         for job in jobs
     ):
-        raise BusinessError(ErrorCode.RESOURCE_IN_USE, "A reprocess of this import is still running")
+        raise BusinessError(
+            ErrorCode.RESOURCE_IN_USE,
+            "A reprocess of this import is still running",
+            details={"reason": "import_reprocess_running"},
+        )
     # 导入删除只拿掉这一条任务，以及不再被题目引用的产物。已入库题目和同卷的其他导入都
     # 留下；试卷本身到试卷库单独删。但这条任务要是没留下任何结果（导入失败、被放弃），
     # 那张空试卷会跟着一起消失：它不在试卷库里，却会挡住同一个文件重新导入。
@@ -911,8 +921,19 @@ def prune_superseded_failed_jobs_sync(
     cleaned_ids: list[str] = []
     batch_ids: set[uuid.UUID] = set()
     for failed_job in candidates:
-        # 保护仍处于活动状态的批次 manifest、已入库题目与保留配图引用。
-        if db.scalar(select(ImportBatchItem.id).where(ImportBatchItem.job_id == failed_job.id).limit(1)) is not None:
+        # 保护仍处于活动状态的批次 manifest、已入库题目与保留配图引用；
+        # 已取消/重复/跳过的历史批次项不再阻止清理已被新任务替代的旧失败记录（外键 ON DELETE SET NULL）。
+        if (
+            db.scalar(
+                select(ImportBatchItem.id)
+                .where(
+                    ImportBatchItem.job_id == failed_job.id,
+                    ImportBatchItem.status.notin_(_INACTIVE_BATCH_ITEM_STATUSES),
+                )
+                .limit(1)
+            )
+            is not None
+        ):
             continue
         if db.scalar(select(PaperQuestion.id).where(PaperQuestion.linked_by_job_id == failed_job.id).limit(1)) is not None:
             continue

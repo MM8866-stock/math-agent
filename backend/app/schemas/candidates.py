@@ -86,6 +86,14 @@ class ReparseCandidate(ReviewAction):
     configuration_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     reason: str = Field(default="人工仅重解析本题", min_length=1, max_length=4000)
 
+
+class CandidateAiReviewRetryRequest(BaseModel):
+    """单题技术失败显式重审；操作标识用于跨终态幂等，不接收配置覆盖。"""
+
+    model_config = ConfigDict(extra="forbid")
+    operation_id: uuid.UUID
+
+
 class ReviewBatchItem(ReviewAction):
     """批量审核中的单条候选题（id + 该条的并发校验字段）。"""
     id: uuid.UUID

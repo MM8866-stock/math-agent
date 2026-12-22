@@ -654,7 +654,13 @@ def test_invalid_or_truncated_response_fails_closed(sessions, tmp_path, monkeypa
 
 
 def test_reviewer_exception_is_isolated_per_candidate(sessions, tmp_path, monkeypatch):
-    """单题调用失败不批量失败其他题；失败题留失败记录并转人工。"""
+    """单题调用报错保留同卷已通过题进度，但直接阻断任务进入后续向量化并支持重试续跑。"""
+    import asyncio
+
+    from app.services.imports.control import retry_job
+    from app.services.imports.stages.embed import run_embedding
+    from app.services.imports.stages.prepare_pdf import ImportStageFailurePersisted
+    from tests.conftest import TestSessionLocal
 
     with sessions() as session:
         seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
@@ -676,9 +682,36 @@ def test_reviewer_exception_is_isolated_per_candidate(sessions, tmp_path, monkey
         other = session.get(QuestionCandidate, candidates[1].id)
         assert other.split_evidence["ai_review"]["status"] == "passed"
         assert other.answer_text == "1"
-        assert job.stage_states["ai_review"]["status"] == "succeeded"
+        assert job.status is ImportJobStatus.failed
+        assert job.error_code == "AI_REVIEW_FAILED"
+        assert job.stage_states["ai_review"]["status"] == "failed"
+        assert job.stage_states["ai_review"]["finished_count"] == 1
         assert job.stage_states["ai_review"]["failed_count"] == 1
         assert job.stage_states["ai_review"]["passed_count"] == 1
+        assert "独立 AI 审核报错" in job.stage_states["ai_review"]["error"]["message"]
+
+        with pytest.raises(ImportStageFailurePersisted) as blocked:
+            run_embedding(session, job_id, client_factory=_FakeEmbeddingClient)
+        assert blocked.value.code == "AI_REVIEW_FAILED"
+
+    async def request_retry():
+        async with TestSessionLocal() as async_db:
+            await retry_job(async_db, job_id=job_id, identity=ADMIN)
+
+    asyncio.run(request_retry())
+    retried_calls: list[str] = []
+    with sessions() as session:
+        run_ai_review(
+            session,
+            job_id,
+            reviewer=lambda req: retried_calls.append(req["candidate_id"])
+            or _review_response(req, generated_answer="9", generated_solution="10"),
+        )
+        session.expire_all()
+        assert retried_calls == [str(broken)], "重试失败阶段必须复用已通过题，仅重跑报错题"
+        job = session.get(ImportJob, job_id)
+        assert job.stage_states["ai_review"]["status"] == "succeeded"
+        assert job.stage_states["ai_review"]["passed_count"] == 2
 
 
 def test_wrong_image_id_in_evidence_fails_closed(sessions, tmp_path, monkeypatch):

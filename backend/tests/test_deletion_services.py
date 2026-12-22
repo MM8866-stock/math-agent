@@ -764,3 +764,95 @@ async def test_prune_superseded_failed_jobs_overwrites_failed_zjw_batch_items(
     assert refreshed_old.error_detail is None
 
 
+@pytest.mark.asyncio
+async def test_prune_superseded_failed_jobs_ignores_cancelled_batch_item_reference(
+    db_session,
+):
+    """已取消的历史批次项仍指向旧失败任务时，重解析成功后应自动清理该失败任务并保留取消项状态。"""
+    from app.models import ImportBatchItem, ImportBatchItemStatus
+    from app.services.imports.deletion import prune_superseded_failed_jobs_sync
+
+    url = "https://zujuan.xkw.com/11p9988777.html"
+    batch_cancelled = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
+    db_session.add(batch_cancelled)
+    await db_session.flush()
+
+    paper = Paper(
+        paper_title="取消批次后重解析成功样例",
+        subject="math",
+        source_provider="zjw",
+        source_url=url,
+    )
+    db_session.add(paper)
+    await db_session.flush()
+
+    failed_job = ImportJob(
+        batch_id=batch_cancelled.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        source_url=url,
+        status=ImportJobStatus.failed,
+        error_code="ZJW_QUESTION_FAILED",
+        error_detail={"message": "BusinessError: 逐题识别未完成", "retryable": True},
+        stage_inputs={"source_url": url},
+        stage_states={},
+        stage_outputs={},
+    )
+    succeeded_job = ImportJob(
+        batch_id=batch_cancelled.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.reparse,
+        source_url=url,
+        status=ImportJobStatus.succeeded,
+        stage_inputs={"source_url": url},
+        stage_states={},
+        stage_outputs={},
+    )
+    db_session.add_all([failed_job, succeeded_job])
+    await db_session.flush()
+    succeeded_job.parent_job_id = failed_job.id
+    paper.created_by_job_id = failed_job.id
+    paper.current_result_job_id = succeeded_job.id
+
+    cancelled_item = ImportBatchItem(
+        batch_id=batch_cancelled.id,
+        source_order=1,
+        source_url=url,
+        canonical_url=url,
+        paper_title=paper.paper_title,
+        paper_id=paper.id,
+        job_id=failed_job.id,
+        status=ImportBatchItemStatus.cancelled,
+    )
+    db_session.add(cancelled_item)
+    await db_session.flush()
+
+    failed_id = failed_job.id
+    succeeded_id = succeeded_job.id
+    cancelled_item_id = cancelled_item.id
+
+    summary = await db_session.run_sync(
+        lambda sync: prune_superseded_failed_jobs_sync(
+            sync, paper_id=paper.id, keep_job_id=succeeded_id
+        )
+    )
+    await db_session.commit()
+
+    assert summary.deleted_jobs == 1
+    assert await db_session.get(ImportJob, failed_id) is None
+    assert await db_session.get(ImportJob, succeeded_id) is not None
+
+    refreshed_item = await db_session.get(
+        ImportBatchItem, cancelled_item_id, populate_existing=True
+    )
+    assert refreshed_item is not None
+    assert refreshed_item.status is ImportBatchItemStatus.cancelled
+    assert refreshed_item.job_id is None
+
+    refreshed_paper = await db_session.get(Paper, paper.id, populate_existing=True)
+    assert refreshed_paper is not None
+    assert refreshed_paper.created_by_job_id == succeeded_id
+    assert refreshed_paper.current_result_job_id == succeeded_id
+
+
+

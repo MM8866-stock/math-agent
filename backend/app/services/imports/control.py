@@ -102,8 +102,11 @@ async def retry_job(db, *, job_id, identity):
                 if isinstance(marker, dict):
                     marker["input_fingerprint"] = canonical_hash(job.stage_inputs)
                     job.stage_states = states
+        from app.services.imports.ai_review import reset_failed_ai_review_for_retry
+
         budget_reset = _reset_failed_extract_budget(job)
-        evidence = dict(budget_reset or {})
+        ai_review_reset = reset_failed_ai_review_for_retry(job) if not in_recovery else None
+        evidence = {**dict(budget_reset or {}), **dict(ai_review_reset or {})}
         if refreshed_models:
             evidence["refreshed_models"] = refreshed_models
         job.status = ImportJobStatus.queued

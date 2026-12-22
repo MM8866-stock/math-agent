@@ -376,3 +376,40 @@ def test_mineru_missing_short_answer_requires_original_image_evidence(has_visibl
     decision = evaluate_response(data, req, blockers=["answer_expected_missing"])
     assert decision.status == ("passed" if has_visible_answer else "needs_review")
     assert decision.corrections == ({"answer_text": "A"} if has_visible_answer else {})
+@pytest.mark.parametrize("field", ["stem_text", "answer_text", "analysis_text", "solution_text", "key_point_text", "notes_text"])
+def test_v7_replace_severe_truncation_guards_medium_text_across_all_text_fields(field):
+    original_text = "已知函数 $f(x)=x^2+2ax+1$ 在区间 $[1,2]$ 上单调递增，求实数 $a$ 的范围。"
+    req = _request(**{field: original_text})
+    req["response_schema"] = TRANSCRIPTION_V7_SCHEMA
+    data = wire(req)
+    data["fields"][field] = {
+        **repair("$[-1,+\\infty)$"),
+        "issue_type": "text_incorrect",
+        "action": "replace",
+    }
+    with pytest.raises(ReviewFailure) as exc:
+        evaluate_response(data, req, blockers=[])
+    assert exc.value.code == "ai_review_invalid_response"
+    assert exc.value.diagnostic and "疑似仅提交局部片段" in exc.value.diagnostic
+    assert "duplicate_transcription" in exc.value.diagnostic
+
+    # 真实重复段落使用 deduplicate 不被 replace 截断阈值误拦；30 字以下短字段正常替换也不被误拦。
+    dedup_req = _request(**{field: original_text + original_text})
+    dedup_req["response_schema"] = TRANSCRIPTION_V7_SCHEMA
+    dedup_data = wire(dedup_req)
+    dedup_data["fields"][field] = {
+        **repair(original_text),
+        "issue_type": "duplicate_transcription",
+        "action": "deduplicate",
+    }
+    assert evaluate_response(dedup_data, dedup_req, blockers=[]).corrections == {field: original_text}
+
+    short_req = _request(answer_text="x = 1 或 x = 2（舍去）")
+    short_req["response_schema"] = TRANSCRIPTION_V7_SCHEMA
+    short_data = wire(short_req)
+    short_data["fields"]["answer_text"] = {
+        **repair("1"),
+        "issue_type": "text_incorrect",
+        "action": "replace",
+    }
+    assert evaluate_response(short_data, short_req, blockers=[]).corrections == {"answer_text": "1"}

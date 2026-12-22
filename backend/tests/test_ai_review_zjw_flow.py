@@ -22,6 +22,7 @@ from sqlalchemy.pool import NullPool
 from app.api.dependencies import Identity, UserRole
 from app.config import settings
 from app.models import (
+    AiConcurrencyConfig,
     CandidateStatus,
     ImportBatch,
     ImportJob,
@@ -969,6 +970,118 @@ def _embed_and_route(db, job_id) -> None:
         run_route(db, job_id)
     finally:
         route.assert_embedding_namespace_readable = original_assert
+
+
+@pytest.mark.parametrize(
+    ("environment", "stored", "expected_order"),
+    [("1", 2, (2, 0, 1)), ("3", 1, (0, 1, 2))],
+)
+def test_review_concurrency_reads_persisted_setting_over_environment(
+    db, monkeypatch, environment, stored, expected_order,
+):
+    """审核阶段启动时按库内并发设置决定并发/重题优先，部署环境只在未配置时生效。"""
+
+    job, _paper, candidates = _extract_zjw(db, monkeypatch, question_count=3)
+    _seed_review_binding(db, job)
+    candidates[2].stem_text += "末题的较长题干" * 80
+    db.commit()
+    db.add(AiConcurrencyConfig(id=1, review_concurrency=stored))
+    db.commit()
+    seen = []
+    claim_candidate = ai_review._claim_candidate
+
+    def record_claim(session, run, candidate_id):
+        seen.append(candidate_id)
+        return claim_candidate(session, run, candidate_id)
+
+    monkeypatch.setenv("AI_REVIEW_MAX_CONCURRENCY", environment)
+    monkeypatch.setattr(ai_review, "_claim_candidate", record_claim)
+    monkeypatch.setattr(ai_review, "_network_review", lambda _run, _model, request, _id, **_kw: _zjw_v6_response(request))
+    run_ai_review(db, job.id, reviewer=None)
+    db.refresh(job)
+    assert seen == [candidates[index].id for index in expected_order]
+    assert job.stage_states["ai_review"]["passed_count"] == len(candidates)
+
+
+def test_zjw_review_hot_swapped_model_with_applied_correction_replays_and_auto_approves(db, monkeypatch):
+    """队列中热切换审核模型且发生字段修正时，record.model 与 applied_corrections 保持一致并能自动批准。"""
+    from app.models import ModelBinding, ModelBindingStatus, ModelProviderModel, ModelProviderRevision
+    from app.services.questions.source_review import content_hash_of
+
+    job, _paper, [candidate] = _extract_zjw(db, monkeypatch, edition="student", question_count=1)
+    old_snapshot = _seed_review_binding(db, job, response_schema=TRANSCRIPTION_V7_SCHEMA)
+    # 模拟主识别把正文内公式重复写入 formulas，审核需要自动清空 formulas。
+    candidate.formulas = {"items": ["x+1=2"]}
+    candidate.split_evidence = {**candidate.split_evidence, "content_hash": content_hash_of(candidate)}
+    db.commit()
+
+    # 队列等待期间热切换 question_review 激活绑定到新模型（不改 job.stage_inputs 冻结快照）。
+    old_binding = db.get(ModelBinding, uuid.UUID(old_snapshot["binding_id"]))
+    revision = db.get(ModelProviderRevision, old_binding.provider_revision_id)
+    revision.model_configs = [
+        *(revision.model_configs or []),
+        {"id": "cn:deepseek-v4.1-flash", "supports_images": True, "supports_chat": True, "max_output_tokens": 32768},
+    ]
+    db.add(ModelProviderModel(
+        provider_id=old_binding.provider_id,
+        model_id="cn:deepseek-v4.1-flash",
+        display_name="cn:deepseek-v4.1-flash",
+        context_window=128000,
+        max_output_tokens=32768,
+        supports_images=True,
+        supports_chat=True,
+    ))
+    old_binding.status = ModelBindingStatus.retired
+    hot_binding = ModelBinding(
+        purpose="question_review",
+        provider_id=old_binding.provider_id,
+        provider_revision_id=old_binding.provider_revision_id,
+        model_name="cn:deepseek-v4.1-flash",
+        parameters=dict(old_binding.parameters or {}),
+        status=ModelBindingStatus.active,
+        is_enabled=True,
+        config_version=_next_config_version(),
+        created_by=USER_ID,
+        updated_by=USER_ID,
+    )
+    db.add(hot_binding)
+    db.commit()
+
+    def fake_network(_run, _model, request, _logical_id, **_kw):
+        return _zjw_v7_response(
+            request,
+            formulas={
+                "value": None,
+                "issue_type": "formula_structure",
+                "action": "remove",
+                "evidence": {
+                    "image_ids": [request["images"][0]["image_id"]],
+                    "observation": "原图仅正文内嵌公式，无独立公式栏",
+                },
+            },
+        )
+
+    monkeypatch.setattr(ai_review, "_network_review", fake_network)
+    run_ai_review(db, job.id, reviewer=None)
+    db.expire_all()
+    candidate = db.get(QuestionCandidate, candidate.id)
+    job = db.get(ImportJob, job.id)
+    record = candidate.split_evidence["ai_review"]
+    assert record["status"] == "passed", record.get("issues")
+    assert candidate.formulas is None
+    assert record["model"]["binding_id"] == str(hot_binding.id)
+    assert record["model"]["config_version"] == hot_binding.config_version
+    assert record["model"]["model_name"] == "cn:deepseek-v4.1-flash"
+    [applied] = record["result"]["applied_corrections"]
+    assert applied["field"] == "formulas"
+    assert applied["model"] == record["model"]
+    assert current_ai_review_passed(candidate, job) is True
+    assert ai_review.ai_review_problem(candidate, job) is None
+
+    _embed_and_route(db, job.id)
+    db.expire_all()
+    candidate = db.get(QuestionCandidate, candidate.id)
+    assert candidate.status is CandidateStatus.approved
 
 
 def _retire_active_bindings(db, *purposes: str) -> None:

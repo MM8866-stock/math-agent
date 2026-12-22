@@ -3,10 +3,10 @@
 Only immutable result anchors and execution generations are recorded: no source
 text, timestamps, lease heartbeats or candidate edits participate in this fence.
 """
-from sqlalchemy import String, and_, cast, func, literal, select
+from sqlalchemy import String, and_, case, cast, func, literal, select
 from sqlalchemy.dialects.postgresql import JSONB
 
-from app.models import ImportJob, ImportJobStage, ImportJobStatus, Paper
+from app.models import ImportJob, ImportJobStage, Paper
 from app.utils.errors import BusinessError, ErrorCode
 
 SCHEMA = "crop-recovery-authority-v1"
@@ -57,6 +57,18 @@ def capture(db, job, paper, operation_id):
     }
 
 
+def authority_cross_table_clause():
+    recovery = ImportJob.stage_outputs["regions"]["recovery"]
+    authority = recovery["authority"]
+    return and_(
+        authority["retry_count"].astext == cast(ImportJob.retry_count, String),
+        authority["paper_id"].astext == cast(Paper.id, String),
+        authority["paper_result_job_id"].astext.is_not_distinct_from(cast(Paper.current_result_job_id, String)),
+        authority["paper_version"].astext == cast(Paper.version, String),
+        authority["processing"] == _processing_snapshot(),
+    )
+
+
 def authority_clause():
     recovery = ImportJob.stage_outputs["regions"]["recovery"]
     authority = recovery["authority"]
@@ -75,26 +87,17 @@ def authority_clause():
 
 def active_draft_clause():
     """The unfinalized takeover must still name exactly its captured baseline."""
-    return and_(
-        ImportJob.stage_inputs["pipeline_version"].astext == "mineru-region-v1",
-        ImportJob.status == ImportJobStatus.awaiting_region_review,
-        ImportJob.current_stage == ImportJobStage.awaiting_region_review,
-        ImportJob.cancel_requested.is_(False),
-        ImportJob.stage_outputs["regions"]["recovery"]["schema_version"].astext == "crop-review-draft-v1",
-        ImportJob.stage_outputs["regions"]["recovery"]["policy"].astext == "pdf-draft-v1",
-        authority_clause(),
+    return case(
+        (ImportJob.crop_recovery_draft_self_ready.is_(True), authority_cross_table_clause()),
+        else_=False,
     )
 
 
 def manual_review_clause():
     """One SQL predicate for the active, confirmed manual content-review gate."""
-    regions = ImportJob.stage_outputs["regions"]
-    return and_(
-        active_draft_clause(),
-        regions["manual_bundles"]["active"].astext == "true",
-        regions["confirmed_revision"].astext == regions["revision"].astext,
-        ImportJob.stage_outputs["workflow"]["phase"].astext == "manual_content_required",
-        ImportJob.stage_outputs["question_review"]["status"].astext == "pending",
+    return case(
+        (ImportJob.manual_review_self_ready.is_(True), authority_cross_table_clause()),
+        else_=False,
     )
 
 

@@ -40,8 +40,18 @@ function summarizeGroup(
     }
     return retryQueued && job.stage && keys.includes(job.stage) ? 'queued' : 'running'
   }
-  if (job.status === 'failed' && job.stage && keys.includes(job.stage)) return retryQueued ? 'queued' : 'failed'
-  if ((job.status === 'running' || job.status === 'queued') && job.stage && keys.includes(job.stage)) return 'running'
+  const aiBlockingEmbedding = job.stage === 'embedding'
+    && !keys.includes('ai_review')
+    && isAiExceptionReview(job)
+    && stageStatus(job, 'embedding') === null
+    && stageStatus(job, 'ai_review') !== 'succeeded'
+    && stageStatus(job, 'ai_review') !== 'skipped'
+  if (job.status === 'failed' && job.stage && keys.includes(job.stage) && !aiBlockingEmbedding) {
+    return retryQueued ? 'queued' : 'failed'
+  }
+  if ((job.status === 'running' || job.status === 'queued') && job.stage && keys.includes(job.stage) && !aiBlockingEmbedding) {
+    return 'running'
+  }
   return 'pending'
 }
 
