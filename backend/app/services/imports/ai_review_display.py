@@ -8,8 +8,9 @@ from pydantic import JsonValue, model_validator
 from app.services.imports.ai_review_compact import Evidence, _has_content
 from app.services.imports.ai_review_contract import Identifier, _Strict
 from app.services.imports.ai_review_reprints import FigureExclusion, FigureProof, exclusion_pairs
-from app.services.imports.ai_review_text import verification_failure_code
+from app.services.imports.ai_review_text import STRUCTURAL_FALLBACK, verification_failure_code
 from app.services.imports.ai_review_transcription_v4 import FieldName
+from app.services.questions.review_consistency import PDF_ISSUES
 
 DisplayStatus = Literal["passed", "corrected", "needs_review", "failed", "stale"]
 FailureReason = Literal[
@@ -79,6 +80,8 @@ class DisplayItem(_Strict):
     figure_id: Identifier | None = None
     kept_figure_id: Identifier | None = None
     code: str | None = None
+    # 仅承载服务端固定中文说明，见 _server_detail；模型观察只能放在 evidence。
+    detail: str | None = None
 
     @model_validator(mode="after")
     def require_applied_proof(self):
@@ -231,6 +234,19 @@ _ISSUES = {
 }
 
 
+_STRUCTURAL_GATE = "ai_review_structural_gate"
+
+
+def _server_detail(code: object, message: object) -> str | None:
+    """结构门禁文案均来自 structural_problem 等服务端常量；PDF 检查须与固定文案逐字相同。
+    其他问题码的 message 可能含模型观察原文，不得透传。"""
+    if not isinstance(message, str) or not message.strip():
+        return None
+    if code == _STRUCTURAL_GATE or (isinstance(code, str) and PDF_ISSUES.get(code) == message):
+        return message
+    return None
+
+
 def _problem(row: dict, *, outcome: Outcome = "unresolved") -> DisplayItem:
     code = row.get("code")
     field, kind = _ISSUES.get(code, (None, code if code in get_args(IssueType) else None))
@@ -241,7 +257,8 @@ def _problem(row: dict, *, outcome: Outcome = "unresolved") -> DisplayItem:
             field = target
         elif target == "figure_correspondence":
             field = "figures"
-    attrs = {"field": field, "issue_type": kind, "code": code, "evidence": row.get("evidence")}
+    attrs = {"field": field, "issue_type": kind, "code": code, "evidence": row.get("evidence"),
+             "detail": _server_detail(code, row.get("message"))}
     return DisplayItem(action="none", outcome=outcome, **{k: v for k, v in attrs.items() if v is not None})
 
 
@@ -393,6 +410,9 @@ def _display(record: dict, public: dict) -> ReviewDisplay:
                 continue
             if item not in items:
                 items.append(item)
+    # 旧版 v7 会为同一学科门禁同时保存通用兜底与具体文案；已有具体结构说明时，兜底文案不再单列。
+    if any(item.code == _STRUCTURAL_GATE and item.detail not in (None, STRUCTURAL_FALLBACK) for item in items):
+        items = [item for item in items if not (item.code == _STRUCTURAL_GATE and item.detail == STRUCTURAL_FALLBACK)]
     if status == "passed":
         if any(item.outcome in ("pending", "unresolved", "rejected") for item in items):
             status = "needs_review"

@@ -152,6 +152,12 @@ def test_pass_repair_and_unknown_blocker():
     assert evaluate_response(data, req, blockers=["block_role_unresolved"]).status == "needs_review"
 
 
+def test_subject_structural_gate_reports_specific_message_once():
+    req = _request()
+    d = evaluate_response(wire(req), req, blockers=["shared_material_missing", "cross_source_ownership_unresolved"])
+    gates = [issue["message"] for issue in d.issues if issue["code"] == "ai_review_structural_gate"]
+    assert sorted(gates) == sorted(["题目缺少所依赖的共享背景或语篇词库材料，请人工核对", "跨来源片段归属无法唯一证明，请人工核对"])
+
 def test_joint_option_figure_repair_and_evidence():
     req = figure_request(options={"options": [{"label": "B", "text": ""}]})
     data = wire(req)

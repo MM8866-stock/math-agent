@@ -210,16 +210,6 @@ def validate_zjw_observation_scope(raw: dict, request: dict) -> bool:
     return correctable
 
 
-_SUBJECT_STRUCTURAL_MESSAGES: dict[str, str] = {
-    "listening_audio_missing": "听力题目缺少必需音频材料，请人工核对",
-    "shared_material_missing": "题目缺少所依赖的共享背景或语篇词库材料，请人工核对",
-    "required_diagram_or_table_missing": "题目缺少所依赖的电路图、受力图、实验装置图或数据表格，请人工核对",
-    "cross_source_ownership_unresolved": "跨来源片段归属无法唯一证明，请人工核对",
-    "english_question_kind_unverified": "人工调整区域后英语题型待确认，请人工核对",
-    "physics_question_kind_unverified": "人工调整区域后物理题型待确认，请人工核对",
-}
-
-
 def _protected_state_codes(source_context):
     codes = set(ENGLISH_REVIEW_PROBLEMS) | set(PHYSICS_REVIEW_PROBLEMS)
     if (source_context or {}).get("source_edition") == "student":
@@ -427,10 +417,7 @@ def evaluate_transcription_v7_response(response: TranscriptionV7Response, reques
     remaining = list(decision.issues)
     context = request.get("source_context")
     for code in sorted(set(blockers) & _protected_state_codes(context)):
-        issue = {
-            "code": "ai_review_structural_gate",
-            "message": _SUBJECT_STRUCTURAL_MESSAGES.get(code) or structural_problem(code),
-        }
+        issue = {"code": "ai_review_structural_gate", "message": structural_problem(code)}
         if issue not in remaining:
             remaining.append(issue)
     final = {**candidate, **decision.corrections}

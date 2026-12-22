@@ -24,8 +24,10 @@ from app.services.imports.ai_review_display import (
     public_review_display,
 )
 from app.services.imports.ai_review_native_schema import transcription_v7_native_schema
+from app.services.imports.ai_review_text import STRUCTURAL_FALLBACK, structural_problem
 from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
 from app.services.questions.content_provenance import serialize_ai_review
+from app.services.questions.review_consistency import PDF_ISSUES
 from tests.test_ai_review_native_transport import assert_strict_objects
 from tests.test_transcription_v4_contract import _evidence, _request
 from tests.test_transcription_v5_contract import figure_request
@@ -438,6 +440,38 @@ def test_serialize_ai_review_display_passed_corrected_needs_review_failed_stale(
     assert stale_display.status == "stale"
     assert stale_display.stale_reason == "content_changed"
 
+
+def test_serialize_ai_review_display_structural_gates_keep_server_detail_per_item():
+    # 真实英语阅读题记录：二审已通过，仍有多项结构门禁；每项须单列服务端说明，通用兜底不重复列出。
+    rec = _base_record(status="needs_review")
+    rec["issues"] = [
+        {"code": "ai_review_structural_gate", "message": STRUCTURAL_FALLBACK},
+        {"code": "ai_review_structural_gate", "message": structural_problem("cross_source_ownership_unresolved")},
+        {"code": "ai_review_structural_gate", "message": structural_problem("shared_material_missing")},
+        {"code": "figure_binding", "message": "MODEL_OBSERVATION_TEXT"},
+        {"code": "missing_figure", "message": PDF_ISSUES["missing_figure"]},
+        {"code": "option_figure_invalid", "message": "被改写的提示"},
+    ]
+    rec["post_repair_verification"] = {"triggered": True, "verified": True, "reasons": ["primary_review_uncertain"], "issues": []}
+    display = ReviewDisplay.model_validate(serialize_ai_review(rec)["display"])
+
+    gates = [item for item in display.items if item.code == "ai_review_structural_gate"]
+    assert [item.detail for item in gates] == [
+        "跨来源片段归属无法唯一证明，请人工核对",
+        "题目缺少所依赖的共享背景或语篇词库材料，请人工核对",
+    ]
+    by_code = {item.code: item for item in display.items if item.code}
+    assert by_code["missing_figure"].detail == PDF_ISSUES["missing_figure"]
+    assert by_code["figure_binding"].detail is None
+    assert by_code["option_figure_invalid"].detail is None
+    assert display.status == "needs_review"
+
+
+def test_serialize_ai_review_display_keeps_lone_structural_fallback():
+    rec = _base_record(status="needs_review")
+    rec["issues"] = [{"code": "ai_review_structural_gate", "message": STRUCTURAL_FALLBACK}]
+    display = ReviewDisplay.model_validate(serialize_ai_review(rec)["display"])
+    assert [item.detail for item in display.items if item.code == "ai_review_structural_gate"] == [STRUCTURAL_FALLBACK]
 
 def test_serialize_ai_review_display_history_does_not_guess_issue_type():
     req = _request(stem_text="旧题干")

@@ -46,7 +46,15 @@ _STRUCTURAL_PROBLEMS = {
     "reparse_in_progress": "正在重新识别题目，请稍后核对",
     "ai_generated_provenance_invalid": "自动生成的内容与来源记录不一致，请核对",
     "unresolved_hard_gate": "题目仍有未核实的内容，请对照原图确认",
+    # 英语、物理识别标记的材料与题型风险。
+    "listening_audio_missing": "听力题目缺少必需音频材料，请人工核对",
+    "shared_material_missing": "题目缺少所依赖的共享背景或语篇词库材料，请人工核对",
+    "required_diagram_or_table_missing": "题目缺少所依赖的电路图、受力图、实验装置图或数据表格，请人工核对",
+    "cross_source_ownership_unresolved": "跨来源片段归属无法唯一证明，请人工核对",
+    "english_question_kind_unverified": "人工调整区域后英语题型待确认，请人工核对",
+    "physics_question_kind_unverified": "人工调整区域后物理题型待确认，请人工核对",
 }
+STRUCTURAL_FALLBACK = "题目结构或来源材料仍有疑问，请对照原图核对"
 
 
 def field_label(field: str) -> str:
@@ -54,7 +62,7 @@ def field_label(field: str) -> str:
 
 
 def structural_problem(code: str) -> str:
-    return _STRUCTURAL_PROBLEMS.get(code, "题目结构或来源材料仍有疑问，请对照原图核对")
+    return _STRUCTURAL_PROBLEMS.get(code, STRUCTURAL_FALLBACK)
 
 
 def check_problem(name: str) -> str:
