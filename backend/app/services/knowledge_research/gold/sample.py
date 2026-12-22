@@ -113,12 +113,12 @@ def difficulty(fact, part, policy):
     return None, None
 
 
-def candidates(root, catalog):
-    """限定 P0 可研究分区，保留所有召回通道。S7 内部留出仍算 P0 发现。"""
+def candidates(root, catalog, *, reviewed=None):
+    """默认走 v1 召回。传入已核来源时重建指定题的所有小问与预测。"""
     base = root / "上海高三知识体系P0_20261218"
     p0 = base / "重放1"
     s7 = s7_dir(root)
-    source = sources(p0, s7)
+    source = sources(p0, s7) if reviewed is None else reviewed
     exposed = {
         x["同源簇ID"]
         for x in rows(
@@ -190,7 +190,8 @@ def candidates(root, catalog):
                     or re.search("最小|最大|最少|最值", part.condition)
                 )
                 if not (
-                    role
+                    reviewed is not None
+                    or role
                     or missing
                     or family
                     or related
