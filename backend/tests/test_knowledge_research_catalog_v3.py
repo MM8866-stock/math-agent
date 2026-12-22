@@ -122,3 +122,38 @@ def test_goals(index, stem, expected, excluded):
     hits = recommend_14m("", stem, [], list(index.values()))
     assert expected in hits
     assert excluded not in hits
+
+
+def test_scope_review(index):
+    old = load_s5b(version="v2")[0]
+    with (DATA / "family_v3_syllabus.csv").open() as file:
+        rows = list(csv.DictReader(file))
+    assert {r["v2题族"] for r in rows} == {
+        i
+        for i, f in old.items()
+        if any(d["syllabus"] != "in" for d in f["syllabus_details"])
+    }
+    for r in rows:
+        evidence = r["题号与卷名或检索依据"]
+        if r["复核标记"] == "in":
+            assert 2 <= evidence.count("#") <= 3
+        else:
+            assert "检索" in evidence
+        for target in r["v3承接"].split(","):
+            assert {
+                "content": r["内容"],
+                "syllabus": r["复核标记"],
+                "evidence": evidence,
+            } in index[target]["syllabus_details"]
+    assert {i for i, f in index.items() if f["syllabus"] == "out"} == {
+        "SH-F04",
+        "SH-F06",
+        "CONIC-F12",
+    }
+    assert {i for i, f in index.items() if f["syllabus"] == "unverified"} == {
+        "AMGM-F11"
+    }
+    assert all(
+        index[i]["syllabus"] == "in"
+        for i in ("TRIG-F16", "SEQ-F19", "SEQ-F20", "SOLID-F12", "STAT-F06", "PROB-F11")
+    )
