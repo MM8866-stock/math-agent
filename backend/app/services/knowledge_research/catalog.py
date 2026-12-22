@@ -1,4 +1,4 @@
-"""题族字典。S5-C 及既有研究默认读冻结版，v2、v3 须显式选择。
+"""题族字典。S5-C 及既有研究默认读冻结版，v2、v3、v3.1 须显式选择。
 
 发布 JSONL 去掉 domain_name 和 empirical_s5b 后与签署的冻结数组逐条一致。
 冻结文件 SHA-256 为 4f055440d561bf96f76a4bbb1d4a4dae0a3108d5ed0f52e396e7ef75ff3ca0f3。
@@ -22,7 +22,8 @@ DATA = Path(__file__).resolve().parents[2] / "data" / "knowledge"
 DICTIONARY = DATA / "s5b_20261220.jsonl"
 DICTIONARY_V2 = DATA / "families_v2.jsonl"
 DICTIONARY_V3 = DATA / "families_v3.jsonl"
-Version = Literal["v1", "v2", "v3"]
+DICTIONARY_V3_1 = DATA / "families_v3_1.jsonl"
+Version = Literal["v1", "v2", "v3", "v3.1"]
 Syllabus = Literal["in", "out", "unverified"]
 Status = Literal["reusable", "case", "observation", "handout_only"]
 
@@ -213,6 +214,7 @@ def load_s5b(
         "v1": (DICTIONARY, Family),
         "v2": (DICTIONARY_V2, FamilyV2),
         "v3": (DICTIONARY_V3, FamilyV3),
+        "v3.1": (DICTIONARY_V3_1, FamilyV3),
     }
     if version not in sources:
         raise ValueError(f"未知题族字典版本 {version}")
@@ -240,7 +242,7 @@ def load_s5b(
             )
             if status == "reusable":
                 reusable.add(key)
-    expected = {"v2": 251, "v3": 245}
+    expected = {"v2": 251, "v3": 245, "v3.1": 245}
     if version in expected and len(by_id) != expected[version]:
         raise ValueError(f"{version} 题族数量异常，共 {len(by_id)} 族")
     if version == "v1" and (len(by_id) != 288 or len(reusable) != 276):
