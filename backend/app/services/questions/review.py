@@ -495,6 +495,16 @@ async def approve_candidate(
             from app.services.textbooks.jobs import enqueue_on_publish_sync as enqueue_textbook
 
             await db.run_sync(lambda sync: enqueue_textbook(sync, existing))
+        if (content_changed or promoted) and is_english_subject(existing.subject):
+            from app.services.questions.english_vocabulary_store import (
+                queue_english_vocabulary_refresh_on_commit,
+            )
+
+            queue_english_vocabulary_refresh_on_commit(
+                db,
+                existing.id,
+                trace_id=existing.embedding_trace_id,
+            )
         return existing, content_changed
     if candidate.status is not CandidateStatus.review_required:
         raise BusinessError(

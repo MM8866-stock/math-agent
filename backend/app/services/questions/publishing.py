@@ -45,6 +45,7 @@ from app.services.questions.source_review import (
 )
 from app.services.subjects import (
     frozen_job_subject,
+    is_english_subject,
     is_math_subject,
     is_shanghai_rollout_subject,
     normalize_shanghai_high_school_grade,
@@ -331,6 +332,16 @@ def publish_candidate(
             from app.services.metadata.import_queue import enqueue_import_metadata_sync
 
             enqueue_import_metadata_sync(db, question=question, job=job)
+        if is_english_subject(question.subject):
+            from app.services.questions.english_vocabulary_store import (
+                queue_english_vocabulary_refresh_on_commit,
+            )
+
+            queue_english_vocabulary_refresh_on_commit(
+                db,
+                question.id,
+                trace_id=question.embedding_trace_id,
+            )
     target_id = question.merged_into_id or question.id
     candidate.status = CandidateStatus.approved
     if (duplicate_evidence or {}).get("publication_snapshot"):

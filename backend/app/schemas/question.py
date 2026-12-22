@@ -4,6 +4,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.models.question import EnglishWrittenKind
 from app.schemas.figures import QuestionFigure
 
 
@@ -23,6 +24,7 @@ class QuestionPatch(BaseModel):
     formulas: Any | None = None
     figures: list[QuestionFigure] | None = None
     subject: str | None = Field(default=None, max_length=64)
+    english_question_kind: EnglishWrittenKind | None = None
     stage: str | None = Field(default=None, max_length=64)
     grade: str | None = Field(default=None, max_length=64)
     # 兼容字段（已弃用）：knowledge_points／difficulty_score／difficulty_label 的写入统一

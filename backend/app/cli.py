@@ -16,7 +16,7 @@ import warnings
 
 from app.api.dependencies import Identity, UserRole
 from app.config import settings
-from app.database import AsyncSessionLocal
+from app.database import AsyncSessionLocal, SyncSessionLocal
 from app.services.settings.model_providers import get_model_http_gateway
 from app.services.settings.provider_catalog import list_provider_presets
 from app.services.settings.hub_preflight import run_model_hub_preflight
@@ -90,6 +90,69 @@ async def _run_retrieval_reindex(confirmation: str | None) -> int:
     async with AsyncSessionLocal() as session:
         report = await reindex(session, confirmation=confirmation)
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+def _run_backfill_english_vocabulary(*, force: bool) -> int:
+    from app.services.questions.english_vocabulary_store import (
+        backfill_english_vocabulary,
+    )
+
+    with SyncSessionLocal() as session:
+        report = backfill_english_vocabulary(
+            session,
+            force=force,
+            commit_batch_size=100,
+        )
+        session.commit()
+    print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+def _run_top_english_vocabulary(
+    *,
+    limit: int,
+    sort_by: str,
+    as_json: bool,
+) -> int:
+    if limit <= 0:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "limit must be positive")
+    from app.services.questions.english_vocabulary_store import (
+        query_top_english_words,
+    )
+
+    with SyncSessionLocal() as session:
+        if session.bind is not None and session.bind.dialect.name == "postgresql":
+            session.connection(execution_options={"postgresql_readonly": True})
+        report = query_top_english_words(
+            session,
+            limit=limit,
+            sort_by="occurrences" if sort_by == "occurrences" else "questions",
+        )
+        session.rollback()
+
+    if as_json:
+        print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+        return 0
+
+    print(
+        f"analyzer_version={report['analyzer_version']} "
+        f"analyzed_questions={report['analyzed_questions']} "
+        f"distinct_words={report['distinct_words']} "
+        f"sort_by={report['sort_by']} "
+        f"limit={report['limit']}"
+    )
+    items = report["items"]
+    if not items:
+        print("（暂无英语词汇统计记录）")
+        return 0
+    print(f"{'#':>4}  {'LEMMA':<20} {'POS':<6} {'QUESTIONS':>9} {'TOTAL':>7}  SURFACE_FORMS")
+    for idx, item in enumerate(items, start=1):
+        surfaces = ", ".join(item["surface_forms"])
+        print(
+            f"{idx:>4}  {item['lemma']:<20} {item['pos']:<6} "
+            f"{item['question_count']:>9} {item['total_count']:>7}  {surfaces}"
+        )
     return 0
 
 
@@ -180,6 +243,37 @@ def _build_parser() -> argparse.ArgumentParser:
         help="预览派生语义索引重建。确认目标后向量模型每个投影调用一次。",
     )
     reindex.add_argument("--confirm", help="提交预览返回的 confirmation，确认模型与处理范围。")
+    vocab_backfill = subparsers.add_parser(
+        "backfill-english-vocabulary",
+        help="回填全部符合统计范围的英语正式题分词与词形还原结果。",
+    )
+    vocab_backfill.add_argument(
+        "--force",
+        action="store_true",
+        help="忽略既有 text_hash 与 analyzer_version，强制重算全部符合条件的英语正式题。",
+    )
+    vocab_top = subparsers.add_parser(
+        "top-english-vocabulary",
+        help="只读打印英语正式题高频词前 N（按出现题数或总次数排序）。",
+    )
+    vocab_top.add_argument(
+        "--limit",
+        type=int,
+        default=50,
+        help="打印前 N 条高频词（默认 50）。",
+    )
+    vocab_top.add_argument(
+        "--sort-by",
+        choices=("questions", "occurrences"),
+        default="questions",
+        help="排序口径：questions 按出现题数优先（默认），occurrences 按总出现次数优先。",
+    )
+    vocab_top.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="以 JSON 格式输出聚合结果。",
+    )
     create = subparsers.add_parser("account-create", help="创建本机账号；密码从终端安全输入。")
     create.sensitive_errors = True
     create.add_argument("username")
@@ -246,6 +340,14 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.command == "reindex-question-retrieval":
             return asyncio.run(_run_retrieval_reindex(args.confirm))
+        if args.command == "backfill-english-vocabulary":
+            return _run_backfill_english_vocabulary(force=args.force)
+        if args.command == "top-english-vocabulary":
+            return _run_top_english_vocabulary(
+                limit=args.limit,
+                sort_by=args.sort_by,
+                as_json=args.as_json,
+            )
         if args.command == "configure-model":
             return asyncio.run(
                 _run_configure(replace_temporary_key=args.replace_temporary_key)

@@ -4,10 +4,12 @@ from app.api.dependencies import Identity
 from sqlalchemy import delete, select
 
 from app.models import PaperQuestion, Question, QuestionCandidate, QuestionEmbedding, QuestionType
+from app.models.question import ENGLISH_WRITTEN_KINDS
 from app.services.audit import append_audit_event
 from app.services.subjects import (
     HIGH_SCHOOL_STAGE,
     SHANGHAI_HIGH_SCHOOL_GRADES,
+    is_english_subject,
     is_shanghai_rollout_subject,
     normalize_subject_code,
     same_subject,
@@ -42,6 +44,14 @@ STALE_TRIGGER_FIELDS = frozenset(
 )
 # 旧元数据字段：PATCH 仍接受，但统一转成 legacy 记录，不再直接写兼容投影。
 LEGACY_METADATA_FIELDS = ("knowledge_points", "difficulty_score", "difficulty_label")
+ENGLISH_VOCABULARY_TRIGGER_FIELDS = frozenset(
+    {
+        "stem_text",
+        "options_json",
+        "subject",
+        "english_question_kind",
+    }
+)
 
 
 def assert_version(question: Question, version: int) -> None:
@@ -113,6 +123,19 @@ async def update_question(
                     "已关联来源试卷或共享引用的题目不能单边修改学科",
                 )
     effective_subject = values.get("subject", question.subject)
+    if "english_question_kind" in values and values["english_question_kind"] is not None:
+        if not is_english_subject(effective_subject):
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR,
+                "非英语题目不能设置英语笔试题型",
+            )
+        if values["english_question_kind"] not in ENGLISH_WRITTEN_KINDS:
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR,
+                "不支持的英语笔试题型",
+            )
+    elif not is_english_subject(effective_subject) and question.english_question_kind is not None:
+        values.setdefault("english_question_kind", None)
     if is_shanghai_rollout_subject(effective_subject):
         label = shanghai_rollout_label(effective_subject)
         if "grade" in values and values["grade"] is not None:
@@ -222,6 +245,19 @@ async def update_question(
         context={"question_id": question.id},
     )
     await db.flush()
+    if changes.keys() & ENGLISH_VOCABULARY_TRIGGER_FIELDS and (
+        is_english_subject(question.subject)
+        or is_english_subject((changes.get("subject") or {}).get("old"))
+    ):
+        from app.services.questions.english_vocabulary_store import (
+            queue_english_vocabulary_refresh_on_commit,
+        )
+
+        queue_english_vocabulary_refresh_on_commit(
+            db,
+            question.id,
+            trace_id=question.embedding_trace_id,
+        )
     return question, vector_content_changed
 
 

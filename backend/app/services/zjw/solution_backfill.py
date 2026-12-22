@@ -76,6 +76,7 @@ from app.services.questions.source_review import (
 from app.services.questions.visual_reparse import validate_math_structure
 from app.services.settings.model_providers import get_model_http_gateway
 from app.services.settings.usage_accounting import ModelCallContext
+from app.services.subjects import is_english_subject
 from app.services.zjw import source_gate
 from app.services.zjw.cookie_session import get_cookie_session
 from app.services.zjw.question_cookie import (
@@ -931,6 +932,16 @@ def sync_backfilled_published_question(
     if changed:
         mark_embedding_content_changed(question)
         db.execute(delete(QuestionEmbedding).where(QuestionEmbedding.question_id == question.id))
+        if is_english_subject(question.subject):
+            from app.services.questions.english_vocabulary_store import (
+                queue_english_vocabulary_refresh_on_commit,
+            )
+
+            queue_english_vocabulary_refresh_on_commit(
+                db,
+                question.id,
+                trace_id=question.embedding_trace_id,
+            )
 
     if actor_user_id is not None:
         now = _utcnow()
