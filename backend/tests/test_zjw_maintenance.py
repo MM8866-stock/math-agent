@@ -492,6 +492,21 @@ async def test_background_policy_skip_is_recorded_as_a_skipped_run(
     assert latest.reason == "根据上次结果暂停检测，未发起在线请求。"
 
 
+def test_repeated_skips_do_not_keep_old_background_check_healthy(cookie_file, monkeypatch):
+    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
+    now = datetime.now(UTC)
+    history = [
+        _event(now - timedelta(minutes=i), source="scheduled", outcome="skipped")
+        for i in range(3)
+    ]
+    history.append(_event(now - timedelta(hours=4), source="scheduled"))
+    _write_journal(cookie_file, last_background_at=now, history=history)
+    assert cookie_session.get_cookie_session(OWNER).maintenance.health == "overdue"
+    history[0] = _event(now, source="scheduled", outcome="valid")
+    _write_journal(cookie_file, last_background_at=now, history=history)
+    assert cookie_session.get_cookie_session(OWNER).maintenance.health == "healthy"
+
+
 async def test_background_failure_marks_error_health_and_hides_details(
     cookie_file, network, monkeypatch,
 ):

@@ -68,13 +68,20 @@ class Journal(BaseModel):
             health = "error"
         elif last is None:
             health = "unknown"
-        elif now - last > _OVERDUE:
+        elif now - last > _OVERDUE or self._only_skipped_recently(now):
             health = "overdue"
         else:
             health = "healthy"
         return MaintenanceView(
             health=health, last_background_at=last,
             next_scheduled_at=planned if enabled else None, history=self.history,
+        )
+
+    def _only_skipped_recently(self, now: datetime) -> bool:
+        # 跳过仍记录触发时间用于去重，但不能让一直没实际检测的任务看似正常。
+        checks = [item for item in self.history if item.action == "check" and item.source in ("scheduled", "startup", "wake")]
+        return bool(checks) and not any(
+            item.outcome != "skipped" and now - item.at <= _OVERDUE for item in checks
         )
 
 
@@ -110,6 +117,9 @@ LOGIN_REASONS: dict[str, str] = {
 }
 MISSING = "尚未保存登录态。"
 SKIPPED = "根据上次结果暂停检测，未发起在线请求。"
+SOURCE_BLOCKED = "组卷网采集受限，本次未检测登录态。确认来源可用后可单独检测，采集仍会保持暂停。"
+SOURCE_COOLDOWN = "组卷网要求等待，本次未访问组卷网。请在等待结束后检测登录态。"
 UNAVAILABLE = "登录态文件不可用，未能完成操作。"
 BUSY = "其他操作正在处理登录态，本次已跳过。"
-MESSAGES = frozenset((*PROBE_REASONS.values(), *LOGIN_REASONS.values(), MISSING, SKIPPED, UNAVAILABLE, BUSY))
+MESSAGES = frozenset((*PROBE_REASONS.values(), *LOGIN_REASONS.values(), MISSING, SKIPPED, SOURCE_BLOCKED,
+                      SOURCE_COOLDOWN, UNAVAILABLE, BUSY))

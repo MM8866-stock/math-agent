@@ -100,7 +100,7 @@ from app.services.settings.model_providers import get_model_http_gateway
 from app.services.zjw.html_sanitizer import sanitize_html_fragment
 from app.services.settings.usage_accounting import BeforeModelSendTimeout, ModelCallContext
 from app.services.zjw.collector import DEFAULT_MAX_RESPONSE_BYTES, parse_detail_page
-from app.services.zjw.cookie_session import student_cookie_jar
+from app.services.zjw.cookie_session import required_student_cookie_jar
 from app.services.zjw.parser import parse_zjw_html
 from app.services.zjw.question_cookie import ANSWER_IMAGE_HOST, PAGE_HOST, ZjwCookieError, ZjwCookieJar, load_cookie_jar
 from app.services.zjw.asset_diagnostics import describe, network_cause, safe_diagnostic
@@ -634,17 +634,17 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
         page_interval=lambda: _interval(policy), check_page=check_page,
     )
     cached_html = _load_cached_paper_html(db, job, source_url, edition)
-    # 只剩远端定位的任务消费封存材料，不依赖原站登录仍然有效；普通版只复用近期确认的归属账号登录态。
+    # 只剩远端定位的任务消费封存材料，不依赖原站登录仍然有效。
     if edition == "annotated":
         jar = _cookie_for(db, job) if (not use_mineru or cached_html is None) else None
     else:
         owner = getattr(db.get(ImportBatch, job.batch_id), "created_by", None)
         if isinstance(fetcher, QuestionFetcher):
-            # 排队时间不受 HTTP 预算限制。只把归属传给抓取器，在主站发送前重新检查。
-            fetcher.student_cookie_reader = lambda: student_cookie_jar(owner)
+            # 主站每次实际发送前再验当前凭据，避免排队期间失效后匿名重试，也不阻塞缓存命中。
+            fetcher.student_cookie_reader = lambda: _student_cookie_for(owner)
             jar = None
         else:
-            jar = student_cookie_jar(owner)
+            jar = _student_cookie_for(owner)
     if cached_html is None:
         _set_substage(db, job, token, "collecting")
         db.commit()
@@ -2834,6 +2834,13 @@ def _audit_extraction_failure(db, job, state):
                   "finished_count": state.get("finished_count"), "question_count": state.get("question_count"),
                   "asset": job.error_detail.get("asset")},
     ))
+
+
+def _student_cookie_for(owner: uuid.UUID | None) -> ZjwCookieJar | None:
+    try:
+        return required_student_cookie_jar(owner)
+    except ZjwCookieError as exc:
+        raise ImportStageError("ZJW_COOKIE_UNAVAILABLE", exc.reason, retryable=False) from exc
 
 
 def _cookie_for(db, job) -> ZjwCookieJar:
