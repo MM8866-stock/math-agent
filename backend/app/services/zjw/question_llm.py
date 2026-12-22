@@ -100,7 +100,7 @@ from app.services.settings.model_providers import get_model_http_gateway
 from app.services.zjw.html_sanitizer import sanitize_html_fragment
 from app.services.settings.usage_accounting import BeforeModelSendTimeout, ModelCallContext
 from app.services.zjw.collector import DEFAULT_MAX_RESPONSE_BYTES, parse_detail_page
-from app.services.zjw.cookie_session import required_student_cookie_jar
+from app.services.zjw.cookie_session import ensure_current_cookie_checked, required_student_cookie_jar
 from app.services.zjw.parser import parse_zjw_html
 from app.services.zjw.question_cookie import ANSWER_IMAGE_HOST, PAGE_HOST, ZjwCookieError, ZjwCookieJar, load_cookie_jar
 from app.services.zjw.asset_diagnostics import describe, network_cause, safe_diagnostic
@@ -641,6 +641,7 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
         if isinstance(fetcher, QuestionFetcher):
             # 主站每次实际发送前再验当前凭据，避免排队期间失效后匿名重试，也不阻塞缓存命中。
             fetcher.student_cookie_reader = lambda: _student_cookie_for(owner)
+            fetcher.student_cookie_check = lambda: ensure_current_cookie_checked(owner)
             jar = None
         else:
             jar = _student_cookie_for(owner)

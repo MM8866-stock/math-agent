@@ -5,7 +5,7 @@ Only normal website permission checks are used. Signed image URLs are ephemeral.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 import fcntl
@@ -43,6 +43,7 @@ from app.services.zjw.javascript_challenge import (
     ZjwOfflineJavaScriptChallengeRunner,
     resolve_javascript_challenge,
 )
+from app.services.zjw.cookie_session import ZjwCookiePending
 from app.services.zjw.question_cookie import ANSWER_IMAGE_HOST, PAGE_HOST, ZjwCookieJar
 from app.services.zjw.question_figures import source_image_kind
 from app.services.zjw.asset_diagnostics import network_cause
@@ -56,6 +57,7 @@ from app.services.zjw.session_cookies import PageCookies, clear_shared_challenge
 from app.services.zjw.url_rules import STATIC_ASSET_HOSTS
 
 logger = logging.getLogger(__name__)
+_CookieHeader = str | Callable[[], str | None] | None
 IMAGE_HOSTS = frozenset({PAGE_HOST, ANSWER_IMAGE_HOST, *STATIC_ASSET_HOSTS})
 _RETRY_DELAYS = (0.5, 1.5)
 _RETRYABLE_HTTP_STATUS = frozenset({408, 500, 502, 503, 504})
@@ -456,6 +458,25 @@ async def _await_challenge_resolution(
         raise
 
 
+@dataclass(frozen=True)
+class _StudentCookieHeader:
+    read: Callable[[], str]
+    check: Callable[[], Awaitable[None]]
+
+    def __call__(self) -> str:
+        return self.read()
+
+    def read_or_recheck(self, *, rechecked: bool) -> str | None:
+        """空字符串允许公开访问。仅新版本待检时返回 None，要求释放槽后重检。"""
+        try:
+            return self.read()
+        except RuntimeError as exc:
+            # 导入阶段会包装凭据错误，并保留原始异常。
+            if not rechecked and isinstance(exc.__cause__ or exc, ZjwCookiePending):
+                return None
+            raise
+
+
 class _AuthorizedHtmlFetcher(SafeHtmlFetcher):
     def __init__(self, *, request_cookie, **kwargs):
         super().__init__(**kwargs)
@@ -464,7 +485,7 @@ class _AuthorizedHtmlFetcher(SafeHtmlFetcher):
     async def _fetch_once(self, client, url, *, session):
         path = urlsplit(url).path or "/"
         response = await _request_with_cookies(
-            url, cookie_header=lambda: self._request_cookie(session, path), kind="page", client=client,
+            url, cookie_header=self._request_cookie(session, path), kind="page", client=client,
             resolver=self._resolver,
         )
         session.accept(response.set_cookies, path)
@@ -488,6 +509,7 @@ class QuestionFetcher:
         self.resolver = resolver or SystemPublicResolver()
         self.challenge_runner = challenge_runner
         self.student_cookie_reader: Callable[[], ZjwCookieJar | None] | None = None
+        self.student_cookie_check: Callable[[], Awaitable[None]] | None = None
         self.page_cookie = None
         self.answer_base = None
         self._challenge_epoch = 0
@@ -652,16 +674,26 @@ class QuestionFetcher:
                 return disk
         return None
 
-    def _request_cookie(self, session: PageCookies, path: str, header: str | None = None) -> str:
+    def _request_cookie(self, session: PageCookies | None, path: str, header: str | None = None) -> Callable[[], str]:
         """普通版鉴权只在发请求时合并，不进入可跨请求复用的页面会话。"""
-        if self.student_cookie_reader is not None:
-            jar = self.student_cookie_reader()
-            header = jar.header_for(PAGE_HOST) if jar else None
-        return session.header(path, authorization=header)
+        reader = self.student_cookie_reader
+
+        def read() -> str:
+            authorization = header
+            if reader is not None:
+                jar = reader()
+                authorization = jar.header_for(PAGE_HOST) if jar else None
+            # 并发素材等待期间可能已更新页面挑战票据，发送时才取当前会话。
+            current = self._page_session if session is None else session
+            return current.header(path, authorization=authorization)
+
+        if reader is not None and self.student_cookie_check is not None:
+            return _StudentCookieHeader(read, self.student_cookie_check)
+        return read
 
     def _image_cookie(self, url: str, header: str | None) -> Callable[[], str]:
         path = urlsplit(url).path or "/"
-        return lambda: self._request_cookie(self._page_session, path, header)
+        return self._request_cookie(None, path, header)
 
     def fetch_html(self, url, header):
         """抓取题目页 HTML。"""
@@ -910,7 +942,7 @@ class QuestionFetcher:
         url: str,
         *,
         target,
-        cookie_header: str | Callable[[], str | None] | None,
+        cookie_header: _CookieHeader,
         deadline: float,
         cancel_requested: Callable[[], bool] | None,
         semaphore: asyncio.Semaphore,
@@ -1015,7 +1047,7 @@ class QuestionFetcher:
         url: str,
         *,
         target,
-        cookie_header: str | Callable[[], str | None] | None,
+        cookie_header: _CookieHeader,
         deadline: float | None = None,
         cancel_requested: Callable[[], bool] | None,
         receipt=None,
@@ -1031,7 +1063,7 @@ class QuestionFetcher:
         )
 
     async def _download_image_on_client(
-        self, client, url, *, target, cookie_header, deadline, cancel_requested, receipt,
+        self, client, url, *, target, cookie_header: _CookieHeader, deadline, cancel_requested, receipt,
     ) -> bytes:
         host = _safe_host(url)
         total_attempts = len(_RETRY_DELAYS) + 1
@@ -1452,12 +1484,12 @@ class QuestionFetcher:
         return image
 
 
-async def fetch_html(url, *, cookie_header=None, transport=None, resolver=None):
+async def fetch_html(url, *, cookie_header: str | None = None, transport=None, resolver=None):
     """新建抓取器并抓取题目页 HTML。"""
     return await QuestionFetcher(transport=transport, resolver=resolver)._html(url, cookie_header, paper=True)
 
 
-async def fetch_image(url, *, cookie_header=None, transport=None, resolver=None,
+async def fetch_image(url, *, cookie_header: _CookieHeader = None, transport=None, resolver=None,
                       deadline=None, cancel_requested=None):
     """抓取图片字节并校验响应类型确实是图片。"""
     body, content_type, status = await _request(
@@ -1472,7 +1504,7 @@ async def fetch_image(url, *, cookie_header=None, transport=None, resolver=None,
     return body
 
 
-async def _request(url, *, cookie_header, kind, transport=None, resolver=None, client=None,
+async def _request(url, *, cookie_header: _CookieHeader, kind, transport=None, resolver=None, client=None,
                    method="GET", data=None, referer=None, deadline=None, cancel_requested=None):
     response = await _request_with_cookies(
         url, cookie_header=cookie_header, kind=kind, transport=transport, resolver=resolver,
@@ -1482,7 +1514,7 @@ async def _request(url, *, cookie_header, kind, transport=None, resolver=None, c
     return response.body, response.content_type, response.status_code
 
 
-async def _request_with_cookies(url, *, cookie_header, kind, transport=None, resolver=None, client=None,
+async def _request_with_cookies(url, *, cookie_header: _CookieHeader, kind, transport=None, resolver=None, client=None,
                                 method="GET", data=None, referer=None, deadline=None, cancel_requested=None) -> _HttpResponse:
     host = _safe_host(url)
     if client is not None:
@@ -1521,7 +1553,7 @@ async def _request_with_cookies(url, *, cookie_header, kind, transport=None, res
     raise ZjwQuestionFetchError("fetch_failed")
 
 
-async def _stream_on_client(client, url, *, target, cookie_header, kind, method="GET", data=None, referer=None,
+async def _stream_on_client(client, url, *, target, cookie_header: _CookieHeader, kind, method="GET", data=None, referer=None,
                             deadline=None, cancel_requested=None):
     response = await _stream_on_client_with_cookies(
         client, url, target=target, cookie_header=cookie_header, kind=kind,
@@ -1531,7 +1563,7 @@ async def _stream_on_client(client, url, *, target, cookie_header, kind, method=
     return response.body, response.content_type, response.status_code
 
 
-async def _stream_on_client_with_cookies(client, url, *, target, cookie_header, kind, method="GET", data=None,
+async def _stream_on_client_with_cookies(client, url, *, target, cookie_header: _CookieHeader, kind, method="GET", data=None,
                                          referer=None, deadline=None, cancel_requested=None) -> _HttpResponse:
     host = _safe_host(url)
     parsed = urlsplit(url)
@@ -1549,7 +1581,7 @@ async def _stream_on_client_with_cookies(client, url, *, target, cookie_header, 
     ):
         raise ZjwQuestionFetchError("unapproved_target")
 
-    async def _consume() -> _HttpResponse:
+    async def _consume(current_header: str | None) -> _HttpResponse:
         # 人工暂停在页面准入时生效，已开始的试卷仅在来源受限时中止素材请求。
         if source_gate.restricted():
             raise ZjwQuestionFetchError("source_restricted", request_kind=kind)
@@ -1557,10 +1589,8 @@ async def _stream_on_client_with_cookies(client, url, *, target, cookie_header, 
         if kind == "page":
             headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
             headers["Accept-Language"] = "zh-CN,zh;q=0.9"
-        if target.hostname == PAGE_HOST:
-            current_header = cookie_header() if callable(cookie_header) else cookie_header
-            if current_header:
-                headers["Cookie"] = current_header
+        if current_header:
+            headers["Cookie"] = current_header
         if referer:
             headers["Referer"] = referer
         client.cookies.clear()
@@ -1610,11 +1640,38 @@ async def _stream_on_client_with_cookies(client, url, *, target, cookie_header, 
             )
 
     try:
-        remaining = _remaining_seconds(deadline)
-        if remaining is not None and remaining <= 0:
-            raise _TransientFetchError("deadline_exceeded")
-        async with source_gate.request_slot(kind), asyncio.timeout(remaining):
-            return await _consume()
+        header = cookie_header if target.hostname == PAGE_HOST else None
+        student = isinstance(header, _StudentCookieHeader)
+        rechecked = False
+        while True:
+            remaining = _remaining_seconds(deadline)
+            if remaining is not None and remaining <= 0:
+                raise _TransientFetchError("deadline_exceeded")
+            if student:
+                # 核验本身也要申请来源槽，必须在业务请求排队前完成。
+                paused = source_gate.paused if kind == "page" else source_gate.restricted
+                if paused():
+                    raise source_gate.SourcePaused
+                async with asyncio.timeout(remaining):
+                    await header.check()
+                if paused():
+                    raise source_gate.SourcePaused
+                # 补检完成至首次读取、页面排队两处都可能轮换，共用一次重检机会。
+                if header.read_or_recheck(rechecked=rechecked) is None:
+                    rechecked = True
+                    continue
+                remaining = _remaining_seconds(deadline)
+            async with source_gate.request_slot(kind), asyncio.timeout(remaining):
+                if student:
+                    if cancel_requested is not None and cancel_requested():
+                        raise ZjwQuestionFetchError("cancelled")
+                    current_header = header.read_or_recheck(rechecked=rechecked)
+                    if current_header is None:
+                        rechecked = True
+                        continue
+                else:
+                    current_header = header() if callable(header) else header
+                return await _consume(current_header)
     except source_gate.SourcePaused:
         if kind == "page":
             raise
@@ -1637,7 +1694,7 @@ async def _stream_on_client_with_cookies(client, url, *, target, cookie_header, 
         client.cookies.clear()
 
 
-async def _request_once(url, *, cookie_header, kind, transport=None, resolver=None, client=None,
+async def _request_once(url, *, cookie_header: _CookieHeader, kind, transport=None, resolver=None, client=None,
                         method="GET", data=None, referer=None, deadline=None, cancel_requested=None) -> _HttpResponse:
     approved = IMAGE_HOSTS if kind == "image" else {PAGE_HOST}
     try:

@@ -12,7 +12,7 @@ HISTORY_LIMIT = 30
 DUPLICATE_WINDOW = timedelta(minutes=2)
 _OVERDUE = timedelta(hours=CHECK_INTERVAL_HOURS, minutes=10)
 
-BackgroundSource = Literal["scheduled", "startup", "wake"]
+BackgroundSource = Literal["scheduled", "startup", "wake", "update"]
 Source = Literal[BackgroundSource, "manual", "login", "renew"]
 Action = Literal["check", "renew", "login"]
 Outcome = Literal[
@@ -51,7 +51,7 @@ class Journal(BaseModel):
 
     def append(self, event: Event) -> None:
         self.history = [event, *self.history[:HISTORY_LIMIT - 1]]
-        if event.action == "check" and event.source in ("scheduled", "startup", "wake"):
+        if event.action == "check" and event.source in ("scheduled", "startup", "wake", "update"):
             self.last_background_at = event.at
             self.background_error = event.outcome == "failed"
 
@@ -79,7 +79,10 @@ class Journal(BaseModel):
 
     def _only_skipped_recently(self, now: datetime) -> bool:
         # 跳过仍记录触发时间用于去重，但不能让一直没实际检测的任务看似正常。
-        checks = [item for item in self.history if item.action == "check" and item.source in ("scheduled", "startup", "wake")]
+        checks = [
+            item for item in self.history
+            if item.action == "check" and item.source in ("scheduled", "startup", "wake", "update")
+        ]
         return bool(checks) and not any(
             item.outcome != "skipped" and now - item.at <= _OVERDUE for item in checks
         )

@@ -2,6 +2,7 @@
 
 import asyncio
 import atexit
+from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -144,6 +145,7 @@ class _SessionState(BaseModel):
     authenticated_at: AwareDatetime | None = None
     refreshed_at: AwareDatetime | None = None
     cookie_mtime: int
+    cookie_version: tuple[int, int, int, int, int] | None = None
     reason: ProbeReason | None = None
     consecutive_failures: int = Field(ge=0)
     auth_expires_at: AwareDatetime | None = None
@@ -450,6 +452,17 @@ def _auth_expires_at(cookies: list[SessionCookie]) -> datetime | None:
     return datetime.fromtimestamp(min(expiries), UTC) if expiries else None
 
 
+def _matches_cookie(state: _SessionState | None, version: os.stat_result | None) -> bool:
+    if state is None:
+        return False
+    if version is None:
+        return state.cookie_version is None and state.cookie_mtime == 0
+    if state.cookie_version is not None:
+        return state.cookie_version == file_version(version)
+    # 旧记录仅凭 mtime 不能授权，但仍沿用同时间戳上的失效、验证码和失败保护。
+    return state.status != "valid" and state.cookie_mtime == version.st_mtime_ns
+
+
 def _projection(
     view: ZjwSessionResponse, version: os.stat_result, state: _SessionState | None,
 ) -> ZjwSessionResponse:
@@ -458,7 +471,7 @@ def _projection(
         view.checked_at = state.checked_at
         view.refreshed_at = state.refreshed_at
         view.renew_attempted_at = state.renew_attempted_at
-        if state.cookie_mtime == version.st_mtime_ns:
+        if _matches_cookie(state, version):
             view.auth_expires_at = state.auth_expires_at
             now = datetime.now(UTC)
             if state.status == "valid" and state.auth_expires_at is not None and now >= state.auth_expires_at:
@@ -482,7 +495,20 @@ def _projection(
             else:
                 view.reason = _REASONS.get(state.reason) if state.reason else None
             return view
-    view.reason = "当前 Cookie 文件等待巡检。"
+    view.status = "pending"
+    gate = source_gate.status() if source_gate.restricted() else None
+    captcha = state is not None and state.reason == "captcha_required"
+    if gate is not None and gate.reason == "restricted":
+        action = "请通过网页登录人工完成验证。" if captcha else "可点击「立即检测」核验登录态。"
+        wait = "请等组卷网要求的等待期结束后再操作。" if gate.retry_after_seconds else ""
+        mode = "自动补检暂缓" if view.auto_check_enabled else "自动检测已关闭"
+        view.reason = f"组卷网访问受限，{mode}。{wait}{action}检测登录态不会恢复采集。"
+    elif captcha:
+        view.reason = "组卷网要求人工完成验证，请使用网页登录。"
+    elif view.auto_check_enabled:
+        view.reason = "当前登录态尚未核验。系统将自动核验，导入前也会检查。"
+    else:
+        view.reason = "当前登录态尚未核验。自动检测已关闭，请点击「立即检测」。"
     return view
 
 
@@ -491,7 +517,7 @@ def _projection_missing_cookie(
 ) -> ZjwSessionResponse:
     if (
         state is not None
-        and state.cookie_mtime == 0
+        and _matches_cookie(state, None)
         and state.reason in _RENEW_MISSING_COOKIE_REASONS
     ):
         view.status = state.status
@@ -610,6 +636,10 @@ def _apply_login_projection(
     return view
 
 
+class ZjwCookiePending(ZjwCookieError):
+    """排队期间出现可补检的新版本，调用者需先释放采集槽。"""
+
+
 def required_student_cookie_jar(user_id: uuid.UUID | None) -> ZjwCookieJar | None:
     """未配置或非归属任务按公开页面处理，归属任务禁止悄悄丢弃登录凭据。"""
     view, path = _configuration(user_id)
@@ -622,7 +652,7 @@ def required_student_cookie_jar(user_id: uuid.UUID | None) -> ZjwCookieJar | Non
                 try:
                     state = _load_state(path.name, directory)
                     raw, version = read_private_file(path.name, dir_fd=directory)
-                    if attempt == 0 and (state is None or state.cookie_mtime != version.st_mtime_ns):
+                    if attempt == 0 and not _matches_cookie(state, version):
                         continue
                     if state != _load_state(path.name, directory):
                         continue
@@ -635,6 +665,8 @@ def required_student_cookie_jar(user_id: uuid.UUID | None) -> ZjwCookieJar | Non
             else:
                 raise ZjwCookieError("组卷网登录态正在更新，请稍后重试。")
             _projection(view, version, state)
+            if settings.ZJW_COOKIE_AUTO_CHECK_ENABLED and _needs_update_check(version, state):
+                raise ZjwCookiePending(view.reason or "组卷网登录态尚未核验。")
             if view.status != "valid" or view.reason is not None:
                 raise ZjwCookieError(view.reason or "组卷网登录态尚未确认。")
             jar = ZjwCookieJar(headers=parse_cookie_text(decode_cookie_file(raw), hostwide_only=True))
@@ -642,7 +674,11 @@ def required_student_cookie_jar(user_id: uuid.UUID | None) -> ZjwCookieJar | Non
             if not any(part.strip().partition("=")[0] in _TRACKED_AUTH_COOKIES for part in header.split(";")):
                 raise ZjwCookieError("未找到适用于组卷网原卷页面的登录凭据。")
             return jar
+    except ZjwCookiePending:
+        raise
     except ZjwCookieError as exc:
+        if view.reason is not None:
+            raise
         raise ZjwCookieError(f"{exc.reason} 请先在设置中检测组卷网登录态。") from None
     except OSError:
         raise ZjwCookieError("组卷网登录态文件无法安全读取，请先在设置中检测登录态。") from None
@@ -779,6 +815,12 @@ def _replace_private_file(
                 raise _CookieChanged
         os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
         replaced = True
+        if expected is not None:
+            # rename 可能更新 ctime。只为刚发布的同一文件和内容签发核验结果。
+            published, final = read_private_file(name, dir_fd=directory)
+            if not os.path.samestat(written, final) or published != data:
+                raise _CookieChanged
+            return final
         return written
     finally:
         if not replaced:
@@ -840,9 +882,70 @@ def _record_event(
             view.maintenance = upkeep.Journal(owner=owner).project(enabled, datetime.now(UTC), unreadable=True)
 
 
+def _needs_update_check(version: os.stat_result, state: _SessionState | None) -> bool:
+    # 失败也是该版本的核验结果。验证码交给交互登录，不能通过更换文件反复探测。
+    return not _matches_cookie(state, version) and (state is None or state.reason != "captcha_required")
+
+
+def pending_cookie_update() -> tuple[int, ...] | None:
+    """Worker 心跳只看文件版本和已发布的状态，不读凭据、不写入维护日志。"""
+    filename = str(settings.ZJW_COOKIE_FILE or "").strip()
+    if not settings.ZJW_COOKIE_AUTO_CHECK_ENABLED or not filename or configured_cookie_owner() is None:
+        return None
+    path = _backend_relative_path(filename)
+    try:
+        with _open_directory(path) as directory:
+            version = private_file_info(path.name, dir_fd=directory)
+            if not _needs_update_check(version, _load_state(path.name, directory)):
+                return None
+            if (source_gate.restricted() or _is_named_lock_held(directory, f"{path.name}.renew.lock")
+                    or _is_named_lock_held(directory, _login_lock_name(path.name))):
+                return None
+            return file_version(version)
+    except (OSError, ZjwCookieError):
+        return None
+
+
+async def ensure_current_cookie_checked(user_id: uuid.UUID | None) -> None:
+    """采集准入前只补检新版本。结果由调用方按原权限和有效期重新严格读取。"""
+    if not settings.ZJW_COOKIE_AUTO_CHECK_ENABLED:
+        return
+    view, path = _configuration(user_id)
+    if path is None:
+        return
+    try:
+        with _open_directory(path) as directory:
+            deadline = time.monotonic() + _TOTAL_TIMEOUT + 1
+            while True:
+                version = private_file_info(path.name, dir_fd=directory)
+                if not _needs_update_check(version, _load_state(path.name, directory)) or source_gate.restricted():
+                    return
+                try:
+                    # 同定时任务串行；登录/续登先持 renew 锁，写文件时才短暂获取会话锁。
+                    with (
+                        _named_lock(directory, f"{path.name}.background.lock"),
+                        _renew_lock(directory, path.name),
+                        _session_lock(directory, path.name),
+                    ):
+                        if _is_named_lock_held(directory, _login_lock_name(path.name)):
+                            return
+                        await _check_locked(view, directory, path, force=False, source="update")
+                        return
+                except (BlockingIOError, _CookieChanged):
+                    if time.monotonic() >= deadline:
+                        return
+                    await asyncio.sleep(0.1)
+    except (OSError, ZjwCookieError):
+        # 无法安全读取的本地文件由严格读取路径反馈，不能改为匿名访问。
+        return
+
+
 async def run_background_check(owner: uuid.UUID, *, source: upkeep.BackgroundSource) -> None:
     """仅后台任务记执行时间。跨进程合并相邻的启动、唤醒和定时触发。"""
     if not settings.ZJW_COOKIE_AUTO_CHECK_ENABLED or owner != configured_cookie_owner():
+        return
+    if source == "update":
+        await ensure_current_cookie_checked(owner)
         return
     _, path = _configuration(owner)
     if path is None:
@@ -861,7 +964,8 @@ async def run_background_check(owner: uuid.UUID, *, source: upkeep.BackgroundSou
                         return
                     await asyncio.sleep(0.1)
             try:
-                if _is_named_lock_held(directory, _login_lock_name(path.name)):
+                if (_is_named_lock_held(directory, _login_lock_name(path.name))
+                        or _is_named_lock_held(directory, f"{path.name}.renew.lock")):
                     return
                 maintenance = _maintenance_view(path, owner)
                 last = maintenance.last_background_at
@@ -869,7 +973,9 @@ async def run_background_check(owner: uuid.UUID, *, source: upkeep.BackgroundSou
                     last = next((item.at for item in maintenance.history
                                  if item.action == "check" and item.source == "scheduled"), None)
                 if last and timedelta() <= datetime.now(UTC) - last < upkeep.DUPLICATE_WINDOW:
-                    return
+                    version = _optional_cookie_info(path.name, directory=directory)
+                    if version is None or not _needs_update_check(version, _load_state(path.name, directory)):
+                        return
                 if source == "scheduled":
                     await check_and_maybe_renew_cookie_session(owner, force=False, source=source)
                 else:
@@ -947,7 +1053,7 @@ async def _read_body(response: httpx.Response) -> str:
 
 
 async def _probe(
-    cookie_header: str, *, probe_revision: str | None = None,
+    cookie_header: str, *, check_version: Callable[[], None], probe_revision: str | None = None,
 ) -> tuple[CheckedStatus, ProbeReason | None, tuple[str, ...]]:
     try:
         async with source_gate.page_timeout(_TOTAL_TIMEOUT):
@@ -957,25 +1063,28 @@ async def _probe(
             async with httpx.AsyncClient(
                 transport=PinnedAsyncHTTPTransport(target), timeout=httpx.Timeout(5, connect=4),
                 follow_redirects=False, trust_env=False,
-            ) as client, source_gate.request_slot("probe", probe_revision=probe_revision), client.stream(
-                "GET", PROBE_URL,
-                headers={
-                    "Cookie": cookie_header,
-                    "Accept": "*/*",
-                    "Accept-Encoding": "identity",
-                    "Accept-Language": "zh-CN,zh;q=0.9",
-                    "Cache-Control": "no-cache",
-                    "Referer": f"https://{PAGE_HOST}/",
-                    "User-Agent": PROBE_USER_AGENT,
-                },
-            ) as response:
-                code = response.status_code
-                body = "" if 300 <= code < 400 or code in RESTRICTED_STATUS_REASONS else await _read_body(response)
-                status, reason = _classify_response(code, response.headers.get("location"), body)
-                if status == "restricted":
-                    source_gate.pause(response.headers.get("retry-after"))
-                headers = tuple(response.headers.get_list("set-cookie")) if status == "valid" else ()
-                return status, reason, headers
+            ) as client, source_gate.request_slot("probe", probe_revision=probe_revision):
+                # DNS 和准入排队期间，外部工具可能已原子替换登录文件。
+                check_version()
+                async with client.stream(
+                    "GET", PROBE_URL,
+                    headers={
+                        "Cookie": cookie_header,
+                        "Accept": "*/*",
+                        "Accept-Encoding": "identity",
+                        "Accept-Language": "zh-CN,zh;q=0.9",
+                        "Cache-Control": "no-cache",
+                        "Referer": f"https://{PAGE_HOST}/",
+                        "User-Agent": PROBE_USER_AGENT,
+                    },
+                ) as response:
+                    code = response.status_code
+                    body = "" if 300 <= code < 400 or code in RESTRICTED_STATUS_REASONS else await _read_body(response)
+                    status, reason = _classify_response(code, response.headers.get("location"), body)
+                    if status == "restricted":
+                        source_gate.pause(response.headers.get("retry-after"))
+                    headers = tuple(response.headers.get_list("set-cookie")) if status == "valid" else ()
+                    return status, reason, headers
     except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
         return "pending", "request_failed", ()
 
@@ -1017,7 +1126,23 @@ async def _check_locked(
     version = private_file_info(name, dir_fd=directory)
     state = _load_state(name, directory)
     now = datetime.now(UTC)
-    same_file = state is not None and state.cookie_mtime == version.st_mtime_ns
+    same_file = _matches_cookie(state, version)
+    if source == "update" and (
+        not settings.ZJW_COOKIE_AUTO_CHECK_ENABLED or not _needs_update_check(version, state)
+        or source_gate.restricted()
+    ):
+        return _projection(view, version, state)
+    if (
+        source == "scheduled" and not force and same_file and state is not None
+        and settings.ZJW_COOKIE_AUTO_RENEW_ENABLED
+        and view.maintenance is not None and view.maintenance.last_background_at is not None
+        and timedelta() <= now - view.maintenance.last_background_at < upkeep.DUPLICATE_WINDOW
+        and timedelta() <= now - state.checked_at < upkeep.DUPLICATE_WINDOW
+    ):
+        # 定时任务仍需判断临期续登，但同版本刚完成的核验无需重复发请求。
+        return _apply_login_projection(
+            _projection(view, version, state), cookie_path=path, directory=directory, session_state=state,
+        )
 
     def skipped(reason: str = upkeep.SKIPPED) -> ZjwSessionResponse:
         _record_event(path, "check", source, "skipped", reason, view=view)
@@ -1046,18 +1171,28 @@ async def _check_locked(
         probe_revision = gate.revision
     if _should_skip_scheduled_check(state, same_file=same_file, force=force, now=now):
         return skipped()
-    raw, version = read_private_file(name, dir_fd=directory)
+    raw, opened = read_private_file(name, dir_fd=directory)
+    if file_version(opened) != file_version(version):
+        raise _CookieChanged
     cookies = parse_session_cookies(decode_cookie_file(raw))
     header = probe_cookie_header(cookies, PROBE_PATH, now.timestamp())
+
+    def check_version() -> None:
+        if file_version(private_file_info(name, dir_fd=directory)) != file_version(version):
+            raise _CookieChanged
+
     try:
-        status, reason, set_cookies = (
-            await _probe(header, probe_revision=probe_revision) if header else ("expired", "login_required", ())
-        )
+        async with asyncio.timeout(_TOTAL_TIMEOUT if source == "update" else None):
+            status, reason, set_cookies = (
+                await _probe(header, check_version=check_version, probe_revision=probe_revision)
+                if header else ("expired", "login_required", ())
+            )
+    except TimeoutError:
+        status, reason, set_cookies = "pending", "request_failed", ()
     except source_gate.SourcePaused:
         return skipped(upkeep.SOURCE_BLOCKED)
     now = datetime.now(UTC)
-    if file_version(private_file_info(name, dir_fd=directory)) != file_version(version):
-        raise _CookieChanged
+    check_version()
     refreshed_at = state.refreshed_at if same_file and state is not None else None
     current_cookies = cookies
     if status == "valid":
@@ -1089,6 +1224,7 @@ async def _check_locked(
         checked_at=now,
         refreshed_at=refreshed_at,
         cookie_mtime=version.st_mtime_ns,
+        cookie_version=file_version(version),
         reason=reason,
         consecutive_failures=0 if status == "valid" else failures + 1,
         auth_expires_at=auth_expires_at,
@@ -1158,10 +1294,7 @@ async def renew_cookie_session(
             initial_version = _optional_cookie_info(path.name, directory=directory)
             state = _load_state(path.name, directory)
             cred_ok, cred_mtime, cred_path = credentials_status()
-            same_record = state is not None and (
-                (initial_version is not None and state.cookie_mtime == initial_version.st_mtime_ns)
-                or (initial_version is None and state.cookie_mtime == 0)
-            )
+            same_record = _matches_cookie(state, initial_version)
             now = datetime.now(UTC)
             if blocker := _renewal_blocker(state, same_record=same_record, force=force, now=now):
                 view = get_cookie_session(user_id)
@@ -1195,9 +1328,12 @@ async def renew_cookie_session(
                 credentials_path=cred_path if cred_ok else None,
                 profile_dir=resolve_browser_profile_dir(),
             )
+            # 续登写入与复核之间不能让导入或心跳先抢到新版本。
+            checked = None
+            if result.outcome in ("renewed_from_profile", "renewed_by_password"):
+                checked = await check_cookie_session(user_id, force=True, source="renew")
 
-        if result.outcome in ("renewed_from_profile", "renewed_by_password"):
-            checked = await check_cookie_session(user_id, force=True, source="renew")
+        if checked is not None:
             if checked._probe_blocked:
                 return checked
             finished_at = datetime.now(UTC)
@@ -1210,7 +1346,7 @@ async def renew_cookie_session(
             with _open_directory(path) as directory, _session_lock(directory, path.name):
                 version = _optional_cookie_info(path.name, directory=directory)
                 latest_state = _load_state(path.name, directory)
-                if version is not None and latest_state is not None:
+                if version is not None and latest_state is not None and _matches_cookie(latest_state, version):
                     creds_changed = _credentials_updated_after_failure(
                         state, current_cred_ok=cred_ok, current_cred_mtime=cred_mtime,
                     ) if state is not None else False
@@ -1295,6 +1431,7 @@ async def renew_cookie_session(
                 checked_at=finished_at,
                 refreshed_at=prev_state.refreshed_at if prev_state is not None else None,
                 cookie_mtime=current_version.st_mtime_ns if current_version is not None else 0,
+                cookie_version=file_version(current_version) if current_version is not None else None,
                 reason=next_reason,
                 consecutive_failures=(prev_state.consecutive_failures if prev_state is not None else 0) + 1,
                 auth_expires_at=prev_state.auth_expires_at if prev_state is not None else None,
@@ -1704,6 +1841,8 @@ async def check_and_maybe_renew_cookie_session(
             try:
                 with _open_directory(path) as directory:
                     state = _load_state(path.name, directory)
+                    if not _matches_cookie(state, private_file_info(path.name, dir_fd=directory)):
+                        return checked
             except (ZjwCookieError, OSError):
                 state = None
             lead = timedelta(minutes=settings.ZJW_COOKIE_RENEW_LEAD_MINUTES)

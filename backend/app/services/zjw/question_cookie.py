@@ -102,7 +102,7 @@ def private_file_info(path: str, *, dir_fd: int | None = None) -> os.stat_result
     return info
 
 
-def file_version(info: os.stat_result) -> tuple[int, ...]:
+def file_version(info: os.stat_result) -> tuple[int, int, int, int, int]:
     """比较原子替换及原地写入前后的文件版本。"""
     return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
 

@@ -1114,7 +1114,13 @@ async def test_probe_uses_the_probe_slot_and_source_restriction_aborts_before_ht
     probe_session, probe_network, slot_spy
 ):
     probe_network.reply(body=PROFILE)
-    assert await cookie_session._probe("user_token=probe-token") == ("valid", None, ())
+    checked = []
+
+    def check_version():
+        checked.append((slot_spy.count("probe"), len(probe_network.requests)))
+
+    assert await cookie_session._probe("user_token=probe-token", check_version=check_version) == ("valid", None, ())
+    assert checked == [(1, 0)]
     assert slot_spy.count("probe") == 1
 
     # 来源受限停全部：探测同样被准入挡下，不占用名额也不发 HTTP，
@@ -1122,8 +1128,9 @@ async def test_probe_uses_the_probe_slot_and_source_restriction_aborts_before_ht
     source_gate.pause('6')
     probe_network.requests.clear()
     with pytest.raises(source_gate.SourcePaused):
-        await cookie_session._probe('user_token=probe-token')
+        await cookie_session._probe('user_token=probe-token', check_version=check_version)
 
+    assert checked == [(1, 0)]
     assert probe_network.requests == []
     assert slot_spy.count("probe") == 1
 
@@ -1131,7 +1138,7 @@ async def test_probe_uses_the_probe_slot_and_source_restriction_aborts_before_ht
 async def test_probe_rate_limit_pauses_the_global_gate_with_retry_after(probe_session, probe_network, slot_spy):
     probe_network.reply(status=429, headers=[("Retry-After", "8")], body=b"")
 
-    status, reason, _ = await cookie_session._probe('user_token=probe-token')
+    status, reason, _ = await cookie_session._probe('user_token=probe-token', check_version=lambda: None)
 
     assert status == "restricted"
     assert reason == "rate_limited"

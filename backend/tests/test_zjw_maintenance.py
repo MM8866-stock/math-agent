@@ -406,13 +406,50 @@ def test_worker_ready_dispatches_startup_and_wake_heartbeat(monkeypatch, cookie_
     assert dispatched == ["startup"]
     clock["now"] += 1
     heartbeat()
-    assert dispatched == ["startup"]
+    # 模拟启动任务未产出结果；派发两分钟后允许对同一待检文件再调度。
+    assert dispatched == ["startup", "update"]
     clock["now"] += 120
     heartbeat()
-    assert dispatched == ["startup", "wake"]
+    assert dispatched == ["startup", "update", "wake"]
     clock["now"] += 30
     heartbeat()
-    assert dispatched == ["startup", "wake"]
+    assert dispatched == ["startup", "update", "wake"]
+
+
+async def test_heartbeat_detects_each_new_cookie_once_and_after_source_recovery(cookie_file, network, monkeypatch):
+    from app.services.zjw import source_gate
+    from app.tasks.celery_app import celery_app
+    import app.tasks.zjw_cookie_tasks as tasks
+
+    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
+    dispatched = []
+    monkeypatch.setattr(tasks.check_zjw_cookie_session_task, "delay", lambda *, source: dispatched.append(source))
+    timer = _FakeTimer()
+    source_gate.pause()
+    _send_zjw_worker_ready(_WorkerSender(celery_app, timer), monkeypatch)
+    _, heartbeat = timer.calls[0]
+    heartbeat()
+    assert dispatched == ["startup"]
+    assert source_gate.resume()
+    heartbeat()
+    heartbeat()
+    assert dispatched == ["startup", "update"]
+    network.reply()
+    await cookie_session.run_background_check(OWNER, source="update")
+    heartbeat()
+    assert cookie_session.get_cookie_session(OWNER).maintenance.health == "healthy"
+    assert dispatched == ["startup", "update"]
+    newer = cookie_file.stat().st_mtime_ns + 1_000_000_000
+    os.utime(cookie_file, ns=(newer, newer))
+    heartbeat()
+    heartbeat()
+    assert dispatched == ["startup", "update", "update"]
+    assert len(network.requests) == 1
+    network.reply()
+    await cookie_session.run_background_check(OWNER, source="update")
+    await cookie_session.run_background_check(OWNER, source="update")
+    assert len(network.requests) == 2
+    assert [h["source"] for h in _journal(cookie_file)["history"]] == ["update", "update"]
 
 
 def test_worker_ready_skips_startup_and_timer_when_disabled_unconfigured_or_foreign(
@@ -461,7 +498,8 @@ def test_cookie_task_forwards_its_source_to_background_check(monkeypatch, cookie
     tasks.check_zjw_cookie_session_task.run(source="startup")
     tasks.check_zjw_cookie_session_task.run(source="wake")
     tasks.check_zjw_cookie_session_task.run()
-    assert calls == [(OWNER, "startup"), (OWNER, "wake"), (OWNER, "scheduled")]
+    tasks.check_zjw_cookie_session_task.run(source="update")
+    assert calls == [(OWNER, "startup"), (OWNER, "wake"), (OWNER, "scheduled"), (OWNER, "update")]
 
     calls.clear()
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", False)
