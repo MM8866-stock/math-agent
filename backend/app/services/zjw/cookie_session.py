@@ -19,7 +19,6 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 import uuid
 
-from bs4 import BeautifulSoup
 import httpx
 from pydantic import AwareDatetime, BaseModel, Field, PrivateAttr, ValidationError
 
@@ -66,7 +65,7 @@ from app.services.zjw.question_cookie import (
     private_file_info,
     read_private_file,
 )
-from app.services.zjw.restrictions import RESTRICTED_STATUS_REASONS, restriction_reason_from_html
+from app.services.zjw.restrictions import RESTRICTED_STATUS_REASONS, challenge_reason
 from app.services.zjw.session_cookies import (
     BROWSER_USER_AGENT,
     SessionCookie,
@@ -902,8 +901,7 @@ def _classify_response(
             return "valid", None
         return "pending", "unconfirmed"
     if not restriction:
-        visible = BeautifulSoup(body, "html.parser").get_text(" ", strip=True) if body.lstrip().startswith("<") else body
-        restriction = restriction_reason_from_html(visible, body)
+        restriction = challenge_reason(body) if body.lstrip().startswith("<") else None
     if restriction in _REASONS:
         return ("expired" if restriction == "login_required" else "restricted"), restriction
     if status != 200:

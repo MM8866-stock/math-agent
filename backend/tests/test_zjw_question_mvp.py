@@ -152,7 +152,7 @@ def test_student_retry_cache_candidates_and_image_review(db, monkeypatch):
     class Fetcher:
         def fetch_html(self, url, header):
             assert url == URL and header is None
-            return "<html>mock</html>"
+            return "<html><div class='tk-quest-item'>mock</div></html>"
         def fetch_image(self, url, header):
             return png()
         def fetch_answer(self, *_):
@@ -382,7 +382,7 @@ def test_student_retry_reuses_persisted_paper_html_deduplicates_images_and_skips
     class Fetcher:
         def fetch_html(self, url, header):
             html_fetches.append(url)
-            return "<html>mock paper</html>"
+            return "<html><div class='tk-quest-item'>mock paper</div></html>"
 
         def fetch_image(self, url, header):
             image_fetches.append(url)
@@ -595,7 +595,7 @@ def test_page_fetch_sends_browser_accept_headers_with_host_only_cookie(monkeypat
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen_headers.update(dict(request.headers))
-        return httpx.Response(200, text="<html>ok</html>", headers={"content-type": "text/html"})
+        return httpx.Response(200, text="<html><div class='tk-quest-item'>ok</div></html>", headers={"content-type": "text/html"})
 
     target = SimpleNamespace(hostname="zujuan.xkw.com", port=443)
 

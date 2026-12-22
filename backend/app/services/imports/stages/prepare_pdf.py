@@ -65,7 +65,7 @@ from app.services.zjw.paper_renderer import (
 )
 from app.services.zjw.restrictions import (
     RESTRICTED_STATUS_REASONS,
-    restriction_reason_from_html,
+    page_restriction,
 )
 from app.utils.file_descriptors import (
     FileDescriptorValidationError,
@@ -541,8 +541,7 @@ def _validate_zjw_html_fd(
     except UnicodeDecodeError as exc:
         raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面编码无效") from exc
     soup = BeautifulSoup(html, "html.parser")
-    visible_text = " ".join(soup.stripped_strings)
-    restriction = restriction_reason_from_html(visible_text, html)
+    restriction = page_restriction(html, "paper")
     if restriction is not None:
         # 登录/验证码/限制页/脚本挑战：不可重试，并暂停父 batch，禁止自动再访问。
         raise _restricted_fetch_error(db, snapshot, restriction)
@@ -899,8 +898,7 @@ def _run_zjw_source_fetch(
         raise ImportStageError("ZJW_FETCH_FAILED", "组卷网页面抓取失败") from None
     if not isinstance(fetched, FetchedHtml):
         raise ImportStageError("ZJW_FETCH_FAILED", "组卷网页面抓取失败")
-    visible = " ".join(BeautifulSoup(fetched.html, "html.parser").stripped_strings)
-    restriction = restriction_reason_from_html(visible, fetched.html)
+    restriction = page_restriction(fetched.html, "paper")
     if restriction is not None:
         source_gate.pause(fetched.headers.get("retry-after"))
         raise _restricted_fetch_error(db, snapshot, restriction)

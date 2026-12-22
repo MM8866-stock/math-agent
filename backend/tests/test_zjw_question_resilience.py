@@ -43,7 +43,7 @@ def valid(bundle):
 class Fetcher:
     def fetch_html(self, url, header):
         assert url == URL
-        return "<html>synthetic paper</html>"
+        return "<html><div class='tk-quest-item'>synthetic paper</div></html>"
 
     def fetch_image(self, _url, _header):
         return png()

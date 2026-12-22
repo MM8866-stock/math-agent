@@ -1,4 +1,4 @@
-"""组卷网访问受限的统一判定：页面文本关键词、HTTP 状态码与已知风控提示图映射。
+"""组卷网访问受限的统一判定：页面结构、HTTP 状态码与已知风控提示图映射。
 
 列表页（collector）、详情页（prepare_pdf）与发现任务此前各自维护
 判定副本，关键词表和 reason 取值已经漂移（同一登录失效页一处返回
@@ -7,6 +7,11 @@ login_required、另一处返回 login_expired），导致审计与暂停原因�
 """
 
 import hashlib
+from typing import Literal
+
+from bs4 import BeautifulSoup
+
+PageKind = Literal["paper", "list"]
 
 # 401/403/429 与暂停原因的映射；三类都应暂停采集等待人工处理。
 RESTRICTED_STATUS_REASONS = {
@@ -29,54 +34,42 @@ def is_rate_limited_answer_image(content: bytes) -> bool:
         return False
     return hashlib.sha256(content).hexdigest() in KNOWN_RATE_LIMIT_ANSWER_IMAGE_SHA256
 
-_CAPTCHA_MARKERS = ("请输入验证码", "captcha", "人机验证")
-_LOGIN_MARKERS = ("请先登录", "登录已失效", "login required", "session expired")
-_ACCESS_MARKERS = (
-    "访问过于频繁",
-    "访问限制",
-    "请求已受限",
-    "access denied",
-    "forbidden",
-)
-
-_JAVASCRIPT_CHALLENGE_MARKERS = (
-    "body onload=\"check()\"",
-    "function check()",
-    "document.cookie",
-    "getelementbyid('parm_0')",
-    'getelementbyid("parm_0")',
-)
-# 挑战页的隐藏 textarea 也会进入 visible_text。只有带脚本的验证页才交给离线浏览器。
-_WAF_CHALLENGE_MARKERS = ("aliyun_waf_", "acw_sc__v2", "acw_sc__v3")
-_QUESTION_DOM_MARKERS = ("exam-item__cnt", "tk-quest-item", "zjw-question")
+# 判定只看页面结构，不看可见文字：试卷正文（如英语选项 forbidden）会命中任何关键词表。
+# 详情页必有题目节点，列表页（含“没有试卷”的空页）必有 section.exam-box。
+_EXPECTED_SELECTORS = {
+    "paper": ".tk-quest-item, .exam-item__cnt, .zjw-question",
+    "list": "section.exam-box",
+}
+_WAF_COOKIE_NAMES = ("acw_sc__v2", "acw_sc__v3")
 
 
-def restriction_reason(visible_text: str) -> str | None:
-    """从页面可见文本识别访问受限原因；非受限页返回 None。"""
+def challenge_reason(html: str) -> str | None:
+    """识别组卷网脚本校验页或阿里云 WAF 拦截页；其余返回 None。
 
-    lowered = visible_text.lower()
-    if any(marker in lowered for marker in _CAPTCHA_MARKERS):
-        return "captcha_required"
-    if any(marker in lowered for marker in _LOGIN_MARKERS):
-        return "login_required"
-    if any(marker in lowered for marker in _ACCESS_MARKERS):
-        return "access_restricted"
+    脚本校验页：``<body onload="check()">`` 加隐藏参数 ``#parm_0``。
+    WAF 页：``aliyun_waf_*`` meta 或写 ``acw_sc__*`` Cookie 的脚本；无脚本时无法离线求解，按访问受限处理。
+    """
+
+    soup = BeautifulSoup(html, "html.parser")
+    return _challenge_reason(soup)
+
+
+def _challenge_reason(soup: BeautifulSoup) -> str | None:
+    scripts = soup.find_all("script")
+    if soup.select_one("input#parm_0") is not None or "check()" in str(
+        (soup.body.get("onload") if soup.body else "") or ""
+    ):
+        return "javascript_challenge" if scripts else "access_restricted"
+    waf_script = any(name in (script.string or "") for script in scripts for name in _WAF_COOKIE_NAMES)
+    if waf_script or soup.select_one('meta[name^="aliyun_waf_"]') is not None:
+        return "javascript_challenge" if scripts else "access_restricted"
     return None
 
 
-def restriction_reason_from_html(visible_text: str, html: str) -> str | None:
-    """识别可见文本或脚本挑战导致的访问受限。"""
+def page_restriction(html: str, kind: PageKind) -> str | None:
+    """按页面类型校验结构：有预期内容返回 None，否则返回校验页原因或 unexpected_page。"""
 
-    reason = restriction_reason(visible_text)
-    if reason is not None:
-        return reason
-    normalized_html = " ".join(html.lower().split())
-    if any(marker in normalized_html for marker in _QUESTION_DOM_MARKERS):
+    soup = BeautifulSoup(html, "html.parser")
+    if soup.select_one(_EXPECTED_SELECTORS[kind]) is not None:
         return None
-    if any(marker in normalized_html for marker in _WAF_CHALLENGE_MARKERS):
-        return "javascript_challenge" if "<script" in normalized_html else "access_restricted"
-    if visible_text.strip():
-        return None
-    if any(marker in normalized_html for marker in _JAVASCRIPT_CHALLENGE_MARKERS):
-        return "javascript_challenge"
-    return None
+    return _challenge_reason(soup) or "unexpected_page"

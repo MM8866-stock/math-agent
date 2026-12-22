@@ -61,6 +61,7 @@ const reasonLabels: Record<string, string> = {
   captcha_required: '组卷网要求输入验证码，采集已暂停。',
   login_required: '组卷网登录状态已失效，请重新登录后重试。',
   access_restricted: '组卷网限制了当前访问，采集已暂停。',
+  unexpected_page: '组卷网返回的页面结构与预期不符，采集已暂停，请人工确认来源访问状态。',
   rate_limited: '访问过于频繁，采集已暂停，请稍后重试。',
   page_limit_reached: '已达到本次列表页扫描上限，可重新提交链接继续采集。',
   new_paper_limit_reached: '已达到本次新建试卷上限，可重新提交链接继续采集。',

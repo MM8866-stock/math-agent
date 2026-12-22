@@ -309,7 +309,7 @@ def _setup_extract_harness(monkeypatch, *, num_questions: int, concurrency: int,
     }
     monkeypatch.setenv("ZJW_EXTRACT_MAX_CONCURRENCY", str(concurrency))
     monkeypatch.delenv("ZJW_QUESTION_PAUSE_ENABLED", raising=False)
-    monkeypatch.setattr(pipeline, "_load_cached_paper_html", lambda *_: "<html></html>")
+    monkeypatch.setattr(pipeline, "_load_cached_paper_html", lambda *_: "<html><div class='tk-quest-item'></div></html>")
     monkeypatch.setattr(pipeline, "_questions", lambda *_: questions)
     monkeypatch.setattr(pipeline, "_sync_paper_title_from_html", lambda *_: None)
     monkeypatch.setattr(pipeline, "_check_saved_materials", lambda *_: None)

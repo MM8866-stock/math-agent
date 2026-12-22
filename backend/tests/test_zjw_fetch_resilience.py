@@ -15,7 +15,7 @@ import pytest
 from app.services.zjw import collector, javascript_challenge, question_fetch, question_llm, source_gate
 from app.services.zjw.javascript_challenge import ChallengeCookie, JavaScriptChallengeResult
 from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError, fetch_image
-from app.services.zjw.restrictions import restriction_reason_from_html
+from app.services.zjw.restrictions import challenge_reason, page_restriction
 
 _PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -159,21 +159,36 @@ async def test_zjw_vision_model_429_recovers_on_first_retry(monkeypatch):
     assert sleep_mock.await_args is not None and sleep_mock.await_args.args[0] > 0
 
 
-def test_scripted_waf_challenge_respects_explicit_restrictions_and_question_dom():
-    """隐藏参数不妨碍脚本挑战判定，明确的限制文案优先。"""
+def test_waf_challenge_and_page_kind_are_judged_by_structure_only():
+    """校验页按 meta/脚本结构识别；正常页以题目节点或列表容器为准，可见文字不参与判定。"""
     waf_html = (
         '<textarea id="renderData" style="display:none">{"l1":"var arg1=\'abc\';"}</textarea>'
         '<!doctype html><html><head><meta name="aliyun_waf_aa" content="1234"></head>'
         '<script>function reload(e){setCookie("acw_sc__v2",e)}</script></html>'
     )
-    visible = '{"l1":"var arg1=\'abc\';"}'
-    assert restriction_reason_from_html(visible, waf_html) == "javascript_challenge"
-    assert restriction_reason_from_html("访问限制", waf_html) == "access_restricted"
-    assert restriction_reason_from_html("请先登录", waf_html) == "login_required"
-    assert restriction_reason_from_html("请输入验证码", waf_html) == "captcha_required"
+    check_html = '<html><body onload="check()"><input type="hidden" id="parm_0" value="1"><script>function check(){}</script></body></html>'
+    assert challenge_reason(waf_html) == "javascript_challenge"
+    assert challenge_reason(check_html) == "javascript_challenge"
+    assert challenge_reason('<html><head><meta name="aliyun_waf_bb" content="1"></head><body>拦截</body></html>') == "access_restricted"
+    assert page_restriction(waf_html, "paper") == "javascript_challenge"
 
     normal_html = '<section class="exam-list"><div class="tk-quest-item quesroot"><div class="exam-item__cnt">1. 求值</div></div></section>'
-    assert restriction_reason_from_html("1. 求值", normal_html + waf_html) is None
+    assert page_restriction(normal_html + waf_html, "paper") is None
+    assert page_restriction('<section class="exam-box"><div class="empty-ques-list">没有试卷</div></section>', "list") is None
+    # 缺少预期结构时如实报告结构不符，不按文字猜测登录、验证码或频率限制。
+    for text in ("请先登录", "请输入验证码", "访问过于频繁", "forbidden"):
+        assert page_restriction(f"<html><body>{text}</body></html>", "paper") == "unexpected_page"
+        assert page_restriction(f"<html><body>{text}</body></html>", "list") == "unexpected_page"
+
+
+def test_english_paper_option_text_is_not_access_restricted():
+    """英语试卷选项含 forbidden、access denied、请先登录等文字时，带题目节点的页面仍是正常页。"""
+    paper = (
+        '<div class="tk-quest-item"><div class="exam-item__cnt">52. A．forbidden B．functioned '
+        'access denied 请先登录 请输入验证码</div></div>'
+    )
+    assert page_restriction(paper, "paper") is None
+    assert challenge_reason(paper) is None
 
 
 def test_question_fetcher_prefetch_reuses_single_host_resolve_and_deduplicates_urls(monkeypatch):
@@ -548,6 +563,13 @@ def test_answer_prefetch_restricted_response_cancels_siblings(status):
     assert checks <= 6
 
 
+PAPER_OK = "<div class='tk-quest-item'><div class='exam-item__cnt'>ok</div></div>"
+CHECK_PAGE = (
+    '<html><body onload="check()"><input type="hidden" id="parm_0" value="1">'
+    "<script>function check(){}</script></body></html>"
+)
+
+
 def _waf_challenge_html() -> str:
     return (
         '<textarea id="renderData" style="display:none">{"l1":"var arg1=\'abc\';"}</textarea>'
@@ -782,11 +804,10 @@ async def test_cancellation_drains_failed_worker_without_logging_exception_text(
 
 
 @pytest.mark.parametrize(("html", "reason"), [
-    ("<p>请先登录</p>", "login_required"),
-    ("<p>请输入验证码</p>", "captcha_required"),
-    ("<p>访问限制</p>", "access_restricted"),
-    ("<script>function check(){}</script>", "javascript_challenge"),
-    ("<script>function check(){}</script>", "challenge_runner_timeout"),
+    ("<p>请先登录</p>", "unexpected_page"),
+    ("<p>访问限制</p>", "unexpected_page"),
+    (CHECK_PAGE, "javascript_challenge"),
+    (CHECK_PAGE, "challenge_runner_timeout"),
 ])
 def test_restricted_paper_preserves_only_safe_reason(html, reason, caplog):
     from app.services.zjw import source_gate
@@ -849,14 +870,14 @@ def test_paper_two_challenges_share_only_short_lived_tickets(monkeypatch, caplog
                 ("set-cookie", "gone=private-deleted; Max-Age=0; Path=/"),
                 ("set-cookie", "user_token=private-overwrite; Path=/"),
             ])
-        return httpx.Response(200, text="<p>ok</p>", headers={"content-type": "text/html"})
+        return httpx.Response(200, text=PAPER_OK, headers={"content-type": "text/html"})
 
     def load(header=None, *, share=True):
         fetcher = QuestionFetcher(
             resolver=_FakeResolver(), page_interval=lambda: 0, transport=httpx.MockTransport(handle),
             challenge_runner=SimpleNamespace(resolve=resolve), share_challenge_cookies=share,
         )
-        assert fetcher.fetch_html(url, header) == "<p>ok</p>"
+        assert fetcher.fetch_html(url, header) == PAPER_OK
 
     session_cookies.clear_shared_challenge_cookies()
     try:
@@ -913,7 +934,7 @@ def test_page_cookie_scope_expiry_and_deletion_survive_followup_requests(monkeyp
     def handle(request):
         seen.append(request.headers.get("cookie", ""))
         if request.url.path.endswith(".html"):
-            return httpx.Response(200, text="<p>ok</p>", headers=[
+            return httpx.Response(200, text=PAPER_OK, headers=[
                 ("content-type", "text/html"),
                 ("set-cookie", "acw_tc=new; Path=/; Max-Age=5"),
                 ("set-cookie", "sid=gone; Path=/; Max-Age=0"),

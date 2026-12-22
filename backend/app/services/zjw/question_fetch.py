@@ -22,7 +22,6 @@ import tempfile
 import time
 from urllib.parse import quote, urlencode, urlsplit
 
-from bs4 import BeautifulSoup
 import fitz
 import httpx
 
@@ -50,7 +49,8 @@ from app.services.zjw.asset_diagnostics import network_cause
 from app.services.zjw.restrictions import (
     RESTRICTED_STATUS_REASONS,
     is_rate_limited_answer_image,
-    restriction_reason_from_html,
+    challenge_reason,
+    page_restriction,
 )
 from app.services.zjw.session_cookies import PageCookies, clear_shared_challenge_cookies
 from app.services.zjw.url_rules import STATIC_ASSET_HOSTS
@@ -399,9 +399,7 @@ def is_missing_static_image(exc: ZjwQuestionFetchError, url: str) -> bool:
 
 
 def _restricted_body_reason(body: bytes) -> str | None:
-    html = body[:65536].decode("utf-8", errors="replace")
-    text = BeautifulSoup(html, "html.parser").get_text(" ", strip=True)
-    return restriction_reason_from_html(text, html)
+    return challenge_reason(body[:65536].decode("utf-8", errors="replace"))
 
 
 def _is_check_parse_javascript_challenge(body: bytes, content_type: str) -> str | None:
@@ -413,8 +411,7 @@ def _is_check_parse_javascript_challenge(body: bytes, content_type: str) -> str 
     html = body.decode("utf-8", errors="replace")
     if "<" not in html:
         return None
-    text = BeautifulSoup(html, "html.parser").get_text(" ", strip=True)
-    return html if restriction_reason_from_html(text, html) == "javascript_challenge" else None
+    return html if challenge_reason(html) == "javascript_challenge" else None
 
 
 async def _await_challenge_resolution(
@@ -695,8 +692,7 @@ class QuestionFetcher:
                         )
                     reason = response.restriction_reason
                     if paper and reason is None:
-                        text = BeautifulSoup(response.html, "html.parser").get_text(" ", strip=True)
-                        reason = restriction_reason_from_html(text, response.html)
+                        reason = page_restriction(response.html, "paper")
                     if reason:
                         if paper:
                             source_gate.pause(response.headers.get("retry-after"))

@@ -19,6 +19,7 @@ _RESTRICTION_MESSAGES = {
     "access_restricted": "访问受限，请检查来源权限",
     "javascript_challenge": "需要浏览器验证，请人工确认来源访问状态",
     "challenge_runner_timeout": "浏览器验证超时，请人工确认来源访问状态",
+    "unexpected_page": "结构与预期不符，请人工确认来源访问状态",
 }
 
 _NAMES = {

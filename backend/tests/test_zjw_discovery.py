@@ -59,7 +59,7 @@ def _list_html(
     <!doctype html>
     <html lang="zh-CN">
       <head><title>高中数学试卷列表</title></head>
-      <body><main data-page-structure="{structure_key or marker}"><span>{marker}</span>{anchors}{next_link}</main></body>
+      <body><section class="exam-box"><main data-page-structure="{structure_key or marker}"><span>{marker}</span>{anchors}{next_link}</main></section></body>
     </html>
     """
 
@@ -193,7 +193,7 @@ def _list_body_html(body: str) -> str:
     <!doctype html>
     <html lang="zh-CN">
       <head><title>高中数学试卷列表</title></head>
-      <body>{body}</body>
+      <body><section class="exam-box">{body}</section></body>
     </html>
     """
 
@@ -493,13 +493,12 @@ async def test_repeated_fingerprint_and_next_url_cycle_pause_discovery():
 @pytest.mark.parametrize(
     ("body", "reason"),
     [
-        ("<html><body>请输入验证码后继续访问</body></html>", "captcha_required"),
-        ("<html><body>登录已失效，请重新登录</body></html>", "login_required"),
-        ("<html><body>访问过于频繁，当前请求已受限</body></html>", "access_restricted"),
+        ("<html><body>访问过于频繁，当前请求已受限</body></html>", "unexpected_page"),
+        ('<html><head><meta name="aliyun_waf_aa" content="1"></head><body>拦截</body></html>', "access_restricted"),
     ],
 )
 async def test_restriction_pages_pause_and_increment_restricted_count(body: str, reason: str):
-    """验证验证码、登录失效与限流页面都会暂停发现并累计受限次数。"""
+    """缺少列表容器的页面按结构暂停发现并累计受限次数，不依据页面文字猜测原因。"""
     result = await discover_zjw_urls(
         [LIST_1], fetch=FakeFetcher({LIST_1: body}), sleeper=lambda _: None
     )
@@ -712,9 +711,9 @@ def _real_pager_html(
     <!doctype html>
     <html lang="zh-CN">
       <head><title>高中数学试卷列表</title></head>
-      <body><main>{anchors}
+      <body><section class="exam-box"><main>{anchors}</main></section>
         <div class="tk-pager" data-sum="27" data-size="10">{numbers}{next_anchor}</div>
-      </main></body>
+      </body>
     </html>
     """
 
@@ -838,26 +837,19 @@ def test_list_page_excludes_floating_paper_cart_and_keeps_outer_pagination():
     assert parse_list_page(altered_cart_html, REAL_LIST_1).fingerprint == parsed.fingerprint
 
 
-def test_list_page_fallback_excludes_paper_cart_when_no_exam_list_container():
-    """验证无显式主列表容器回退整页解析时，仍排除 div.paper-cart 内的非目标试卷。"""
-    html = _list_body_html(
-        """
-        <main>
-          <a class="paper-title" href="/gzsx/shijuan/10001p1.html">主列表试卷</a>
-          <a class="next" rel="next" href="?page=2">下一页</a>
-        </main>
-        <div class="paper-cart">
-          <ul class="list-box">
-            <li><a href="/gzsx/shijuan/10003p1.html">试卷篮推荐试卷</a></li>
-          </ul>
-        </div>
-        """
-    )
+def test_list_page_without_exam_box_is_unexpected_and_yields_no_details():
+    """缺少 section.exam-box 的页面不是组卷网列表页，不回退整页抓链接。"""
+    html = """
+    <html><body><main>
+      <a class="paper-title" href="/gzsx/shijuan/10001p1.html">主列表试卷</a>
+      <a class="next" rel="next" href="?page=2">下一页</a>
+    </main></body></html>
+    """
 
     parsed = parse_list_page(html, LIST_1)
 
-    assert [detail.canonical_url for detail in parsed.details] == [DETAIL_10001]
-    assert parsed.next_url == LIST_2
+    assert parsed.restriction_reason == "unexpected_page"
+    assert parsed.details == ()
 
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "zjw"

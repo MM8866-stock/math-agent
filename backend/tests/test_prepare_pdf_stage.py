@@ -222,7 +222,7 @@ def test_prepare_pdf_reuses_same_version_artifact(
     source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p10001.html"
     html = """<!doctype html><html><head>
     <link rel="canonical" href="https://zujuan.xkw.com/gzsx/shijuan/11p10001.html">
-    <title>完整页面试卷</title></head><body><h1>完整页面试卷</h1></body></html>"""
+    <title>完整页面试卷</title></head><body><h1>完整页面试卷</h1><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"""
     fetcher = FakeFetcher(html)
     renderer = FakeRenderer()
 
@@ -333,7 +333,7 @@ def test_zjw_renderer_failure_persists_nothing_and_retry_refetches(
     """确认 ZJW 渲染失败不落任何产物，重试会重新抓取。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p20002.html"
-    html = "<html><head><title>失败重试试卷</title></head><body>完整页面试卷</body></html>"
+    html = "<html><head><title>失败重试试卷</title></head><body><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"
     fetcher = FakeFetcher(html)
     failing_renderer = FailingRenderer(str(tmp_path / "secret-render-path"))
 
@@ -428,7 +428,7 @@ def test_zjw_does_not_overwrite_user_title_or_original_filename(
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p40004.html"
     fetcher = FakeFetcher(
-        "<html><head><title>页面来源标题</title></head><body>完整页面试卷</body></html>"
+        "<html><head><title>页面来源标题</title></head><body><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"
     )
 
     with sync_session_factory() as session:
@@ -462,7 +462,7 @@ def test_zjw_detail_title_refreshes_previous_automatic_source_title(
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p41004.html"
     fetcher = FakeFetcher(
-        "<html><head><title>详情页准确标题</title></head><body>完整页面试卷</body></html>"
+        "<html><head><title>详情页准确标题</title></head><body><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"
     )
 
     with sync_session_factory() as session:
@@ -493,7 +493,7 @@ def test_concurrent_prepare_creates_one_artifact_and_renders_once(
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p50005.html"
     fetcher = FakeFetcher(
-        "<html><head><title>并发试卷</title></head><body>完整页面试卷</body></html>"
+        "<html><head><title>并发试卷</title></head><body><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"
     )
     renderer = FakeRenderer()
     with sync_session_factory() as session:
@@ -550,7 +550,7 @@ def test_pdf_staging_symlink_is_rejected_and_cleaned(
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p60006.html"
     fetcher = FakeFetcher(
-        "<html><head><title>链接攻击试卷</title></head><body>完整页面试卷</body></html>"
+        "<html><head><title>链接攻击试卷</title></head><body><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"
     )
     original_new_asset = prepare_pdf_module._new_asset
     target = tmp_path / "outside.pdf"
@@ -691,7 +691,7 @@ def test_commit_failure_rolls_back_rows_and_removes_new_final_assets(
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p80008.html"
     fetcher = FakeFetcher(
-        "<html><head><title>提交失败试卷</title></head><body>完整页面试卷</body></html>"
+        "<html><head><title>提交失败试卷</title></head><body><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"
     )
 
     with sync_session_factory() as session:
@@ -748,7 +748,7 @@ def test_exception_after_artifact_flush_rolls_back_and_cleans_new_assets(
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p90009.html"
     fetcher = FakeFetcher(
-        "<html><head><title>Flush 后失败试卷</title></head><body>完整页面试卷</body></html>"
+        "<html><head><title>Flush 后失败试卷</title></head><body><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"
     )
 
     with sync_session_factory() as session:
@@ -792,8 +792,8 @@ def test_exception_after_artifact_flush_rolls_back_and_cleans_new_assets(
 @pytest.mark.parametrize(
     "html",
     [
-        "<html><head><title>空页面</title></head><body></body></html>",
-        "<html><body>ab</body></html>",
+        '<html><head><title>空页面</title></head><body><div class="tk-quest-item"></div></body></html>',
+        '<html><body><div class="tk-quest-item">ab</div></body></html>',
     ],
 )
 def test_invalid_html_is_not_persisted_and_retry_refetches(
@@ -802,7 +802,7 @@ def test_invalid_html_is_not_persisted_and_retry_refetches(
     monkeypatch,
     html,
 ):
-    """确认无效 HTML 不落库且重试会重新抓取。"""
+    """确认有题目节点但正文过短的 HTML 不落库且重试会重新抓取。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     source_url = f"https://zujuan.xkw.com/gzsx/shijuan/{uuid.uuid4().int % 10**12}p1.html"
     fetcher = FakeFetcher(html)
@@ -837,8 +837,13 @@ def test_invalid_html_is_not_persisted_and_retry_refetches(
 @pytest.mark.parametrize(
     ("html", "reason"),
     [
-        ("<html><body>请输入验证码</body></html>", "captcha_required"),
-        ("<html><body>请先登录后查看试卷</body></html>", "login_required"),
+        ("<html><body>请输入验证码</body></html>", "unexpected_page"),
+        ("<html><head><title>空页面</title></head><body></body></html>", "unexpected_page"),
+        (
+            '<html><body onload="check()"><input type="hidden" id="parm_0" value="1">'
+            "<script>function check(){}</script></body></html>",
+            "javascript_challenge",
+        ),
     ],
 )
 def test_restricted_html_pauses_batch_and_is_not_retryable(
@@ -848,7 +853,7 @@ def test_restricted_html_pauses_batch_and_is_not_retryable(
     html,
     reason,
 ):
-    """确认受限 HTML 暂停批次且标记不可重试。"""
+    """确认缺少题目节点或为校验页的 HTML 暂停批次且标记不可重试。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     source_url = f"https://zujuan.xkw.com/gzsx/shijuan/{uuid.uuid4().int % 10**12}p1.html"
     fetcher = FakeFetcher(html)
@@ -940,7 +945,7 @@ def test_prepare_releases_job_and_paper_locks_before_http_and_render(
             return super().render_pdf(**kwargs)
 
     fetcher = LockCheckingFetcher(
-        "<html><head><title>无长锁试卷</title></head><body>完整页面试卷</body></html>"
+        "<html><head><title>无长锁试卷</title></head><body><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"
     )
     with sync_session_factory() as session:
         prepare_standard_pdf(
@@ -990,7 +995,7 @@ def test_stale_attempt_token_discards_rendered_assets_without_publishing(
                 session,
                 job_id,
                 fetcher=FakeFetcher(
-                    "<html><head><title>旧尝试试卷</title></head><body>完整页面试卷</body></html>"
+                    "<html><head><title>旧尝试试卷</title></head><body><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"
                 ),
                 renderer=SupersedingRenderer(),
             )
@@ -1013,7 +1018,7 @@ def test_cancelled_attempt_cleans_assets_and_retry_can_claim_new_token(
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p92009.html"
     fetcher = FakeFetcher(
-        "<html><head><title>取消重试试卷</title></head><body>完整页面试卷</body></html>"
+        "<html><head><title>取消重试试卷</title></head><body><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"
     )
     with sync_session_factory() as session:
         _, job = _create_job(
@@ -1152,7 +1157,7 @@ def test_zjw_waits_per_job_policy_before_first_fetch(
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p50501.html"
     fetcher = FakeFetcher(
-        "<html><head><title>页面来源标题</title></head><body>完整页面试卷</body></html>"
+        "<html><head><title>页面来源标题</title></head><body><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"
     )
     waits: list[float] = []
 
@@ -1196,7 +1201,7 @@ def test_zjw_invalid_or_missing_policy_fails_closed_before_fetch(
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     external_id = str(uuid.uuid4().int % 1_000_000_000_000)
     source_url = f"https://zujuan.xkw.com/gzsx/shijuan/{external_id}p1.html"
-    fetcher = FakeFetcher("<html><body>完整页面试卷</body></html>")
+    fetcher = FakeFetcher("<html><body><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>")
 
     with sync_session_factory() as session:
         _, job = _create_job(
@@ -1238,7 +1243,7 @@ def test_zjw_reuses_cached_source_html_without_waiting_or_fetching(
     """确认已有缓存来源 HTML 时不再等待也不重新抓取。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p50502.html"
-    html = "<html><head><title>页面来源标题</title></head><body>完整页面试卷</body></html>"
+    html = "<html><head><title>页面来源标题</title></head><body><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"
     fetcher = FakeFetcher(html)
     waits: list[float] = []
 
@@ -1273,7 +1278,7 @@ def test_zjw_cancel_during_wait_before_fetch(
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p50503.html"
     fetcher = FakeFetcher(
-        "<html><head><title>取消等待</title></head><body>完整页面试卷</body></html>"
+        "<html><head><title>取消等待</title></head><body><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"
     )
 
     with sync_session_factory() as session:

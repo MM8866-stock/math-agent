@@ -138,7 +138,7 @@ async def test_reconciler_recovers_expired_running_and_stale_token_cannot_finish
 def _page(detail: str | None = None, next_url: str | None = None) -> str:
     detail_link = f'<a href="{detail}">任务试卷</a>' if detail else ""
     next_link = f'<a rel="next" href="{next_url}">下一页</a>' if next_url else ""
-    return f"<html><body>{detail_link}{next_link}</body></html>"
+    return f"<html><body><section class=\"exam-box\">{detail_link}{next_link}</section></body></html>"
 
 
 class FakeFetcher:
@@ -474,12 +474,12 @@ async def test_worker_caps_new_papers_without_creating_or_dispatching_jobs(
     detail_c = "https://zujuan.xkw.com/gzsx/shijuan/98000p3.html"
     batch_id = await _create_batch([LIST_1], max_new_papers=2)
     page_html = (
-        "<html><body>"
+        "<html><body><section class=\"exam-box\">"
         f'<a href="{detail_a}">甲</a>'
         f'<a href="{detail_b}">乙</a>'
         f'<a href="{detail_c}">丙</a>'
         f'<a rel="next" href="{LIST_2}">下一页</a>'
-        "</body></html>"
+        "</section></body></html>"
     )
     fetcher = FakeFetcher({LIST_1: page_html, LIST_2: _page(DETAIL_2)})
 
@@ -880,10 +880,10 @@ async def test_worker_does_not_recollect_same_source_twice_in_one_batch(
     paper_id, _ = await _seed_zjw_dedup_history(ImportJobStatus.failed)
     batch_id = await _create_batch([LIST_1], max_pages=2, max_new_papers=3)
     second_page = (
-        "<html><body>"
+        "<html><body><section class=\"exam-box\">"
         f'<a href="{DETAIL_1}">重复</a>'
         f'<a href="{DETAIL_2}">新卷</a>'
-        "</body></html>"
+        "</section></body></html>"
     )
 
     await run_zjw_discovery_worker(
@@ -918,10 +918,10 @@ async def test_worker_counts_recollected_paper_against_new_paper_budget(
     paper_id, _ = await _seed_zjw_dedup_history(ImportJobStatus.failed)
     batch_id = await _create_batch([LIST_1], max_new_papers=1)
     page_html = (
-        "<html><body>"
+        "<html><body><section class=\"exam-box\">"
         f'<a href="{DETAIL_1}">失败重采集</a>'
         f'<a href="{DETAIL_2}">新试卷</a>'
-        "</body></html>"
+        "</section></body></html>"
     )
 
     await run_zjw_discovery_worker(

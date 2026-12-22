@@ -32,7 +32,7 @@ from app.services.zjw.javascript_challenge import (
     ZjwOfflineJavaScriptChallengeRunner,
     resolve_javascript_challenge,
 )
-from app.services.zjw.restrictions import RESTRICTED_STATUS_REASONS, restriction_reason_from_html
+from app.services.zjw.restrictions import RESTRICTED_STATUS_REASONS, challenge_reason, page_restriction
 from app.services.zjw.session_cookies import BROWSER_USER_AGENT, PageCookies, clear_shared_challenge_cookies
 from app.services.zjw.url_rules import (
     UnsupportedSourceUrl,
@@ -180,8 +180,8 @@ class SafeHtmlFetcher:
         for hop in range(_MAX_CHALLENGE_HOPS + 1):
             started = loop.time()
             response = await self._fetch_once(client, url, session=session)
-            text = BeautifulSoup(response.html, "html.parser").get_text(" ", strip=True)
-            reason = restriction_reason_from_html(text, response.html)
+            # 抓取层只识别校验/拦截页；页面是否为预期的列表或详情由调用方按结构校验。
+            reason = challenge_reason(response.html)
             if reason is None:
                 session.publish()
                 return response
@@ -278,11 +278,8 @@ class SafeHtmlFetcher:
             client.cookies.clear()
 
 
-_MAIN_LIST_CONTAINERS = (
-    "section.exam-box ul.exam-list",
-    "section.exam-box",
-    "ul.exam-list",
-)
+# page_restriction(kind="list") 已保证 section.exam-box 存在；空列表页没有 ul.exam-list。
+_MAIN_LIST_CONTAINERS = ("section.exam-box ul.exam-list", "section.exam-box")
 _EXCLUDED_LIST_WIDGET_SELECTORS = ("div.paper-cart", ".paper-cart")
 
 
@@ -306,7 +303,7 @@ def _is_in_excluded_widget(node: Tag, excluded_ids: set[int]) -> bool:
 
 
 def _list_detail_anchors(soup: BeautifulSoup, excluded_ids: set[int]) -> list[Tag]:
-    """优先仅从主列表容器提取链接；无明确主列表容器时回退整页但显式排除挂件区域。"""
+    """只从主列表容器提取链接，并排除试卷篮等悬浮挂件。"""
 
     for selector in _MAIN_LIST_CONTAINERS:
         containers = [
@@ -322,11 +319,7 @@ def _list_detail_anchors(soup: BeautifulSoup, excluded_ids: set[int]) -> list[Ta
                 if isinstance(anchor, Tag)
                 and not _is_in_excluded_widget(anchor, excluded_ids)
             ]
-    return [
-        anchor
-        for anchor in soup.select("a[href]")
-        if isinstance(anchor, Tag) and not _is_in_excluded_widget(anchor, excluded_ids)
-    ]
+    return []
 
 
 def parse_list_page(html: str, page_url: str) -> ParsedListPage:
@@ -338,7 +331,7 @@ def parse_list_page(html: str, page_url: str) -> ParsedListPage:
 
     soup = BeautifulSoup(html, "html.parser")
     excluded_ids = _excluded_list_widget_nodes(soup)
-    restriction_reason = _restriction_reason(soup)
+    restriction_reason = page_restriction(html, "list")
     if restriction_reason:
         return ParsedListPage(
             details=(),
@@ -497,11 +490,6 @@ def _next_page_label(anchor: Tag) -> str | None:
         if label:
             return label
     return None
-
-
-def _restriction_reason(soup: BeautifulSoup) -> str | None:
-    text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
-    return restriction_reason_from_html(text, str(soup))
 
 
 def _page_fingerprint(

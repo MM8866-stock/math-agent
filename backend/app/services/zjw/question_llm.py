@@ -117,7 +117,7 @@ from app.services.zjw.question_options import (
     physics_option_scope_error,
 )
 from app.services.zjw.question_figures import FIGURE_CONTRACT, source_image_kind, validate_asset_decisions, vision_content
-from app.services.zjw.restrictions import restriction_reason_from_html
+from app.services.zjw.restrictions import page_restriction
 from app.services.zjw.url_rules import UnsupportedSourceUrl
 from app.services.zjw.solution_figure_detection import (
     SOLUTION_FIGURE_FIELD,
@@ -153,7 +153,6 @@ class _BoundedImageCache(dict[str, bytes]):
         self._bytes += size
 _PROMPT = "zjw-question-vision-v4"
 _VISION_TIMEOUT_SECONDS = 600
-_PAYWALL = ("开通会员", "付费查看", "购买试卷", "无权限查看")
 
 
 def _extract_max_concurrency(db=None) -> int:
@@ -2945,11 +2944,8 @@ def normalize_png(content: bytes) -> bytes:
 
 
 def _ensure_not_restricted(html: str) -> None:
-    text = BeautifulSoup(html, "html.parser").get_text(" ", strip=True)
-    reason = restriction_reason_from_html(text, html)
-    if reason or (not BeautifulSoup(html, "html.parser").select(".exam-item__cnt, .zjw-question") and any(marker in text for marker in _PAYWALL)):
-        exc = ZjwQuestionFetchError("source_restricted", request_kind="page",
-                                    restriction_reason=reason or "access_restricted")
+    if reason := page_restriction(html, "paper"):
+        exc = ZjwQuestionFetchError("source_restricted", request_kind="page", restriction_reason=reason)
         exc.asset_diagnostic = safe_diagnostic(exc, resource="paper_html", host=PAGE_HOST)
         raise _ready_failure(exc)
 
