@@ -44,6 +44,7 @@ from app.models.production_split_budget import (
     ProductionSplitAttempt, ProductionSplitBudgetCounter, ProductionSplitRuntimeReservation,
 )
 from app.models.import_split_window import ImportSplitWindow as ImportSplitWindow
+from app.models.reviewed_figure_pair_proof import ReviewedFigurePairProof
 from app.models.question import Question, QuestionQuality, QuestionType
 from app.models.question_candidate import CandidateStatus, QuestionCandidate
 from app.models.question_embedding import QuestionEmbedding
@@ -138,6 +139,7 @@ __all__ = [
     "QuestionMetadataRun",
     "QuestionQuality",
     "QuestionType",
+    "ReviewedFigurePairProof",
     "ReviewPolicy",
     "ModelCallAttempt",
     "ProcessPolicy",
