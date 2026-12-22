@@ -31,6 +31,7 @@ from app.services.imports.submission import (
     ZjwBatchPolicy,
     persist_zjw_discovered_papers,
     restore_zjw_batch_policy,
+    zjw_batch_grade,
     zjw_batch_subject,
 )
 from app.services.imports.zjw_discovery import (
@@ -292,6 +293,7 @@ async def run_zjw_discovery_worker(
                 if item.category == "list" and item.canonical_url
             ]
             normalized_subject = zjw_batch_subject(claimed.input_payload)
+            batch_grade = zjw_batch_grade(claimed.input_payload)
             # 从不可变快照恢复策略；历史批次保留冻结预算，新批次可无限自然翻页。
             policy = restore_zjw_batch_policy(claimed.input_payload)
             checkpoint = _normalize_checkpoint(claimed.checkpoint, list_urls)
@@ -317,6 +319,7 @@ async def run_zjw_discovery_worker(
                     session_factory,
                     claimed.run_token,
                     policy,
+                    grade=batch_grade,
                 )
                 if not continued:
                     return
@@ -369,7 +372,7 @@ async def run_zjw_discovery_worker(
                     return
 
                 try:
-                    async with source_gate.page_slot(wait_seconds, sleep=wait_for_page, check=check_discovery):
+                    with source_gate.page_policy(wait_seconds, sleep=wait_for_page, check=check_discovery):
                         try:
                             fetched = await fetch(current_url)
                         except httpx.HTTPStatusError as exc:
@@ -432,6 +435,7 @@ async def run_zjw_discovery_worker(
                     session_factory=session_factory,
                     run_token=claimed.run_token,
                     policy=policy,
+                    grade=batch_grade,
                 )
                 checkpoint = next_checkpoint
                 if outcome != "continue":
@@ -564,6 +568,8 @@ async def _persist_detail_batch(
     session_factory: async_sessionmaker[AsyncSession],
     run_token: uuid.UUID,
     policy: ZjwBatchPolicy,
+    *,
+    grade: str | None = None,
 ) -> tuple[bool, tuple[uuid.UUID, ...]]:
     async with session_factory() as session, session.begin():
         await session.run_sync(lambda db: lock_owner_configuration(db, owner_type="import_batch",
@@ -579,7 +585,9 @@ async def _persist_detail_batch(
         if batch.cancel_requested:
             await _cancel_claimed_batch(session, batch)
             return False, ()
-        created_item_ids = await _persist_papers(session, batch, papers, normalized_subject, policy)
+        created_item_ids = await _persist_papers(
+            session, batch, papers, normalized_subject, policy, grade=grade,
+        )
         batch.error_summary = {"checkpoint": checkpoint}
         batch.discovery_lease_expires_at = datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)
         if policy.max_new_papers is not None and batch.created_count >= policy.max_new_papers:
@@ -602,6 +610,7 @@ async def _persist_page(
     session_factory: async_sessionmaker[AsyncSession],
     run_token: uuid.UUID,
     policy: ZjwBatchPolicy,
+    grade: str | None = None,
 ) -> tuple[str, dict, tuple[uuid.UUID, ...]]:
     next_checkpoint = deepcopy(checkpoint)
     next_checkpoint["has_fetched"] = True
@@ -653,7 +662,9 @@ async def _persist_page(
             )
             for detail in parsed.details
         ]
-        page_item_ids = await _persist_papers(session, batch, page_papers, normalized_subject, policy)
+        page_item_ids = await _persist_papers(
+            session, batch, page_papers, normalized_subject, policy, grade=grade,
+        )
         if policy.max_new_papers is not None and batch.created_count >= policy.max_new_papers:
             await _pause_claimed_batch(session, batch, "new_paper_limit_reached", next_checkpoint)
             return "paused", next_checkpoint, page_item_ids
@@ -798,6 +809,8 @@ async def _persist_papers(
     papers: Sequence[DiscoveredPaper],
     normalized_subject: str,
     policy: ZjwBatchPolicy,
+    *,
+    grade: str | None = None,
 ) -> tuple[uuid.UUID, ...]:
     # 旧批次仍按冻结的新卷预算计；新批次不传预算。
     remaining = None if policy.max_new_papers is None else max(0, policy.max_new_papers - batch.created_count)
@@ -807,11 +820,12 @@ async def _persist_papers(
         batch_id=batch.id,
         papers=unrecorded,
         normalized_subject=normalized_subject,
+        grade=grade,
         identity=None,
         max_new_papers=remaining,
         source_request_policy=policy.payload_source_request_policy(),
     )
-    batch.discovered_count += summary.created_count + summary.skipped_count
+    batch.discovered_count += summary.created_count + summary.skipped_count + summary.conflict_count
     batch.created_count += summary.created_count
     batch.duplicate_skipped_count += summary.skipped_count
     return summary.created_item_ids

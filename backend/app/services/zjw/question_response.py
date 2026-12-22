@@ -107,7 +107,23 @@ def parse_question_response(payload: object) -> dict:
         except _DuplicateKey:
             raise QuestionResponseError("duplicate_json_key", details) from None
         except json.JSONDecodeError as exc:
-            details.update(json_candidate=origin, json_position=exc.pos, json_line=exc.lineno, json_column=exc.colno)
+            lowered_msg = exc.msg.lower()
+            error_kind = (
+                "invalid_escape"
+                if exc.msg.startswith("Invalid \\")
+                else "control_character"
+                if "control character" in lowered_msg
+                else "unterminated_string"
+                if "unterminated string" in lowered_msg
+                else "syntax_error"
+            )
+            details.update(
+                json_candidate=origin,
+                json_position=exc.pos,
+                json_line=exc.lineno,
+                json_column=exc.colno,
+                json_error_kind=error_kind,
+            )
             continue
         except (ValueError, RecursionError):
             raise QuestionResponseError("invalid_json", details) from None

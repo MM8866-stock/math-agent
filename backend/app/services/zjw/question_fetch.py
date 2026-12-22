@@ -88,6 +88,7 @@ class _HttpResponse:
     content_type: str
     status_code: int
     set_cookies: tuple[str, ...] = field(default=(), repr=False)
+    retry_after: str | None = field(default=None, repr=False)
 
 
 class _TransientFetchError(RuntimeError):
@@ -577,7 +578,8 @@ class _AuthorizedHtmlFetcher(SafeHtmlFetcher):
                 "unexpected_content", request_kind="page", http_status=response.status_code,
                 content_type=response.content_type, response_bytes=len(response.body),
             )
-        return FetchedHtml(url, response.body.decode("utf-8", errors="replace"), response.status_code, {})
+        headers = {"retry-after": response.retry_after} if response.retry_after else {}
+        return FetchedHtml(url, response.body.decode("utf-8", errors="replace"), response.status_code, headers)
 
 
 class QuestionFetcher:
@@ -701,9 +703,10 @@ class QuestionFetcher:
         return key
 
     @classmethod
-    def _answer_key(cls, body: bytes, *, status: int) -> str:
+    def _answer_key(cls, body: bytes, *, status: int, retry_after: str | None = None) -> str:
         key = cls._try_parse_answer_key(body)
         if key is None:
+            source_gate.pause(retry_after)
             raise ZjwQuestionFetchError("source_restricted", request_kind="json", http_status=status)
         return key
 
@@ -752,21 +755,16 @@ class QuestionFetcher:
             )
             # Single-question URLs are not paper discovery URLs; use the bounded
             # existing challenge flow after explicit host/public-IP validation.
-            loop = asyncio.get_running_loop()
             try:
+                with source_gate.page_policy(self.page_interval, check=self.check_page):
+                    async with source_gate.page_timeout(50) as deadline:
+                        response = await fetcher._fetch_with_client(url, deadline=deadline)
                 if paper:
-                    # 排队不占 HTTP 超时预算。瞬时故障重试也必须重新排队。
-                    async with source_gate.page_slot(self.page_interval(), check=self.check_page):
-                        response = await asyncio.wait_for(
-                            fetcher._fetch_with_client(url, deadline=loop.time() + 50), timeout=50,
-                        )
-                        text = BeautifulSoup(response.html, "html.parser").get_text(" ", strip=True)
-                        if restriction_reason_from_html(text, response.html):
-                            source_gate.pause()
-                            raise ZjwQuestionFetchError("source_restricted", request_kind="page",
-                                                        http_status=response.status_code)
-                else:
-                    response = await asyncio.wait_for(fetcher._fetch_with_client(url, deadline=loop.time() + 50), timeout=50)
+                    text = BeautifulSoup(response.html, "html.parser").get_text(" ", strip=True)
+                    if restriction_reason_from_html(text, response.html):
+                        source_gate.pause(response.headers.get("retry-after"))
+                        raise ZjwQuestionFetchError("source_restricted", request_kind="page",
+                                                    http_status=response.status_code)
                 self.page_cookie = fetcher.cookie_header
                 return response.html
             except ZjwQuestionFetchError as exc:
@@ -1351,6 +1349,7 @@ class QuestionFetcher:
 
         challenge_html = _is_check_parse_javascript_challenge(response.body, response.content_type)
         if challenge_html is None:
+            source_gate.pause(response.retry_after)
             raise ZjwQuestionFetchError(
                 "source_restricted", request_kind="json", http_status=response.status_code,
                 content_type=response.content_type, response_bytes=len(response.body),
@@ -1368,6 +1367,7 @@ class QuestionFetcher:
             cancel_requested=cancel_requested,
         )
         if not renewed:
+            source_gate.pause(response.retry_after)
             raise ZjwQuestionFetchError(
                 "source_restricted", request_kind="json", http_status=response.status_code,
                 content_type=response.content_type, response_bytes=len(response.body),
@@ -1376,7 +1376,9 @@ class QuestionFetcher:
         if cancel_requested is not None and cancel_requested():
             raise ZjwQuestionFetchError("cancelled")
         retry_response = await _post_once(self.page_cookie)
-        return self._answer_key(retry_response.body, status=retry_response.status_code)
+        return self._answer_key(
+            retry_response.body, status=retry_response.status_code, retry_after=retry_response.retry_after,
+        )
 
     async def _fetch_answer_on_clients(
         self, detail_url, bank, question, *, user_token, answer_base, page_client, page_target,
@@ -1671,16 +1673,19 @@ async def _stream_on_client_with_cookies(client, url, *, target, cookie_header, 
                 content_type=response.headers.get("content-type", "").split(";", 1)[0].lower().strip(),
                 status_code=response.status_code,
                 set_cookies=set_cookies,
+                retry_after=response.headers.get("retry-after"),
             )
 
     try:
         remaining = _remaining_seconds(deadline)
         if remaining is not None and remaining <= 0:
             raise _TransientFetchError("deadline_exceeded")
-        if remaining is None:
+        async with source_gate.request_slot(kind), asyncio.timeout(remaining):
             return await _consume()
-        async with asyncio.timeout(remaining):
-            return await _consume()
+    except source_gate.SourcePaused:
+        if kind == "page":
+            raise
+        raise ZjwQuestionFetchError("source_restricted", request_kind=kind) from None
     except TimeoutError:
         raise _TransientFetchError("timeout") from None
     except httpx.HTTPStatusError as exc:

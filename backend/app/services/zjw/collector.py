@@ -15,6 +15,8 @@ from bs4 import BeautifulSoup
 from bs4.element import Tag
 import httpx
 
+from app.services.zjw import source_gate
+
 from app.services.safe_http import (
     PinnedAsyncHTTPTransport,
     PublicResolver,
@@ -28,7 +30,7 @@ from app.services.zjw.javascript_challenge import (
     build_cookie_header,
     resolve_javascript_challenge,
 )
-from app.services.zjw.restrictions import restriction_reason_from_html
+from app.services.zjw.restrictions import RESTRICTED_STATUS_REASONS, restriction_reason_from_html
 from app.services.zjw.url_rules import (
     UnsupportedSourceUrl,
     classify_source_url,
@@ -94,12 +96,16 @@ class ParsedListPage:
 
 @dataclass(frozen=True)
 class ParsedDetailPage:
-    """Identity fields available from a detail-page HTML document."""
+    """Identity and source info fields available from a detail-page HTML document."""
 
     source_url: str
     canonical_url: str
     source_external_id: str | None
     source_title: str | None
+    province: str | None = None
+    grade: str | None = None
+    exam_type: str | None = None
+    info_date: str | None = None
 
 
 class SafeHtmlFetcher:
@@ -135,11 +141,8 @@ class SafeHtmlFetcher:
 
     async def __call__(self, url: str) -> FetchedHtml:
         normalized = normalize_url(url)
-        deadline = asyncio.get_running_loop().time() + self._total_timeout
-        return await asyncio.wait_for(
-            self._fetch_with_client(normalized, deadline=deadline),
-            timeout=self._total_timeout,
-        )
+        async with source_gate.page_timeout(self._total_timeout) as deadline:
+            return await self._fetch_with_client(normalized, deadline=deadline)
 
     async def _fetch_with_client(self, url: str, *, deadline: float) -> FetchedHtml:
         if self._client is not None:
@@ -169,7 +172,7 @@ class SafeHtmlFetcher:
 
         # Leave room for the shielded process cleanup before the fetch deadline.
         challenge_budget = (
-            deadline
+            source_gate.page_deadline(deadline)
             - CHALLENGE_CLEANUP_RESERVE_SECONDS
             - asyncio.get_running_loop().time()
         )
@@ -212,7 +215,7 @@ class SafeHtmlFetcher:
             request_headers["Cookie"] = cookie_header
         client.cookies.clear()
         try:
-            async with client.stream(
+            async with source_gate.request_slot("page"), client.stream(
                 "GET",
                 url,
                 auth=None,
@@ -223,6 +226,8 @@ class SafeHtmlFetcher:
                 if response.is_redirect:
                     raise UnsafeRedirect("redirects_are_not_allowed")
 
+                if response.status_code in RESTRICTED_STATUS_REASONS:
+                    source_gate.pause(response.headers.get("retry-after"))
                 response.raise_for_status()
                 content_type = response.headers.get("content-type", "text/html").lower()
                 if "html" not in content_type:
@@ -369,8 +374,27 @@ def parse_list_page(html: str, page_url: str) -> ParsedListPage:
     )
 
 
+def _parse_detail_info_list(soup: BeautifulSoup) -> tuple[str | None, str | None, str | None, str | None]:
+    """从组卷网详情页 `.info-list` 提取省份、年级、试卷类型与发布日期。"""
+    container = soup.select_one(".info-list")
+    if container is None:
+        return None, None, None, None
+    values: list[str] = []
+    for item in container.select(".item"):
+        text = item.get_text(" ", strip=True)
+        if text:
+            values.append(text)
+        if len(values) >= 4:
+            break
+    province = values[0] if len(values) >= 1 and len(values[0]) <= 16 and "：" not in values[0] else None
+    grade = values[1] if len(values) >= 2 and any(g in values[1] for g in ("高", "初", "小")) else None
+    exam_type = values[2] if len(values) >= 3 and len(values[2]) <= 24 and not re.match(r"^\d{4}[/-]", values[2]) else None
+    info_date = next((v for v in values if re.match(r"^\d{4}[/-]\d{1,2}[/-]\d{1,2}$", v)), None)
+    return province, grade, exam_type, info_date
+
+
 def parse_detail_page(html: str, source_url: str) -> ParsedDetailPage:
-    """Parse title and canonical identity from a detail-page document."""
+    """Parse title, info metadata, and canonical identity from a detail-page document."""
 
     normalized_source = require_detail_url(source_url).normalized_url
     if normalized_source is None:
@@ -385,11 +409,16 @@ def parse_detail_page(html: str, source_url: str) -> ParsedDetailPage:
     title = _clean_title(heading.get_text(" ", strip=True)) if isinstance(heading, Tag) else None
     if not title and soup.title:
         title = _clean_title(soup.title.get_text(" ", strip=True))
+    province, grade, exam_type, info_date = _parse_detail_info_list(soup)
     return ParsedDetailPage(
         source_url=normalized_source,
         canonical_url=canonical,
         source_external_id=extract_source_external_id(canonical),
         source_title=title,
+        province=province,
+        grade=grade,
+        exam_type=exam_type,
+        info_date=info_date,
     )
 
 

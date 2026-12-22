@@ -44,6 +44,7 @@ from app.services.imports.files import (
     _validate_pdf_document,
     _write_chunk,
 )
+from app.services.zjw import source_gate
 from app.services.zjw.collector import (
     DEFAULT_MAX_RESPONSE_BYTES,
     FetchedHtml,
@@ -873,6 +874,10 @@ def _run_zjw_source_fetch(
         )
     try:
         fetched = asyncio.run(fetcher(source_url))
+    except source_gate.SourcePaused:
+        if _attempt_cancel_requested(db, snapshot):
+            raise _cancelled_error() from None
+        raise _restricted_fetch_error(db, snapshot, "source_paused") from None
     except ImportStageError:
         raise
     except httpx.HTTPStatusError as exc:
@@ -894,6 +899,11 @@ def _run_zjw_source_fetch(
         raise ImportStageError("ZJW_FETCH_FAILED", "组卷网页面抓取失败") from None
     if not isinstance(fetched, FetchedHtml):
         raise ImportStageError("ZJW_FETCH_FAILED", "组卷网页面抓取失败")
+    visible = " ".join(BeautifulSoup(fetched.html, "html.parser").stripped_strings)
+    restriction = restriction_reason_from_html(visible, fetched.html)
+    if restriction is not None:
+        source_gate.pause(fetched.headers.get("retry-after"))
+        raise _restricted_fetch_error(db, snapshot, restriction)
     return fetched
 
 

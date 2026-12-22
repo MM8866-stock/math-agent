@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from app.services.zjw import collector, javascript_challenge, question_fetch, question_llm
+from app.services.zjw import collector, javascript_challenge, question_fetch, question_llm, source_gate
 from app.services.zjw.javascript_challenge import ChallengeCookie, JavaScriptChallengeResult
 from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError, fetch_image
 from app.services.zjw.restrictions import restriction_reason_from_html
@@ -459,7 +459,11 @@ def test_student_pause_keys_only_include_questions_with_page_host_images(monkeyp
 
 
 def test_answer_prefetch_is_concurrent_reuses_base_and_keeps_answer_cookie_free(monkeypatch):
-    """答案预取并发执行 check+图片下载，base 只取一次且答案域请求不携带主站 Cookie。"""
+    """答案预取并发执行 check+图片下载，base 只取一次且答案域请求不携带主站 Cookie。
+
+    并发度受组卷网全局准入门控限制：解析授权 json 全局最多 2 个在途，因此即便本地
+    预取并发设为 3，实测 check_ques_parse 峰值也只能到 2（见 source_gate 的 json 上限）。
+    """
     monkeypatch.setenv("ZJW_ANSWER_PREFETCH_CONCURRENCY", "3")
     active = 0
     peak = 0
@@ -483,7 +487,7 @@ def test_answer_prefetch_is_concurrent_reuses_base_and_keeps_answer_cookie_free(
                 reached_peak = asyncio.Event()
             active += 1
             peak = max(peak, active)
-            if active >= 3:
+            if active >= 2:
                 reached_peak.set()
             try:
                 await asyncio.wait_for(reached_peak.wait(), timeout=2.0)
@@ -502,7 +506,7 @@ def test_answer_prefetch_is_concurrent_reuses_base_and_keeps_answer_cookie_free(
     urls = [f"https://zujuan.xkw.com/11q{index}.html" for index in range(1, 5)]
     fetcher.prefetch_answers(urls, "user_token=secret; bankId=11")
 
-    assert peak == 3
+    assert peak == 2
     assert base_calls == 1
     assert answer_cookies == [None] * 4
     request_count = len(answer_cookies)
@@ -674,6 +678,8 @@ async def test_check_parse_challenge_failure_auth_only_and_cancel_interrupt(monk
     assert caught_none.value.request_kind == "json"
     assert caught_none.value.http_status == 200
     assert check_calls == 1
+    # 续签失败会全局暂停来源；本用例三段互相独立，先显式恢复再跑下一段。
+    assert source_gate.resume()
 
     auth_only_runner = SimpleNamespace(
         resolve=lambda **_: JavaScriptChallengeResult(cookies=(ChallengeCookie("user_token", "evil"),))
@@ -687,8 +693,10 @@ async def test_check_parse_challenge_failure_auth_only_and_cancel_interrupt(monk
     with pytest.raises(ZjwQuestionFetchError) as caught_auth:
         await fetcher_auth_only._answer("https://zujuan.xkw.com/11q2.html", header)
     assert caught_auth.value.code == "source_restricted"
+    assert check_calls == 2
     assert "user_token=secret-auth" in (fetcher_auth_only.page_cookie or "")
     assert "evil" not in (fetcher_auth_only.page_cookie or "")
+    assert source_gate.resume()
 
     # 验证重试等待遵守 cancel_requested 中断，不必等满重试间隔。
     monkeypatch.setattr(question_fetch, "_CHALLENGE_RETRY_INTERVAL_SECONDS", 5.0)

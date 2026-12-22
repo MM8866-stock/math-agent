@@ -3,12 +3,16 @@
 import asyncio
 from collections.abc import Callable
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 import fcntl
 from hashlib import sha256
+import json
 import logging
 import math
+import random
+from time import monotonic
 import os
 from pathlib import Path
 from time import time as _now
@@ -161,45 +165,146 @@ def set_paused(*, desired: bool, revision: str) -> GateStatus:
         return _status(root)
 
 
-@asynccontextmanager
-async def page_slot(interval: float | Callable[[], float], *, sleep=asyncio.sleep, check=None):
-    """按相邻页面开始时间计算间隔，直到调用者已判定响应才让下一页进入。"""
-    root = _root()
-    root.mkdir(parents=True, exist_ok=True)
-    last = root / "last_start"
-    next_check = 0.0
+RequestKind = Literal["page", "image", "json", "probe"]
+_LIMIT = 6
+_CAPS = {"image": 4, "json": 2, "page": 1, "probe": _LIMIT}
+_POLL = 0.05
+_WAITER_TTL = 0.5
 
-    async def check_waiter():
-        nonlocal next_check
-        if paused():
+
+def _try_lock(root: Path, index: int):
+    lock = (root / f"request-{index}.lock").open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        return None
+    return lock
+
+
+def _admit(kind, ticket, interval):
+    # 仅在准入时串行更新。网络期间只持独立槽锁，进程退出后由内核释放。
+    with _state_lock() as root:
+        if restricted() or (kind == "page" and paused()):
             raise SourcePaused
-        if check is not None and _now() >= next_check:
-            await check()
-            next_check = _now() + 2
+        state = root / "requests.json"
+        try:
+            data = json.loads(state.read_text(encoding="ascii"))
+        except FileNotFoundError:
+            data = {"starts": [], "active": {}, "queue": {}}
+        now = monotonic()
+        starts = [t for t in data["starts"] if 0 <= now - t < 1]
+        active = data["active"]
+        for index in list(active):
+            free = _try_lock(root, int(index))
+            if free is not None:
+                free.close()
+                del active[index]
 
-    with (root / "page.lock").open("a") as lock:
-        while True:
-            await check_waiter()
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                await sleep(0.25)
-                continue
-            break
-        previous = _timestamp(last)
-        if previous and callable(interval):
-            interval = interval()
-        while previous:
-            await check_waiter()
-            remaining = previous + interval - _now()
-            if remaining <= 0:
-                break
-            await sleep(min(remaining, 0.5))
-        if check is not None:
-            await check()
-        # 与管理员暂停串行确定本页开始的时点，不持状态锁等待网络。
-        with _state_lock():
-            if paused():
-                raise SourcePaused
-            _publish(last, _now())
+        # 分段驱动的 Runner 可能长时间不调度队首。仅等待位置需要续期，
+        # 在途名额永远不按时间回收。恢复调度后保留原先的排队顺序。
+        queue = {key: row for key, row in data["queue"].items() if 0 <= now - row[0] < _WAITER_TTL}
+        queue[ticket] = [now, kind, interval]
+        previous = _timestamp(root / "last_start")
+        wall = _now()
+        first_page = min((key for key, row in queue.items() if row[1] == "page"), default=None)
+        eligible = [
+            (category != "page", key)
+            for key, (_, category, delay) in queue.items()
+            if list(active.values()).count(category) < _CAPS[category]
+            and (category != "page" or (key == first_page and not paused() and (not previous or wall >= previous + delay)))
+        ]
+        lock = None
+        try:
+            if len(starts) < _LIMIT and len(active) < _LIMIT and eligible and min(eligible)[1] == ticket:
+                index = next(i for i in range(_LIMIT) if str(i) not in active)
+                lock = _try_lock(root, index)
+                if lock is None:
+                    raise RuntimeError("inconsistent ZJW request slot")
+                active[str(index)] = kind
+                del queue[ticket]
+                if kind == "page":
+                    _publish(root / "last_start", _now())
+                starts.append(monotonic())
+            _publish(state, json.dumps({"starts": starts, "active": active, "queue": queue}))
+            delay = max(0, previous + interval - wall) if previous and kind == "page" else 0
+            return lock, len(active), min(_POLL, delay) if delay else _POLL
+        except BaseException:
+            if lock is not None:
+                lock.close()
+            raise
+
+
+_page_policy = ContextVar("zjw_page_policy", default=None)
+_budget = ContextVar("zjw_http_budget", default=None)
+
+
+@contextmanager
+def page_policy(interval, *, sleep=asyncio.sleep, check=None):
+    """只传递页面配置，真正发送时（含挑战重试）才排队。"""
+    token = _page_policy.set((interval, sleep, check))
+    try:
         yield
+    finally:
+        _page_policy.reset(token)
+
+
+@asynccontextmanager
+async def page_timeout(seconds: float):
+    async with asyncio.timeout(seconds) as budget:
+        token = _budget.set(budget)
+        try:
+            yield budget.when()
+        finally:
+            _budget.reset(token)
+
+
+def page_deadline(default):
+    budget = _budget.get()
+    return budget.when() if budget is not None else default
+
+
+@asynccontextmanager
+async def request_slot(kind: RequestKind, *, interval=None, sleep=asyncio.sleep, check=None):
+    """每次真实 HTTP 发起前排队，响应流关闭后释放。"""
+    if kind not in _CAPS:
+        raise ValueError("invalid ZJW request kind")
+    if kind == "page" and interval is None and (policy := _page_policy.get()):
+        interval, sleep, check = policy
+    if interval is None:
+        interval = random.randint(10, 20) if kind == "page" else 0
+    elif callable(interval):
+        interval = interval()
+    start = monotonic()
+    ticket = f"{start:025.9f}-{uuid4().hex}"
+    next_check = 0.0
+    while True:
+        if check is not None and monotonic() >= next_check:
+            await check()
+            next_check = monotonic() + 2
+        lock, in_flight, delay = _admit(kind, ticket, interval)
+        if lock is not None:
+            break
+        budget = _budget.get()
+        if budget is None:
+            await sleep(delay)
+        else:
+            before = asyncio.get_running_loop().time()
+            deadline = budget.when()
+            budget.reschedule(None)
+            try:
+                await sleep(delay)
+            finally:
+                budget.reschedule(deadline + (asyncio.get_running_loop().time() - before))
+    with lock:
+        wait_ms = round((monotonic() - start) * 1000)
+        failed = True
+        try:
+            yield
+            failed = False
+        finally:
+            logger.info("ZJW HTTP kind=%s in_flight=%s wait_ms=%s failed=%s", kind, in_flight, wait_ms, failed)
+
+
+def page_slot(interval: float | Callable[[], float], *, sleep=asyncio.sleep, check=None):
+    return request_slot("page", interval=interval, sleep=sleep, check=check)
