@@ -228,6 +228,18 @@ const APPROVAL_BLOCKER_HINTS: Record<string, string> = {
   source_crop_incomplete: '题目来源裁剪不完整，请返回裁剪审核补全范围。',
   source_structure_conflict: '题目来源结构有冲突，请对照原图核对题干、选项、答案与解析的归属。',
   unknown_question_type: '题型未确定，请选择正确的题型。',
+  // 识别模型闭合清单代码（与后端 recognition_problems.MODEL_PROBLEM_CODES 对应）。
+  stem_unreadable: '题干有缺字或模糊处，请对照原图逐字核对。',
+  options_unreadable: '选项有缺字或模糊处，请对照原图逐字核对。',
+  answer_unreadable: '答案或解析原图有缺字或模糊处，请对照原图逐字核对。',
+  answer_source_unusable: '答案原图空白、无法打开或不属于本题，请核对答案来源。',
+  content_cut_off: '原图疑似裁切不全，请检查题目是否被截断。',
+  notes_uncertain: '备注看不清或归属不确定，请对照原图核对。',
+  listening_audio_missing: '听力题缺少必需音频材料，请人工核对。',
+  shared_material_missing: '题目缺少所依赖的共享语篇、词库或背景材料，请人工核对。',
+  required_diagram_or_table_missing: '题目缺少所依赖的电路图、受力图、实验装置图或数据表格，请人工核对。',
+  cross_source_ownership_unresolved: '跨来源片段归属无法唯一证明，请人工核对。',
+  unclassified_problem: '识别模型报告了未归类的问题，请对照原图全面核对。',
 }
 
 export function reviewProblemLabel(code: string, fallback = '存在需要人工确认的质量问题'): string {
