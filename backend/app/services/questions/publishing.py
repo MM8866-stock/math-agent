@@ -116,6 +116,7 @@ def publish_candidate(
     human_approval: dict | None = None,
     system_approval: dict | None = None,
     source_context=None,
+    defer_textbook_enqueue: bool = False,
 ) -> Publication:
     """把候选题发布为正式题：按路由校验批准方式、处理重复并写审计。"""
 
@@ -318,6 +319,10 @@ def publish_candidate(
             from app.services.question_processing.jobs import enqueue_on_publish_sync
 
             enqueue_on_publish_sync(db, question)
+            if not defer_textbook_enqueue:
+                from app.services.textbooks.jobs import enqueue_on_publish_sync as enqueue_textbook
+
+                enqueue_textbook(db, question)
         if copy_embedding:
             if embedding_version is None:
                 raise PublishingError("candidate embedding is unavailable")

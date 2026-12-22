@@ -156,6 +156,7 @@ celery_app = Celery(
         "app.tasks.question_embedding_tasks",
         "app.tasks.question_regeneration_tasks",
         "app.tasks.question_metadata_tasks",
+        "app.tasks.textbook_tasks",
         "app.tasks.question_processing_tasks",
         "app.tasks.paper_composer_tasks",
         "app.tasks.zjw_cookie_tasks",
@@ -208,6 +209,10 @@ def build_beat_schedule(
         "reconcile-metadata-runs": {
             "task": "app.tasks.reconcile_metadata_runs",
             "schedule": 60.0,
+        },
+        "tick-textbook-classification": {
+            "task": "app.tasks.tick_textbook_classification",
+            "schedule": 30.0,
         },
         "cleanup-expired-composer-previews": {
             "task": "app.tasks.paper_composer_tasks.cleanup_expired_previews",

@@ -7,6 +7,7 @@ from sqlalchemy import delete, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
+from app.config import settings
 from app.models import (
     AuditEvent,
     CandidateStatus,
@@ -61,7 +62,7 @@ from app.services.questions.source_review import (
     revoke_content_approval,
     structural_fields,
 )
-from app.services.subjects import frozen_job_subject, is_english_subject, same_subject
+from app.services.subjects import frozen_job_subject, is_english_subject, is_math_subject, same_subject
 from app.utils.errors import BusinessError, ErrorCode, coerce_enum
 from app.utils.tracing import ensure_entity_trace
 from app.services.questions.regeneration import rejection_advice
@@ -472,7 +473,8 @@ async def approve_candidate(
         )
         if refreshed_processing_input_hash != processing_input_hash:
             await invalidate(db, existing.id)
-        if existing.quality_status is QuestionQuality.provisional:
+        promoted = existing.quality_status is QuestionQuality.provisional
+        if promoted:
             existing.quality_status = QuestionQuality.active
         existing.reviewed_by = identity.user_id
         existing.reviewed_at = datetime.now(timezone.utc)
@@ -489,6 +491,10 @@ async def approve_candidate(
             evidence={"route": "provisional"},
         )
         await db.flush()
+        if settings.TEXTBOOK_AUTO_LINK_ON_PUBLISH and promoted and is_math_subject(existing.subject):
+            from app.services.textbooks.jobs import enqueue_on_publish_sync as enqueue_textbook
+
+            await db.run_sync(lambda sync: enqueue_textbook(sync, existing))
         return existing, content_changed
     if candidate.status is not CandidateStatus.review_required:
         raise BusinessError(
@@ -511,6 +517,7 @@ async def approve_candidate(
                 kind="active",
                 embedding_version=embedding_version,
                 copy_embedding=embedding_version is not None,
+                defer_textbook_enqueue=True,
             )
         )
     except PublishingError as exc:
@@ -545,6 +552,10 @@ async def approve_candidate(
             QuestionCandidate.import_job_id == job.id,
         ))).all()
         await db.run_sync(lambda sync: refresh_routing_counts(sync, job, candidates))
+    if settings.TEXTBOOK_AUTO_LINK_ON_PUBLISH and publication.created_question and is_math_subject(question.subject):
+        from app.services.textbooks.jobs import enqueue_on_publish_sync as enqueue_textbook
+
+        await db.run_sync(lambda sync: enqueue_textbook(sync, question))
     return question, publication.created_question and embedding_version is None
 
 

@@ -19,7 +19,7 @@ export default async function QuestionPage({
   params: Promise<{ questionId: string }>
   searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
-  const [{ questionId }, { fromPaper, solutionView, solutionSourceId, sourceOrder }] = await Promise.all([params, searchParams])
+  const [{ questionId }, { fromPaper, solutionView, solutionSourceId, sourceOrder, bank }] = await Promise.all([params, searchParams])
   const fromPaperId = typeof fromPaper === 'string' && fromPaper ? fromPaper : undefined
   const invalidPilotSource =
     (fromPaper !== undefined && (typeof fromPaper !== 'string' || !fromPaper)) ||
@@ -28,6 +28,7 @@ export default async function QuestionPage({
   return (
     <QuestionDetail
       questionId={questionId}
+      bankQuery={typeof bank === 'string' && bank.length <= 8192 ? bank : undefined}
       fromPaperId={fromPaperId}
       solutionView={view}
       solutionSourceId={typeof solutionSourceId === 'string' ? solutionSourceId : undefined}

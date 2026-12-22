@@ -36,7 +36,7 @@ import { QuestionEditor } from './QuestionEditor'
 import { SimilarQuestions, useSimilarQuestions } from './SimilarQuestions'
 import { QuestionMetadataPanel } from './QuestionMetadataPanel'
 import { SolutionViews, type SolutionEntry } from './SolutionViews'
-import { TextbookSummary } from './TextbookSummary'
+import { TextbookPanel } from './TextbookPanel'
 
 
 /** 题目详情入参：题目 ID 与可选的来源试卷 ID（用于返回跳转）。 */
@@ -47,6 +47,7 @@ interface QuestionDetailProps extends SolutionEntry {
   paperSubject?: string | null
   onNavigationLockChange?: (editing: boolean) => void
   onQuestionEdited?: () => Promise<void>
+  bankQuery?: string
   /** 路由层检测到空值或重复数组等非法来源参数时显式标明，避免降级为宽泛匹配。 */
   invalidPilotSource?: boolean
 }
@@ -119,6 +120,7 @@ function QuestionDetailContent({
   paperSubject,
   onNavigationLockChange,
   onQuestionEdited,
+  bankQuery,
   fromPaperId,
   sourceOrder,
   solutionView,
@@ -200,8 +202,13 @@ function QuestionDetailContent({
     const params = pilotSource.kind === 'scoped' ? pilotSource.params : undefined
     const updated = applyPilotSource(await getQuestion(questionId, params), pilotSource)
     if (!mountedRef.current) return
-    setQuestion((current) => current?.id === updated.id && updated.version >= current.version ? updated : current)
-  }, [questionId, fromPaperId, sourceOrder, invalidPilotSource])
+    setQuestion((current) => {
+      if (current?.id !== updated.id || updated.version < current.version) return current
+      // 章节修订与题目版本独立递增，迟到的详情请求不能撤销刚保存的关联。
+      return current.textbook && current.textbook.revision > (updated.textbook?.revision ?? 0)
+        ? { ...updated, textbook: current.textbook } : updated
+    })
+  }, [questionId, fromPaperId, sourceOrder, invalidPilotSource, setQuestion])
 
   const save = async (payload: QuestionPatchDto) => {
     setSaving(true)
@@ -239,7 +246,7 @@ function QuestionDetailContent({
   const sourcePaper = papers.find((paper) => paper.paper_id === fromPaperId && String(paper.source_order) === entry.sourceOrder)
     ?? papers.find((paper) => paper.paper_id === fromPaperId)
   const backHref = fromPaperId ? `/papers/${encodeURIComponent(fromPaperId)}${sourcePaper ? `?order=${sourcePaper.source_order}` : ''}`
-    : '/questions'
+    : bankQuery ? `/questions?${new URLSearchParams(bankQuery)}` : '/questions'
   const backLabel = fromPaperId
     ? sourcePaper ? `返回试卷：${sourcePaper.paper_title}` : '返回试卷'
     : '返回题目库'
@@ -448,9 +455,14 @@ function QuestionDetailContent({
             onActiveChange={setProcessingActive}
           />
 
-          {showTextbook && question.quality_status === 'active' && question.textbook && (
-            <TextbookSummary view={question.textbook} />
-          )}
+          {showTextbook ? (
+            <TextbookPanel
+              question={question}
+              onRefresh={refreshQuestion}
+              onSaved={(textbook) => setQuestion((current) => current && textbook.revision >= (current.textbook?.revision ?? 0)
+                ? { ...current, textbook } : current)}
+            />
+          ) : null}
         </div>
 
         {showMetadata && question.id === questionId && (

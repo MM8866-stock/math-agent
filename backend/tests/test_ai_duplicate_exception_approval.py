@@ -710,7 +710,7 @@ class _PublishDb:
 def _fake_publish(monkeypatch, calls: dict):
     def publish_candidate(db, **kwargs):
         calls.update(kwargs)
-        return SimpleNamespace(question_id=uuid.uuid4(), paper_question=None)
+        return publishing.Publication(question_id=uuid.uuid4(), paper_question=None, created_question=True)
 
     monkeypatch.setattr(publishing, "publish_candidate", publish_candidate)
 

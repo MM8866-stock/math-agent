@@ -1,7 +1,6 @@
 """Register retained difficulty models and active shared-bank entities."""
 
 from app.models.ai_concurrency import AiConcurrencyConfig
-
 from app.models.audit_event import AuditEvent
 from app.models.browser_auth import BrowserSession, User
 from app.models.composer_snapshot import ComposerResource, ComposerSnapshot, ComposerSnapshotFigure
@@ -51,6 +50,7 @@ from app.models.question_embedding import QuestionEmbedding
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult, QuestionProcessingIdempotencyKey
 from app.models.question_figure_reference import QuestionFigureReference
 from app.models.question_solution_source import QuestionSolutionSource
+from app.models.question_textbook import QuestionTextbookLink, QuestionTextbookRevision
 from app.models.question_metadata import (
     MetadataCallReservation,
     MetadataTaxonomyEntry,
@@ -124,6 +124,8 @@ __all__ = [
     "ProductionSplitBudgetCounter",
     "ProductionSplitRuntimeReservation",
     "Question",
+    "QuestionTextbookLink",
+    "QuestionTextbookRevision",
     "QuestionCandidate",
     "QuestionEmbedding",
     "QuestionProcessingRun",
@@ -143,3 +145,5 @@ __all__ = [
     "ZjwSolutionBackfillConfig",
     "ZjwSolutionBackfillRun",
 ]
+
+from . import textbook_jobs as textbook_jobs  # 登记教材分类队列的 ORM 表

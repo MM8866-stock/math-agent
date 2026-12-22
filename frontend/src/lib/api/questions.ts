@@ -16,13 +16,17 @@ import type {
   QuestionProcessingDto,
   QuestionSolutionSourcesDto,
   SimilarQuestionsResponse,
+  TextbookCatalog,
+  TextbookDecision,
+  TextbookView,
 } from './types'
 
 
 /** 分页查询题目列表，默认第 1 页 20 条。 */
 export async function listQuestions(params: QuestionListParams = {}) {
-  const { data } = await api.get<PaginatedResponse<QuestionDto>>('/questions', {
+  const { data } = await api.get<PaginatedResponse<QuestionDto> & { textbook_counts?: Record<string, number> }>('/questions', {
     params: definedParams({ page: 1, page_size: 20, ...params }),
+    paramsSerializer: { indexes: null },
   })
   return data
 }
@@ -110,5 +114,15 @@ export async function getSimilarQuestions(questionId: string, limit = 10) {
 /** 删除题目，返回删除结果。 */
 export async function deleteQuestion(questionId: string) {
   const { data } = await api.delete<QuestionDeletionResultDto>(`/questions/${questionId}`)
+  return data
+}
+
+export async function getTextbookCatalog(signal?: AbortSignal) {
+  const { data } = await api.get<TextbookCatalog>('/textbooks/sh-hs-math', { signal })
+  return data
+}
+
+export async function saveQuestionTextbook(questionId: string, payload: TextbookDecision) {
+  const { data } = await api.put<TextbookView>(`/questions/${encodeURIComponent(questionId)}/textbook`, payload)
   return data
 }
