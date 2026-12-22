@@ -53,6 +53,14 @@ _STRUCTURAL_PROBLEMS = {
     "cross_source_ownership_unresolved": "跨来源片段归属无法唯一证明，请人工核对",
     "english_question_kind_unverified": "人工调整区域后英语题型待确认，请人工核对",
     "physics_question_kind_unverified": "人工调整区域后物理题型待确认，请人工核对",
+    # 识别模型闭合清单（recognition_problems.MODEL_PROBLEM_CODES）中的其余代码。
+    "stem_unreadable": "题干有缺字或模糊处，请对照原图逐字核对",
+    "options_unreadable": "选项有缺字或模糊处，请对照原图逐字核对",
+    "answer_unreadable": "答案或解析原图有缺字或模糊处，请对照原图逐字核对",
+    "answer_source_unusable": "答案原图空白、无法打开或不属于本题，请核对答案来源",
+    "content_cut_off": "原图疑似裁切不全，请检查题目是否被截断",
+    "notes_uncertain": "备注看不清或归属不确定，请对照原图核对",
+    "unclassified_problem": "识别模型报告了未归类的问题，请对照原图全面核对",
 }
 STRUCTURAL_FALLBACK = "题目结构或来源材料仍有疑问，请对照原图核对"
 

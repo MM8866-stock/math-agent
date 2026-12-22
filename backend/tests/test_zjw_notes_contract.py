@@ -91,6 +91,9 @@ def test_notes_original_and_edit_do_not_modify_evidence_or_dedup_identity():
 def test_uncertainty_is_not_absence_and_manual_fallback_never_saves_bad_notes():
     candidate = _candidate(_parse(_raw(notes_text="", notes_source_refs=[], problems=["notes_uncertain"])))
     assert candidate.hard_gate_failed and "notes_uncertain" in candidate.split_evidence["problems"]
+    # 清单外的“归属不明”不被丢弃，归为未分类疑点仍阻断。
+    free = _candidate(_parse(_raw(notes_text="", notes_source_refs=[], problems=["归属不明"])))
+    assert free.hard_gate_failed and free.split_evidence["problems"] == ["unclassified_problem"]
     bad = ImportStageError("QUESTION_EXTRACT_INVALID", "bad", retryable=False)
     manual = _candidate(zjw._manual_result(_bundle(), 1, bad))
     assert manual.notes_text is None and manual.split_evidence["manual_content_required"]
@@ -98,7 +101,7 @@ def test_uncertainty_is_not_absence_and_manual_fallback_never_saves_bad_notes():
 
 
 @pytest.mark.parametrize("raw", [
-    _response(), _raw(problems=["归属不明"]), _raw(notes_text=None), _raw(notes_text="  "), _raw(notes_text="\0"),
+    _response(), _raw(notes_text=None), _raw(notes_text="  "), _raw(notes_text="\0"),
     _raw(notes_text="$x"), _raw(notes_text="\ud800"), _raw(notes_source_refs=[1]),
     _raw(notes_source_refs=[]), _raw(notes_source_refs=["answer", "answer"]), _raw(notes_text=""),
 ])

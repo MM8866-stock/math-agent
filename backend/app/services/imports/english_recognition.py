@@ -21,6 +21,7 @@ import re
 from typing import Any
 
 from app.models.question import QuestionType
+from app.services.imports.recognition_problems import problems_prompt
 from app.services.subjects import ENGLISH_SUBJECT, is_english_subject as _is_english_subject_code
 
 ENGLISH_LAYOUT_PROMPT_VERSION = "english-layout-v6-shanghai-v2"
@@ -558,8 +559,9 @@ def build_english_pdf_visual_prompt(schema_json: str, lines: list[str]) -> str:
         "才将选项填入顶层 options（每项含 label 与 text，label 为原文 A—H），不在 stem_markdown 中重复罗列该组选项；纯图片选项 text 留空并在对应 figure_refs 条目填写 role=\"stem\" 与 option_label（视觉比对原图 A—H 标签旁图形，严禁按顺序猜）。"
         "3) 答案（answer）与解析（solution）：若已确认答案/解析片段可见，按原图逐号完整转写答案（如 \"21. to build\\n22. which\" 或 \"31. K\\n32. C\" 或 \"56. B\\n57. C\\n58. A\\n59. D\"），不得只留单个字母或打乱题号；原图无答案或无解析时留空字符串 \"\"，严禁自行作答补全。"
         "4) 听力与缺件标疑：凡属听力题（listening_choice/listening_fill/listening_group）因缺少必需音频，必须在 problems 数组中加入 \"listening_audio_missing\"；"
-        "若图片中题目明显依赖未出现在本题图片中的外部共享语篇/词库/图表，或跨来源归属无法证明，严禁臆测补写，必须在 problems 中加入 \"shared_material_missing\" 或 \"cross_source_ownership_unresolved\"；原图字迹残缺不可辨认同样写入 problems。"
-        "5) 配图与来源引用：figure_refs 仅引用下方清单真实存在的 figure_id 且严格匹配 source_part_id，role 填 stem 或 solution；没有 figure_assets 时 figure_refs 必须为 []。"
+        "若图片中题目明显依赖未出现在本题图片中的外部共享语篇/词库/图表，或跨来源归属无法证明，严禁臆测补写，必须在 problems 中加入 \"shared_material_missing\" 或 \"cross_source_ownership_unresolved\"。"
+        + problems_prompt(*sorted(ENGLISH_PROBLEM_FLAGS))
+        + "5) 配图与来源引用：figure_refs 仅引用下方清单真实存在的 figure_id 且严格匹配 source_part_id，role 填 stem 或 solution；没有 figure_assets 时 figure_refs 必须为 []。"
         "英语普通美元金额（如 $100）按普通英文原样保留，不要改写成数学公式；formulas 无数学公式时填 []。"
         "source_refs 的 stem_markdown/options/answer/solution/formulas 均为真实 part_id 数组，无来源填 []。"
         "只返回严格 JSON 对象，不要代码围栏或说明文字，双引号、反斜杠与换行须合法 JSON 转义。"
@@ -579,7 +581,8 @@ def build_english_pdf_text_prompt(schema_json: str) -> str:
         "阅读、完形、语法填空、选词填空（含共享词库 A—K）、句子还原、概要、翻译、写作及听力题组：将完整语篇、共享词库 A—K、有序小题/空位及各自局部选项整体保留在 stem_markdown，顶层 options 设为 []，严禁截断 I—K；"
         "仅独立普通单选（single_choice/listening_choice）将唯一一组 A—H 选项填入顶层 options；答案逐号原样保留在 answer；"
         "听力题在 problems 中加入 \"listening_audio_missing\"，缺共享材料或跨来源归属不明加入 \"shared_material_missing\" 或 \"cross_source_ownership_unresolved\"。"
-        "只返回严格 JSON："
+        + problems_prompt(*sorted(ENGLISH_PROBLEM_FLAGS))
+        + "只返回严格 JSON："
         + schema_json
     )
 
@@ -624,8 +627,9 @@ def build_english_zjw_vision_prompt(
         "answer 图同时含答案与解析时，source_refs.answer 与 source_refs.solution 均须引用该 part_id。"
         "4) 听力缺材料与跨来源归属存疑标疑："
         "凡属听力题（listening_choice/listening_fill/listening_group），因图片导入不含必需音频材料，必须在 problems 中写入 \"listening_audio_missing\"；"
-        "若题干渲染图仅含孤立小题/空位而缺少其依赖的共享阅读语篇、完形正文、选词词库或跨题材料，或者跨来源归属无法由本题原图证明，严禁猜测补题，只转写可见内容并在 problems 中写入 \"shared_material_missing\" 或 \"cross_source_ownership_unresolved\"；原图存在缺字乱码或裁切不全亦如实写入 problems。"
-        "5) 图片资产决策（asset_decisions 与 figure_refs）："
+        "若题干渲染图仅含孤立小题/空位而缺少其依赖的共享阅读语篇、完形正文、选词词库或跨题材料，或者跨来源归属无法由本题原图证明，严禁猜测补题，只转写可见内容并在 problems 中写入 \"shared_material_missing\" 或 \"cross_source_ownership_unresolved\"。"
+        + problems_prompt(*sorted(ENGLISH_PROBLEM_FLAGS), *(("notes_uncertain",) if notes_prompt else ()))
+        + "5) 图片资产决策（asset_decisions 与 figure_refs）："
         "figure_refs 只使用下方清单列出的真实 figure_id 且 source_part_id 严格配对，content_asset 来自题干时 role 必须为 \"stem\"；"
         "asset_decisions 必须且只能逐张覆盖清单中全部非 formula_asset 图片（无则均为 []）：题干插图、应用文海报/图表、地图、流程图、思维导图等一律判为 kind=\"figure\" 并完整列入 figure_refs；"
         "仅当整张小图纯属单个行内数学/音标符号且已准确转写进正文时才可判为 kind=\"formula\"（须附非空 transcription 且不入 figure_refs）；模糊无法判断时选 \"uncertain\"。"

@@ -13,6 +13,7 @@ from app.services.imports.mineru_snapshot import require_mineru_snapshot
 from app.services.imports.mineru_reuse_content import ReuseUnavailable, extract_content, prepare_layout
 from app.services.imports.question_source_bundle_io import read_verified_artifact, source_byte_limit
 from app.services.imports.recognition import load_frozen_model
+from app.services.imports.recognition_problems import problems_prompt
 from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, REUSE_VERSION, reuse_extraction_version
 from app.services.imports.mineru_reuse_labels import read_label_context, require_bundle_roles
 from app.services.imports.stages import extract as e
@@ -26,7 +27,8 @@ TEXT_PROMPT = (
     "question_key 和 question_no 必须使用用户材料中的本题真实身份，按 output_schema 填写，不能照抄示例身份。"
     "骨架中的空数组只是默认值，不得因骨架为空丢弃真实内容。"
     "options 为对象数组，每项 label 和 text 均为字符串，label 只填原文实际标签 A—H，text 填选项原文，不得虚构选项。"
-    "formulas 和 problems 均为字符串数组；figure_refs 为对象数组，每项 figure_id 和 source_part_id 均为字符串。"
+    "formulas 为字符串数组；figure_refs 为对象数组，每项 figure_id 和 source_part_id 均为字符串。"
+    + problems_prompt() +
     "source_refs 的 stem_markdown/options/answer/solution/formulas 均为 part_id 字符串数组，只用本题给出的真实 part_id；无来源为 []，不能照抄示例。"
     "figure_refs 只用本题 figures 中的 figure_id，source_part_id 必须与该图列出的来源严格配对。"
     "figures=[] 时 figure_refs 必须为 []；有真实配图时必须完整引用，不得因空骨架而遗漏。"
@@ -37,9 +39,9 @@ TEXT_PROMPT = (
     "figures 里给出每个 figure_id 的来源片段身份；若某选项的原文只有图片（纯图片选项），"
     "在该图的 figure_refs 条目上写 option_label（该选项实际标签，A—H），且 role 必须为 stem；"
     "option_label 只能使用 options 里实际存在的标签，同一 figure_id 不得给出冲突标签；"
-    "不要按图片数量、顺序或位置猜测，不能确定就省略 option_label 并写入 problems。"
+    "不要按图片数量、顺序或位置猜测，不能确定就省略 option_label 并在 problems 写入 figure_binding_unresolved。"
     "普通题干/解析图不要写 option_label。"
-    "无答案解析留空；不能确定的内容写 problems。"
+    "无答案解析留空；不能确定的内容按上述 problems 代码标疑。"
     "返回前自检本题身份、figure_id 存在及 source_part_id 配对、真实配图完整性、role、option_label 和 source_refs。"
     "只返回严格 JSON 对象，不要代码围栏或说明文字；字符串中的 LaTeX 反斜杠按 JSON 双写转义，双引号和换行也须正确转义。"
     "返回 JSON，以下仅为空字段骨架，本题身份以用户材料及 output_schema 为准：" + e._MINERU_EXTRACT_SCHEMA
@@ -226,7 +228,7 @@ def placeholder(bundle, order, message, code, recrop=False, *, extraction_versio
     raw = {"stem_markdown": "（题干未识别）", "options": [], "answer": "", "solution": "", "formulas": [], "figure_refs": [],
            "source_refs": {"stem_markdown": [p["part_id"] for p in bundle["parts"] if p["role"] in {"question", "shared"}], "answer": [], "solution": []},
            "problems": ["missing_stem", "source_crop_incomplete" if recrop else "recognition_failed"]}
-    result = e.validate_visual_result(bundle, raw, source_order=order)
+    result = e.validate_visual_result(bundle, raw, source_order=order, model_output=False)
     if extraction_version == BLOCK_FIELDS_VERSION:
         result["assembly"] = {"version": extraction_version, "method": "deterministic_block_roles", "model_calls": 0,
                               "field_sources": [], "unassigned_content": [], "issues": []}

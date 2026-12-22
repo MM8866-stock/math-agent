@@ -23,6 +23,7 @@ import json
 from typing import Any
 
 from app.models.question import QuestionType
+from app.services.imports.recognition_problems import problems_prompt
 from app.services.subjects import PHYSICS_SUBJECT, is_physics_subject as _is_physics_subject_code
 
 PHYSICS_LAYOUT_PROMPT_VERSION = "physics-layout-v6-shanghai-v1"
@@ -513,7 +514,8 @@ def build_physics_pdf_visual_prompt(schema_json: str, lines: list[str]) -> str:
         "填空与计算题完整保留数值、有效数字、单位、方向及各小问编号（如 `(1) B；(2) 2.50 m/s^2；(3) 见解析图`），不要把多问答案压成泛化的“见解析”；原图无答案或无解析时留空字符串 \"\"，严禁自行推算补写。"
         "4) 缺材料与缺图表标疑：若题文明显依赖未出现在本题图片中的共享物理背景或前问条件，在 problems 中加入 \"shared_material_missing\"；"
         "若题文明确提及电路图、受力图、实验装置、坐标图像或表格（如“如图所示”“图甲”）但对应配图资产缺失或不可辨识，在 problems 中加入 \"required_diagram_or_table_missing\"；跨来源归属不明加入 \"cross_source_ownership_unresolved\"。"
-        "5) 配图与来源引用：电路图、受力图、光路图、坐标图像、实验装置与作图答案图均通过 figure_refs 引用下方真实 figure_id（严格匹配 source_part_id，role 填 stem 或 solution），严禁用字符画改写原图；没有 figure_assets 时 figure_refs 必须为 []。"
+        + problems_prompt(*sorted(PHYSICS_PROBLEM_FLAGS))
+        + "5) 配图与来源引用：电路图、受力图、光路图、坐标图像、实验装置与作图答案图均通过 figure_refs 引用下方真实 figure_id（严格匹配 source_part_id，role 填 stem 或 solution），严禁用字符画改写原图；没有 figure_assets 时 figure_refs 必须为 []。"
         "source_refs 的 stem_markdown/options/answer/solution/formulas 均为真实 part_id 数组，无来源填 []。"
         "只返回严格 JSON 对象，不要代码围栏或说明文字，LaTeX 反斜杠双写转义。"
         "返回 JSON（已填本题身份，其余字段按可见原文填写）："
@@ -532,7 +534,8 @@ def build_physics_pdf_text_prompt(schema_json: str) -> str:
         "综合主题大题组、实验题、计算题、作图题及填空题将共享背景、表格、有序小问及局部选项整体保留在 stem_markdown，顶层 options 设为 []；"
         "仅独立单问选择题（single_choice/multiple_choice/graph_choice）将唯一一组 A—H 选项填入顶层 options，多选题完整保留全部正确字母；"
         "缺共享条件、缺必需图表或归属不明时在 problems 中写入 \"shared_material_missing\"、\"required_diagram_or_table_missing\" 或 \"cross_source_ownership_unresolved\"。"
-        "只返回严格 JSON："
+        + problems_prompt(*sorted(PHYSICS_PROBLEM_FLAGS))
+        + "只返回严格 JSON："
         + schema_json
     )
 
@@ -573,7 +576,8 @@ def build_physics_zjw_vision_prompt(
         "answer 图同时含答案与解析时，source_refs.answer 与 source_refs.solution 均须引用该 part_id。"
         "5) 缺材料与缺图表标疑：若题干渲染图仅含孤立小问而缺少其依赖的共享物理背景或前问结论（如“由上题可知”但无上题），在 problems 中写入 \"shared_material_missing\"；"
         "若题文明确引用电路图、受力图、实验装置、坐标图像或数据表格（如“如图所示”“图(a)”），但原图与资产缺失或裁切残缺无法辨识，在 problems 中写入 \"required_diagram_or_table_missing\"；跨来源归属无法证明写入 \"cross_source_ownership_unresolved\"。"
-        "6) 图片资产决策（asset_decisions 与 figure_refs）："
+        + problems_prompt(*sorted(PHYSICS_PROBLEM_FLAGS), *(("notes_uncertain",) if notes_prompt else ()))
+        + "6) 图片资产决策（asset_decisions 与 figure_refs）："
         "asset_decisions 必须且只能逐张覆盖清单中全部非 formula_asset 图片（无则均为 []）：电路图、实物连线图、受力分析图、运动/电磁场示意图、光路图、打点纸带、传感器波形/坐标图像（$v\\text{-}t$、$U\\text{-}I$ 等，含多子图图甲/图乙组合图）、仪器刻度盘、表格图片一律判为 kind=\"figure\" 并完整列入 figure_refs（content_asset 来自题干时 role=\"stem\"）；"
         "仅当整张小图纯粹是单个行内物理符号、数字或纯代数公式（完全不含电路元件、箭头示意图、坐标轴、刻度线或表格），且完整内容已准确转写进正文时才可选 kind=\"formula\"（须附非空 transcription 且不入 figure_refs）；模糊无法确认时选 \"uncertain\"。"
         "question_key 和 question_no 保持输出骨架中的真实身份；只返回严格 JSON 对象，不要代码围栏或说明文字，反斜杠、引号和换行须合法 JSON 转义。"

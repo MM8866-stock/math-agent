@@ -28,12 +28,7 @@ def notes_source_refs(bundle: dict, raw: object) -> list[str]:
     known = {part["part_id"] for part in bundle["parts"]}
     if isinstance(refs, list) and any(isinstance(ref, str) and ref not in known for ref in refs):
         raise ImportStageError("QUESTION_EXTRACT_INVALID", "备注引用了本题以外的来源，未采用本次结果", retryable=False)
-    # 旧通用清洗会丢弃未知格式的疑点，不能把不合规的“无法确定”当作确无备注。
-    from app.services.imports.stages.extract import _strict_problems
-
-    problems = raw.get("problems", [])
-    if not isinstance(problems, list) or _strict_problems(problems) != problems:
-        raise ImportStageError("QUESTION_EXTRACT_INVALID", "problems 须是有效且不重复的问题代码，备注不确定用 notes_uncertain", retryable=True)
+    # problems 由 validate_visual_result 闭合校验；清单外代码归为未分类疑点，不会被当作确无备注。
     if (not isinstance(value, str) or (value and not value.strip())
             or any(ord(ch) < 32 and ch not in "\n\t\r" for ch in value)):
         raise ImportStageError("QUESTION_EXTRACT_INVALID", "notes_text 必须是原文字符串或空串，不含异常控制符", retryable=True)
