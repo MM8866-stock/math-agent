@@ -1,4 +1,4 @@
-"""只读题面查重。输入已经过正式题面校验，这里的两档键均不参与发布或归并。"""
+"""批量预演与日常入库共用的题面归一。严格键用于判同，候选键仅用于召回复核。"""
 
 from fractions import Fraction
 from itertools import groupby

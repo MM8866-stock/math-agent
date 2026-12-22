@@ -202,16 +202,6 @@ def _publish(session, *, paper: Paper, job: ImportJob, candidate: QuestionCandid
             ),
         ),
         (
-            "answer_conflict",
-            dict(stem_text="计算 $1+1=$ ？", answer_text="2"),
-            dict(stem_text="计算 $1+1=$ ？", answer_text="3"),
-        ),
-        (
-            "formulas_diff",
-            dict(stem_text="化简下式。", formulas={"items": ["x=1"]}),
-            dict(stem_text="化简下式。", formulas={"items": ["x=2"]}),
-        ),
-        (
             "type_diff",
             dict(
                 stem_text="求值：__。",
@@ -230,7 +220,7 @@ def _publish(session, *, paper: Paper, job: ImportJob, candidate: QuestionCandid
     ],
 )
 def test_rejects_merge_despite_same_fingerprint(sync_session_factory, monkeypatch, label, base_kwargs, other_kwargs):
-    """相同指纹下，数学符号/条件/选项顺序/答案冲突/独立公式/题型不同/缺图均不得归并。"""
+    """相同指纹下，数学符号/条件/选项顺序/题型不同/缺图均不得归并。"""
     _stub_enqueues(monkeypatch)
     same_fp = uuid.uuid4().hex.ljust(64, "a")
 
@@ -281,6 +271,7 @@ def test_rejects_merge_when_multiple_main_records_exist(sync_session_factory, mo
 @pytest.mark.parametrize(
     ("left_stem", "right_stem"),
     [
+        (r"若 $x=()$，求值。", r"若 $x=$()，求值。"),
         (r"已知 $x + 1$，求值______。", r"已知\(x+1\),求值___"),
         (r"计算 $\dfrac{1}{2}$ 的值。", r"计算 $$\frac{1}{2}$$ 的值"),
     ],
@@ -518,7 +509,7 @@ def test_archive_rollback_and_retry_leaves_no_dirty_links(sync_session_factory, 
             assert calls[key] == [main_id]
 
 
-def test_new_layout_reuses_one_target_but_archived_formula_conflict_blocks(sync_session_factory, monkeypatch):
+def test_math_ignores_derived_fields_and_preserves_archived_data(sync_session_factory, monkeypatch):
     calls = _stub_enqueues(monkeypatch)
     with sync_session_factory() as db:
         def publish(stem, answer, formula):
@@ -536,8 +527,13 @@ def test_new_layout_reuses_one_target_but_archived_formula_conflict_blocks(sync_
         assert old is not None
         old.formulas = {"items": ["x>0"]}
         db.flush()
-        new = publish(r"已知 $x^2\ge 0$，求值___。", "1", "x^2≥0")
-        assert new.created_question and new.question_id != first.question_id
+        new = publish(r"已知 $x^2\ge 0$，求值___。", "99", "x^2≥0")
+        assert not new.created_question and new.question_id == first.question_id
+        assert db.get(Question, first.question_id).answer_text == "1"
+        copies = db.scalars(select(Question).where(Question.merged_into_id == first.question_id)
+                            .execution_options(include_merged_questions=True)).all()
+        assert {q.answer_text for q in copies} == {"$1$", "99"}
+        assert old.formulas == {"items": ["x>0"]}
         db.commit()
 
 
@@ -595,10 +591,10 @@ def test_hspace_blank_shares_import_bucket_and_links_deterministically(sync_sess
         db.commit()
 
 
-def test_answered_import_is_not_buried_under_unanswered_stub_while_blank_links_to_answered(
+def test_math_ignores_missing_answer_in_both_directions(
     sync_session_factory, monkeypatch
 ):
-    """缺答案旧主记录不得吞并带答案新题；反之缺答案学生卷可直接关联到已有带答案主记录（Codex H6）。"""
+    """两种导入顺序都复用唯一题面，主记录与归档各自保存原答解。"""
     _stub_enqueues(monkeypatch)
     stem = "已知等差数列首项为 3，公差为 2，求第 10 项。"
 
@@ -611,10 +607,13 @@ def test_answered_import_is_not_buried_under_unanswered_stub_while_blank_links_t
         p2, j2 = _seed_paper_and_job(db, paper_title="教师带答卷")
         c2 = _add_candidate(db, j2, stem_text=stem, answer_text="$21$", solution_text="3+9*2=21")
         pub_ans = _publish(db, paper=p2, job=j2, candidate=c2)
-        assert pub_ans.created_question is True
-        assert pub_ans.question_id != pub_blank.question_id
+        assert pub_ans.created_question is False
+        assert pub_ans.question_id == pub_blank.question_id
+        assert db.get(Question, pub_blank.question_id).answer_text is None
+        archived = db.scalar(select(Question).where(Question.merged_into_id == pub_blank.question_id)
+                             .execution_options(include_merged_questions=True))
+        assert (archived.answer_text, archived.solution_text) == ("$21$", "3+9*2=21")
 
-        # 再次导入带答案同题，因无答旧记录不合规，唯一命中带答案主记录 pub_ans！
         p3, j3 = _seed_paper_and_job(db, paper_title="模拟卷带答")
         c3 = _add_candidate(db, j3, stem_text=stem, answer_text="21", solution_text="解析2")
         pub_ans2 = _publish(db, paper=p3, job=j3, candidate=c3)
@@ -726,8 +725,8 @@ def test_python_and_postgresql_bucket_parity_for_unicode_whitespace(sync_session
         assert len(digests) == 1
 
 
-def test_deterministic_path_blocks_contingent_choice_answer_even_when_blank_or_identical(sync_session_factory, monkeypatch):
-    """前提待核的分叉答案目标，即便新导入候选无答案或答案完全相同，确定性路径也不得自动归并（Codex High-01）。"""
+def test_contingent_choice_answer_does_not_change_math_identity(sync_session_factory, monkeypatch):
+    """选择题的答案是否存在分歧不影响题面身份。"""
     _stub_enqueues(monkeypatch)
     opts = {"options": ["A. 选项1", "B. 选项2", "C. 选项3", "D. 选项4"]}
     stem = "“$a、b、c$成等比数列”是“$b=\\sqrt{ac}$”的（　　）"
@@ -747,7 +746,7 @@ def test_deterministic_path_blocks_contingent_choice_answer_even_when_blank_or_i
             db, j2, question_type=QuestionType.choice, stem_text=stem, options_json=opts, answer_text=None, source_order=1
         )
         pub_blank = _publish(db, paper=p2, job=j2, candidate=c_blank)
-        assert pub_blank.created_question is True and pub_blank.question_id != pub1.question_id
+        assert pub_blank.created_question is False and pub_blank.question_id == pub1.question_id
         db.commit()
 
         p3, j3 = _seed_paper_and_job(db, paper_title="同分叉答案卷")
@@ -755,7 +754,7 @@ def test_deterministic_path_blocks_contingent_choice_answer_even_when_blank_or_i
             db, j3, question_type=QuestionType.choice, stem_text=stem, options_json=opts, answer_text=contingent_ans, source_order=1
         )
         pub_same = _publish(db, paper=p3, job=j3, candidate=c_same)
-        assert pub_same.created_question is True and pub_same.question_id != pub1.question_id
+        assert pub_same.created_question is False and pub_same.question_id == pub1.question_id
         db.commit()
 
 
@@ -801,3 +800,50 @@ def test_batch_detects_drift_and_rolls_back_all_links(sync_session_factory, tmp_
             merge.apply_plan(db, rows, pairs, tmp_path, str(uuid.uuid4()))
         assert db.get(Question, old).merged_into_id is None
         assert set(db.scalars(select(PaperQuestion.question_id))) == {keep, old}
+
+
+def test_semantic_bucket_index_covers_rewrites(sync_session_factory):
+    from sqlalchemy import text
+    from app.services.questions.import_identity import _SEMANTIC_BUCKET_SQL_EXPR, semantic_bucket_md5
+
+    groups = [
+        ("已知 $2x+1=5$，求 $x$。", "若 $x=2$，试求 $x$ 的值。"),
+        ("有3个球，用掉2个，还有几个球？", "有3个球，用掉2个，还剩几个？"),
+        (r"$\sqrt{8}$", r"$2\sqrt{2}$"),
+    ]
+    with sync_session_factory() as db:
+        assert db.scalar(text("SELECT to_regclass('idx_questions_import_semantic_bucket') IS NOT NULL"))
+        expr = _SEMANTIC_BUCKET_SQL_EXPR.replace("questions.stem_text", "CAST(:s AS text)")
+        for group in groups:
+            for stem in group:
+                digest = db.scalar(text("SELECT " + expr), {"s": stem})
+                assert digest == semantic_bucket_md5(stem) == semantic_bucket_md5(group[0])
+
+
+def test_choice_image_content_is_part_of_identity(sync_session_factory, tmp_path, monkeypatch):
+    _stub_enqueues(monkeypatch)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    with sync_session_factory() as db:
+        def publish(data):
+            paper, job = _seed_paper_and_job(db)
+            fig = _seed_image_figure(db, tmp_path, job_id=job.id, data=data, option_label="A")
+            cand = _add_candidate(
+                db, job, stem_text="请选择正确的函数图像。", question_type=QuestionType.choice,
+                options_json={"options": [{"label": "A", "text": ""}, {"label": "B", "text": "不存在"}]},
+                figures=[fig],
+            )
+            return _publish(db, paper=paper, job=job, candidate=cand)
+
+        original, copy, different = publish(_PNG_1), publish(_PNG_1), publish(_PNG_2)
+        assert original.created_question and not copy.created_question and different.created_question
+        assert original.question_id == copy.question_id != different.question_id
+
+
+def test_english_batch_does_not_lock_math_semantic_bucket(sync_session_factory):
+    from app.services.questions.import_identity import _get_ctx, _lock_key_for_bucket
+
+    with sync_session_factory() as db:
+        _, job = _seed_paper_and_job(db, subject="english")
+        candidates = [_add_candidate(db, job, stem_text=f"Choose item {i}.", source_order=i) for i in (1, 2)]
+        lock_import_identity(db, candidates)
+        assert _get_ctx(db).locked_keys == {_lock_key_for_bucket("1"), _lock_key_for_bucket("2")}

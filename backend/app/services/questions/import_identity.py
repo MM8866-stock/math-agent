@@ -17,6 +17,7 @@ from app.config import settings
 from app.models import (
     File,
     ImportJob,
+    Paper,
     ProcessingArtifact,
     Question,
     QuestionCandidate,
@@ -28,15 +29,17 @@ from app.services.composer_snapshots.storage import read_storage_bytes, validate
 from app.services.imports.limits import MAX_ASSET_BYTES
 from app.services.paper_composer.eligibility import explicit_high_school_math
 from app.services.questions.merge_identity import (
+    _skeleton_text,
     display_key,
-    extended_compatibility_issue,
-    formal_display_key,
     formal_identity,
-    has_hard_answer_conflict,
+    formal_stem_key,
     semantic_skeleton_key,
 )
 from app.services.questions.option_figures import require_option_figure_binding
+from app.services.questions.preview_identity import candidate_display_key, preview_display_key
 from app.utils.errors import BusinessError
+
+IDENTITY_VERSION = "math-stem-v2"
 
 # 与 0080_import_identity_bucket 表达式索引严格一致：显式列出 ASCII 空白、NBSP(\u00a0) 与全角空格(\u3000)，
 # 先剔除显式排版宽度参数，再取汉字与阿拉伯数字，确保 Python 与 PostgreSQL COLLATE "C" 100% 同桶同锁。
@@ -55,7 +58,22 @@ _BUCKET_SQL_EXPR = (
 )
 _BUCKET = text(f"{_BUCKET_SQL_EXPR} = md5(:bucket)")
 _BUCKET_ANY = text(f"{_BUCKET_SQL_EXPR} = ANY(:bucket_md5s)")
+# 0082 的粗筛索引只负责召回和串行化。等价方程可能改变数字，常用问法可能省略
+# “已知/若”“试”“的值”及“还剩几个”后的对象。完整题面仍由两档键逐项比较。
+_SEMANTIC_BUCKET_SQL_EXPR = (
+    'md5(split_part(translate(regexp_replace(questions.stem_text COLLATE "C", '
+    "'[^一-鿿]', '', 'g'), '已知若试的值', ''), '还', 1))"
+)
+_SEMANTIC_BUCKET = text(f"{_SEMANTIC_BUCKET_SQL_EXPR} = md5(:bucket)")
+_SEMANTIC_BUCKET_ANY = text(f"{_SEMANTIC_BUCKET_SQL_EXPR} = ANY(:bucket_md5s)")
+_WORDING_DROP = str.maketrans("", "", "已知若试的值")
 _CTX_KEY = "_import_identity_ctx"
+
+
+@dataclass
+class _VerifiedGroup:
+    baseline: str
+    new_aliases: dict[UUID, tuple[int, str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -64,12 +82,26 @@ class _ImportIdentityContext:
 
     transaction: object
     locked_keys: set[int] = field(default_factory=set)
+    # (import_job_id, target_id) -> 同一事务中本卷已通过锁内核验的归档
+    verified_groups: dict[tuple[UUID, UUID], _VerifiedGroup] = field(default_factory=dict)
+    pending_aliases: dict[Question, tuple[_VerifiedGroup, str]] = field(default_factory=dict)
     # bucket_md5 -> [(id, subject, question_type_value, stem_text, content_fingerprint), ...]
     prefetched_buckets: dict[str, list[tuple]] = field(default_factory=dict)
     # question_id -> list[figure join row]
     prefetched_fig_rows: dict[UUID, list] = field(default_factory=dict)
     # (storage_key, sha256, size_bytes, mime_type) -> verified_ok
     verified_files: dict[tuple[str, str, int, str], bool] = field(default_factory=dict)
+
+
+@event.listens_for(Session, "pending_to_persistent")
+def _record_inserted_alias(session: Session, instance: object) -> None:
+    # 发布方在 find_exact_target 返回后才 flush。只登记真正写入的别名及其初始版本。
+    ctx = session.info.get(_CTX_KEY)
+    if ctx is not None and isinstance(instance, Question):
+        pending = ctx.pending_aliases.pop(instance, None)
+        if pending is not None:
+            group, digest = pending
+            group.new_aliases[instance.id] = (instance.version, digest)
 
 
 @event.listens_for(Session, "after_transaction_end")
@@ -105,6 +137,14 @@ def bucket_md5(stem: str) -> str:
     return md5(_bucket(stem).encode("utf-8")).hexdigest()
 
 
+def semantic_bucket(stem: str) -> str:
+    return re.sub("[^一-鿿]", "", (stem or "").partition("还")[0]).translate(_WORDING_DROP)
+
+
+def semantic_bucket_md5(stem: str) -> str:
+    return md5(semantic_bucket(stem).encode("utf-8")).hexdigest()
+
+
 def _lock_key_for_bucket(bucket: str) -> int:
     return int.from_bytes(sha256(("import-stem:" + bucket).encode("utf-8")).digest()[:8], signed=True)
 
@@ -115,12 +155,16 @@ def _has_nonempty_answer(q: object) -> bool:
 
 
 def eligible_target_for(question: object, target: object) -> bool:
-    """组卷资格与唯一答案保护：不能让缺学段或缺答案的旧主记录吞掉更有价值的新增题。"""
+    """保留组卷资格和英语细类。仅非数学科目沿用旧答案保护。"""
     if getattr(question, "english_question_kind", None) != getattr(target, "english_question_kind", None):
         return False
     if explicit_high_school_math(question) and not explicit_high_school_math(target):
         return False
-    if _has_nonempty_answer(question) and not _has_nonempty_answer(target):
+    if (
+        getattr(question, "subject", None) not in ("math", "数学")
+        and _has_nonempty_answer(question)
+        and not _has_nonempty_answer(target)
+    ):
         return False
     return True
 
@@ -316,6 +360,19 @@ def lock_import_identity(db: Session, candidates: Iterable[QuestionCandidate | Q
     ctx = _get_ctx(db)
     buckets = [_bucket(c.stem_text) for c in cand_list]
     keys = {_lock_key_for_bucket(b) for b in buckets}
+    # 整卷候选从试卷一次取学科，避免英文卷争用纯公式的空桶。单题发布直接读正式题学科。
+    job_ids = {c.import_job_id for c in cand_list if isinstance(c, QuestionCandidate)}
+    subjects = dict(db.execute(
+        select(ImportJob.id, Paper.subject)
+        .join(Paper, Paper.id == ImportJob.paper_id)
+        .where(ImportJob.id.in_(job_ids))
+    ).all()) if job_ids else {}
+    keys.update(
+        _lock_key_for_bucket("semantic:" + semantic_bucket(c.stem_text))
+        for c in cand_list
+        if (subjects.get(c.import_job_id) if isinstance(c, QuestionCandidate) else c.subject)
+        in (None, "math", "数学")
+    )
     missing = sorted(keys - ctx.locked_keys)
     if missing:
         db.execute(
@@ -360,14 +417,34 @@ def lock_import_identity(db: Session, candidates: Iterable[QuestionCandidate | Q
                 ctx.prefetched_fig_rows.update(batch_load_figure_rows(db, hit_ids))
 
 
-def _key(
-    db: Session,
-    q: Question,
-    *,
-    ctx: _ImportIdentityContext | None = None,
-    prefetched_refs: list | None = None,
-    images_override: tuple[tuple[str | None, str], ...] | None = None,
-) -> tuple | None:
+def _strict_math_stem(stem: str) -> tuple | None:
+    formal = formal_stem_key(stem)
+    return preview_display_key(formal) if formal is not None else None
+
+
+def semantic_stem_keys(stem: str) -> frozenset:
+    """轻量预筛。两种完整候选键相交必然有对应的题干键相交。"""
+    strict = _strict_math_stem(stem)
+    if strict is None:
+        return frozenset()
+    return frozenset({("candidate", candidate_display_key(strict)), ("skeleton", _skeleton_text(stem))})
+
+
+def _normalize_identity(key: tuple, normalize) -> tuple:
+    subject, qtype, stem, options, images = key
+    return subject, qtype, normalize(stem), tuple((label, normalize(body)) for label, body in options), images
+
+
+def _row_dict(q: Question) -> dict:
+    return dict(
+        subject=q.subject,
+        question_type=q.question_type,
+        stem_text=q.stem_text,
+        options_json=q.options_json,
+    )
+
+
+def _strict_identity(q: Question, images: tuple) -> tuple | None:
     if not q.subject or not q.stem_text or q.question_type in (None, QuestionType.unknown):
         return None
     options = q.options_json
@@ -383,47 +460,62 @@ def _key(
             or any(isinstance(x, str) and not x.strip() for x in entries)
         ):
             return None
+    key = formal_identity(_row_dict(q), images)
+    if key is None or q.subject not in ("math", "数学"):
+        return key
+    return _normalize_identity(key, preview_display_key)
+
+
+def _key(
+    db: Session,
+    q: Question,
+    *,
+    ctx: _ImportIdentityContext | None = None,
+    prefetched_refs: list | None = None,
+    images_override: tuple[tuple[str | None, str], ...] | None = None,
+) -> tuple | None:
     images = (
         images_override
         if images_override is not None
         else verify_question_images(db, q, ctx=ctx, prefetched_refs=prefetched_refs)
     )
-    if images is None:
-        return None
-    return formal_identity(
-        dict(subject=q.subject, question_type=q.question_type, stem_text=q.stem_text, options_json=options),
-        images,
-    )
+    return _strict_identity(q, images) if images is not None else None
 
 
-def compute_candidate_snapshot_hash(
-    *,
-    question_type: object,
-    stem_text: str,
-    options_json: object,
-    answer_text: str | None,
-    solution_text: str | None = None,
-    analysis_text: str | None = None,
-    key_point_text: str | None = None,
-    notes_text: str | None = None,
-    formulas: object,
-    stem_images: tuple[tuple[str | None, str], ...],
-) -> str:
-    """对候选题完整语义、解题信息与题图签名计算摘要，作为去重阶段语义凭证的防漂移键。"""
-    payload = {
-        "question_type": getattr(question_type, "value", str(question_type)),
-        "stem_text": stem_text or "",
-        "options_json": options_json,
-        "answer_text": answer_text,
-        "solution_text": solution_text,
-        "analysis_text": analysis_text,
-        "key_point_text": key_point_text,
-        "notes_text": notes_text,
-        "formulas": formulas,
-        "stem_images": [list(item) for item in stem_images],
+def semantic_keys(q: Question, images: tuple) -> frozenset:
+    """完整题面候选。保留有序选项与已验图签名，交集仅授权送审，不授权归并。"""
+    if q.subject not in ("math", "数学"):
+        return frozenset()
+    strict = _strict_identity(q, images)
+    if strict is None:
+        return frozenset()
+    keys = {("candidate", _normalize_identity(strict, candidate_display_key))}
+    skeleton = semantic_skeleton_key(_row_dict(q), images)
+    if skeleton is not None:
+        keys.add(("skeleton", skeleton))
+    return frozenset(keys)
+
+
+def _snapshot(obj: Mapping | Question, images: tuple) -> dict:
+    get = obj.get if isinstance(obj, Mapping) else lambda name: getattr(obj, name, None)
+    qtype = get("question_type")
+    return {
+        "subject": get("subject"),
+        "question_type": getattr(qtype, "value", str(qtype)),
+        "stem_text": get("stem_text") or "",
+        "options_json": get("options_json"),
+        "stem_images": images,
     }
+
+
+def _snapshot_hash(payload: dict) -> str:
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
     return sha256(raw.encode("utf-8")).hexdigest()
+
+
+def candidate_snapshot_hash(q: Question, images: tuple) -> str:
+    """绑定未经归一化的原题面，编辑答案、解析或派生资源不改变候选身份。"""
+    return _snapshot_hash(_snapshot(q, images))
 
 
 def compute_target_snapshot_hash(
@@ -432,45 +524,61 @@ def compute_target_snapshot_hash(
     target_images: tuple[tuple[str | None, str], ...],
     aliases_with_images: list[tuple[Mapping | Question, tuple[tuple[str | None, str], ...]]],
 ) -> str:
-    """对目标主记录及其全部历史别名的完整语义与题图计算摘要，用于锁内防漂移复核。"""
-    def _extract(obj: Mapping | Question, imgs: tuple[tuple[str | None, str], ...]) -> dict:
-        if isinstance(obj, Mapping):
-            get = obj.get
-        else:
-            get = lambda k: getattr(obj, k, None)  # noqa: E731
-        return {
-            "id": str(get("id")),
-            "version": int(get("version")),
-            "question_type": getattr(get("question_type"), "value", str(get("question_type"))),
-            "stem_text": get("stem_text") or "",
-            "options_json": get("options_json"),
-            "answer_text": get("answer_text"),
-            "solution_text": get("solution_text"),
-            "formulas": get("formulas"),
-            "content_provenance": get("content_provenance"),
-            "stem_images": [list(item) for item in imgs],
-        }
+    """对目标主记录及全部历史别名的题面、题图和版本计算锁内防漂移摘要。"""
+    def _extract(obj: Mapping | Question, imgs: tuple) -> dict:
+        get = obj.get if isinstance(obj, Mapping) else lambda name: getattr(obj, name, None)
+        return {"id": str(get("id")), "version": int(get("version")), **_snapshot(obj, imgs)}
 
-    payload = {
+    return _snapshot_hash({
         "target": _extract(target, target_images),
         "aliases": sorted(
             (_extract(alias, a_imgs) for alias, a_imgs in aliases_with_images),
             key=lambda x: x["id"],
         ),
-    }
-    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
-    return sha256(raw.encode("utf-8")).hexdigest()
+    })
 
 
-def _row_dict(q: Question) -> dict:
-    return dict(
-        subject=q.subject,
-        question_type=q.question_type,
-        stem_text=q.stem_text,
-        options_json=q.options_json,
-        answer_text=q.answer_text,
-        formulas=q.formulas,
+def _locked_history(
+    db: Session,
+    ctx: _ImportIdentityContext,
+    question: Question,
+    target: Question,
+    aliases: Sequence[Question],
+    fig_map: Mapping[UUID, list],
+    images: tuple,
+) -> tuple[list[Question], _VerifiedGroup] | None:
+    """仅剔除本事务已验证且未漂移的同卷新增别名，旧组和新增题仍须逐张验图。"""
+    group = ctx.verified_groups.get((question.created_by_job_id, target.id))
+    added = group.new_aliases if group is not None else {}
+    if not added.keys() <= {alias.id for alias in aliases}:
+        return None
+    history = []
+    for alias in aliases:
+        if verify_question_images(db, alias, ctx=ctx, prefetched_refs=fig_map[alias.id]) != images:
+            return None
+        if alias.id not in added:
+            history.append(alias)
+        elif (
+            alias.created_by_job_id != question.created_by_job_id
+            or alias.quality_status != QuestionQuality.active
+            or _strict_identity(alias, images) is None
+            or (alias.version, candidate_snapshot_hash(alias, images)) != added[alias.id]
+        ):
+            return None
+    baseline = compute_target_snapshot_hash(
+        target=target, target_images=images, aliases_with_images=[(alias, images) for alias in history]
     )
+    if group is not None and group.baseline != baseline:
+        return None
+    return history, group or _VerifiedGroup(baseline)
+
+
+def _remember_match(
+    ctx: _ImportIdentityContext, group: _VerifiedGroup, question: Question, target: Question, images: tuple
+) -> None:
+    if question.created_by_job_id is not None and question.id is None:
+        ctx.pending_aliases[question] = (group, candidate_snapshot_hash(question, images))
+        ctx.verified_groups[question.created_by_job_id, target.id] = group
 
 
 def deterministic_group_compatible(
@@ -483,32 +591,15 @@ def deterministic_group_compatible(
     ctx: _ImportIdentityContext,
     fig_map: Mapping[UUID, list],
 ) -> bool:
-    """预筛与发布锁内共用的确定性同题资格校验（主记录 + 全部历史别名 + 题图/答案/公式）。"""
+    """预筛与发布共用同一严格键。数学须逐项核验主记录和全部别名的题面。"""
     if not eligible_target_for(question, target):
         return False
     if _key(db, target, ctx=ctx, prefetched_refs=fig_map.get(target.id, [])) != cand_key:
         return False
-    math = question.subject in ("math", "数学")
-    if math:
-        if any(
-            _key(db, alias, ctx=ctx, prefetched_refs=fig_map.get(alias.id, [])) != cand_key
+    if question.subject in ("math", "数学"):
+        return all(
+            _key(db, alias, ctx=ctx, prefetched_refs=fig_map.get(alias.id, [])) == cand_key
             for alias in aliases
-        ):
-            return False
-        records = [_row_dict(q) for q in (target, question, *aliases)]
-        if has_hard_answer_conflict(
-            records,
-            question_type=target.question_type,
-            options_json=target.options_json,
-        ):
-            return False
-        return (
-            extended_compatibility_issue(
-                records,
-                question_type=target.question_type,
-                options_json=target.options_json,
-            )
-            is None
         )
     if question.formulas != target.formulas and (question.formulas or target.formulas):
         return False
@@ -530,46 +621,37 @@ def _try_semantic_receipt_target(
     """消费 deduplicating 阶段写入的语义等价凭证，并在行锁（FOR UPDATE + FOR SHARE）内复核版本、唯一性与完整快照。"""
     if question.created_by_job_id is None or question.subject not in ("math", "数学"):
         return None
-    job = db.get(ImportJob, question.created_by_job_id)
-    if job is None:
-        return None
-    dedup_output = (job.stage_outputs or {}).get("deduplicating")
-    if not isinstance(dedup_output, dict):
-        return None
-    matches = dedup_output.get("semantic_matches")
-    if not isinstance(matches, dict) or not matches:
-        return None
-
     images = cand_images if cand_images is not None else verify_question_images(db, question, ctx=ctx)
     if images is None:
         return None
-    cand_hash = compute_candidate_snapshot_hash(
-        question_type=question.question_type,
-        stem_text=question.stem_text,
-        options_json=question.options_json,
-        answer_text=question.answer_text,
-        solution_text=question.solution_text,
-        analysis_text=getattr(question, "analysis_text", None),
-        key_point_text=getattr(question, "key_point_text", None),
-        notes_text=getattr(question, "notes_text", None),
-        formulas=question.formulas,
-        stem_images=images,
+    cand_hash = candidate_snapshot_hash(question, images)
+    # 只取本题当前生效的回执，避免反复读取整卷输出或消费会话内缓存的旧结果。
+    output = ImportJob.stage_outputs["deduplicating"]
+    receipt = db.scalar(
+        select(output["semantic_matches"][cand_hash]).where(
+            ImportJob.id == question.created_by_job_id,
+            ImportJob.stage_states["deduplicating"]["status"].astext == "succeeded",
+            output["identity_version"].astext == IDENTITY_VERSION,
+        )
     )
-    receipt = matches.get(cand_hash)
-    if not isinstance(receipt, dict):
+    if (
+        not isinstance(receipt, dict)
+        or receipt.get("stem_relation") != "identical"
+        or receipt.get("final_decision") != "auto_merge"
+        or not isinstance(receipt.get("alias_versions"), dict)
+        or type(receipt.get("target_version")) is not int
+    ):
         return None
     try:
         target_id = UUID(str(receipt["target_question_id"]))
-        expected_version = int(receipt["target_version"])
-        expected_aliases = dict(receipt.get("alias_versions") or {})
-        expected_target_hash = str(receipt["target_snapshot_hash"])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, ValueError):
         return None
-    if target_id == question.id:
+    expected_aliases = receipt["alias_versions"]
+    if target_id == question.id or any(type(v) is not int for v in expected_aliases.values()):
         return None
 
-    cand_skel = semantic_skeleton_key(_row_dict(question), images)
-    if cand_skel is None:
+    cand_keys = semantic_keys(question, images)
+    if not cand_keys:
         return None
 
     target = db.scalar(
@@ -586,35 +668,36 @@ def _try_semantic_receipt_target(
         target is None
         or target.subject != question.subject
         or target.question_type != question.question_type
-        or int(target.version) != expected_version
+        or int(target.version) != receipt["target_version"]
+        or semantic_bucket(target.stem_text) != semantic_bucket(question.stem_text)
         or not eligible_target_for(question, target)
     ):
         return None
 
-    # 在已持有的分桶事务锁下，重验同桶内不存在第二个同骨架活跃主记录，避免并发新增歧义主记录后错挂旧目标。
-    other_roots = db.scalars(
-        select(Question)
+    # 宽桶可能覆盖大量数字不同的题，先筛题干再读取选项及题图。两路召回取并集后须唯一。
+    stem_keys = semantic_stem_keys(question.stem_text)
+    rows = db.execute(
+        select(Question.id, Question.stem_text)
         .where(
             Question.merged_into_id.is_(None),
             Question.quality_status == QuestionQuality.active,
             Question.subject == question.subject,
             Question.question_type == question.question_type,
             Question.id != target.id,
-            _BUCKET.bindparams(bucket=_bucket(question.stem_text)),
+            _SEMANTIC_BUCKET.bindparams(bucket=semantic_bucket(question.stem_text)),
         )
-        .execution_options(populate_existing=True)
-    ).all()
-    if other_roots:
-        other_fig_map = batch_load_figure_rows(db, [oq.id for oq in other_roots if oq.id != question.id])
-        for oq in other_roots:
-            if oq.id == question.id:
-                continue
-            try:
-                require_option_figure_binding(oq.options_json, oq.figures)
-            except BusinessError:
-                continue
-            oq_imgs = verify_question_images(db, oq, ctx=ctx, prefetched_refs=other_fig_map.get(oq.id, []))
-            if oq_imgs is not None and oq_imgs == images and semantic_skeleton_key(_row_dict(oq), oq_imgs) == cand_skel:
+    )
+    other_ids = [
+        row.id for row in rows
+        if row.id != question.id and not stem_keys.isdisjoint(semantic_stem_keys(row.stem_text))
+    ]
+    if other_ids:
+        other_fig_map = batch_load_figure_rows(db, other_ids)
+        for other in db.scalars(
+            select(Question).where(Question.id.in_(other_ids)).execution_options(populate_existing=True)
+        ):
+            other_images = verify_question_images(db, other, ctx=ctx, prefetched_refs=other_fig_map[other.id])
+            if other_images == images and not cand_keys.isdisjoint(semantic_keys(other, other_images)):
                 return None
 
     # PostgreSQL FOR SHARE 锁住全部归档别名，阻断并发编辑非键字段。
@@ -625,73 +708,28 @@ def _try_semantic_receipt_target(
         .with_for_update(read=True)
         .execution_options(include_merged_questions=True, populate_existing=True)
     ).all()
-    prior_aliases = [a for a in aliases if str(a.id) in expected_aliases or a.created_by_job_id != question.created_by_job_id]
-    same_job_aliases = [a for a in aliases if a not in prior_aliases]
-    if {str(a.id): int(a.version) for a in prior_aliases} != expected_aliases:
-        return None
-
     fig_map = batch_load_figure_rows(db, [target.id, *(a.id for a in aliases)])
-    try:
-        require_option_figure_binding(target.options_json, target.figures)
-    except BusinessError:
+    target_images = verify_question_images(db, target, ctx=ctx, prefetched_refs=fig_map[target.id])
+    if target_images != images:
         return None
-    target_images = verify_question_images(db, target, ctx=ctx, prefetched_refs=fig_map.get(target.id, []))
-    if target_images is None or target_images != images:
-        return None
-    if semantic_skeleton_key(_row_dict(target), target_images) != cand_skel:
+    target_keys = semantic_keys(target, images)
+    if cand_keys.isdisjoint(target_keys):
         return None
 
-    prior_aliases_with_images: list[tuple[Question, tuple[tuple[str | None, str], ...]]] = []
-    for alias in prior_aliases:
-        try:
-            require_option_figure_binding(alias.options_json, alias.figures)
-        except BusinessError:
-            return None
-        a_imgs = verify_question_images(db, alias, ctx=ctx, prefetched_refs=fig_map.get(alias.id, []))
-        if a_imgs is None or a_imgs != images:
-            return None
-        prior_aliases_with_images.append((alias, a_imgs))
-
-    # 同卷内若由同一有效语义凭证刚归档过完全相同的候选，严格复核其快照摘要与题图一致后允许继续复用。
-    for s_alias in same_job_aliases:
-        try:
-            require_option_figure_binding(s_alias.options_json, s_alias.figures)
-        except BusinessError:
-            return None
-        s_imgs = verify_question_images(db, s_alias, ctx=ctx, prefetched_refs=fig_map.get(s_alias.id, []))
-        if s_imgs is None or s_imgs != images:
-            return None
-        s_hash = compute_candidate_snapshot_hash(
-            question_type=s_alias.question_type,
-            stem_text=s_alias.stem_text,
-            options_json=s_alias.options_json,
-            answer_text=s_alias.answer_text,
-            solution_text=s_alias.solution_text,
-            analysis_text=getattr(s_alias, "analysis_text", None),
-            key_point_text=getattr(s_alias, "key_point_text", None),
-            notes_text=getattr(s_alias, "notes_text", None),
-            formulas=s_alias.formulas,
-            stem_images=s_imgs,
-        )
-        if s_hash != cand_hash:
-            return None
-
-    actual_target_hash = compute_target_snapshot_hash(
-        target=target,
-        target_images=target_images,
-        aliases_with_images=prior_aliases_with_images,
-    )
-    if actual_target_hash != expected_target_hash:
+    checked = _locked_history(db, ctx, question, target, aliases, fig_map, images)
+    if checked is None:
         return None
-
-    records = [_row_dict(q) for q in (target, question, *prior_aliases, *same_job_aliases)]
-    if has_hard_answer_conflict(
-        records,
-        question_type=target.question_type,
-        options_json=target.options_json,
+    history, group = checked
+    if (
+        group.baseline != receipt.get("target_snapshot_hash")
+        or {str(alias.id): int(alias.version) for alias in history} != expected_aliases
     ):
         return None
+    # 每条别名须与主记录直接匹配，不允许依靠另一条候选或别名传递关联。
+    if any(target_keys.isdisjoint(semantic_keys(alias, images)) for alias in aliases):
+        return None
 
+    _remember_match(ctx, group, question, target, images)
     return target, "semantic"
 
 
@@ -703,8 +741,10 @@ def find_exact_target(db: Session, question: Question) -> tuple[Question, str] |
     lock_import_identity(db, [question])
 
     math = question.subject in ("math", "数学")
-    stem_key = formal_display_key if math else display_key
+    stem_key = _strict_math_stem if math else display_key
     stem = stem_key(question.stem_text)
+    if stem is None:
+        return None
     bmd5 = bucket_md5(question.stem_text)
     qtype_val = getattr(question.question_type, "value", question.question_type)
 
@@ -799,6 +839,12 @@ def find_exact_target(db: Session, question: Question) -> tuple[Question, str] |
                         .execution_options(include_merged_questions=True, populate_existing=True)
                     ).all()
                     fig_map = batch_load_figure_rows(db, [target.id, *(a.id for a in aliases)])
+                    group = None
+                    if math:
+                        checked = _locked_history(db, ctx, question, target, aliases, fig_map, cand_images)
+                        if checked is None:
+                            return None
+                        aliases, group = checked
                     if deterministic_group_compatible(
                         db,
                         question=question,
@@ -808,6 +854,8 @@ def find_exact_target(db: Session, question: Question) -> tuple[Question, str] |
                         ctx=ctx,
                         fig_map=fig_map,
                     ):
+                        if group is not None:
+                            _remember_match(ctx, group, question, target, cand_images)
                         return (
                             target,
                             "fingerprint"
