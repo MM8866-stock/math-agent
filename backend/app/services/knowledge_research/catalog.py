@@ -1,4 +1,4 @@
-"""题族字典。S5-C 及既有研究默认读冻结版，v2 须显式选择。
+"""题族字典。S5-C 及既有研究默认读冻结版，v2、v3 须显式选择。
 
 发布 JSONL 去掉 domain_name 和 empirical_s5b 后与签署的冻结数组逐条一致。
 冻结文件 SHA-256 为 4f055440d561bf96f76a4bbb1d4a4dae0a3108d5ed0f52e396e7ef75ff3ca0f3。
@@ -21,6 +21,8 @@ from .schemas import Name, Record
 DATA = Path(__file__).resolve().parents[2] / "data" / "knowledge"
 DICTIONARY = DATA / "s5b_20261220.jsonl"
 DICTIONARY_V2 = DATA / "families_v2.jsonl"
+DICTIONARY_V3 = DATA / "families_v3.jsonl"
+Version = Literal["v1", "v2", "v3"]
 Syllabus = Literal["in", "out", "unverified"]
 Status = Literal["reusable", "case", "observation", "handout_only"]
 
@@ -99,7 +101,7 @@ class DiscoveryStats(Record):
     sample_question_numbers: tuple[Name, ...]
 
 
-class Family(Record):
+class FamilyDefinition(Record):
     family_id: Name
     topic: Name
     canonical_name: Name
@@ -116,6 +118,9 @@ class Family(Record):
     domain_id: Name
     domain_name: Name
     phase: Name
+
+
+class Family(FamilyDefinition):
     s3_frozen_status: Status | None = None
     s5b_frozen_status: Status
     empirical_s5b: DiscoveryStats = Field(
@@ -138,10 +143,12 @@ class SyllabusDetail(Record):
     evidence: Name
 
 
-class FamilyV2(Family):
-    syllabus: Syllabus = Field(description="主题范围，部分方法的适用范围见 syllabus_details")
+class ReviewedFamily(FamilyDefinition):
+    syllabus: Syllabus = Field(
+        description="主题范围，部分方法的适用范围见 syllabus_details"
+    )
     syllabus_details: tuple[SyllabusDetail, ...]
-    status: Status = Field(description="v2 复核状态，与历史冻结状态、课程范围独立")
+    status: Status = Field(description="复核状态，与历史冻结状态、课程范围独立")
     question_numbers: tuple[Annotated[str, Field(pattern=r"^#[1-9]\d*$")], ...]
     methods: tuple[Name, ...]
     knowledge_tags: tuple[Name, ...]
@@ -155,15 +162,62 @@ class FamilyV2(Family):
         return self
 
 
+class FamilyV2(ReviewedFamily, Family):
+    pass
+
+
+class TagClue(Record):
+    """旧族的原始检索线索。命中只能提示方法或背景，不能独立决定目标族。"""
+
+    source_id: Name
+    name: Name
+    aliases: tuple[Name, ...]
+    rule: Rule
+    tags: tuple[Name, ...] = Field(min_length=1)
+
+
+class FamilyV3(ReviewedFamily):
+    method_tags: tuple[Name, ...]
+    framing_tags: tuple[Name, ...]
+    tag_clues: tuple[TagClue, ...] = ()
+    # 新增族没有历史冻结记录。
+    s3_frozen_status: Status | None = None
+    s5b_frozen_status: Status | None = None
+    empirical_s5b: DiscoveryStats | None = None
+
+    @model_validator(mode="after")
+    def check_v3(self) -> Self:
+        tags = self.method_tags + self.framing_tags
+        if len(set(tags)) != len(tags) or any(t != t.strip() for t in tags):
+            raise ValueError("题族属性重复或带首尾空白")
+        for clue in self.tag_clues:
+            if not set(clue.tags).issubset(tags):
+                raise ValueError("识别线索必须指向本族的属性")
+            clue.rule.compile()
+        if self.empirical_s5b is None:
+            if self.s5b_frozen_status or self.s3_frozen_status:
+                raise ValueError("缺少冻结统计")
+        elif (
+            self.empirical_s5b.family_id != self.family_id
+            or self.empirical_s5b.status != self.s5b_frozen_status
+        ):
+            raise ValueError("发现集统计与冻结题族不一致")
+        return self
+
+
 def load_s5b(
-    path: Path | None = None, *, version: Literal["v1", "v2"] = "v1"
+    path: Path | None = None, *, version: Version = "v1"
 ) -> tuple[dict[str, dict], list[dict], set[str]]:
-    """返回索引、全部候选、可复用 ID。version="v2" 不按课程范围过滤。"""
-    if version not in ("v1", "v2"):
+    """返回索引、全部候选、可复用 ID。所有版本均不按课程范围过滤。"""
+    sources = {
+        "v1": (DICTIONARY, Family),
+        "v2": (DICTIONARY_V2, FamilyV2),
+        "v3": (DICTIONARY_V3, FamilyV3),
+    }
+    if version not in sources:
         raise ValueError(f"未知题族字典版本 {version}")
-    is_v2 = version == "v2"
-    path = path or (DICTIONARY_V2 if is_v2 else DICTIONARY)
-    schema = FamilyV2 if is_v2 else Family
+    default, schema = sources[version]
+    path = path or default
     by_id = {}
     reusable = set()
     with path.open(encoding="utf-8") as source:
@@ -179,12 +233,16 @@ def load_s5b(
             by_id[key] = family.model_dump(mode="json", exclude_unset=True) | {
                 "_compiled": compiled
             }
-            status = family.status if isinstance(family, FamilyV2) else family.s5b_frozen_status
+            status = (
+                family.status
+                if isinstance(family, ReviewedFamily)
+                else family.s5b_frozen_status
+            )
             if status == "reusable":
                 reusable.add(key)
-    if is_v2 and len(by_id) != 251:
+    if version == "v2" and len(by_id) != 251:
         raise ValueError(f"v2 题族数量异常，共 {len(by_id)} 族")
-    if not is_v2 and (len(by_id) != 288 or len(reusable) != 276):
+    if version == "v1" and (len(by_id) != 288 or len(reusable) != 276):
         raise ValueError(
             f"S5-B 题族数量异常，共 {len(by_id)} 族，可复用 {len(reusable)} 族"
         )
