@@ -60,19 +60,32 @@ def test_multi_label_rejection_missing_new_and_exclusions():
     )
     assert result["标注状态"] == {"有效": 6, "不确定": 1, "问题题": 1, "未完成": 1}
     assert result["题族缺结果"] == result["仅需新题族"] == 1
-    assert result["首选准确率"]["比例"] == 1 / 4
-    assert result["严格首选一致率"]["比例"] == 0
-    assert result["前三准确率"]["比例"] == 1 / 2
+    assert "首选准确率" not in result and "前三准确率" not in result
+    family = result["题族多标签"]
+    assert family["评估数"] == 5
+    assert family["逐题"]["d"]["recall"] == 1
+    assert family["逐题"]["d"]["precision"] == 1 / 4
+    assert family["逐题"]["a"]["jaccard"] == 1 / 2
+    assert family["微平均"] == dict(
+        precision=1 / 3, recall=3 / 5, f1=3 / 7, jaccard=3 / 11, tp=3, fp=6, fn=2
+    )
+    assert family["宏平均（按题）"]["precision"] == pytest.approx(19 / 60)
+    assert family["宏平均（按题）"]["recall"] == 1 / 2
+    assert family["宏平均（按题）"]["jaccard"] == pytest.approx(13 / 60)
+    assert family["逐标签"]["A"]["f1"] == 2 / 3
+    assert family["逐标签"]["B"]["f1"] == 2 / 5
+    assert result["细分缺结果"] == 6
     assert result["拒判率"]["比例"] == 1 / 5
-    assert result["漏召回率"]["比例"] == 1 / 2
-    assert result["误套率"]["比例"] == 3 / 4
     assert result["S7单调性主考误套率"]["比例"] == 1 / 2
     assert result["S7初筛漏召回率"]["比例"] == 1 / 2
     assert result["S5A已有命中与教师归属有交集"]["比例"] == 1
     assert result["难度缺结果"] == 3
     assert result["难度完全一致率"]["比例"] == 1 / 3
     assert result["难度相差一档以内"]["比例"] == 2 / 3
-    assert result["AI重复首选一致率"]["比例"] == 1 / 2
+    again = result["AI重复题族集合一致率"]
+    assert again["比例"] == 1 / 2
+    assert again["Jaccard均值"] == pytest.approx(2 / 3)
+    assert again["逐标签Cohen_kappa"] == {"A": 1, "B": 0, "C": 0}
     assert result["复标难度一致率"]["比例"] is None
 
 
@@ -136,6 +149,9 @@ def test_label_formats_and_invalid_files(tmp_path):
     for text in (
         '{"x":{},"x":{}}',
         '{"x":{"families":["Z"]}}',
+        '{"x":{"types":["none","M03"]}}',
+        '{"x":{"types":["M03","M03"]}}',
+        '{"x":{"types":["M15"]}}',
         '{"x":{"difficulty":"难"}}',
         '{"x":{"family_source":[]}}',
         '{"x":{"difficulty_source":{}}}',
@@ -297,3 +313,53 @@ def test_score_v2_uses_full_and_repeat_manifests(tmp_path, monkeypatch):
     assert result["整体"]["复标交集数"] == 50
     assert result["整体"]["复标细分一致率"]["分子"] == 50
     assert result["未用于发现"]["样本数"] == sum(x["分区"] == "验证" for x in manifest)
+
+
+def test_multilabel_types_macro_and_binary_agreement(tmp_path):
+    gold = {
+        "a": marked("a", types=["M01", "M02"], first=""),
+        "b": marked("b", types=["none"], first=None),
+        "c": marked("c", families=[], first="", need=True, newNote="新增"),
+    }
+    del gold["c"]["first"]
+    path = tmp_path / "gold.json"
+    path.write_text(json.dumps(list(gold.values())))
+    assert labels(path, gold, {"A"}) == gold
+    ai = {
+        "a": dict(types=["M01", "M03"]),
+        "b": dict(types=["none"]),
+        "c": dict(families=[]),
+    }
+    repeat = {**gold, "a": marked("a", types=["M01", "M03"], families=["B"], first="B")}
+    scores = metrics(list(gold), gold, ai, repeat, ai, catalog={"A", "B", "C"})
+    types = scores["细分多标签"]
+    assert types["逐题"]["a"]["jaccard"] == 1 / 3
+    assert types["微平均"] == dict(
+        tp=2, fp=1, fn=1, precision=2 / 3, recall=2 / 3, f1=2 / 3, jaccard=1 / 2
+    )
+    assert types["宏平均（按题）"]["f1"] == 0.75
+    assert types["宏平均（按标签）"]["f1"] == 0.5
+    assert types["逐标签"]["M01"]["f1"] == 1
+    assert types["逐标签"]["M02"]["f1"] == 0
+    assert types["逐标签"]["M14"]["f1"] is None
+    assert scores["题族多标签"]["逐题"]["c"]["jaccard"] == 1
+    assert scores["复标题族集合一致率"]["逐标签Cohen_kappa"] == {
+        "A": 0.4,
+        "B": 0,
+        "C": None,
+    }
+    assert scores["复标细分一致率"]["Jaccard均值"] == pytest.approx(7 / 9)
+    assert scores["复标细分一致率"]["逐标签Cohen_kappa"]["M02"] == 0
+    assert scores["AI重复细分一致率"]["Jaccard均值"] == 1
+    assert scores["细分缺结果"] == 1
+
+
+def test_family_order_first_and_count_do_not_affect_scores():
+    names = list("ABCDE")
+    pred = {"x": {"families": names[::-1]}}
+    result = []
+    for first in ("", "A", "E", None):
+        gold = {"x": marked("x", families=names, first=first)}
+        result.append(metrics(["x"], gold, pred, {}, {})["题族多标签"])
+    assert all(s == result[0] for s in result)
+    assert result[0]["微平均"]["f1"] == 1

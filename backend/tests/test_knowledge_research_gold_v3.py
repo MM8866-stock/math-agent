@@ -10,7 +10,7 @@ pytestmark = pytest.mark.unit
 
 
 def test_dictionary_per_sample():
-    assert DICTIONARY_BY_SAMPLE == {"v1": "v1", "v2": "v3.1"}
+    assert DICTIONARY_BY_SAMPLE == {"v1": "v1", "v2": "v3.2"}
     mapping, decisions = migration_plan(load_s5b(version="v3")[0])
     assert len(mapping) == 288
     assert decisions
@@ -36,3 +36,6 @@ def test_split_and_duplicate_projection():
     previous = source | dict(uncertain=True)
     assert migrate_record(previous, mapping, {"old": ("B",)})[0]["uncertain"]
     assert source["families"] == ["old", "other"]
+    no_first = source.copy()
+    del no_first["first"]
+    assert migrate_record(no_first, mapping, {})[0]["first"] == ""

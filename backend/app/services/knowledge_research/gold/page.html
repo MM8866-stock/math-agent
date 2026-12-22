@@ -54,7 +54,7 @@ textarea[hidden]{display:none}
 .choice small{display:block}
 .choice+.choice{border-top:1px solid #e6edef;border-radius:0}
 #chosen>div{display:flex;align-items:center;gap:6px;background:#eaf6f2;padding:6px;margin-bottom:6px;border-radius:6px}
-#chosen label{flex:1}
+#chosen span{flex:1}
 #chosen button{padding:1px 7px}
 #types{display:grid;grid-template-columns:1fr 1fr;gap:5px 10px}
 #types label,.pill{border:1px solid var(--line);border-radius:6px;padding:6px 7px;font-size:14px}
@@ -87,8 +87,8 @@ footer .bar{padding-block:8px}
 </section>
 <aside>
 <h2>本问标注</h2>
-<p class="muted">按主要考查目标判断。仅在解法中用到单调性时，可选“不属于单调性”。</p>
-<fieldset><legend>主考题族 <small>可多选，点选圆钮指定首选</small></legend>
+<p class="muted">列出全部适用题族。目标、方法和载体同时考到就同时选，仅出现术语不算。</p>
+<fieldset><legend>全部适用题族 <small>可多选，不限数量，不分先后</small></legend>
 <div id="chosen"></div>
 <input type="search" id="search" placeholder="输入名称或编号，列表内可用 ↑ ↓ 选题族" aria-label="搜索题族">
 <div id="results"></div><div class="muted" id="found"></div>
@@ -139,10 +139,14 @@ function el(tag,text,cls){
 function math(node){
   renderMathInElement(node,{delimiters:[["$$","$$",true],["$","$",false],["\\(","\\)",false],["\\[","\\]",true]].map(([left,right,display])=>({left,right,display})),preProcess:tex=>tex.replace(/_\\(min|max)\b/g,"_{\\$1}"),trust:false,throwOnError:false,strict:"ignore"});
 }
+function typeConflict(r){
+  return r.types.length>1&&r.types.some(t=>!t.startsWith("M"));
+}
 function reason(r){
+  if(typeConflict(r))return "细分冲突，请核对“不属于单调性”或“其他”";
   if(r.issue)return r.issueNote.trim()?"":"请说明题目问题";
   if(r.need&&!r.newNote.trim())return "请说明新题族";
-  if(!r.first&&!r.need)return "请选择主考题族或勾选需要新题族";
+  if(!r.families.length&&!r.need)return "请选择全部适用题族或勾选需要新题族";
   if(!r.types.length)return "请选择细分题型或不属于单调性";
   if(r.types.includes("other")&&!r.other.trim())return "请补充其他题型";
   return r.grade?"":"请选择难度档";
@@ -174,7 +178,7 @@ function search(){
     const b=el("button","","choice");b.append(el("small",f.code+" · "+f.topic),el("span",f.name));
     b.tabIndex=box.childElementCount===0?0:-1;
     b.onclick=()=>{
-      const r=current();r.families.push(f.code);if(!r.first)r.first=f.code;
+      const r=current();r.families.push(f.code);
       chosen();save();$("search").focus();$("search").select();
     };
     box.append(b);
@@ -184,12 +188,9 @@ function search(){
 function chosen(){
   const r=current(),box=$("chosen");box.replaceChildren();
   for(const code of r.families){
-    const row=el("div",""),label=el("label",""),radio=document.createElement("input");
-    radio.type="radio";radio.name="first";radio.checked=r.first===code;
-    radio.onchange=()=>{r.first=code;chosen();save()};
-    label.append(radio," "+(radio.checked?"首选 · ":"")+code+" "+byCode.get(code).name);
+    const row=el("div",""),label=el("span",code+" "+byCode.get(code).name);
     const remove=el("button","移除");
-    remove.onclick=()=>{r.families=r.families.filter(v=>v!==code);if(r.first===code)r.first=r.families[0]||"";chosen();save()};
+    remove.onclick=()=>{r.families=r.families.filter(v=>v!==code);if(r.first===code)r.first="";chosen();save()};
     row.append(label,remove);box.append(row);
   }
   math(box);search();
@@ -253,6 +254,7 @@ function init(){
   });
   for(const id of [...notes,"issue","need","uncertain"])$(id).oninput=e=>{
     const r=current();r[id]=e.target.type==="checkbox"?e.target.checked:e.target.value;
+    if(typeConflict(r))r.uncertain=$("uncertain").checked=true;
     if(!r.need)r.newNote=$("newNote").value="";
     if(!r.issue)r.issueNote=$("issueNote").value="";
     sync();save();
@@ -301,14 +303,16 @@ function validate(list,merge=false){
   return items.map((q,i)=>{
     if(merge&&!indexed.has(q.id))return records[i];
     const r=indexed.get(q.id);
-    if(!r||Object.keys(r).length!==columns.length)fail();
+    if(!r)fail();
+    r.first??="";
+    if(Object.keys(r).length!==columns.length)fail();
     for(const k of columns){
       if(Array.isArray(blank("")[k])){
         if(!Array.isArray(r[k])||r[k].length!==new Set(r[k]).size)fail();
       }else if(typeof r[k]!==typeof blank("")[k])fail();
     }
-    if(!r.families.every(c=>byCode.has(c))||(r.families.length?!r.families.includes(r.first):r.first!==""))fail();
-    if(!r.types.every(t=>allowed.has(t))||(r.types.length>1&&r.types.some(t=>!t.startsWith("M"))))fail();
+    if(!r.families.every(c=>byCode.has(c))||(r.first&&!r.families.includes(r.first)))fail();
+    if(!r.types.every(t=>allowed.has(t))||(typeConflict(r)&&!r.uncertain))fail();
     if(r.grade&&!rubric.grades.includes(r.grade))fail();
     if(!Array.from($("issue").options).some(o=>o.value===r.issue))fail();
     return r;
@@ -325,11 +329,12 @@ function csvText(){
 }
 function readCSV(text){
   const [header,...lines]=text.replace(/^\uFEFF/,"").trimEnd().split(/\r?\n/);
-  if(header!==columns.join(","))throw Error("表头不匹配");
+  const keys=columns.filter(k=>k!=="first"||header.split(",").includes(k));
+  if(header!==keys.join(","))throw Error("表头不匹配");
   return lines.map(line=>{
     const fields=Array.from(line.matchAll(/"((?:[^"]|"")*)"(?:,|$)/g));
-    if(fields.length!==columns.length||fields.map(m=>m[0]).join("")!==line)throw Error("CSV 列格式不符");
-    return Object.fromEntries(columns.map((k,i)=>{
+    if(fields.length!==keys.length||fields.map(m=>m[0]).join("")!==line)throw Error("CSV 列格式不符");
+    return Object.fromEntries(keys.map((k,i)=>{
       const value=fields[i][1].replaceAll('""','"');
       return [k,plain.has(k)?value:JSON.parse(value)];
     }));

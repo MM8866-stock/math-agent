@@ -2,7 +2,7 @@
 
 在当前树 backend 目录运行
 python -B -m app.services.knowledge_research.gold.build --main /path/to/MathAgent
-加 --version v2 生成扩充版，冻结样本仍按 v1 抽取，题族与推荐用 v3.1。
+加 --version v2 生成扩充版，冻结样本仍按 v1 抽取，题族与推荐用 v3.2。
 首次冻结时加 --freeze，默认复算并核对清单。
 """
 
@@ -209,7 +209,7 @@ def replay_v3(selected):
     mapping, decisions = migration_plan(index)
     for x in selected:
         pred = x["prediction"]
-        pred["families"] = recommend_14m(x["shared"], x["body"], [], families)[:3]
+        pred["families"] = recommend_14m(x["shared"], x["body"], [], families)
         if pred["s5a"] is not None:
             pred["s5a_v1"] = pred["s5a"]
             # 历史结果只统计能确定去向的命中，拆分待定不能扩成多次猜测。

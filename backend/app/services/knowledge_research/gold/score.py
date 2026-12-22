@@ -1,11 +1,11 @@
 """单调性离线评分，在 backend 目录运行
 
 python -m app.services.knowledge_research.gold.score 初标.json predictions.json --repeat 复标.csv
---version v2 使用扩充清单与 v3.1 题族，默认 v1 清单与 v1 题族。
+--version v2 使用扩充清单与 v3.2 题族，默认 v1 清单与 v1 题族。
 --dictionary-version 可单独指定题族版本（如评分备份中的 v1 预测）。
 --ai-repeat 可另外传同格式第二轮预测。预测 JSON 以 UUID/小问 为键，
-families 为按推荐顺序排列的题族 ID 数组，[] 表示拒判，缺字段表示未评。
-family_source 标明排名来源。s5a 与 s7 分别供历史对照，s5a_v1 留存改版前的 ID。
+families 和 types 是题族及细分题型的 ID 集合，格式为数组，[] 表示拒判，
+缺字段或 null 表示未评。family_source 标明来源。s5a 与 s7 供历史对照。
 difficulty 取四档中文名或 null。评分不读取数据库，也不调用模型。
 """
 
@@ -22,6 +22,7 @@ from .expansion import V2
 from .sample import GRADES, GROUPS, MANIFEST, rows
 
 TYPES = {"none", "other"} | {f"M{i:02}" for i in range(1, 15)}
+SCORES = ("precision", "recall", "f1", "jaccard")
 
 
 def read_json(path):
@@ -39,6 +40,12 @@ def choices(value, valid):
         isinstance(value, list)
         and all(isinstance(x, str) and x in valid for x in value)
         and len(value) == len(set(value))
+    )
+
+
+def type_choices(value):
+    return choices(value, TYPES) and (
+        len(value) <= 1 or not {"none", "other"}.intersection(value)
     )
 
 
@@ -65,11 +72,14 @@ def labels(path, expected, catalog):
         key = r["id"]
         if key in data or key not in expected:
             raise ValueError(f"标注重复或不在本轮清单中 {key}")
+        first = r.get("first")
         if not (
             choices(r["families"], catalog)
-            and (r["first"] in r["families"] if r["families"] else r["first"] == "")
-            and choices(r["types"], TYPES)
-            and not (len(r["types"]) > 1 and {"none", "other"}.intersection(r["types"]))
+            and (first in ("", None) or first in r["families"])
+            and (
+                type_choices(r["types"])
+                or (r["uncertain"] is True and choices(r["types"], TYPES))
+            )
             and r["grade"] in ("", *GRADES)
             and all(isinstance(r[k], bool) for k in ("need", "uncertain"))
             and all(
@@ -102,6 +112,7 @@ def predictions(path, expected, catalog):
                 p.get(k) is not None and not choices(p[k], catalog)
                 for k in ("families", "s5a")
             )
+            or (p.get("types") is not None and not type_choices(p["types"]))
             or p.get("s7")
             not in (
                 None,
@@ -123,7 +134,7 @@ def disposition(r):
     if r["issue"]:
         return "问题题" if r["issueNote"].strip() else "未完成"
     if (
-        not (r["first"] or r["need"])
+        not (r["families"] or r["need"])
         or not r["grade"]
         or not r["types"]
         or (r["need"] and not r["newNote"].strip())
@@ -153,15 +164,101 @@ def agreement(pairs):
     return result
 
 
-def metrics(ids, gold, ai, repeat, again):
+def set_scores(tp, fp, fn):
+    if tp + fp + fn == 0:
+        return dict.fromkeys(SCORES, 1.0)
+    return {
+        "precision": tp / (tp + fp) if tp + fp else 0.0,
+        "recall": tp / (tp + fn) if tp + fn else 0.0,
+        "f1": 2 * tp / (2 * tp + fp + fn),
+        "jaccard": tp / (tp + fp + fn),
+    }
+
+
+def label_scores(tp, fp, fn):
+    return set_scores(tp, fp, fn) | {"tp": tp, "fp": fp, "fn": fn}
+
+
+def means(results):
+    results = list(results)
+    return {
+        score: sum(row[score] for row in results) / len(results) if results else None
+        for score in SCORES
+    }
+
+
+def multilabel(ids, expected, predicted, field, vocabulary):
+    per_item = {}
+    correct = Counter()
+    extra = Counter()
+    missed = Counter()
+    for key in ids:
+        truth = set(expected[key][field])
+        guess = set(predicted[key][field])
+        tp, fp, fn = truth & guess, guess - truth, truth - guess
+        correct.update(tp)
+        extra.update(fp)
+        missed.update(fn)
+        per_item[key] = label_scores(len(tp), len(fp), len(fn))
+
+    observed = correct.keys() | extra.keys() | missed.keys()
+    per_label = {}
+    for code in sorted(set(vocabulary) | observed):
+        tp, fp, fn = correct[code], extra[code], missed[code]
+        scores = (
+            label_scores(tp, fp, fn)
+            if code in observed
+            else (dict.fromkeys(SCORES) | {"tp": 0, "fp": 0, "fn": 0})
+        )
+        per_label[code] = scores | {"support": tp + fn}
+    return {
+        "评估数": len(per_item),
+        "逐题": per_item,
+        "微平均": label_scores(correct.total(), extra.total(), missed.total())
+        if per_item
+        else dict.fromkeys(SCORES) | {"tp": 0, "fp": 0, "fn": 0},
+        "宏平均（按题）": means(per_item.values()),
+        "宏平均（按标签）": means(per_label[code] for code in sorted(observed)),
+        "逐标签": per_label,
+    }
+
+
+def multilabel_agreement(pairs, vocabulary):
+    sets = [(frozenset(x), frozenset(y)) for x, y in pairs]
+    observed = set().union(*(x | y for x, y in sets))
+    return agreement(sets) | {
+        "Jaccard均值": (
+            sum(len(x & y) / len(x | y) if x or y else 1.0 for x, y in sets) / len(sets)
+            if sets
+            else None
+        ),
+        "逐标签Cohen_kappa": {
+            code: agreement((code in x, code in y) for x, y in sets)["Cohen_kappa"]
+            if code in observed
+            else None
+            for code in sorted(set(vocabulary) | observed)
+        },
+    }
+
+
+def metrics(ids, gold, ai, repeat, again, catalog=()):
     status = Counter(disposition(gold[k]) for k in ids)
     valid = [k for k in ids if disposition(gold[k]) == "有效"]
-    evaluated = [k for k in valid if ai.get(k, {}).get("families") is not None]
-    existing = [k for k in evaluated if gold[k]["families"]]
-    issued = [k for k in evaluated if ai[k]["families"]]
 
-    def match(k, n):
-        return bool(set(ai[k]["families"][:n]).intersection(gold[k]["families"]))
+    def evaluated(keys, subject, field):
+        return [k for k in keys if subject.get(k, {}).get(field) is not None]
+
+    family_ids = evaluated(valid, ai, "families")
+    type_ids = evaluated(valid, ai, "types")
+
+    def repeated(field, vocabulary):
+        return multilabel_agreement(
+            (
+                (ai[k][field], again[k][field])
+                for k in evaluated(evaluated(ids, ai, field), again, field)
+            ),
+            vocabulary,
+        )
 
     def distances(keys):
         return [
@@ -201,16 +298,12 @@ def metrics(ids, gold, ai, repeat, again):
             "可比难度": sum(bool(ai.get(k, {}).get("difficulty")) for k in ids),
         },
         "标注状态": dict(status),
-        "题族缺结果": len(valid) - len(evaluated),
+        "题族缺结果": len(valid) - len(family_ids),
+        "细分缺结果": len(valid) - len(type_ids),
         "仅需新题族": sum(not gold[k]["families"] for k in valid),
-        "首选准确率": rate(match(k, 1) for k in existing),
-        "严格首选一致率": rate(
-            ai[k]["families"][:1] == [gold[k]["first"]] for k in existing
-        ),
-        "前三准确率": rate(match(k, 3) for k in existing),
-        "误套率": rate(not match(k, 1) for k in issued),
-        "漏召回率": rate(not match(k, 3) for k in existing),
-        "拒判率": rate(not ai[k]["families"] for k in evaluated),
+        "题族多标签": multilabel(family_ids, gold, ai, "families", catalog),
+        "细分多标签": multilabel(type_ids, gold, ai, "types", TYPES),
+        "拒判率": rate(not ai[k]["families"] for k in family_ids),
         "S5A已有命中与教师归属有交集": rate(
             bool(set(ai[k]["s5a"]).intersection(gold[k]["families"])) for k in history
         ),
@@ -228,30 +321,21 @@ def metrics(ids, gold, ai, repeat, again):
             for source, keys in by_source.items()
         },
         "复标交集数": sum(k in repeat for k in ids),
-        "复标首选一致率": agreement(
-            (gold[k]["first"], repeat[k]["first"]) for k in pairs
+        "复标题族集合一致率": multilabel_agreement(
+            ((gold[k]["families"], repeat[k]["families"]) for k in pairs), catalog
         ),
-        "复标题族集合一致率": agreement(
-            (tuple(sorted(gold[k]["families"])), tuple(sorted(repeat[k]["families"])))
-            for k in pairs
-        ),
-        "复标细分一致率": agreement(
-            (tuple(sorted(gold[k]["types"])), tuple(sorted(repeat[k]["types"])))
-            for k in pairs
+        "复标细分一致率": multilabel_agreement(
+            ((gold[k]["types"], repeat[k]["types"]) for k in pairs), TYPES
         ),
         "复标难度一致率": agreement(
             (gold[k]["grade"], repeat[k]["grade"]) for k in pairs
         ),
-        "AI重复首选一致率": agreement(
-            (tuple(ai[k]["families"][:1]), tuple(again[k]["families"][:1]))
-            for k in ids
-            if ai.get(k, {}).get("families") is not None
-            and again.get(k, {}).get("families") is not None
-        ),
+        "AI重复题族集合一致率": repeated("families", catalog),
+        "AI重复细分一致率": repeated("types", TYPES),
     }
 
 
-def report(manifest, gold, ai, repeat, again):
+def report(manifest, gold, ai, repeat, again, catalog=()):
     groups = defaultdict(list)
     for k, row in manifest.items():
         groups["整体"].append(k)
@@ -272,14 +356,16 @@ def report(manifest, gold, ai, repeat, again):
                 groups["未用于发现且无已知讲义同源"].append(k)
     return {
         "口径": [
-            "问题题、不确定及未完成不作金标。缺预测单列，空数组为拒判。分母为零或期望一致率为一时相应结果为空。",
-            "首选、前三以命中任一合理归属为准，严格首选只认教师首选。无现成归属不计入准确率和漏召回率。",
-            "误套按有推荐但首项不被接受计，漏召回按前三均未命中计（含拒判）。拒判分母为有题族结果的有效小问。",
+            "问题题、不确定及未完成不作金标。缺字段和 null 为未评，空数组为拒判。兼容字段 first 不计分。",
+            "题族和细分均比较无序集合。细分 none 和 other 是正常标签。仅需新题族的小问以空题族集合计分。",
+            "双方空集时精确率、召回率、F1 和 Jaccard 为 1，单边空集时为 0。微平均汇总 TP、FP、FN，按题宏平均等权平均小问，按标签宏平均等权平均双方至少出现一次的标签。",
+            "逐标签 support 为金标阳性数。双方均未出现的标签各项分数为空。拒判分母为有题族结果的有效小问。",
             "S5-A 为已存单问题族集合，换版时仅计入能明确分配的候选。S7 仅在留有记录的子集按单调性主考评估，另列初筛漏召回。",
-            "复标用双方有效交集，纯新题族记为同一类别。AI 复测比较两次共同评测的首选（含拒判），均使用未加权 kappa。",
+            "复标用双方有效交集，AI 复测比较两次共同评测的集合（含拒判）。一致性同时给出 Jaccard 均值、集合完全一致率与逐标签二元 Cohen κ。无样本或期望一致率为 1 时 κ 为空。",
         ],
         "分层": {
-            name: metrics(ids, gold, ai, repeat, again) for name, ids in groups.items()
+            name: metrics(ids, gold, ai, repeat, again, catalog)
+            for name, ids in groups.items()
         },
     }
 
@@ -313,7 +399,7 @@ def main():
     result = (
         json.dumps(
             {"清单版本": args.version, "题族版本": dictionary}
-            | report(manifest, gold, ai, repeat, again),
+            | report(manifest, gold, ai, repeat, again, catalog),
             ensure_ascii=False,
             indent=2,
         )

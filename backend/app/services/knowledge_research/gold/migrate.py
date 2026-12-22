@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 
 from ..catalog import DATA, load_s5b
-from . import OUT
+from . import DICTIONARY_BY_SAMPLE, OUT
 from .expansion import V2
 from .sample import MANIFEST, rows
 from .score import labels
@@ -56,10 +56,10 @@ def migrate_record(record, mapping, decisions):
     split = [code for code in old if len(mapping[code]) > 1]
     ambiguous = any(not decisions.get(code) for code in split)
     # 首选也必须在候选中。若旧首选无法细分，暂按表序展示，整条标为不确定。
-    first = record["first"]
+    first = record.get("first")
     result = record | {
         "families": project(old, mapping, decisions),
-        "first": (decisions.get(first) or mapping[first])[0],
+        "first": (decisions.get(first) or mapping[first])[0] if first else "",
         "uncertain": record["uncertain"] or ambiguous,
     }
     return result, "拆分待定" if ambiguous else "按条件分配" if split else "直接映射"
@@ -133,10 +133,12 @@ def main():
             ]
         )
         writer.writerows(report)
+    version = DICTIONARY_BY_SAMPLE["v2"]
+    catalog = load_s5b(version=version)[0]
     kit = OUT / "单调性_v2_ai预标/kit/families.md"
     kit.write_text(
-        f"# v3 共 {len(catalog)} 个题族（code｜题族名｜专题｜讲义别名、属性和旧族线索）\n\n"
-        "解法和背景仅供检索，按本问最终要求选族。指定区间严格增减辨识和多项函数性质筛选中的单调性题，细分通常选 `other`。\n\n"
+        f"# {version} 共 {len(catalog)} 个题族（code｜题族名｜专题｜讲义别名、属性和旧族线索）\n\n"
+        "列出全部适用题族，实际考查的目标与方法同时归属。指定区间严格增减辨识和多项函数性质筛选中的单调性题，细分通常选 `other`。\n\n"
         + "".join(
             f"- `{code}`｜{f['canonical_name']}｜{f['topic']}｜{'、'.join(search_aliases(f))}\n"
             for code, f in catalog.items()

@@ -3,4 +3,4 @@
 from ..corpus import ROOT
 
 OUT = ROOT / ".runtime/gold"
-DICTIONARY_BY_SAMPLE = {"v1": "v1", "v2": "v3.1"}
+DICTIONARY_BY_SAMPLE = {"v1": "v1", "v2": "v3.2"}
