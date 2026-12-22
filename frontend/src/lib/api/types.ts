@@ -1411,7 +1411,7 @@ export interface ZjwSessionDto {
     history: Array<{
       at: string
       action: 'check' | 'renew' | 'login'
-      source: 'manual' | 'scheduled' | 'startup' | 'wake' | 'login' | 'renew'
+      source: 'manual' | 'scheduled' | 'startup' | 'wake' | 'login' | 'renew' | 'update'
       outcome: 'valid' | 'expired' | 'pending' | 'restricted' | 'failed' | 'cancelled' | 'timeout' | 'skipped'
       reason: string | null
     }>

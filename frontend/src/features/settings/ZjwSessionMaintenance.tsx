@@ -2,7 +2,7 @@ import type { ZjwSessionDto } from '@/lib/api'
 
 const HEALTH = { disabled: '未开启', unknown: '暂无执行数据', healthy: '正常', overdue: '已逾期', error: '执行异常' }
 const ACTION = { check: '检测', renew: '续登', login: '登录' }
-const SOURCE = { manual: '手动操作', scheduled: '定时任务', startup: '启动任务', wake: '唤醒任务', login: '登录流程', renew: '续登流程' }
+const SOURCE = { manual: '手动操作', scheduled: '定时任务', startup: '启动任务', wake: '唤醒任务', login: '登录流程', renew: '续登流程', update: '凭证更新' }
 const OUTCOME = {
   valid: '有效', expired: '已失效', pending: '待检测', restricted: '访问受限',
   failed: '失败', cancelled: '已取消', timeout: '超时', skipped: '已跳过',

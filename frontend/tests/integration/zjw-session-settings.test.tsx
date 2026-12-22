@@ -591,6 +591,13 @@ it('renders estimated expiry, maintenance health, renewal result, and newest-fir
             outcome: 'failed',
             reason: '自动续登失败，请手动检查登录态。',
           },
+          {
+            at: '2026-12-15T06:20:00Z',
+            action: 'check',
+            source: 'update',
+            outcome: 'valid',
+            reason: null,
+          },
         ],
       },
     }
@@ -612,16 +619,17 @@ it('renders estimated expiry, maintenance health, renewal result, and newest-fir
     expect(screen.getAllByText('后台自动续登成功，登录态已更新。').length).toBeGreaterThanOrEqual(1)
     expect(screen.queryByText('暂无记录')).toBeNull()
 
-    fireEvent.click(screen.getByText('维护记录（3）'))
-    const details = screen.getByText('维护记录（3）').closest('details')!
+    fireEvent.click(screen.getByText('维护记录（4）'))
+    const details = screen.getByText('维护记录（4）').closest('details')!
     const records = within(details).getAllByRole('listitem')
-    expect(records).toHaveLength(3)
+    expect(records).toHaveLength(4)
     expect(records[0]).toHaveTextContent('来源：定时任务 · 续登：有效')
     expect(records[0]).toHaveTextContent('后台自动续登成功，登录态已更新。')
     expect(records[1]).toHaveTextContent('来源：定时任务 · 检测：已跳过')
     expect(records[1]).toHaveTextContent('当前有导入任务占用登录态，已按策略跳过巡检。')
     expect(records[2]).toHaveTextContent('来源：手动操作 · 续登：失败')
     expect(records[2]).toHaveTextContent('自动续登失败，请手动检查登录态。')
+    expect(records[3]).toHaveTextContent('来源：凭证更新 · 检测：有效')
   } finally {
     vi.useRealTimers()
   }
