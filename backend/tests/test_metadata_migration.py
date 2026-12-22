@@ -11,7 +11,6 @@ questionbank_test）：
 from contextlib import contextmanager
 from decimal import Decimal
 import json
-import os
 from pathlib import Path
 import uuid
 
@@ -20,11 +19,9 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from psycopg2 import sql
 import pytest
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 import app.models  # noqa: F401 - 注册 ORM 模型以便对账
 from app.database import Base
@@ -91,92 +88,17 @@ LEGACY_LEVEL_SCORE = 3
 LEGACY_LABEL = "hard"
 
 
-def _admin_database_url():
-    configured_url = os.getenv("MIGRATION_CONTRACT_ADMIN_URL")
-    if configured_url:
-        admin_url = make_url(configured_url)
-    else:
-        from app.config import settings
-
-        admin_url = make_url(
-            os.getenv("DATABASE_URL_SYNC", settings.DATABASE_URL_SYNC)
-        ).set(database="postgres")
-    return admin_url.update_query_dict(
-        {
-            "connect_timeout": os.getenv(
-                "MIGRATION_CONTRACT_CONNECT_TIMEOUT_SECONDS",
-                "3",
-            )
-        }
-    )
-
-
-def _postgres_is_unreachable(error):
-    message = str(error).lower()
-    return any(
-        marker in message
-        for marker in (
-            "connection refused",
-            "connection timed out",
-            "timeout expired",
-            "could not connect to server",
-            "could not translate host name",
-            "network is unreachable",
-            "no route to host",
-        )
-    )
-
-
-def _execute_database_ddl(engine, statement, database_name):
-    raw_connection = engine.raw_connection()
-    try:
-        raw_connection.autocommit = True
-        with raw_connection.cursor() as cursor:
-            cursor.execute(sql.SQL(statement).format(sql.Identifier(database_name)))
-    finally:
-        raw_connection.close()
-
-
 @contextmanager
 def _temporary_database(prefix, upgrade_to=None):
     """在本地 PostgreSQL 建一个临时库；可选先升到指定 revision。"""
+    from tests.migration_support import temporary_migration_database
 
-    admin_url = _admin_database_url()
-    admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    database_name = f"questionbank_{prefix}_{uuid.uuid4().hex}"
-    database_url = admin_url.set(database=database_name)
-    database_engine = None
-    database_created = False
-    try:
-        try:
-            with admin_engine.connect() as connection:
-                connection.execute(text("SELECT 1"))
-        except OperationalError as exc:
-            if _postgres_is_unreachable(exc):
-                pytest.skip("PostgreSQL 完全不可连接，跳过 0038 迁移契约测试")
-            raise
-
-        _execute_database_ddl(admin_engine, "CREATE DATABASE {}", database_name)
-        database_created = True
-        alembic_config = Config()
-        alembic_config.set_main_option(
-            "script_location", str(BACKEND_ROOT / "alembic")
-        )
-        alembic_config.set_main_option(
-            "sqlalchemy.url", database_url.render_as_string(hide_password=False)
-        )
-        if upgrade_to is not None:
-            command.upgrade(alembic_config, upgrade_to)
-        database_engine = create_engine(database_url, pool_pre_ping=True)
-        yield alembic_config, database_engine
-    finally:
-        if database_engine is not None:
-            database_engine.dispose()
-        if database_created:
-            _execute_database_ddl(
-                admin_engine, "DROP DATABASE {} WITH (FORCE)", database_name
-            )
-        admin_engine.dispose()
+    with temporary_migration_database(
+        prefix,
+        target_revision=upgrade_to,
+        unavailable_message="PostgreSQL 完全不可连接，跳过 0038 迁移契约测试",
+    ) as pair:
+        yield pair
 
 
 def _seed_legacy_graph(connection):

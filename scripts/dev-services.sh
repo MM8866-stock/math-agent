@@ -3,6 +3,15 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# 本机启用远端托管代理（如已迁移至 meng-wsl）时，由远端核验数据库与缓存状态，避免误拉本机 Docker Desktop。
+REMOTE_DELEGATE="${HOME}/.local/share/meng-wsl-autostart/sync-mathagent.sh"
+if [[ -z "${MATH_AGENT_FORCE_LOCAL:-}" && -x "${REMOTE_DELEGATE}" ]] && "${REMOTE_DELEGATE}" --matches-repo "${ROOT_DIR}"; then
+  case "${1-}" in
+    start|stop|status)
+      exec "${REMOTE_DELEGATE}" --mode=dev-services --repo="${ROOT_DIR}" "$@"
+      ;;
+  esac
+fi
 BACKEND_ENV_FILE="${MATH_AGENT_BACKEND_ENV_FILE:-${ROOT_DIR}/backend/.env}"
 NATIVE_ENV_SCRIPT="${MATH_AGENT_NATIVE_ENV_SCRIPT:-${ROOT_DIR}/scripts/native-env.sh}"
 # shellcheck source=lib/python-resolve.sh

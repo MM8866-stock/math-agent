@@ -4,11 +4,20 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import uuid
 
+from cryptography.fernet import Fernet
 import pytest
 from sqlalchemy import select
 
 from app.config import settings
-from app.models import CandidateStatus, ImportJob, ImportJobStatus, ModelBinding, PaperQuestion, QuestionCandidate
+from app.models import (
+    CandidateStatus,
+    ImportJob,
+    ImportJobStatus,
+    ModelBinding,
+    ModelProvider,
+    PaperQuestion,
+    QuestionCandidate,
+)
 from app.pipeline.mineru_client import MinerUResult
 from app.services.imports import mineru_reuse as reuse
 from app.services.imports.recognition import REUSE_POLICY, REUSE_VERSION, freeze_region_selection
@@ -22,8 +31,18 @@ from app.services.imports.stages.route import run_route
 from app.services.questions.source_review import approval_blockers
 from app.services.questions.regeneration import run_regeneration
 from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
+from tests import mineru_region_fixtures
 from tests.conftest import TestSessionLocal
 from tests.mineru_region_fixtures import ADMIN, FakeMinerUClient, RecordingGateway, _snapshot, confirm_kwargs, install_gateway, mineru_result, seed_region_job
+from tests.snapshot_support import (
+    DbStorageSnapshot,
+    capture_db_and_storage_snapshot,
+    restore_db_and_storage_snapshot,
+)
+
+_DEFAULT_STANDARD_PDF = mineru_region_fixtures.standard_pdf
+_FALLBACK_FERNET_KEY = Fernet.generate_key().decode()
+_READY_SNAPSHOT_CACHE: dict[str, DbStorageSnapshot] = {}
 
 
 @pytest.fixture
@@ -60,10 +79,31 @@ def structured(source):
 
 
 def ready(session, tmp_path, monkeypatch):
-    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    storage_root = tmp_path / "storage"
+    monkeypatch.setattr(settings, "STORAGE_ROOT", storage_root)
+    if not (settings.MODEL_SECRET_ENCRYPTION_KEY or "").strip():
+        monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", _FALLBACK_FERNET_KEY)
+    current_key = str(settings.MODEL_SECRET_ENCRYPTION_KEY or "")
     gateway = Gateway()
     install_gateway(monkeypatch, gateway)
     monkeypatch.setattr("app.services.imports.recognition_execution.get_model_http_gateway", lambda: gateway)
+
+    is_clean_default = (
+        mineru_region_fixtures.standard_pdf is _DEFAULT_STANDARD_PDF
+        and session.scalar(select(ImportJob.id).limit(1)) is None
+        and session.scalar(select(ModelProvider.id).limit(1)) is None
+    )
+    cached = _READY_SNAPSHOT_CACHE.get(current_key) if is_clean_default else None
+    if cached is not None:
+        meta = restore_db_and_storage_snapshot(session, storage_root, cached)
+        seeded = meta["seeded"]
+        job = session.get(ImportJob, seeded["job_id"])
+        whole = FakeMinerUClient(mineru_result(tmp_path))
+        whole.submit_calls = 1
+        whole.poll_calls = 1
+        whole.submitted_names = list(meta["submitted_names"])
+        return job, seeded, gateway, whole
+
     seeded = seed_region_job(session, settings.STORAGE_ROOT)
     job = session.get(ImportJob, seeded["job_id"])
     binding = session.get(ModelBinding, uuid.UUID(job.stage_inputs["extract_binding"]["binding_id"]))
@@ -79,6 +119,16 @@ def ready(session, tmp_path, monkeypatch):
     assert not gateway.text_calls
     detail = region_detail(session, job.id, ADMIN)
     confirm_regions(session, job.id, detail["revision"], [], ADMIN, **confirm_kwargs(detail))
+    if is_clean_default and current_key not in _READY_SNAPSHOT_CACHE:
+        _READY_SNAPSHOT_CACHE[current_key] = capture_db_and_storage_snapshot(
+            session,
+            storage_root,
+            encryption_key=current_key,
+            metadata={
+                "seeded": seeded,
+                "submitted_names": list(whole.submitted_names),
+            },
+        )
     return job, seeded, gateway, whole
 
 

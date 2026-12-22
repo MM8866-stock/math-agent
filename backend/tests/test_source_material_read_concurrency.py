@@ -15,21 +15,20 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import uuid
 from contextlib import asynccontextmanager
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import create_engine, event, func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
 
 import app.database as database
 from app.api.dependencies import Identity, UserRole, get_current_identity
 from app.config import settings
 from app.main import app
-from app.models import File, ImportJob, ProcessingArtifact, QuestionCandidate
+from app.models import File, ImportJob, ModelProvider, ProcessingArtifact, QuestionCandidate
 from app.services.imports.question_source_bundle import load_confirmed_bundle
 from app.services.imports.question_source_bundle_io import (
     SourceMaterialReadContext,
@@ -42,7 +41,7 @@ from app.services.imports.stages.layout import run_locating_questions
 from app.services.imports.stages.mineru import run_mineru
 from app.services.imports.stages.route import run_route
 from app.utils.errors import BusinessError, ErrorCode
-from tests.conftest import TEST_DB_SYNC_URL, USER_ID, TestSessionLocal, engine
+from tests.conftest import USER_ID, TestSessionLocal, engine
 from tests.mineru_region_fixtures import (
     ADMIN,
     FakeMinerUClient,
@@ -52,39 +51,49 @@ from tests.mineru_region_fixtures import (
     mineru_result,
     seed_region_job,
 )
+from tests.snapshot_support import (
+    DbStorageSnapshot,
+    capture_db_and_storage_snapshot,
+    restore_db_and_storage_snapshot,
+)
 
 ADMIN_IDENTITY = Identity(user_id=USER_ID, role=UserRole.admin)
+_CONCURRENCY_SNAPSHOT_CACHE: dict[str, DbStorageSnapshot] = {}
+_DATABASE_IDENTITY_VERIFIED: bool = False
 
 
-@pytest.fixture(autouse=True)
-def model_secret_key(monkeypatch):
+@pytest.fixture(scope="module", autouse=True)
+def model_secret_key():
     """真实模型绑定写入需要一次性 Fernet 密钥，不读宿主配置。"""
     from cryptography.fernet import Fernet
 
-    monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    mp = pytest.MonkeyPatch()
+    mp.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    try:
+        yield
+    finally:
+        mp.undo()
 
 
 @pytest.fixture(autouse=True)
 def material_database(monkeypatch):
     """把应用的材料会话工厂指向测试库，并先验证库身份是 questionbank_test。"""
+    global _DATABASE_IDENTITY_VERIFIED
     monkeypatch.setattr(database, "AsyncSessionLocal", TestSessionLocal)
+    if not _DATABASE_IDENTITY_VERIFIED:
+        async def probe():
+            async with TestSessionLocal() as session:
+                return (await session.execute(select(func.current_database()))).scalar_one()
 
-    async def probe():
-        async with TestSessionLocal() as session:
-            return (await session.execute(select(func.current_database()))).scalar_one()
-
-    assert asyncio.run(probe()) == "questionbank_test"
+        assert asyncio.run(probe()) == "questionbank_test"
+        _DATABASE_IDENTITY_VERIFIED = True
 
 
 @pytest.fixture
-def sessions(clean_business_tables):
+def sessions(clean_business_tables, sync_session_factory):
     """真实测试库的同步会话工厂，NullPool 保证各会话独占连接。"""
-    sync_engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=sync_engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        sync_engine.dispose()
+    del clean_business_tables
+    return sync_session_factory
 
 
 @pytest.fixture
@@ -99,6 +108,16 @@ def prepared(sessions, tmp_path, storage, monkeypatch):
     """跑真实流水线到已确认分流，返回路由所需 ID 与真实材料字节。"""
     install_gateway(monkeypatch, RecordingGateway())
     with sessions() as session:
+        current_key = str(settings.MODEL_SECRET_ENCRYPTION_KEY or "")
+        is_empty = (
+            session.scalar(select(ImportJob.id).limit(1)) is None
+            and session.scalar(select(ModelProvider.id).limit(1)) is None
+        )
+        cached = _CONCURRENCY_SNAPSHOT_CACHE.get(current_key) if is_empty else None
+        if cached is not None:
+            meta = restore_db_and_storage_snapshot(session, storage, cached)
+            return meta["result"]
+
         seeded = seed_region_job(session, storage)
         job_id = seeded["job_id"]
         run_mineru(session, job_id, client=FakeMinerUClient(mineru_result(tmp_path)))
@@ -123,13 +142,21 @@ def prepared(sessions, tmp_path, storage, monkeypatch):
             .where(QuestionCandidate.import_job_id == job_id)
             .order_by(QuestionCandidate.source_order)
         ).first()
-        return {
+        result = {
             "job_id": job_id,
             "candidate_id": candidate.id,
             "bundle_hash": bundle["bundle_hash"],
             "part_id": bundle["parts"][0]["part_id"],
             "crop_pdf": (storage / _storage_key(session, bundle["crop_pdf_artifact_id"])).read_bytes(),
         }
+        if is_empty and current_key not in _CONCURRENCY_SNAPSHOT_CACHE:
+            _CONCURRENCY_SNAPSHOT_CACHE[current_key] = capture_db_and_storage_snapshot(
+                session,
+                storage,
+                encryption_key=current_key,
+                metadata={"result": result},
+            )
+        return deepcopy(result)
 
 
 def _storage_key(session, artifact_id) -> str:

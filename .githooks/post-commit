@@ -1,0 +1,14 @@
+#!/bin/sh
+# 仓库级 post-commit：当本机配置了远端测试机同步代理时，提交后自动增量同步并平滑更新远端服务。
+# 未配置远端代理的机器、CI 或次级开发工作树会自动跳过；临时跳过可设置 MATH_AGENT_SKIP_REMOTE_SYNC=1。
+set -eu
+
+if [ -n "${MATH_AGENT_SKIP_REMOTE_SYNC:-}" ]; then
+    exit 0
+fi
+
+SYNC_HELPER="${HOME}/.local/share/meng-wsl-autostart/sync-mathagent.sh"
+if [ -x "${SYNC_HELPER}" ]; then
+    repo_root="$(git rev-parse --show-toplevel)"
+    "${SYNC_HELPER}" --mode=hook --repo="${repo_root}" || true
+fi

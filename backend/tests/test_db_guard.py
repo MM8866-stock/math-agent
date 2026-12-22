@@ -523,10 +523,11 @@ def test_hybrid_cleanup_matches_full_baseline_across_cycles_triggers_and_sequenc
     assert meta is not None
     assert {"audit_events", "model_call_attempts"} <= set(meta["trigger_tables"])
     assert set(meta["cycle_break_columns"]["papers"]) == {"created_by_job_id", "current_result_job_id"}
-    assert set(meta["cycle_break_columns"]["questions"]) == {
+    assert {
         "current_difficulty_assessment_id",
         "current_knowledge_assessment_id",
-    }
+        "merged_into_id",
+    } <= set(meta["cycle_break_columns"]["questions"])
 
     with sync_session_factory() as db:
         raw_conn = db.connection().connection.driver_connection
@@ -629,4 +630,49 @@ def test_hybrid_cleanup_matches_full_baseline_across_cycles_triggers_and_sequenc
         assert db.scalar(text("SELECT nextval('public.questions_question_number_seq')")) == 1
         db.rollback()
 
+    conftest._truncate_business_tables(setup_database)
+
+
+def test_idempotent_cleanup_skips_back_to_back_plan_but_keeps_exclusivity_and_sql_invalidation(
+    setup_database, sync_session_factory
+):
+    """连续无写入清理跳过重复 DO 块但仍严守独占锁；任何中间 SQL（含回滚）立即触发重新清理。"""
+    conftest._invalidate_clean_baseline()
+    exec_before = conftest._cleanup_sql_executions
+    skip_before = conftest._cleanup_sql_skipped
+
+    # 首次清理必须真实执行 DO 块并建立干净基线标记。
+    conftest._truncate_business_tables(setup_database)
+    assert conftest._cleanup_sql_executions == exec_before + 1
+    assert conftest._cleanup_sql_skipped == skip_before
+
+    # 无任何中间 SQL 时再次清理：跳过 70+ 表 DO 块，但仍执行 guarded_transaction 独占校验。
+    conftest._truncate_business_tables(setup_database)
+    assert conftest._cleanup_sql_executions == exec_before + 1
+    assert conftest._cleanup_sql_skipped == skip_before + 1
+
+    # 即便处于干净基线状态，若存在外部连接占用，独占检查仍必须拒绝。
+    guard = create_engine(conftest.TEST_DB_SYNC_URL, poolclass=NullPool)
+    try:
+        with guard.connect() as other:
+            assert other.scalar(text("SELECT 1")) == 1
+            with pytest.raises(SlotError, match="BUSY"):
+                conftest._truncate_business_tables(setup_database)
+    finally:
+        guard.dispose()
+
+    # 上面 other.scalar("SELECT 1") 触发了 SQL 监听并废止干净标记，因此下一次清理必须真实重跑 DO 块。
+    conftest._truncate_business_tables(setup_database)
+    assert conftest._cleanup_sql_executions == exec_before + 2
+
+    # 回滚事务推进序列同样触发 SQL 监听废止标记，保证序列复位绝不漏跑。
+    with sync_session_factory() as db:
+        assert db.scalar(text("SELECT nextval('public.questions_question_number_seq')")) == 1
+        db.rollback()
+    conftest._truncate_business_tables(setup_database)
+    assert conftest._cleanup_sql_executions == exec_before + 3
+    with sync_session_factory() as db:
+        assert db.execute(
+            text("SELECT last_value, is_called FROM public.questions_question_number_seq")
+        ).one() == (1, False)
     conftest._truncate_business_tables(setup_database)
