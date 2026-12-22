@@ -46,6 +46,12 @@ from app.services.imports.stages.prepare_pdf import ImportStageFailurePersisted,
 from app.services.imports.status_contracts import TERMINAL_IMPORT_JOB_STATUSES
 from app.services.imports.worker_leases import attempt_owner
 from app.services.questions.figure_duplicates import effective_figures
+from app.services.questions.figure_identity import (
+    figure_block_difference,
+    figure_difference_reason,
+    figure_policy,
+    primary_figure_difference,
+)
 from app.services.questions.figure_roles import figures_with_source_roles
 from app.services.questions.import_identity import (
     IDENTITY_VERSION,
@@ -60,6 +66,7 @@ from app.services.questions.import_identity import (
     eligible_target_for,
     semantic_bucket_md5,
     semantic_keys,
+    inspect_question_images,
     semantic_stem_keys,
     verify_question_images,
 )
@@ -620,7 +627,8 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
     ]
 
     model_target = resolve_import_dedup_model(db) if (is_math and target_cands) else None
-    if not is_math or not target_cands or model_target is None:
+    if not is_math or not target_cands:
+        figure_candidates = sum(1 for c in target_cands if c.figures)
         stats = {
             "candidates_checked": len(target_cands),
             "deterministic_ready": 0,
@@ -631,6 +639,9 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
             "skipped_errors": 0,
             "skipped_oversize": 0,
             "skipped_budget": 0,
+            "figure_candidates": figure_candidates,
+            "figure_diagnostics": {},
+            "figure_diagnostic_samples": [],
             "elapsed_ms": int((time.monotonic() - t0) * 1000),
         }
         _complete_stage(db, job, semantic_matches={}, stats=stats)
@@ -668,9 +679,24 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
         ctx = _get_ctx(db)
         proxies: list[tuple[QuestionCandidate, Question, str]] = []
         artifact_ids: list[uuid.UUID] = []
+        figure_diagnostics: Counter[str] = Counter()
+        figure_diagnostic_samples: list[dict] = []
+        figure_candidates = 0
+
+        def _record_figure_diagnostic(reason: str, cand: QuestionCandidate | None = None, **extra) -> None:
+            figure_diagnostics[reason] += 1
+            if len(figure_diagnostic_samples) < 50:
+                sample = {"candidate_id": str(cand.id) if cand is not None else None, "reason": reason}
+                sample.update({key: value for key, value in extra.items() if value is not None})
+                figure_diagnostic_samples.append(sample)
+
         for cand in target_cands:
             proxy = _prepare_candidate_proxy(cand, paper=paper, job=job)
             if proxy.question_type in (None, QuestionType.unknown):
+                continue
+            if any(isinstance(fig, dict) and fig.get("role") == "stem" for fig in proxy.figures or []):
+                figure_candidates += 1
+            elif model_target is None:
                 continue
             proxies.append((cand, proxy, semantic_bucket_md5(proxy.stem_text)))
             for fig in proxy.figures or []:
@@ -709,21 +735,67 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
 
             for cand, proxy, bmd5 in proxies:
                 if bmd5 not in by_bucket:
+                    if any(isinstance(fig, dict) and fig.get("role") == "stem" for fig in proxy.figures or []):
+                        figure_diagnostics["figure_no_hit"] += 1
+                        _record_figure_diagnostic("figure_no_bank_candidate", cand)
                     continue
-                cand_images = verify_question_images(db, proxy, ctx=ctx, prefetched_artifacts=cand_art_map)
-                if cand_images is None:
+                cand_details = inspect_question_images(
+                    db, proxy, ctx=ctx, prefetched_artifacts=cand_art_map
+                )
+                if cand_details is None:
+                    figure_diagnostics["figure_no_hit"] += 1
+                    _record_figure_diagnostic(
+                        "figure_unverified", cand, figure_count=len(proxy.figures or [])
+                    )
+                    continue
+                cand_images = tuple((item.option_label, item.digest) for item in cand_details)
+                policy = figure_policy(cand_images)
+                if policy == "option":
+                    figure_diagnostics["figure_no_hit"] += 1
+                    _record_figure_diagnostic(
+                        "option_figure_skipped", cand, figure_count=len(cand_images)
+                    )
                     continue
                 cand_formal = _key(db, proxy, ctx=ctx, images_override=cand_images)
                 if cand_formal is None:
+                    if policy != "none":
+                        figure_diagnostics["figure_no_hit"] += 1
+                        _record_figure_diagnostic(
+                            "figure_identity_unavailable", cand, figure_count=len(cand_images)
+                        )
                     continue
                 cand_keys = semantic_keys(proxy, cand_images)
                 det_hits: list[Question] = []
                 semantic_hits: list[Question] = []
+                diff_reasons: set[str] = set()
+                best_block_diff: dict[str, int] | None = None
+                best_target_id = None
+                stem_keys = semantic_stem_keys(proxy.stem_text)
                 for bq in by_bucket[bmd5]:
                     if bq.subject != proxy.subject or bq.question_type != proxy.question_type:
                         continue
-                    bq_imgs = verify_question_images(db, bq, ctx=ctx, prefetched_refs=fig_rows_by_q.get(bq.id, []))
+                    if stem_keys.isdisjoint(semantic_stem_keys(bq.stem_text)):
+                        continue
+                    bq_details = inspect_question_images(
+                        db, bq, ctx=ctx, prefetched_refs=fig_rows_by_q.get(bq.id, [])
+                    )
+                    if bq_details is None:
+                        diff_reasons.add("target_figure_unverified")
+                        continue
+                    bq_imgs = tuple((item.option_label, item.digest) for item in bq_details)
                     if bq_imgs != cand_images:
+                        if policy != "none" or bq_imgs:
+                            reason = figure_difference_reason(cand_images, bq_imgs)
+                            diff_reasons.add(reason)
+                            if reason == "figure_pixel_mismatch":
+                                block_diff = figure_block_difference(cand_details, bq_details)
+                                if block_diff is not None and (
+                                    best_block_diff is None
+                                    or block_diff["differing_blocks"] * best_block_diff["total_blocks"]
+                                    < best_block_diff["differing_blocks"] * block_diff["total_blocks"]
+                                ):
+                                    best_block_diff = block_diff
+                                    best_target_id = str(bq.id)
                         continue
                     if eligible_target_for(proxy, bq) and _key(db, bq, ctx=ctx, images_override=bq_imgs) == cand_formal:
                         det_hits.append(bq)
@@ -732,6 +804,12 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
 
                 if len(det_hits) > 1:
                     # 确定性路径已发现多个同题主记录，严禁继续走语义自动关联。
+                    if policy != "none":
+                        figure_diagnostics["figure_no_hit"] += 1
+                    _record_figure_diagnostic(
+                        "multiple_targets", cand, figure_count=len(cand_images),
+                        diff_reasons=sorted(diff_reasons)[:5] or None,
+                    )
                     continue
                 if len(det_hits) == 1:
                     t = det_hits[0]
@@ -744,23 +822,80 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
                         aliases=t_aliases,
                         ctx=ctx,
                         fig_map=fig_rows_by_q,
+                        cand_images=cand_images,
                     ):
                         deterministic_ready += 1
+                        if policy != "none":
+                            _record_figure_diagnostic(
+                                "figure_deterministic_match", cand, figure_count=len(cand_images)
+                            )
                         continue
+                    if policy != "none":
+                        diff_reasons.add("figure_group_incompatible")
+
+                if policy != "none":
+                    # 数学含题干图（选项图已提前跳过）只允许确定性像素规则，禁止模型与语义回执。
+                    figure_diagnostics["figure_no_hit"] += 1
+                    reason = primary_figure_difference(diff_reasons) or "figure_no_deterministic_match"
+                    block_extra = (
+                        {**best_block_diff, "target_id": best_target_id}
+                        if reason == "figure_pixel_mismatch" and best_block_diff
+                        else {}
+                    )
+                    _record_figure_diagnostic(
+                        reason,
+                        cand,
+                        figure_count=len(cand_images),
+                        diff_reasons=sorted(diff_reasons)[:5] or None,
+                        **block_extra,
+                    )
+                    continue
+
+                if model_target is None:
+                    # 无模型绑定时仍完成规则预筛统计，但不调用模型、不改无图语义结果。
+                    if diff_reasons:
+                        reason = primary_figure_difference(diff_reasons) or "figure_difference"
+                        _record_figure_diagnostic(
+                            reason,
+                            cand,
+                            figure_count=0,
+                            diff_reasons=sorted(diff_reasons)[:5],
+                        )
+                    continue
 
                 # 先确认主记录唯一，再核别名。不能因另一组别名缺图而消除多主记录歧义。
                 if len(semantic_hits) != 1 or not eligible_target_for(proxy, semantic_hits[0]):
+                    if diff_reasons:
+                        reason = primary_figure_difference(diff_reasons) or "figure_difference"
+                        _record_figure_diagnostic(
+                            reason,
+                            cand,
+                            figure_count=0,
+                            diff_reasons=sorted(diff_reasons)[:5],
+                        )
                     continue
                 target_q = semantic_hits[0]
                 aliases = aliases_by_target[target_q.id]
                 target_keys = semantic_keys(target_q, cand_images)
-                if any(
-                    alias.subject != proxy.subject
-                    or alias.question_type != proxy.question_type
-                    or verify_question_images(db, alias, ctx=ctx, prefetched_refs=fig_rows_by_q[alias.id]) != cand_images
-                    or target_keys.isdisjoint(semantic_keys(alias, cand_images))
-                    for alias in aliases
-                ):
+                alias_problem = None
+                for alias in aliases:
+                    if alias.subject != proxy.subject or alias.question_type != proxy.question_type:
+                        alias_problem = "alias_type_mismatch"
+                        break
+                    alias_images = verify_question_images(
+                        db, alias, ctx=ctx, prefetched_refs=fig_rows_by_q[alias.id]
+                    )
+                    if alias_images is None:
+                        alias_problem = "target_figure_unverified"
+                        break
+                    if alias_images != cand_images:
+                        alias_problem = figure_difference_reason(cand_images, alias_images)
+                        break
+                    if target_keys.isdisjoint(semantic_keys(alias, cand_images)):
+                        alias_problem = "alias_semantic_mismatch"
+                        break
+                if alias_problem is not None:
+                    _record_figure_diagnostic(alias_problem, cand, figure_count=0)
                     continue
                 if not all(_within_prompt_limits(q) for q in (proxy, target_q, *aliases)):
                     skipped_oversize += 1
@@ -800,27 +935,28 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
         skipped_budget = 0
         evaluated_count = 0
 
-        for start in range(0, len(pair_tasks), _MAX_CONCURRENCY):
-            if _is_cancelled_or_superseded(db, job_id, token=token, owner=owner):
-                raise ImportStageSuperseded("DEDUPLICATING_ATTEMPT_STALE", "去重阶段已取消或被接管", retryable=False)
-            now_mono = time.monotonic()
-            remaining_budget = STAGE_BUDGET_SECONDS - (now_mono - t0)
-            if remaining_budget < 1.0:
-                skipped_budget += len(pair_tasks) - start
-                break
-            if now_mono - last_heartbeat >= HEARTBEAT_INTERVAL_SECONDS:
-                if not _renew_lease(db, job_id, token=token, owner=owner):
-                    raise ImportStageSuperseded("DEDUPLICATING_ATTEMPT_STALE", "去重阶段租约续期失权", retryable=False)
-                last_heartbeat = now_mono
+        if model_target is not None:
+            for start in range(0, len(pair_tasks), _MAX_CONCURRENCY):
+                if _is_cancelled_or_superseded(db, job_id, token=token, owner=owner):
+                    raise ImportStageSuperseded("DEDUPLICATING_ATTEMPT_STALE", "去重阶段已取消或被接管", retryable=False)
+                now_mono = time.monotonic()
+                remaining_budget = STAGE_BUDGET_SECONDS - (now_mono - t0)
+                if remaining_budget < 1.0:
+                    skipped_budget += len(pair_tasks) - start
+                    break
+                if now_mono - last_heartbeat >= HEARTBEAT_INTERVAL_SECONDS:
+                    if not _renew_lease(db, job_id, token=token, owner=owner):
+                        raise ImportStageSuperseded("DEDUPLICATING_ATTEMPT_STALE", "去重阶段租约续期失权", retryable=False)
+                    last_heartbeat = now_mono
 
-            chunk = pair_tasks[start : start + _MAX_CONCURRENCY]
-            chunk_timeout = max(1, min(MODEL_TIMEOUT, int(remaining_budget)))
-            chunk_matches, chunk_outcomes = asyncio.run(
-                _adjudicate_pairs_async(model_target, chunk, gateway=gateway, timeout_seconds=chunk_timeout)
-            )
-            semantic_matches.update(chunk_matches)
-            outcomes.update(chunk_outcomes)
-            evaluated_count += len(chunk)
+                chunk = pair_tasks[start : start + _MAX_CONCURRENCY]
+                chunk_timeout = max(1, min(MODEL_TIMEOUT, int(remaining_budget)))
+                chunk_matches, chunk_outcomes = asyncio.run(
+                    _adjudicate_pairs_async(model_target, chunk, gateway=gateway, timeout_seconds=chunk_timeout)
+                )
+                semantic_matches.update(chunk_matches)
+                outcomes.update(chunk_outcomes)
+                evaluated_count += len(chunk)
 
         # 阶段 3：短写事务，锁内重验任务所有权、阶段与取消状态后落盘凭证。
         db.rollback()
@@ -840,6 +976,9 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
             "skipped_errors": outcomes["error"],
             "skipped_oversize": skipped_oversize,
             "skipped_budget": skipped_budget,
+            "figure_candidates": figure_candidates,
+            "figure_diagnostics": dict(figure_diagnostics),
+            "figure_diagnostic_samples": figure_diagnostic_samples,
             "elapsed_ms": int((time.monotonic() - t0) * 1000),
         }
         _complete_stage(db, job, semantic_matches=semantic_matches, stats=stats)

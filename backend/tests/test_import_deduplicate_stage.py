@@ -561,3 +561,89 @@ def test_same_paper_mixed_tiers_are_order_independent(sync_session_factory, monk
                 archived.stem_text = "已知 $x=7$，求 $x$。"
                 db.flush()
         db.commit()
+
+
+@pytest.mark.parametrize("case", [
+    "pixels", "one_pixel", "wording", "option", "extra", "missing", "solution",
+    "no_model", "weak_formula", "order",
+])
+def test_math_figures_use_rules_only(sync_session_factory, tmp_path, monkeypatch, case):
+    from app.config import settings
+    from tests.test_import_identity import _marked_png, _seed_image_figure
+
+    _stub_enqueues(monkeypatch)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    calls = []
+
+    class Gateway:
+        async def chat(self, **kwargs):
+            calls.append(kwargs["messages"])
+            return _response()
+
+    with sync_session_factory() as db:
+        if case != "no_model":
+            _seed_review_model(db)
+
+        def make(job, incoming):
+            stem = "已知 $2x+1=5$，求 $x$。"
+            if incoming and case in ("wording", "solution"):
+                stem = "若 $x=2$，试求 $x$ 的值。"
+            opts = {}
+            if case == "option":
+                opts = dict(question_type=QuestionType.choice, options_json={
+                    "options": [{"label": "A", "text": "甲"}, {"label": "B", "text": "乙"}]})
+            c = _add_cand(db, job, stem_text=stem, answer_text="A", **opts)
+            data = (_marked_png(mark=b"\xff\x00\x00") if incoming and case == "one_pixel"
+                    else _marked_png(transparent=incoming))
+            figs = [_seed_image_figure(db, tmp_path, job_id=job.id, data=data,
+                                       role="solution" if case == "solution" else "stem",
+                                       option_label="A" if case == "option" else None)]
+            if incoming and case == "extra":
+                figs.append(_seed_image_figure(db, tmp_path, job_id=job.id, data=_marked_png(width=9, height=17),
+                                               filename="small.png"))
+            if case == "order":
+                figs.append(_seed_image_figure(db, tmp_path, job_id=job.id, data=_marked_png(mark=b"\xff\xff\xff"),
+                                               filename="second.png"))
+                if incoming:
+                    figs.reverse()
+            if case == "weak_formula" and incoming:
+                c.split_evidence = {
+                    "figure_refs": [{"artifact_id": figs[0]["artifact_id"], "figure_id": "f1", "source_part_id": "s"}],
+                    "asset_decisions": [{"figure_id": "f1", "kind": "formula", "transcription": "A"}],
+                }
+            c.figures = None if (incoming and case == "missing") or (not incoming and case == "weak_formula") else figs
+            db.flush()
+            return c
+
+        p0, j0 = _seed_job(db, "题图原卷", stage=ImportJobStage.routing)
+        root = publish_candidate(db, candidate=make(j0, False), paper_id=p0.id, job_id=j0.id,
+                                 kind="active", embedding_version=None, copy_embedding=False)
+        paper, job = _seed_job(db, "待查重卷")
+        cand = make(job, True)
+        db.commit()
+        run_deduplicating(db, job.id, gateway=Gateway())
+        db.refresh(job)
+        assert len(calls) == int(case == "solution")
+        result = job.stage_outputs["deduplicating"]
+        assert bool(result["semantic_matches"]) == (case == "solution")
+        assert result["stats"]["figure_candidates"] == int(case not in ("solution", "missing"))
+        assert result["stats"]["deterministic_ready"] == int(case in ("pixels", "no_model"))
+        if case in ("one_pixel", "missing", "option", "order", "extra", "weak_formula"):
+            assert result["stats"]["figure_diagnostics"]
+            sample = next(row for row in result["stats"]["figure_diagnostic_samples"]
+                          if row["candidate_id"] == str(cand.id))
+            assert sample["reason"] == {
+                "one_pixel": "figure_pixel_mismatch",
+                "missing": "missing_figure_on_candidate",
+                "option": "option_figure_skipped",
+                "order": "figure_order_changed",
+                "extra": "figure_count_mismatch",
+                "weak_formula": "missing_figure_on_target",
+            }[case]
+            if case == "one_pixel":
+                assert sample["target_id"] == str(root.question_id)
+                assert (sample["differing_blocks"], sample["total_blocks"]) == (1, 64)
+        publication = publish_candidate(db, candidate=cand, paper_id=paper.id, job_id=job.id,
+                                        kind="active", embedding_version=None, copy_embedding=False)
+        assert (publication.question_id == root.question_id) == (case in ("pixels", "solution", "no_model"))
+        db.commit()

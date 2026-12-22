@@ -820,7 +820,7 @@ def test_semantic_bucket_index_covers_rewrites(sync_session_factory):
                 assert digest == semantic_bucket_md5(stem) == semantic_bucket_md5(group[0])
 
 
-def test_choice_image_content_is_part_of_identity(sync_session_factory, tmp_path, monkeypatch):
+def test_math_option_images_always_skip_automatic_merge(sync_session_factory, tmp_path, monkeypatch):
     _stub_enqueues(monkeypatch)
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
     with sync_session_factory() as db:
@@ -835,8 +835,8 @@ def test_choice_image_content_is_part_of_identity(sync_session_factory, tmp_path
             return _publish(db, paper=paper, job=job, candidate=cand)
 
         original, copy, different = publish(_PNG_1), publish(_PNG_1), publish(_PNG_2)
-        assert original.created_question and not copy.created_question and different.created_question
-        assert original.question_id == copy.question_id != different.question_id
+        assert original.created_question and copy.created_question and different.created_question
+        assert len({original.question_id, copy.question_id, different.question_id}) == 3
 
 
 def test_english_batch_does_not_lock_math_semantic_bucket(sync_session_factory):
@@ -847,3 +847,156 @@ def test_english_batch_does_not_lock_math_semantic_bucket(sync_session_factory):
         candidates = [_add_candidate(db, job, stem_text=f"Choose item {i}.", source_order=i) for i in (1, 2)]
         lock_import_identity(db, candidates)
         assert _get_ctx(db).locked_keys == {_lock_key_for_bucket("1"), _lock_key_for_bucket("2")}
+
+
+def _marked_png(*, transparent=False, mark=b"\x00\x00\x00", width=64, height=64):
+    """同一可见笔画的 RGB/RGBA 两种编码，支持改变一个像素或画布尺寸。"""
+    import struct
+    import zlib
+
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    white = bytes(4) if transparent else b"\xff" * 3
+    ink = mark + (b"\xff" if transparent else b"")
+    rows = [b"\0" + white * width] * height
+    rows[2] = b"\0" + white * 2 + ink + white * (width - 3)
+    rows[4] = b"\0" + (bytes(3) + (b"\xff" if transparent else b"")) * width
+    header = struct.pack(">IIBBBBB", width, height, 8, 6 if transparent else 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+
+
+def test_math_pixel_identity_conserves_sources_and_small_changes(sync_session_factory, tmp_path, monkeypatch):
+    _stub_enqueues(monkeypatch)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    with sync_session_factory() as db:
+        def publish(*images):
+            paper, job = _seed_paper_and_job(db)
+            figures = [_seed_image_figure(db, tmp_path, job_id=job.id, data=image, filename=f"{i}.png")
+                       for i, image in enumerate(images)]
+            cand = _add_candidate(db, job, stem_text="求区间内函数的零点个数。", figures=figures)
+            return _publish(db, paper=paper, job=job, candidate=cand), figures
+
+        a = _marked_png()
+        b = _marked_png(transparent=True)
+        c = _marked_png(mark=b"\xff\x00\x00")
+        assert a != b
+        root, orig = publish(a)
+        copy, stored = publish(b)
+        assert root.created_question and not copy.created_question and root.question_id == copy.question_id
+        assert db.get(Question, root.question_id).figures == orig
+        alias = db.scalar(select(Question).where(Question.merged_into_id == root.question_id)
+                          .execution_options(include_merged_questions=True))
+        assert alias.figures == stored
+        assert publish(c)[0].created_question
+        assert publish(_marked_png(width=32, height=128))[0].created_question
+        assert publish(a, c)[0].created_question
+        assert publish(c, a)[0].created_question
+        assert publish(a, _marked_png(width=9, height=17))[0].created_question
+        assert publish()[0].created_question
+        assert not publish(b, c)[0].created_question
+        db.commit()
+
+
+def test_non_math_retains_original_file_signatures(sync_session_factory, tmp_path, monkeypatch):
+    from app.services.questions.import_identity import verify_question_images
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    with sync_session_factory() as db:
+        _, job = _seed_paper_and_job(db, subject="english")
+        for transparent in (False, True):
+            raw = _marked_png(transparent=transparent)
+            fig = _seed_image_figure(db, tmp_path, job_id=job.id, data=raw, option_label="A")
+            q = Question(subject="english", created_by_job_id=job.id, figures=[fig])
+            assert verify_question_images(db, q) == (("A", sha256(raw).hexdigest()),)
+
+
+def test_math_alias_with_changed_mark_blocks_new_merge(sync_session_factory, tmp_path, monkeypatch):
+    from app.services.questions.figure_references import replace_question_figure_references_sync
+
+    _stub_enqueues(monkeypatch)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    with sync_session_factory() as db:
+        def publish():
+            paper, job = _seed_paper_and_job(db)
+            fig = _seed_image_figure(db, tmp_path, job_id=job.id, data=_marked_png())
+            c = _add_candidate(db, job, stem_text="如图，判断零点个数。", figures=[fig])
+            return _publish(db, paper=paper, job=job, candidate=c)
+
+        root = publish()
+        assert publish().question_id == root.question_id
+        db.commit()
+        alias = db.scalar(select(Question).where(Question.merged_into_id == root.question_id)
+                          .execution_options(include_merged_questions=True))
+        changed = _seed_image_figure(db, tmp_path, job_id=alias.created_by_job_id,
+                                     data=_marked_png(mark=b"\xff\xff\xff"))
+        alias.figures = [changed]
+        replace_question_figure_references_sync(db, question_id=alias.id, figures=alias.figures)
+        db.commit()
+        assert publish().created_question
+
+
+@pytest.mark.parametrize("kind", ["formula_asset", "question_render"])
+def test_metadata_kind_alone_cannot_hide_math_conditions(sync_session_factory, tmp_path, monkeypatch, kind):
+    _stub_enqueues(monkeypatch)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    with sync_session_factory() as db:
+        def publish(data):
+            paper, job = _seed_paper_and_job(db)
+            figures = []
+            if data:
+                fig = _seed_image_figure(db, tmp_path, job_id=job.id, data=data)
+                artifact = db.get(ProcessingArtifact, uuid.UUID(fig["artifact_id"]))
+                artifact.artifact_metadata = {"kind": kind}
+                figures.append(fig)
+            candidate = _add_candidate(db, job, stem_text="求参数的范围。", figures=figures)
+            return _publish(db, paper=paper, job=job, candidate=candidate)
+
+        assert publish(_marked_png()).created_question
+        assert publish(_marked_png(mark=b"\xff\xff\xff")).created_question
+        assert publish(None).created_question
+
+
+def test_local_pixel_changes_are_diagnostic_only():
+    from app.services.questions.figure_identity import figure_block_difference, math_image_fingerprint
+
+    a = math_image_fingerprint(_marked_png())
+    b = math_image_fingerprint(_marked_png(transparent=True))
+    c = math_image_fingerprint(_marked_png(mark=b"\xff\x00\x00"))
+    assert a and b and c
+    assert a.digest == b.digest != c.digest
+    assert figure_block_difference([a], [c]) == {"differing_blocks": 1, "total_blocks": 64}
+    assert figure_block_difference([a], [b]) == {"differing_blocks": 0, "total_blocks": 64}
+    assert figure_block_difference([a], [math_image_fingerprint(_marked_png(height=63))]) is None
+
+
+@pytest.mark.parametrize("tag", [b"acTL", b"eXIf"])
+def test_animation_and_orientation_are_not_flattened(tag):
+    import struct
+    import zlib
+
+    from app.services.questions.figure_identity import math_image_fingerprint
+
+    raw = _marked_png()
+    body = struct.pack(">II", 2, 0)
+    chunk = struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+    assert math_image_fingerprint(raw[:33] + chunk + raw[33:]) is None
+
+
+@pytest.mark.parametrize("color_type", [2, 3, 6])
+def test_oversized_math_png_is_not_reusable(sync_session_factory, tmp_path, monkeypatch, color_type):
+    import struct
+    import zlib
+
+    from app.services.questions.import_identity import verify_question_images
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    raw = _marked_png()
+    header = b"IHDR" + struct.pack(">IIBBBBB", 5000, 5000, 8, color_type, 0, 0, 0)
+    damaged = raw[:12] + header + struct.pack(">I", zlib.crc32(header)) + raw[33:]
+    with sync_session_factory() as db:
+        _, job = _seed_paper_and_job(db)
+        fig = _seed_image_figure(db, tmp_path, job_id=job.id, data=damaged)
+        q = Question(subject="math", created_by_job_id=job.id, figures=[fig])
+        assert verify_question_images(db, q) is None

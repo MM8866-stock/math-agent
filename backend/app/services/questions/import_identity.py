@@ -28,6 +28,13 @@ from app.models import (
 from app.services.composer_snapshots.storage import read_storage_bytes, validate_image
 from app.services.imports.limits import MAX_ASSET_BYTES
 from app.services.paper_composer.eligibility import explicit_high_school_math
+from app.services.questions.figure_identity import (
+    MathImageFingerprint,
+    figure_policy,
+    is_math_subject,
+    math_image_fingerprint,
+    png_over_math_pixel_limit,
+)
 from app.services.questions.merge_identity import (
     _skeleton_text,
     display_key,
@@ -89,8 +96,10 @@ class _ImportIdentityContext:
     prefetched_buckets: dict[str, list[tuple]] = field(default_factory=dict)
     # question_id -> list[figure join row]
     prefetched_fig_rows: dict[UUID, list] = field(default_factory=dict)
-    # (storage_key, sha256, size_bytes, mime_type) -> verified_ok
-    verified_files: dict[tuple[str, str, int, str], bool] = field(default_factory=dict)
+    # (storage_key, sha256, size_bytes, mime_type, math) -> (verified_ok, compact_pixel_fingerprint)
+    verified_files: dict[
+        tuple[str, str, int, str, bool], tuple[bool, MathImageFingerprint | None]
+    ] = field(default_factory=dict)
 
 
 @event.listens_for(Session, "pending_to_persistent")
@@ -169,15 +178,17 @@ def eligible_target_for(question: object, target: object) -> bool:
     return True
 
 
-def _validate_file_memoized(
+def _verified_image_digest(
     ctx: _ImportIdentityContext | None,
     *,
     storage_key: str,
     expected_sha256: str,
     expected_size: int,
     mime_type: str,
-) -> bool:
-    cache_key = (storage_key, expected_sha256, expected_size, mime_type)
+    math: bool,
+) -> tuple[bool, MathImageFingerprint | None]:
+    """一次读取内完成归属字节校验；常规单帧数学 PNG 同次生成紧凑像素/分块摘要。"""
+    cache_key = (storage_key, expected_sha256, expected_size, mime_type, math)
     if ctx is not None and cache_key in ctx.verified_files:
         return ctx.verified_files[cache_key]
     try:
@@ -186,18 +197,22 @@ def _validate_file_memoized(
             storage_key=storage_key,
             max_bytes=MAX_ASSET_BYTES,
         )
-        validate_image(
-            raw=data,
-            expected_sha256=expected_sha256,
-            expected_size=expected_size,
-            mime_type=mime_type,
-        )
-        ok = True
+        if math and png_over_math_pixel_limit(data):
+            # 未经解码校验的超限图不能仅凭文件摘要参与归并。
+            result: tuple[bool, MathImageFingerprint | None] = (False, None)
+        else:
+            validate_image(
+                raw=data,
+                expected_sha256=expected_sha256,
+                expected_size=expected_size,
+                mime_type=mime_type,
+            )
+            result = (True, math_image_fingerprint(data) if math else None)
     except BusinessError:
-        ok = False  # 缺件或存储校验失败只禁止复用，不能影响原发布门禁。
+        result = (False, None)  # 缺件或存储校验失败只禁止复用，不能影响原发布门禁。
     if ctx is not None:
-        ctx.verified_files[cache_key] = ok
-    return ok
+        ctx.verified_files[cache_key] = result
+    return result
 
 
 def batch_load_figure_rows(db: Session, question_ids: Iterable[UUID]) -> dict[UUID, list]:
@@ -251,18 +266,49 @@ def batch_load_artifact_rows(db: Session, artifact_ids: Iterable[UUID]) -> dict[
     return {row.id: row for row in rows}
 
 
-def verify_question_images(
+@dataclass(frozen=True)
+class VerifiedQuestionImage:
+    """已核验题干图：数学常规 PNG 含紧凑像素摘要与至多 8x8 分块哈希。"""
+
+    option_label: str | None
+    digest: str
+    width: int = 0
+    height: int = 0
+    blocks: tuple[str, ...] = ()
+
+
+def _verified_figure(
+    option_label: str | None,
+    *,
+    raw_sha256: str,
+    math: bool,
+    fingerprint: MathImageFingerprint | None,
+) -> VerifiedQuestionImage:
+    if math and fingerprint is not None:
+        return VerifiedQuestionImage(
+            option_label=option_label,
+            digest=fingerprint.digest,
+            width=fingerprint.width,
+            height=fingerprint.height,
+            blocks=fingerprint.blocks,
+        )
+    # 非数学、非安全格式、多帧、EXIF 或无法归一时保留校验过的原字节哈希。
+    return VerifiedQuestionImage(option_label=option_label, digest=raw_sha256)
+
+
+def inspect_question_images(
     db: Session,
     q: Question,
     *,
     ctx: _ImportIdentityContext | None = None,
     prefetched_refs: list | None = None,
     prefetched_artifacts: dict[UUID, object] | None = None,
-) -> tuple[tuple[str | None, str], ...] | None:
-    """核验正式题或待发布题的配图引用一致性与磁盘图像字节，返回有序题干图签名。"""
+) -> tuple[VerifiedQuestionImage, ...] | None:
+    """核验正式题或待发布题的配图引用一致性与真实字节，返回有序题干图详情。"""
     figures = q.figures if q.figures is not None else []
     if not isinstance(figures, list) or any(not isinstance(item, dict) for item in figures):
         return None
+    math = is_math_subject(q.subject)
     if not figures:
         if q.id is not None:
             refs = prefetched_refs if prefetched_refs is not None else batch_load_figure_rows(db, [q.id]).get(q.id, [])
@@ -274,7 +320,7 @@ def verify_question_images(
         refs = prefetched_refs if prefetched_refs is not None else batch_load_figure_rows(db, [q.id]).get(q.id, [])
         if len(refs) != len(figures):
             return None
-        result: list[tuple[str | None, str]] = []
+        result: list[VerifiedQuestionImage] = []
         for pos, (item, ref) in enumerate(zip(figures, refs, strict=True)):
             if (
                 pos != ref.position
@@ -297,15 +343,24 @@ def verify_question_images(
                 or not 0 < (ref.size_bytes or 0) <= MAX_ASSET_BYTES
             ):
                 return None
-            if not _validate_file_memoized(
+            verified, fingerprint = _verified_image_digest(
                 ctx,
                 storage_key=ref.storage_key,
                 expected_sha256=ref.sha256,
                 expected_size=ref.size_bytes,
                 mime_type=ref.mime_type,
-            ):
+                math=math,
+            )
+            if not verified:
                 return None
-            result.append((ref.option_label, ref.sha256))
+            result.append(
+                _verified_figure(
+                    ref.option_label,
+                    raw_sha256=ref.sha256,
+                    math=math,
+                    fingerprint=fingerprint,
+                )
+            )
         return tuple(result)
 
     # 待发布新题（尚无 q.id）：按 artifact_id 批量查一次元数据并验证磁盘字节。
@@ -335,21 +390,55 @@ def verify_question_images(
         if (
             row is None
             or row.import_job_id != q.created_by_job_id
+            or not isinstance(row.mime_type, str)
             or not row.mime_type.startswith("image/")
+            or not row.sha256
             or row.sha256 != row.checksum
+            or type(row.size_bytes) is not int
             or not 0 < row.size_bytes <= MAX_ASSET_BYTES
         ):
             return None
-        if not _validate_file_memoized(
+        verified, fingerprint = _verified_image_digest(
             ctx,
             storage_key=row.storage_key,
             expected_sha256=row.sha256,
             expected_size=row.size_bytes,
             mime_type=row.mime_type,
-        ):
+            math=math,
+        )
+        if not verified:
             return None
-        result.append((item.get("option_label"), row.sha256))
+        option_label = item.get("option_label")
+        result.append(
+            _verified_figure(
+                option_label,
+                raw_sha256=row.sha256,
+                math=math,
+                fingerprint=fingerprint,
+            )
+        )
     return tuple(result)
+
+
+def verify_question_images(
+    db: Session,
+    q: Question,
+    *,
+    ctx: _ImportIdentityContext | None = None,
+    prefetched_refs: list | None = None,
+    prefetched_artifacts: dict[UUID, object] | None = None,
+) -> tuple[tuple[str | None, str], ...] | None:
+    """核验配图引用一致性与真实字节，返回有序题干图签名。"""
+    details = inspect_question_images(
+        db,
+        q,
+        ctx=ctx,
+        prefetched_refs=prefetched_refs,
+        prefetched_artifacts=prefetched_artifacts,
+    )
+    if details is None:
+        return None
+    return tuple((item.option_label, item.digest) for item in details)
 
 
 def lock_import_identity(db: Session, candidates: Iterable[QuestionCandidate | Question]) -> None:
@@ -590,17 +679,42 @@ def deterministic_group_compatible(
     aliases: Sequence[Question],
     ctx: _ImportIdentityContext,
     fig_map: Mapping[UUID, list],
+    cand_images: tuple[tuple[str | None, str], ...] | None = None,
 ) -> bool:
-    """预筛与发布共用同一严格键。数学须逐项核验主记录和全部别名的题面。"""
+    """预筛与发布共用同一严格键。数学须逐项核验主记录和全部别名的题面与题图。"""
     if not eligible_target_for(question, target):
         return False
+    if is_math_subject(question.subject):
+        if cand_images is None:
+            cand_images = verify_question_images(db, question, ctx=ctx)
+        if cand_images is None or figure_policy(cand_images) == "option":
+            return False
+        target_images = verify_question_images(
+            db, target, ctx=ctx, prefetched_refs=fig_map.get(target.id, [])
+        )
+        if (
+            target_images is None
+            or figure_policy(target_images) == "option"
+            or target_images != cand_images
+        ):
+            return False
+        if _key(db, target, ctx=ctx, images_override=target_images) != cand_key:
+            return False
+        for alias in aliases:
+            alias_images = verify_question_images(
+                db, alias, ctx=ctx, prefetched_refs=fig_map.get(alias.id, [])
+            )
+            if (
+                alias_images is None
+                or figure_policy(alias_images) == "option"
+                or alias_images != cand_images
+            ):
+                return False
+            if _key(db, alias, ctx=ctx, images_override=alias_images) != cand_key:
+                return False
+        return True
     if _key(db, target, ctx=ctx, prefetched_refs=fig_map.get(target.id, [])) != cand_key:
         return False
-    if question.subject in ("math", "数学"):
-        return all(
-            _key(db, alias, ctx=ctx, prefetched_refs=fig_map.get(alias.id, [])) == cand_key
-            for alias in aliases
-        )
     if question.formulas != target.formulas and (question.formulas or target.formulas):
         return False
     answers = [
@@ -623,6 +737,9 @@ def _try_semantic_receipt_target(
         return None
     images = cand_images if cand_images is not None else verify_question_images(db, question, ctx=ctx)
     if images is None:
+        return None
+    if images:
+        # 数学含题干图或选项图只允许确定性像素规则，禁止消费语义回执。
         return None
     cand_hash = candidate_snapshot_hash(question, images)
     # 只取本题当前生效的回执，避免反复读取整卷输出或消费会话内缓存的旧结果。
@@ -710,7 +827,7 @@ def _try_semantic_receipt_target(
     ).all()
     fig_map = batch_load_figure_rows(db, [target.id, *(a.id for a in aliases)])
     target_images = verify_question_images(db, target, ctx=ctx, prefetched_refs=fig_map[target.id])
-    if target_images != images:
+    if target_images is None or target_images or target_images != images:
         return None
     target_keys = semantic_keys(target, images)
     if cand_keys.isdisjoint(target_keys):
@@ -773,6 +890,9 @@ def find_exact_target(db: Session, question: Question) -> tuple[Question, str] |
 
     cand_images = verify_question_images(db, question, ctx=ctx)
     if cand_images is None:
+        return None
+    if math and figure_policy(cand_images) == "option":
+        # 含选项图的数学候选直接跳过全部自动归并，确定性路径也不参与。
         return None
 
     if ids:
@@ -853,6 +973,7 @@ def find_exact_target(db: Session, question: Question) -> tuple[Question, str] |
                         aliases=aliases,
                         ctx=ctx,
                         fig_map=fig_map,
+                        cand_images=cand_images,
                     ):
                         if group is not None:
                             _remember_match(ctx, group, question, target, cand_images)
@@ -863,5 +984,8 @@ def find_exact_target(db: Session, question: Question) -> tuple[Question, str] |
                             else "normalized",
                         )
 
+    if math and cand_images:
+        # 含题干图的数学候选只走确定性像素规则，不消费语义凭证，也不回退模型。
+        return None
     # 确定性未命中时，仅在存在去重阶段语义凭证且锁内全量复核通过时关联。
     return _try_semantic_receipt_target(db, question, ctx=ctx, cand_images=cand_images)
