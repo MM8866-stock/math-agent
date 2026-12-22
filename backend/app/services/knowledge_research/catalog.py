@@ -1,4 +1,4 @@
-"""S5-B 发布字典。保留讲义证据与发现集统计，按原冻结字段编译规则。
+"""题族字典。S5-C 及既有研究默认读冻结版，v2 须显式选择。
 
 发布 JSONL 去掉 domain_name 和 empirical_s5b 后与签署的冻结数组逐条一致。
 冻结文件 SHA-256 为 4f055440d561bf96f76a4bbb1d4a4dae0a3108d5ed0f52e396e7ef75ff3ca0f3。
@@ -12,14 +12,16 @@ S0 历史分表、补解析和归并三个上游目录（含同批辅助文件�
 
 from pathlib import Path
 import re
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import NonNegativeInt, ValidationError, model_validator
+from pydantic import Field, NonNegativeInt, ValidationError, model_validator
 
 from .schemas import Name, Record
 
 DATA = Path(__file__).resolve().parents[2] / "data" / "knowledge"
 DICTIONARY = DATA / "s5b_20261220.jsonl"
+DICTIONARY_V2 = DATA / "families_v2.jsonl"
+Syllabus = Literal["in", "out", "unverified"]
 Status = Literal["reusable", "case", "observation", "handout_only"]
 
 
@@ -116,7 +118,9 @@ class Family(Record):
     phase: Name
     s3_frozen_status: Status | None = None
     s5b_frozen_status: Status
-    empirical_s5b: DiscoveryStats
+    empirical_s5b: DiscoveryStats = Field(
+        description="S5-B 冻结发现集的题干规则命中数，不代表考频。合并后仍为原 ID 的历史值。"
+    )
 
     @model_validator(mode="after")
     def consistent_stats(self) -> Self:
@@ -128,14 +132,44 @@ class Family(Record):
         return self
 
 
-def load_s5b(path: Path = DICTIONARY) -> tuple[dict[str, dict], list[dict], set[str]]:
-    """按原 assess_part_14m 的参数顺序返回索引、全部候选、可复用 ID。"""
+class SyllabusDetail(Record):
+    content: Name
+    syllabus: Syllabus
+    evidence: Name
+
+
+class FamilyV2(Family):
+    syllabus: Syllabus = Field(description="主题范围，部分方法的适用范围见 syllabus_details")
+    syllabus_details: tuple[SyllabusDetail, ...]
+    status: Status = Field(description="v2 复核状态，与历史冻结状态、课程范围独立")
+    question_numbers: tuple[Annotated[str, Field(pattern=r"^#[1-9]\d*$")], ...]
+    methods: tuple[Name, ...]
+    knowledge_tags: tuple[Name, ...]
+
+    @model_validator(mode="after")
+    def check_scope(self) -> Self:
+        if self.syllabus != "in" and not any(
+            item.syllabus == self.syllabus for item in self.syllabus_details
+        ):
+            raise ValueError("超纲或待确认题族须说明依据")
+        return self
+
+
+def load_s5b(
+    path: Path | None = None, *, version: Literal["v1", "v2"] = "v1"
+) -> tuple[dict[str, dict], list[dict], set[str]]:
+    """返回索引、全部候选、可复用 ID。version="v2" 不按课程范围过滤。"""
+    if version not in ("v1", "v2"):
+        raise ValueError(f"未知题族字典版本 {version}")
+    is_v2 = version == "v2"
+    path = path or (DICTIONARY_V2 if is_v2 else DICTIONARY)
+    schema = FamilyV2 if is_v2 else Family
     by_id = {}
     reusable = set()
     with path.open(encoding="utf-8") as source:
         for line, raw in enumerate(source, 1):
             try:
-                family = Family.model_validate_json(raw, strict=True)
+                family = schema.model_validate_json(raw, strict=True)
                 compiled = family.executable_rule.compile()
             except (ValidationError, re.error) as exc:
                 raise ValueError(f"{path.name} 第 {line} 行无效，{exc}") from exc
@@ -145,9 +179,12 @@ def load_s5b(path: Path = DICTIONARY) -> tuple[dict[str, dict], list[dict], set[
             by_id[key] = family.model_dump(mode="json", exclude_unset=True) | {
                 "_compiled": compiled
             }
-            if family.s5b_frozen_status == "reusable":
+            status = family.status if isinstance(family, FamilyV2) else family.s5b_frozen_status
+            if status == "reusable":
                 reusable.add(key)
-    if len(by_id) != 288 or len(reusable) != 276:
+    if is_v2 and len(by_id) != 251:
+        raise ValueError(f"v2 题族数量异常，共 {len(by_id)} 族")
+    if not is_v2 and (len(by_id) != 288 or len(reusable) != 276):
         raise ValueError(
             f"S5-B 题族数量异常，共 {len(by_id)} 族，可复用 {len(reusable)} 族"
         )
