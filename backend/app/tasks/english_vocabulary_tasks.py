@@ -6,7 +6,6 @@ from collections.abc import Callable
 import logging
 import uuid
 
-from sqlalchemy.exc import OperationalError
 
 from app.database import SyncSessionLocal
 from app.services.questions.english_vocabulary_store import (
@@ -72,27 +71,18 @@ def dispatch_question_english_vocabulary_refresh(
             "question_id": str(question_id),
         }
 
-    try:
-        with SyncSessionLocal() as session:
-            result = refresh_question_english_vocabulary(
-                session,
-                parsed_id,
-                force=force,
-            )
-            session.commit()
-            return {
-                "status": result.status,
-                "question_id": str(result.question_id),
-                "word_count": result.word_count,
-                "total_occurrences": result.total_occurrences,
-                "analyzer_version": result.analyzer_version,
-            }
-    except OperationalError as exc:
-        logger.warning(
-            "english vocabulary refresh database unavailable",
-            extra={"question_id": str(parsed_id), "error_type": type(exc).__name__},
+    # 没有自动重试或对账：数据库异常直接让任务失败留痕，由 backfill-english-vocabulary 补齐。
+    with SyncSessionLocal() as session:
+        result = refresh_question_english_vocabulary(
+            session,
+            parsed_id,
+            force=force,
         )
+        session.commit()
         return {
-            "status": "retry_later",
-            "question_id": str(parsed_id),
+            "status": result.status,
+            "question_id": str(result.question_id),
+            "word_count": result.word_count,
+            "total_occurrences": result.total_occurrences,
+            "analyzer_version": result.analyzer_version,
         }
