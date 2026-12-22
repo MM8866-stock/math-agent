@@ -1000,3 +1000,73 @@ def test_oversized_math_png_is_not_reusable(sync_session_factory, tmp_path, monk
         fig = _seed_image_figure(db, tmp_path, job_id=job.id, data=damaged)
         q = Question(subject="math", created_by_job_id=job.id, figures=[fig])
         assert verify_question_images(db, q) is None
+
+
+def _write_count_proofs(root, *pairs):
+    import json
+
+    from app.services.questions.import_identity import reviewed_figure_pair_digest
+
+    path = root / "dedup" / "reviewed_figure_pairs_v1.json"
+    path.parent.mkdir(exist_ok=True)
+    digests = [reviewed_figure_pair_digest(left, left[-1], right[-1]) for left, right in pairs]
+    path.write_text(json.dumps({"version": 1, "pairs": digests}))
+    return path
+
+
+def test_reviewed_counts_scoped_to_full_question_and_transaction(tmp_path, monkeypatch):
+    from app.services.questions.import_identity import (
+        _ImportIdentityContext,
+        deterministic_keys_match,
+        reviewed_figure_pair_digest,
+    )
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    base = ("math", "choice", ("甲",), (("A", "1"), ("B", "2")))
+    a, b = (None, "a" * 64), (None, "b" * 64)
+    left, right = (*base, ()), (*base, (a, b))
+    path = _write_count_proofs(tmp_path, (left, right))
+    ctx = _ImportIdentityContext(transaction=object())
+    assert deterministic_keys_match(ctx, right, left)
+    for key in ((*base, (b, a)), (*base, (a,)), (*base, (a, a))):
+        assert not deterministic_keys_match(ctx, left, key)
+    for other in (("math", "choice", ("乙",), base[3]), (*base[:3], base[3][::-1])):
+        assert not deterministic_keys_match(ctx, (*other, ()), (*other, (a, b)))
+    with pytest.raises(ValueError):
+        reviewed_figure_pair_digest(left, (), (("A", a[1]),))
+    with pytest.raises(ValueError):
+        reviewed_figure_pair_digest(left, (a,), (b,))
+    for bad in ('{', '{"version":true,"pairs":[]}', path.read_text().replace(']}', ', "bad"]}')):
+        path.write_text(bad)
+        assert not deterministic_keys_match(_ImportIdentityContext(transaction=object()), left, right)
+    assert deterministic_keys_match(ctx, left, right)
+    path.unlink()
+    assert not deterministic_keys_match(_ImportIdentityContext(transaction=object()), left, right)
+
+
+@pytest.mark.parametrize("same_job", [False, True])
+def test_count_proof_cannot_chain_through_an_alias(sync_session_factory, tmp_path, monkeypatch, same_job):
+    from app.services.questions.import_identity import _key
+
+    _stub_enqueues(monkeypatch)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    with sync_session_factory() as db:
+        def make(count, prior=None):
+            paper, job = (prior["paper"], prior["job"]) if prior else _seed_paper_and_job(db)
+            figures = [_seed_image_figure(db, tmp_path, job_id=job.id, data=_marked_png(width=20 + i),
+                                          filename=f"{i}.png") for i in range(count)]
+            cand = _add_candidate(db, job, stem_text="求函数的零点个数。", figures=figures or None,
+                                  source_order=2 if prior else 1)
+            q = Question(subject="math", question_type=cand.question_type, stem_text=cand.stem_text,
+                         figures=cand.figures, created_by_job_id=job.id)
+            return dict(paper=paper, job=job, candidate=cand), _key(db, q)
+
+        root, one = make(1)
+        empty, zero = make(0)
+        extra, two = make(2, empty if same_job else None)
+        _write_count_proofs(tmp_path, (one, zero), (one, two))
+        target = _publish(db, **root)
+        assert _publish(db, **empty).question_id == target.question_id
+        if not same_job:
+            db.commit()
+        assert _publish(db, **extra).created_question

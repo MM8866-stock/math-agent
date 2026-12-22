@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from hashlib import md5, sha256
 import json
+import logging
 import re
 from uuid import UUID
 
@@ -75,6 +76,8 @@ _SEMANTIC_BUCKET = text(f"{_SEMANTIC_BUCKET_SQL_EXPR} = md5(:bucket)")
 _SEMANTIC_BUCKET_ANY = text(f"{_SEMANTIC_BUCKET_SQL_EXPR} = ANY(:bucket_md5s)")
 _WORDING_DROP = str.maketrans("", "", "已知若试的值")
 _CTX_KEY = "_import_identity_ctx"
+_REVIEWED_PAIRS_KEY = "dedup/reviewed_figure_pairs_v1.json"
+_logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -88,6 +91,7 @@ class _ImportIdentityContext:
     """绑定到当前事务的轻量缓存：去重锁往返、批量分桶预取与磁盘题图核验记忆化。"""
 
     transaction: object
+    reviewed_figure_pairs: frozenset[str] | None = None
     locked_keys: set[int] = field(default_factory=set)
     # (import_job_id, target_id) -> 同一事务中本卷已通过锁内核验的归档
     verified_groups: dict[tuple[UUID, UUID], _VerifiedGroup] = field(default_factory=dict)
@@ -602,6 +606,64 @@ def _snapshot_hash(payload: dict) -> str:
     return sha256(raw.encode("utf-8")).hexdigest()
 
 
+def reviewed_figure_pair_digest(strict_key: tuple, left_images: tuple, right_images: tuple) -> str:
+    """绑定完整严格题面和两套有序图签名；短序列在前，只对不同张数的核图记录签发。"""
+    if (
+        len(strict_key) != 5
+        or not is_math_subject(strict_key[0])
+        or len(left_images) == len(right_images)
+        or any(figure_policy(side) not in ("none", "stem") for side in (left_images, right_images))
+    ):
+        raise ValueError("核图凭证仅适用于数学题干图张数不同的题对")
+    return _snapshot_hash({
+        "version": 1,
+        "identity": strict_key[:-1],
+        "ordered_images": sorted((left_images, right_images), key=len),
+    })
+
+
+def reviewed_figure_pairs(ctx: _ImportIdentityContext) -> frozenset[str]:
+    """每事务只读一次本地凭证。未配置或任一条损坏时整份停用，原严格规则仍可用。"""
+    if ctx.reviewed_figure_pairs is None:
+        try:
+            raw = read_storage_bytes(
+                storage_root=settings.STORAGE_ROOT, storage_key=_REVIEWED_PAIRS_KEY, max_bytes=4 * 1024 * 1024
+            )
+            payload = json.loads(raw.decode("utf-8"))
+            if (
+                not isinstance(payload, dict)
+                or set(payload) != {"version", "pairs"}
+                or type(payload["version"]) is not int
+                or payload["version"] != 1
+                or not isinstance(payload["pairs"], list)
+                or not all(isinstance(d, str) and re.fullmatch("[0-9a-f]{64}", d) for d in payload["pairs"])
+            ):
+                raise ValueError("核图凭证格式不合法")
+            ctx.reviewed_figure_pairs = frozenset(payload["pairs"])
+        except (BusinessError, ValueError, RecursionError) as exc:
+            if not isinstance(exc.__cause__, FileNotFoundError):
+                _logger.warning("本事务停用题图张数复核凭证：%s", type(exc).__name__)
+            ctx.reviewed_figure_pairs = frozenset()
+    return ctx.reviewed_figure_pairs
+
+
+def deterministic_keys_match(ctx: _ImportIdentityContext, left: tuple | None, right: tuple | None) -> bool:
+    """严格相等或有直接核图凭证；绝不由第三种图片组合推导等价。"""
+    if left is None or right is None or left[:-1] != right[:-1]:
+        return False
+    if not is_math_subject(left[0]):
+        return left == right
+    a, b = left[-1], right[-1]
+    if figure_policy(a) == "option" or figure_policy(b) == "option":
+        return False
+    if a == b:
+        return True
+    if len(a) == len(b):
+        return False
+    proofs = reviewed_figure_pairs(ctx)
+    return bool(proofs) and reviewed_figure_pair_digest(left, a, b) in proofs
+
+
 def candidate_snapshot_hash(q: Question, images: tuple) -> str:
     """绑定未经归一化的原题面，编辑答案、解析或派生资源不改变候选身份。"""
     return _snapshot_hash(_snapshot(q, images))
@@ -635,31 +697,42 @@ def _locked_history(
     aliases: Sequence[Question],
     fig_map: Mapping[UUID, list],
     images: tuple,
+    *,
+    semantic: bool = False,
 ) -> tuple[list[Question], _VerifiedGroup] | None:
-    """仅剔除本事务已验证且未漂移的同卷新增别名，旧组和新增题仍须逐张验图。"""
+    """快照始终使用各自的真实图签名，语义回执额外要求全组无图。"""
     group = ctx.verified_groups.get((question.created_by_job_id, target.id))
     added = group.new_aliases if group is not None else {}
     if not added.keys() <= {alias.id for alias in aliases}:
         return None
+    target_images = verify_question_images(db, target, ctx=ctx, prefetched_refs=fig_map[target.id])
+    if target_images is None or (semantic and target_images):
+        return None
+    has_images = bool(target_images or images)
     history = []
+    history_images = []
     for alias in aliases:
-        if verify_question_images(db, alias, ctx=ctx, prefetched_refs=fig_map[alias.id]) != images:
+        actual = verify_question_images(db, alias, ctx=ctx, prefetched_refs=fig_map[alias.id])
+        if actual is None or (semantic and actual):
             return None
+        has_images = has_images or bool(actual)
         if alias.id not in added:
             history.append(alias)
+            history_images.append((alias, actual))
         elif (
             alias.created_by_job_id != question.created_by_job_id
             or alias.quality_status != QuestionQuality.active
-            or _strict_identity(alias, images) is None
-            or (alias.version, candidate_snapshot_hash(alias, images)) != added[alias.id]
+            or _strict_identity(alias, actual) is None
+            or (alias.version, candidate_snapshot_hash(alias, actual)) != added[alias.id]
         ):
             return None
     baseline = compute_target_snapshot_hash(
-        target=target, target_images=images, aliases_with_images=[(alias, images) for alias in history]
+        target=target, target_images=target_images, aliases_with_images=history_images
     )
     if group is not None and group.baseline != baseline:
         return None
-    return history, group or _VerifiedGroup(baseline)
+    # 纯文字沿用已核验的同卷语义别名。含图组则连新增别名也须逐对验图，避免传递授权。
+    return (list(aliases) if has_images else history), group or _VerifiedGroup(baseline)
 
 
 def _remember_match(
@@ -687,31 +760,18 @@ def deterministic_group_compatible(
     if is_math_subject(question.subject):
         if cand_images is None:
             cand_images = verify_question_images(db, question, ctx=ctx)
-        if cand_images is None or figure_policy(cand_images) == "option":
+        if cand_images is None or figure_policy(cand_images) == "option" or cand_key[-1] != cand_images:
             return False
-        target_images = verify_question_images(
-            db, target, ctx=ctx, prefetched_refs=fig_map.get(target.id, [])
-        )
-        if (
-            target_images is None
-            or figure_policy(target_images) == "option"
-            or target_images != cand_images
-        ):
-            return False
-        if _key(db, target, ctx=ctx, images_override=target_images) != cand_key:
-            return False
-        for alias in aliases:
-            alias_images = verify_question_images(
-                db, alias, ctx=ctx, prefetched_refs=fig_map.get(alias.id, [])
-            )
-            if (
-                alias_images is None
-                or figure_policy(alias_images) == "option"
-                or alias_images != cand_images
-            ):
+        # 所有不同图序列须两两直接核过。相同图序列只去掉重复比较，逐题文件与题面仍分别校验。
+        variants = {cand_key}
+        for member in (target, *aliases):
+            key = _key(db, member, ctx=ctx, prefetched_refs=fig_map.get(member.id, []))
+            if key is None:
                 return False
-            if _key(db, alias, ctx=ctx, images_override=alias_images) != cand_key:
-                return False
+            if key not in variants:
+                if not all(deterministic_keys_match(ctx, known, key) for known in variants):
+                    return False
+                variants.add(key)
         return True
     if _key(db, target, ctx=ctx, prefetched_refs=fig_map.get(target.id, [])) != cand_key:
         return False
@@ -816,6 +876,11 @@ def _try_semantic_receipt_target(
             other_images = verify_question_images(db, other, ctx=ctx, prefetched_refs=other_fig_map[other.id])
             if other_images == images and not cand_keys.isdisjoint(semantic_keys(other, other_images)):
                 return None
+            if other_images and deterministic_keys_match(
+                ctx, _strict_identity(question, images), _strict_identity(other, other_images)
+            ):
+                # 已复核的有图主记录也构成歧义，不能用旧的纯文字回执绕过。
+                return None
 
     # PostgreSQL FOR SHARE 锁住全部归档别名，阻断并发编辑非键字段。
     aliases = db.scalars(
@@ -833,7 +898,7 @@ def _try_semantic_receipt_target(
     if cand_keys.isdisjoint(target_keys):
         return None
 
-    checked = _locked_history(db, ctx, question, target, aliases, fig_map, images)
+    checked = _locked_history(db, ctx, question, target, aliases, fig_map, images, semantic=True)
     if checked is None:
         return None
     history, group = checked
@@ -920,13 +985,10 @@ def find_exact_target(db: Session, question: Question) -> tuple[Question, str] |
                     or candidate.quality_status != QuestionQuality.active
                     or candidate.merged_into_id is not None
                     or not eligible_target_for(question, candidate)
-                    or _key(
-                        db,
-                        candidate,
-                        ctx=ctx,
-                        prefetched_refs=ctx.prefetched_fig_rows.get(candidate.id, []),
+                    or not deterministic_keys_match(
+                        ctx, key,
+                        _key(db, candidate, ctx=ctx, prefetched_refs=ctx.prefetched_fig_rows.get(candidate.id, [])),
                     )
-                    != key
                 ):
                     continue
                 if target is not None or candidate.id == question.id:
@@ -983,6 +1045,9 @@ def find_exact_target(db: Session, question: Question) -> tuple[Question, str] |
                             if target.content_fingerprint == question.content_fingerprint
                             else "normalized",
                         )
+                    if math and any(ref.role == "stem" for refs in fig_map.values() for ref in refs):
+                        # 无图候选的有图目标或别名未通过整组校验，不消费另一个主记录的语义回执。
+                        return None
 
     if math and cand_images:
         # 含题干图的数学候选只走确定性像素规则，不消费语义凭证，也不回退模型。

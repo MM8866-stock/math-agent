@@ -647,3 +647,89 @@ def test_math_figures_use_rules_only(sync_session_factory, tmp_path, monkeypatch
                                         kind="active", embedding_version=None, copy_embedding=False)
         assert (publication.question_id == root.question_id) == (case in ("pixels", "solution", "no_model"))
         db.commit()
+
+
+@pytest.mark.parametrize(("stored", "incoming", "revoke"), [(1, 0, False), (0, 1, False), (2, 1, False), (1, 2, True)])
+def test_reviewed_count_rules_at_preview_and_publish(
+    sync_session_factory, tmp_path, monkeypatch, stored, incoming, revoke
+):
+    from app.config import settings
+    from app.services.imports.stages.deduplicate import _prepare_candidate_proxy
+    from app.services.questions.import_identity import _key
+    from tests.test_import_identity import _marked_png, _seed_image_figure, _write_count_proofs
+
+    _stub_enqueues(monkeypatch)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    with sync_session_factory() as db:
+        def make(job, count):
+            c = _add_cand(db, job, stem_text="求函数的零点个数。", answer_text="2")
+            c.figures = [_seed_image_figure(db, tmp_path, job_id=job.id, data=_marked_png(width=20 + i),
+                                            filename=f"{i}.png") for i in range(count)] or None
+            db.flush()
+            return c
+
+        p0, j0 = _seed_job(db, "原卷", stage=ImportJobStage.routing)
+        original = make(j0, stored)
+        root = publish_candidate(db, candidate=original, paper_id=p0.id, job_id=j0.id,
+                                 kind="active", embedding_version=None, copy_embedding=False)
+        paper, job = _seed_job(db, "核图卷")
+        cand = make(job, incoming)
+        path = _write_count_proofs(tmp_path, (
+            _key(db, _prepare_candidate_proxy(original, paper=p0, job=j0)),
+            _key(db, _prepare_candidate_proxy(cand, paper=paper, job=job)),
+        ))
+        db.commit()
+        run_deduplicating(db, job.id)
+        db.refresh(job)
+        result = job.stage_outputs["deduplicating"]
+        assert not result["semantic_matches"]
+        assert result["stats"]["deterministic_ready"] == 1
+        assert result["stats"]["figure_diagnostics"]["figure_reviewed_count_match"] == 1
+        if revoke:
+            path.unlink()
+        db.commit()
+        publication = publish_candidate(db, candidate=cand, paper_id=paper.id, job_id=job.id,
+                                        kind="active", embedding_version=None, copy_embedding=False)
+        assert (publication.question_id == root.question_id) is not revoke
+
+
+def test_old_semantic_receipt_cannot_override_new_reviewed_target(sync_session_factory, tmp_path, monkeypatch):
+    from app.config import settings
+    from app.services.imports.stages.deduplicate import _prepare_candidate_proxy
+    from app.services.questions.import_identity import _key
+    from tests.test_import_identity import _marked_png, _seed_image_figure, _write_count_proofs
+
+    _stub_enqueues(monkeypatch)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+
+    class Gateway:
+        async def chat(self, **kwargs):
+            return _response()
+
+    with sync_session_factory() as db:
+        _seed_review_model(db)
+
+        def publish(c, p, j):
+            return publish_candidate(db, candidate=c, paper_id=p.id, job_id=j.id,
+                                     kind="active", embedding_version=None, copy_embedding=False)
+
+        p0, j0 = _seed_job(db, "文字卷", stage=ImportJobStage.routing)
+        text_root = publish(_add_cand(db, j0, stem_text="已知 $2x+1=5$，求 $x$。", answer_text="2"), p0, j0)
+        paper, job = _seed_job(db, "待查卷")
+        cand = _add_cand(db, job, stem_text="若 $x=2$，试求 $x$ 的值。", answer_text="2")
+        db.commit()
+        run_deduplicating(db, job.id, gateway=Gateway())
+        db.refresh(job)
+        assert job.stage_outputs["deduplicating"]["semantic_matches"]
+        p1, j1 = _seed_job(db, "有图卷", stage=ImportJobStage.routing)
+        new = _add_cand(db, j1, stem_text=cand.stem_text, answer_text="2")
+        new.figures = [_seed_image_figure(db, tmp_path, job_id=j1.id, data=_marked_png())]
+        image_root = publish(new, p1, j1)
+        assert image_root.created_question
+        _write_count_proofs(tmp_path, (
+            _key(db, _prepare_candidate_proxy(new, paper=p1, job=j1)),
+            _key(db, _prepare_candidate_proxy(cand, paper=paper, job=job)),
+        ))
+        db.commit()
+        result = publish(cand, paper, job)
+        assert result.question_id == image_root.question_id != text_root.question_id

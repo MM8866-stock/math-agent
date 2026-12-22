@@ -63,7 +63,9 @@ from app.services.questions.import_identity import (
     candidate_snapshot_hash,
     compute_target_snapshot_hash,
     deterministic_group_compatible,
+    deterministic_keys_match,
     eligible_target_for,
+    reviewed_figure_pairs,
     semantic_bucket_md5,
     semantic_keys,
     inspect_question_images,
@@ -696,7 +698,7 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
                 continue
             if any(isinstance(fig, dict) and fig.get("role") == "stem" for fig in proxy.figures or []):
                 figure_candidates += 1
-            elif model_target is None:
+            elif model_target is None and not reviewed_figure_pairs(ctx):
                 continue
             proxies.append((cand, proxy, semantic_bucket_md5(proxy.stem_text)))
             for fig in proxy.figures or []:
@@ -766,6 +768,7 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
                     continue
                 cand_keys = semantic_keys(proxy, cand_images)
                 det_hits: list[Question] = []
+                reviewed_target = None
                 semantic_hits: list[Question] = []
                 diff_reasons: set[str] = set()
                 best_block_diff: dict[str, int] | None = None
@@ -784,6 +787,14 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
                         continue
                     bq_imgs = tuple((item.option_label, item.digest) for item in bq_details)
                     if bq_imgs != cand_images:
+                        if (
+                            len(bq_imgs) != len(cand_images)
+                            and eligible_target_for(proxy, bq)
+                            and deterministic_keys_match(ctx, cand_formal, _key(db, bq, ctx=ctx, images_override=bq_imgs))
+                        ):
+                            det_hits.append(bq)
+                            reviewed_target = bq.id
+                            continue
                         if policy != "none" or bq_imgs:
                             reason = figure_difference_reason(cand_images, bq_imgs)
                             diff_reasons.add(reason)
@@ -825,15 +836,23 @@ def run_deduplicating(db: Session, job_id: uuid.UUID, *, gateway=None) -> list[Q
                         cand_images=cand_images,
                     ):
                         deterministic_ready += 1
-                        if policy != "none":
+                        if reviewed_target is not None or any(
+                            sum(ref.role == "stem" for ref in fig_rows_by_q[a.id]) != len(cand_images)
+                            for a in t_aliases
+                        ):
+                            _record_figure_diagnostic(
+                                "figure_reviewed_count_match", cand,
+                                figure_count=len(cand_images), target_id=str(t.id),
+                            )
+                        elif policy != "none":
                             _record_figure_diagnostic(
                                 "figure_deterministic_match", cand, figure_count=len(cand_images)
                             )
                         continue
-                    if policy != "none":
+                    if policy != "none" or reviewed_target is not None:
                         diff_reasons.add("figure_group_incompatible")
 
-                if policy != "none":
+                if policy != "none" or reviewed_target is not None:
                     # 数学含题干图（选项图已提前跳过）只允许确定性像素规则，禁止模型与语义回执。
                     figure_diagnostics["figure_no_hit"] += 1
                     reason = primary_figure_difference(diff_reasons) or "figure_no_deterministic_match"
