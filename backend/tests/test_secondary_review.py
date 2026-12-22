@@ -51,7 +51,7 @@ async def test_freeze_optional_role_independently(active_embedding_binding, db_s
     assert review["secondary_review_skip_reason"] is None
     assert binding["binding_id"] == str(secondary.id) != review["binding"]["binding_id"]
     assert binding["process_policy_version"] == 8
-    assert binding["request_parameters"]["max_attempts"] == 1
+    assert binding["request_parameters"]["max_attempts"] == 2
     assert binding["request_parameters"]["thinking_level"] == "off"
     mixed = deepcopy(frozen)
     mixed["ai_review"]["secondary_review"]["binding_id"] = review["binding"]["binding_id"]

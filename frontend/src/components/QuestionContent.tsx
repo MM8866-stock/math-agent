@@ -11,6 +11,7 @@ import { BlockMath, InlineMath } from 'react-katex'
 import { mayContainQuestionTable, parseQuestionTables } from '@/lib/question-tables'
 import { isOptionLabel, optionArray } from '@/lib/question-options'
 import { useAuth } from '@/lib/auth/AuthProvider'
+import { QuestionMath } from './QuestionMath'
 
 // 用 useSyncExternalStore 区分服务端与客户端首帧：服务端先输出纯文本，避免水合不一致。
 const subscribeToClient = () => () => {}
@@ -22,20 +23,24 @@ const serverSnapshot = () => false
 export const QuestionContent = memo(function QuestionContent({
   text,
   className = '',
+  legacySourceArcs = false,
+  legacySourceSqrtFraction = false,
 }: {
   text: string
   className?: string
+  legacySourceArcs?: boolean
+  legacySourceSqrtFraction?: boolean
 }) {
   const clientReady = useSyncExternalStore(subscribeToClient, clientSnapshot, serverSnapshot)
   const nodes = useMemo(() => {
     const blocks = clientReady && mayContainQuestionTable(text) ? parseQuestionTables(text) : null
-    if (!blocks) return renderMath(text)
+    if (!blocks) return renderMath(text, legacySourceArcs, legacySourceSqrtFraction)
     return blocks.map((block, index) => block.kind === 'text' ? (
-      <Fragment key={index}>{renderMath(block.text)}</Fragment>
+      <Fragment key={index}>{renderMath(block.text, legacySourceArcs, legacySourceSqrtFraction)}</Fragment>
     ) : (
       <div key={index} role="region" aria-label="题目数据表格" tabIndex={0} className="my-4 max-w-full overflow-x-auto rounded-md border border-slate-200">
         <table className="w-max min-w-full border-collapse text-sm">
-          {block.caption ? <caption className="p-2 text-left">{renderMath(block.caption)}</caption> : null}
+          {block.caption ? <caption className="p-2 text-left">{renderMath(block.caption, legacySourceArcs, legacySourceSqrtFraction)}</caption> : null}
           <tbody>
             {block.rows.map((row, rowIndex) => (
               <tr key={rowIndex}>
@@ -43,7 +48,7 @@ export const QuestionContent = memo(function QuestionContent({
                   const Cell = cell.header ? 'th' : 'td'
                   return (
                     <Cell key={cellIndex} colSpan={cell.colSpan} rowSpan={cell.rowSpan} className={`border border-slate-200 px-3 py-2 align-middle whitespace-nowrap ${cell.header ? 'bg-slate-50 font-semibold' : 'font-normal'} ${cellIndex === 0 ? 'text-left' : 'text-center'}`}>
-                      {renderMath(cell.text)}
+                      {renderMath(cell.text, legacySourceArcs, legacySourceSqrtFraction)}
                     </Cell>
                   )
                 })}
@@ -53,7 +58,7 @@ export const QuestionContent = memo(function QuestionContent({
         </table>
       </div>
     ))
-  }, [text, clientReady])
+  }, [text, clientReady, legacySourceArcs, legacySourceSqrtFraction])
   return <div className={`min-w-0 whitespace-pre-wrap ${className}`}>{nodes}</div>
 })
 
@@ -263,7 +268,7 @@ function escapeFillInUnderscores(source: string): string {
 // 按 $…$ / $$…$$ / \[…\] / \(…\) 切分文本，公式段交给 KaTeX，其余按纯文本还原。
 export const QUESTION_MATH_PATTERN = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$)/g
 
-function renderMath(text: string): ReactNode[] {
+function renderMath(text: string, legacySourceArcs: boolean, legacySourceSqrtFraction: boolean): ReactNode[] {
   const nodes: ReactNode[] = []
   let cursor = 0
 
@@ -272,7 +277,11 @@ function renderMath(text: string): ReactNode[] {
     const token = match[0]
     const block = token.startsWith('$$') || token.startsWith('\\[')
     const delimiterLength = token.startsWith('$') && !token.startsWith('$$') ? 1 : 2
-    const source = escapeFillInUnderscores(token.slice(delimiterLength, -delimiterLength))
+    const originalSource = escapeFillInUnderscores(token.slice(delimiterLength, -delimiterLength))
+    // 试卷题干的历史几何弧记号只在传给 KaTeX 时转换，原始 OCR 文本不变。
+    const arcSource = legacySourceArcs ? originalSource.replace(/(?<!\\)\\wideparen\{([A-Za-z]{2,3})\}/g, (_match, points: string) => '\\overset{\\frown}{' + points + '}') : originalSource
+    // 旧试卷的这个无歧义常量仅在显示时补齐分子分组，不改原字符串。
+    const source = legacySourceSqrtFraction && arcSource === String.raw`\frac\sqrt{2}{2}` ? String.raw`\frac{\sqrt{2}}{2}` : arcSource
     const end = index + token.length
     // 把紧贴行内公式的一对括号及其后的标点交给同一个换行单元。
     const left = text[index - 1]
@@ -281,14 +290,14 @@ function renderMath(text: string): ReactNode[] {
     if (start > cursor) nodes.push(unescapePlainText(text.slice(cursor, start)))
     cursor = end
     if (block) {
-      nodes.push(<BlockMath key={index} math={source} renderError={() => <code>{token}</code>} />)
+      nodes.push(<QuestionMath block key={index}><BlockMath math={source} renderError={() => <code>{token}</code>} /></QuestionMath>)
     } else {
-      const formula = <InlineMath key={index} math={source} renderError={() => <code>{token}</code>} />
+      const formula = <InlineMath math={source} renderError={() => <code>{token}</code>} />
       if (paired) {
         cursor += /[，。；：、！？,.;:!?]/.test(text[end + 1] ?? '') ? 2 : 1
-        nodes.push(<span className="math-phrase" key={index}>{left}{formula}{text.slice(end, cursor)}</span>)
+        nodes.push(<QuestionMath phrase key={index}>{left}{formula}{text.slice(end, cursor)}</QuestionMath>)
       } else {
-        nodes.push(formula)
+        nodes.push(<QuestionMath key={index}>{formula}</QuestionMath>)
       }
     }
   }

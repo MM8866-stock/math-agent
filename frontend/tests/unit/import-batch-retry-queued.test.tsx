@@ -244,6 +244,60 @@ describe('ImportList 展开详情排队重试提示', () => {
     expect(within(detail).queryByText(/已重新加入批次重试队列/)).toBeNull()
     expect(within(detail).getAllByText(/处理失败/).length).toBeGreaterThan(0)
   })
+
+  it('独立二审报错阻断在 embedding 阶段时，展示独立二审阶段标签、保留进度、红色报错原因与单一重试按钮，且查重与向量化保持未开始', () => {
+    const secondaryFailed = makeZjwJob({
+      batch_retry_queued: false,
+      stage: 'embedding',
+      error_code: 'AI_REVIEW_FAILED',
+      ai_review_retryable_count: 1,
+      retry_action: 'batch_item',
+      retry_target: {
+        batch_id: 'batch-1',
+        item_id: 'item-1',
+        failure_at: '2026-12-15T10:02:05Z',
+        requires_confirmation: false,
+        resumes_batch: true,
+      },
+      stage_states: {
+        extracting_questions: {
+          status: 'succeeded',
+          finished_count: 15,
+          question_count: 15,
+          started_at: '2026-12-15T10:00:05Z',
+          finished_at: '2026-12-15T10:01:05Z',
+        },
+        ai_review: {
+          status: 'failed',
+          finished_count: 8,
+          question_count: 15,
+          started_at: '2026-12-15T10:01:05Z',
+          finished_at: '2026-12-15T10:02:05Z',
+          error: {
+            code: 'AI_REVIEW_FAILED',
+            reason_code: 'ai_review_call_failed',
+            phase: 'secondary_review',
+            message: '独立二审报错（第 9 题）：独立审核上游返回 HTTP 503（不会自动切换其他模型）。流程已暂停并保留已完成审核进度，请排查或待服务恢复后重试失败阶段。',
+            retryable: true,
+          },
+        },
+      },
+    })
+    const view = toImportView(secondaryFailed)
+    expect(view.stageLabel).toBe('独立二审')
+    expect(view.stageDetail).toBe('已保留 8/15 题审核进度')
+
+    renderExpandedList(secondaryFailed)
+    const detail = screen.getByRole('region', { name: '任务详情' })
+    expect(within(detail).getByText('2. AI 图文核对').closest('li')?.textContent).toContain('处理失败')
+    expect(within(detail).getByText('3. 查重与分流').closest('li')?.textContent).toContain('未开始')
+    expect(within(detail).getByText('独立 AI 审核').closest('li')?.textContent).toContain('处理失败')
+    expect(within(detail).getByText('独立 AI 审核').closest('li')?.textContent).toContain('已保留 8/15 题审核进度')
+    expect(within(detail).getByText('向量化').closest('li')?.textContent).toContain('未开始')
+    expect(within(detail).getByText(/独立二审报错（第 9 题）：独立审核上游返回 HTTP 503/)).toBeVisible()
+    expect(within(detail).getByRole('button', { name: '重试失败阶段' })).toBeEnabled()
+    expect(within(detail).queryByRole('button', { name: '重新审核失败题' })).toBeNull()
+  })
 })
 
 describe('ImportSummary 兼容兜底口径', () => {

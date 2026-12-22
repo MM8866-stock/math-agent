@@ -161,72 +161,25 @@ def _add_cand(
     return c
 
 
-def test_parse_and_enforce_blocks_choice_letter_and_alias_hallucinations():
-    """下游防线必须拦截模型对选择题异字母及历史别名双答案冲突的错误 auto_merge（Codex C3）。"""
-    hallucinated_equiv = {
-        "choices": [
-            {
-                "finish_reason": "stop",
-                "message": {
-                    "content": json.dumps(
-                        {
-                            "stem_relation": "identical",
-                            "formula_status": "compatible",
-                            "answer_relation": "equivalent",
-                            "final_decision": "auto_merge",
-                            "reason": "误判A和B等价",
-                        }
-                    )
-                },
-            }
-        ]
-    }
-    opts = {"options": [{"label": "A", "text": "1"}, {"label": "B", "text": "2"}]}
-    verdict_choice = parse_and_enforce_import_verdict(
-        hallucinated_equiv,
-        [
-            {"question_type": "choice", "options_json": opts, "answer_text": "A"},
-            {"question_type": "choice", "options_json": opts, "answer_text": None},
-            {"question_type": "choice", "options_json": opts, "answer_text": "B"},  # 历史别名冲突
-        ],
-        question_type="choice",
-        options_json=opts,
-    )
-    assert verdict_choice.final_decision == "needs_human_review"
+def _response(**updates):
+    body = {"stem_relation": "identical", "final_decision": "auto_merge", "reason": "条件和设问一致"}
+    return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(body | updates)}}]}
 
-    hallucinated_no_dual = {
-        "choices": [
-            {
-                "finish_reason": "stop",
-                "message": {
-                    "content": json.dumps(
-                        {
-                            "stem_relation": "identical",
-                            "formula_status": "compatible",
-                            "answer_relation": "no_dual_answers",
-                            "final_decision": "auto_merge",
-                            "reason": "误报无双答案",
-                        }
-                    )
-                },
-            }
-        ]
-    }
-    verdict_dual = parse_and_enforce_import_verdict(
-        hallucinated_no_dual,
-        [
-            {"question_type": "subjective", "answer_text": "674"},
-            {"question_type": "subjective", "answer_text": None},
-            {"question_type": "subjective", "answer_text": "626"},  # 历史别名非空答案
-        ],
-        question_type="subjective",
-        options_json=None,
-    )
-    assert verdict_dual.final_decision == "needs_human_review"
+
+@pytest.mark.parametrize("relation", ["uncertain", "variant"])
+def test_contradictory_verdict_cannot_authorize_merge(relation):
+    verdict = parse_and_enforce_import_verdict(_response(stem_relation=relation))
+    assert verdict.final_decision == "needs_human_review"
+
+
+def test_old_or_incomplete_protocol_is_rejected():
+    for extra in ({"answer_relation": "equivalent"}, {"formula_status": "compatible"}, {"reason": "   "}):
+        with pytest.raises(ValueError):
+            parse_and_enforce_import_verdict(_response(**extra))
 
 
 def test_import_deduplicating_semantic_linking_and_lock_version_guard(sync_session_factory, monkeypatch):
-    """端到端测试：语义等价答案精准关联跳过 AI 补跑；并发改题或编辑候选均触发凭证失效（Codex C2）。"""
+    """端到端测试：数学和中文改写经复核关联并跳过 AI 补跑；并发改题或编辑候选均触发凭证失效（Codex C2）。"""
     calls = _stub_enqueues(monkeypatch)
 
     class FakeGateway:
@@ -237,10 +190,8 @@ def test_import_deduplicating_semantic_linking_and_lock_version_guard(sync_sessi
             self.calls += 1
             body = {
                 "stem_relation": "identical",
-                "formula_status": "compatible",
-                "answer_relation": "equivalent",
                 "final_decision": "auto_merge",
-                "reason": "区间与不等式写法完全等价",
+                "reason": "同解方程或同义问法，条件和设问均相同",
             }
             return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(body)}}]}
 
@@ -251,7 +202,7 @@ def test_import_deduplicating_semantic_linking_and_lock_version_guard(sync_sessi
 
         # 1. 底库已发布三道题
         p0, j0 = _seed_job(db, "底库卷", stage=ImportJobStage.routing)
-        q1_c = _add_cand(db, j0, stem_text="解不等式 $x^2-3x+2<0$。", answer_text="$(1,2)$", source_order=1)
+        q1_c = _add_cand(db, j0, stem_text="已知 $2x+1=5$，求 $x$。", answer_text="2", source_order=1)
         q2_c = _add_cand(db, j0, stem_text="解不等式 $x^2-5x+6<0$。", answer_text="$(2,3)$", source_order=2)
         q3_c = _add_cand(db, j0, stem_text="解不等式 $x^2-7x+12<0$。", answer_text="$(3,4)$", source_order=3)
         pub1 = publish_candidate(db, candidate=q1_c, paper_id=p0.id, job_id=j0.id, kind="active", embedding_version=None, copy_embedding=False)
@@ -262,9 +213,9 @@ def test_import_deduplicating_semantic_linking_and_lock_version_guard(sync_sessi
 
         # 2. 新卷导入两道语义等价题 + 1 道确定性同题（确定性同题不得耗费 LLM）
         p1, j1 = _seed_job(db, "新卷", stage=ImportJobStage.deduplicating)
-        c_sem1 = _add_cand(db, j1, stem_text="解不等式 $x^2-3x+2<0$。", answer_text="$1<x<2$", source_order=1)
-        c_sem2 = _add_cand(db, j1, stem_text="解不等式 $x^2-5x+6<0$。", answer_text="$2<x<3$", source_order=2)
-        c_det = _add_cand(db, j1, stem_text="解不等式 $x^{2}-7x+12<0$", answer_text="$(3,4)$", source_order=3)
+        c_sem1 = _add_cand(db, j1, stem_text="若 $x=2$，试求 $x$ 的值。", answer_text="故意不同", source_order=1)
+        c_sem2 = _add_cand(db, j1, stem_text="解不等式 x^2-5x+6<0。", answer_text="$2<x<3$", source_order=2)
+        c_det = _add_cand(db, j1, stem_text="解不等式 $x^{2}-7x+12<0$", answer_text="无关答案", source_order=3)
         db.commit()
 
         run_deduplicating(db, j1.id, gateway=gw)
@@ -279,6 +230,12 @@ def test_import_deduplicating_semantic_linking_and_lock_version_guard(sync_sessi
         # 3. 模拟并发改题（Codex C2）：在 deduplicating 之后、publish 之前，管理员修改了 q2 的题干！
         q2_main = db.get(Question, pub2.question_id, populate_existing=True)
         q2_main.stem_text = "解不等式 $x^2-5x+6>0$。"
+        db.commit()
+
+        # 仅修改候选的派生信息，复核回执仍应有效。
+        c_sem1.answer_text = "新答案"
+        c_sem1.solution_text = "新解析"
+        c_sem1.formulas = {"items": ["额外摘录"]}
         db.commit()
 
         # 4. 正式发布新卷
@@ -305,7 +262,7 @@ def test_import_deduplicating_semantic_linking_and_lock_version_guard(sync_sessi
 
         # 5. 后续试卷再导入与 q1 题面一致的新题（此时 q1 已挂有语义别名 c_sem1），去重阶段会带上历史别名核验并安全关联。
         p2, j2 = _seed_job(db, "第三卷", stage=ImportJobStage.deduplicating)
-        c_after = _add_cand(db, j2, stem_text="解不等式 $x^{2}-3x+2<0$", answer_text="$(1,2)$", source_order=1)
+        c_after = _add_cand(db, j2, stem_text="已知 $2x+1=5$，求 $x$。", answer_text="2", source_order=1)
         db.commit()
         run_deduplicating(db, j2.id, gateway=gw)
         assert gw.calls == 3
@@ -328,8 +285,6 @@ def test_same_paper_duplicate_semantic_candidates_and_bucket_uniqueness_guard(sy
             self.calls += 1
             body = {
                 "stem_relation": "identical",
-                "formula_status": "compatible",
-                "answer_relation": "equivalent",
                 "final_decision": "auto_merge",
                 "reason": "数学等价",
             }
@@ -347,9 +302,9 @@ def test_same_paper_duplicate_semantic_candidates_and_bucket_uniqueness_guard(sy
 
         # 同卷含两道完全相同的语义候选（针对 pub_a）与一道针对 pub_b 的语义候选。
         p1, j1 = _seed_job(db, "同卷重复语义卷", stage=ImportJobStage.deduplicating)
-        c_a1 = _add_cand(db, j1, stem_text="求方程 $x^2-9=0$ 的解。", answer_text="$3$ 或 $-3$", source_order=1)
-        c_a2 = _add_cand(db, j1, stem_text="求方程 $x^2-9=0$ 的解。", answer_text="$3$ 或 $-3$", source_order=2)
-        c_b1 = _add_cand(db, j1, stem_text="求方程 $x^2-16=0$ 的解。", answer_text="$4$ 或 $-4$", source_order=3)
+        c_a1 = _add_cand(db, j1, stem_text="求方程 x^2-9=0 的解。", answer_text="$3$ 或 $-3$", source_order=1)
+        c_a2 = _add_cand(db, j1, stem_text="求方程 x^2-9=0 的解。", answer_text="$3$ 或 $-3$", source_order=2)
+        c_b1 = _add_cand(db, j1, stem_text="求方程 x^2-16=0 的解。", answer_text="$4$ 或 $-4$", source_order=3)
         db.commit()
 
         run_deduplicating(db, j1.id, gateway=gw)
@@ -358,7 +313,7 @@ def test_same_paper_duplicate_semantic_candidates_and_bucket_uniqueness_guard(sy
         # 模拟在 deduplicating 之后、publish 之前，同桶并发插入第二条同骨架主记录 U（针对 pub_b）！
         u_q = Question(
             question_type=QuestionType.subjective,
-            stem_text="求方程 x^2-16=0 的解。",
+            stem_text="求方程 $$x^2-16=0$$ 的解。",
             answer_text="$x=\\pm 4$",
             content_fingerprint=uuid.uuid4().hex.ljust(64, "0"),
             subject="math",
@@ -400,8 +355,6 @@ def test_prefilter_alias_key_consistency_and_stale_worker_exception_isolation(sy
             self.calls += 1
             body = {
                 "stem_relation": "identical",
-                "formula_status": "compatible",
-                "answer_relation": "equivalent",
                 "final_decision": "auto_merge",
                 "reason": "语义一致",
             }
@@ -481,3 +434,302 @@ def test_prefilter_alias_key_consistency_and_stale_worker_exception_isolation(sy
         db.commit()
         with pytest.raises(ImportStageSuperseded):
             run_deduplicating(db, j3.id, gateway=gw)
+
+
+@pytest.mark.parametrize("action", ["accept", "uncertain", "stale", "edit", "rerun", "reorder", "unavailable", "running", "forged_alias", "error"])
+def test_option_equivalence_requires_current_approval(sync_session_factory, monkeypatch, action):
+    """只有最新肯定回执能授权等价选项，精确顺序、失败重跑和题面漂移都要复核。"""
+    _stub_enqueues(monkeypatch)
+    prompts = []
+
+    class Gateway:
+        async def chat(self, **kwargs):
+            prompts.append(kwargs["messages"][-1]["content"])
+            if action == "error":
+                raise ValueError("invalid_model_output")
+            if action == "uncertain":
+                return _response(stem_relation="uncertain", final_decision="needs_human_review")
+            if action == "rerun" and len(prompts) > 1:
+                return _response(stem_relation="variant", final_decision="distinct_variant")
+            return _response()
+
+    def options(a, b):
+        return {"options": [{"label": "A", "text": a}, {"label": "B", "text": b}]}
+
+    with sync_session_factory() as db:
+        if action != "unavailable":
+            _seed_review_model(db)
+        p0, j0 = _seed_job(db, "原卷", stage=ImportJobStage.routing)
+        common = dict(stem_text="下列哪个数大于 $2$？", question_type=QuestionType.choice)
+        q = _add_cand(db, j0, **common, options_json=options(r"$\sqrt{8}$", "$1$"), answer_text="A")
+        original = publish_candidate(db, candidate=q, paper_id=p0.id, job_id=j0.id, kind="active",
+                                     embedding_version=None, copy_embedding=False)
+        paper, job = _seed_job(db, "待查重卷")
+        a, b = r"$2\sqrt{2}$", "$1$"
+        opts = options(b, a) if action == "reorder" else options(a, b)
+        c = _add_cand(db, job, **common, options_json=opts, answer_text="B")
+        c.solution_text = "不应外发" * 4000
+        c.formulas = {"items": ["绝不能发给查重模型"]}
+        db.commit()
+        run_deduplicating(db, job.id, gateway=Gateway())
+        db.refresh(job)
+        output = job.stage_outputs["deduplicating"]
+        assert output["identity_version"] == "math-stem-v2"
+        assert len(prompts) == int(action not in ("reorder", "unavailable"))
+        for prompt in prompts:
+            body = json.loads(prompt[prompt.index("{"):])
+            assert set(body["candidate"]) == set(body["target"]) == {"stem_text", "options_json"}
+            assert body["candidate"]["options_json"] == opts
+            assert "不应外发" not in prompt and "绝不能发" not in prompt
+        assert bool(output["semantic_matches"]) == (action not in ("uncertain", "reorder", "unavailable", "error"))
+        if action == "error":
+            assert output["stats"]["skipped_errors"] == 1
+        elif action == "uncertain":
+            assert output["stats"]["semantic_uncertain"] == 1
+        elif action == "running":
+            job.stage_states = {"deduplicating": {"status": "running"}}
+        elif action == "forged_alias":
+            db.add(Question(**common, options_json=opts, subject="math", stage="高三",
+                            merged_into_id=original.question_id, created_by_job_id=job.id,
+                            content_fingerprint=uuid.uuid4().hex.ljust(64, "0"), quality_status=QuestionQuality.active))
+        elif action == "stale":
+            job.stage_outputs = {"deduplicating": {**output, "identity_version": "old"}}
+        elif action == "edit":
+            c.options_json = options(a, "$0$")
+        elif action == "rerun":
+            job.stage_states = {}
+            job.current_stage = ImportJobStage.deduplicating
+            db.commit()
+            run_deduplicating(db, job.id, gateway=Gateway())
+            db.refresh(job)
+            assert len(prompts) == 2
+            assert not job.stage_outputs["deduplicating"]["semantic_matches"]
+        db.commit()
+        result = publish_candidate(db, candidate=c, paper_id=paper.id, job_id=job.id, kind="active",
+                                   embedding_version=None, copy_embedding=False)
+        assert result.created_question == (action != "accept")
+        assert (result.question_id == original.question_id) == (action == "accept")
+        if action == "accept":
+            assert result.paper_question.source_evidence["match"] == "semantic"
+
+
+@pytest.mark.parametrize("semantic_first", [True, False])
+@pytest.mark.parametrize("drift", [True, False])
+def test_same_paper_mixed_tiers_are_order_independent(sync_session_factory, monkeypatch, semantic_first, drift):
+    from sqlalchemy import select
+
+    _stub_enqueues(monkeypatch)
+
+    class Gateway:
+        calls = 0
+
+        async def chat(self, **kwargs):
+            self.calls += 1
+            return _response()
+
+    with sync_session_factory() as db:
+        _seed_review_model(db)
+        p0, j0 = _seed_job(db, "原卷", stage=ImportJobStage.routing)
+        stem = "已知 $2x+1=5$，求 $x$。"
+        original = _add_cand(db, j0, stem_text=stem, answer_text="2")
+        root = publish_candidate(db, candidate=original, paper_id=p0.id, job_id=j0.id, kind="active",
+                                 embedding_version=None, copy_embedding=False)
+        paper, job = _seed_job(db, "同卷混合写法")
+        stems = [stem, "若 $x=2$，试求 $x$ 的值。"]
+        if semantic_first:
+            stems.reverse()
+        if not drift:
+            stems.append("若 $3x=6$，求 $x$。")
+        candidates = [_add_cand(db, job, stem_text=s, answer_text=str(i), source_order=i)
+                      for i, s in enumerate(stems, start=1)]
+        db.commit()
+        gateway = Gateway()
+        run_deduplicating(db, job.id, gateway=gateway)
+        assert gateway.calls == len(stems) - 1
+        lock_import_identity(db, candidates)
+        for i, candidate in enumerate(candidates):
+            with db.begin_nested():
+                result = publish_candidate(db, candidate=candidate, paper_id=paper.id, job_id=job.id,
+                                           kind="active", embedding_version=None, copy_embedding=False)
+                if i == 1 and drift:
+                    assert result.created_question and result.question_id != root.question_id
+                else:
+                    assert not result.created_question and result.question_id == root.question_id
+            if i == 0 and drift:
+                archived = db.scalar(select(Question).where(Question.merged_into_id == root.question_id)
+                                     .execution_options(include_merged_questions=True))
+                archived.stem_text = "已知 $x=7$，求 $x$。"
+                db.flush()
+        db.commit()
+
+
+@pytest.mark.parametrize("case", [
+    "pixels", "one_pixel", "wording", "option", "extra", "missing", "solution",
+    "no_model", "weak_formula", "order",
+])
+def test_math_figures_use_rules_only(sync_session_factory, tmp_path, monkeypatch, case):
+    from app.config import settings
+    from tests.test_import_identity import _marked_png, _seed_image_figure
+
+    _stub_enqueues(monkeypatch)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    calls = []
+
+    class Gateway:
+        async def chat(self, **kwargs):
+            calls.append(kwargs["messages"])
+            return _response()
+
+    with sync_session_factory() as db:
+        if case != "no_model":
+            _seed_review_model(db)
+
+        def make(job, incoming):
+            stem = "已知 $2x+1=5$，求 $x$。"
+            if incoming and case in ("wording", "solution"):
+                stem = "若 $x=2$，试求 $x$ 的值。"
+            opts = {}
+            if case == "option":
+                opts = dict(question_type=QuestionType.choice, options_json={
+                    "options": [{"label": "A", "text": "甲"}, {"label": "B", "text": "乙"}]})
+            c = _add_cand(db, job, stem_text=stem, answer_text="A", **opts)
+            data = (_marked_png(mark=b"\xff\x00\x00") if incoming and case == "one_pixel"
+                    else _marked_png(transparent=incoming))
+            figs = [_seed_image_figure(db, tmp_path, job_id=job.id, data=data,
+                                       role="solution" if case == "solution" else "stem",
+                                       option_label="A" if case == "option" else None)]
+            if incoming and case == "extra":
+                figs.append(_seed_image_figure(db, tmp_path, job_id=job.id, data=_marked_png(width=9, height=17),
+                                               filename="small.png"))
+            if case == "order":
+                figs.append(_seed_image_figure(db, tmp_path, job_id=job.id, data=_marked_png(mark=b"\xff\xff\xff"),
+                                               filename="second.png"))
+                if incoming:
+                    figs.reverse()
+            if case == "weak_formula" and incoming:
+                c.split_evidence = {
+                    "figure_refs": [{"artifact_id": figs[0]["artifact_id"], "figure_id": "f1", "source_part_id": "s"}],
+                    "asset_decisions": [{"figure_id": "f1", "kind": "formula", "transcription": "A"}],
+                }
+            c.figures = None if (incoming and case == "missing") or (not incoming and case == "weak_formula") else figs
+            db.flush()
+            return c
+
+        p0, j0 = _seed_job(db, "题图原卷", stage=ImportJobStage.routing)
+        root = publish_candidate(db, candidate=make(j0, False), paper_id=p0.id, job_id=j0.id,
+                                 kind="active", embedding_version=None, copy_embedding=False)
+        paper, job = _seed_job(db, "待查重卷")
+        cand = make(job, True)
+        db.commit()
+        run_deduplicating(db, job.id, gateway=Gateway())
+        db.refresh(job)
+        assert len(calls) == int(case == "solution")
+        result = job.stage_outputs["deduplicating"]
+        assert bool(result["semantic_matches"]) == (case == "solution")
+        assert result["stats"]["figure_candidates"] == int(case not in ("solution", "missing"))
+        assert result["stats"]["deterministic_ready"] == int(case in ("pixels", "no_model"))
+        if case in ("one_pixel", "missing", "option", "order", "extra", "weak_formula"):
+            assert result["stats"]["figure_diagnostics"]
+            sample = next(row for row in result["stats"]["figure_diagnostic_samples"]
+                          if row["candidate_id"] == str(cand.id))
+            assert sample["reason"] == {
+                "one_pixel": "figure_pixel_mismatch",
+                "missing": "missing_figure_on_candidate",
+                "option": "option_figure_skipped",
+                "order": "figure_order_changed",
+                "extra": "figure_count_mismatch",
+                "weak_formula": "missing_figure_on_target",
+            }[case]
+            if case == "one_pixel":
+                assert sample["target_id"] == str(root.question_id)
+                assert (sample["differing_blocks"], sample["total_blocks"]) == (1, 64)
+        publication = publish_candidate(db, candidate=cand, paper_id=paper.id, job_id=job.id,
+                                        kind="active", embedding_version=None, copy_embedding=False)
+        assert (publication.question_id == root.question_id) == (case in ("pixels", "solution", "no_model"))
+        db.commit()
+
+
+@pytest.mark.parametrize(("stored", "incoming", "revoke"), [(1, 0, False), (0, 1, False), (2, 1, False), (1, 2, True)])
+def test_reviewed_count_rules_at_preview_and_publish(
+    sync_session_factory, tmp_path, monkeypatch, stored, incoming, revoke
+):
+    from app.config import settings
+    from app.services.imports.stages.deduplicate import _prepare_candidate_proxy
+    from app.services.questions.import_identity import _key
+    from tests.test_import_identity import _marked_png, _seed_image_figure, _write_count_proofs
+
+    _stub_enqueues(monkeypatch)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    with sync_session_factory() as db:
+        def make(job, count):
+            c = _add_cand(db, job, stem_text="求函数的零点个数。", answer_text="2")
+            c.figures = [_seed_image_figure(db, tmp_path, job_id=job.id, data=_marked_png(width=20 + i),
+                                            filename=f"{i}.png") for i in range(count)] or None
+            db.flush()
+            return c
+
+        p0, j0 = _seed_job(db, "原卷", stage=ImportJobStage.routing)
+        original = make(j0, stored)
+        root = publish_candidate(db, candidate=original, paper_id=p0.id, job_id=j0.id,
+                                 kind="active", embedding_version=None, copy_embedding=False)
+        paper, job = _seed_job(db, "核图卷")
+        cand = make(job, incoming)
+        path = _write_count_proofs(tmp_path, (
+            _key(db, _prepare_candidate_proxy(original, paper=p0, job=j0)),
+            _key(db, _prepare_candidate_proxy(cand, paper=paper, job=job)),
+        ))
+        db.commit()
+        run_deduplicating(db, job.id)
+        db.refresh(job)
+        result = job.stage_outputs["deduplicating"]
+        assert not result["semantic_matches"]
+        assert result["stats"]["deterministic_ready"] == 1
+        assert result["stats"]["figure_diagnostics"]["figure_reviewed_count_match"] == 1
+        if revoke:
+            path.unlink()
+        db.commit()
+        publication = publish_candidate(db, candidate=cand, paper_id=paper.id, job_id=job.id,
+                                        kind="active", embedding_version=None, copy_embedding=False)
+        assert (publication.question_id == root.question_id) is not revoke
+
+
+def test_old_semantic_receipt_cannot_override_new_reviewed_target(sync_session_factory, tmp_path, monkeypatch):
+    from app.config import settings
+    from app.services.imports.stages.deduplicate import _prepare_candidate_proxy
+    from app.services.questions.import_identity import _key
+    from tests.test_import_identity import _marked_png, _seed_image_figure, _write_count_proofs
+
+    _stub_enqueues(monkeypatch)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+
+    class Gateway:
+        async def chat(self, **kwargs):
+            return _response()
+
+    with sync_session_factory() as db:
+        _seed_review_model(db)
+
+        def publish(c, p, j):
+            return publish_candidate(db, candidate=c, paper_id=p.id, job_id=j.id,
+                                     kind="active", embedding_version=None, copy_embedding=False)
+
+        p0, j0 = _seed_job(db, "文字卷", stage=ImportJobStage.routing)
+        text_root = publish(_add_cand(db, j0, stem_text="已知 $2x+1=5$，求 $x$。", answer_text="2"), p0, j0)
+        paper, job = _seed_job(db, "待查卷")
+        cand = _add_cand(db, job, stem_text="若 $x=2$，试求 $x$ 的值。", answer_text="2")
+        db.commit()
+        run_deduplicating(db, job.id, gateway=Gateway())
+        db.refresh(job)
+        assert job.stage_outputs["deduplicating"]["semantic_matches"]
+        p1, j1 = _seed_job(db, "有图卷", stage=ImportJobStage.routing)
+        new = _add_cand(db, j1, stem_text=cand.stem_text, answer_text="2")
+        new.figures = [_seed_image_figure(db, tmp_path, job_id=j1.id, data=_marked_png())]
+        image_root = publish(new, p1, j1)
+        assert image_root.created_question
+        _write_count_proofs(tmp_path, (
+            _key(db, _prepare_candidate_proxy(new, paper=p1, job=j1)),
+            _key(db, _prepare_candidate_proxy(cand, paper=paper, job=job)),
+        ))
+        db.commit()
+        result = publish(cand, paper, job)
+        assert result.question_id == image_root.question_id != text_root.question_id

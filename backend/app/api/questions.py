@@ -12,6 +12,7 @@ from app.models import Question, QuestionQuality, QuestionType
 from app.models.question import EnglishWrittenKind
 from app.services.questions.english_passage import ReadingPassage, question_passage_fields
 from app.schemas.question import QuestionPatch
+from app.schemas.textbook import TextbookDecision, TextbookModelResult, TextbookScope, TextbookState, TextbookView
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.services.papers.pilot import attach_question_pilot_solution
 from app.services.question_processing import jobs as processing_jobs
@@ -41,6 +42,9 @@ from app.tasks.question_embedding_tasks import (
     try_dispatch_embedding_refresh,
 )
 from app.utils.tracing import normalize_trace_id, trace_context
+from app.services.textbooks.decisions import apply_decision
+from app.services.textbooks.model_results import apply_model_result
+from app.services.textbooks.queries import textbook_views, unlinked
 
 router = APIRouter(prefix="/questions", tags=["questions"])
 
@@ -61,8 +65,11 @@ async def question_list(
     english_question_kind: EnglishWrittenKind | None = None,
     english_reading_passage: ReadingPassage | None = None,
     grade: str | None = None,
+    semester: str | None = None,
     exam_year: int | None = None,
+    exam_year_max: int | None = None,
     region: str | None = None,
+    school: str | None = Query(None, max_length=128),
     exam_type: str | None = None,
     source_title: str | None = Query(None, max_length=120),
     answer_text_status: TextPresence | None = None,
@@ -71,6 +78,10 @@ async def question_list(
     difficulty_state: MetadataState | None = None,
     quality_status: QuestionQuality | None = None,
     processing_status: Literal["pending", "queued", "running", "ready", "needs_review", "failed", "stale"] | None = None,
+    textbook_node: list[str] = Query(default_factory=list, max_length=134),
+    textbook_scope: TextbookScope = "primary",
+    textbook_state: TextbookState | None = None,
+    include_textbook_counts: bool = False,
     search_mode: Literal["keyword", "semantic"] = "keyword",
     sort_by: Literal["name", "created_at"] = "created_at",
     sort_order: Literal["asc", "desc"] = "desc",
@@ -89,8 +100,11 @@ async def question_list(
         english_question_kind=english_question_kind,
         english_reading_passage=english_reading_passage,
         grade=grade,
+        semester=semester,
         exam_year=exam_year,
+        exam_year_max=exam_year_max,
         region=region,
+        school=school,
         exam_type=exam_type,
         source_title=source_title,
         answer_text_status=answer_text_status,
@@ -99,6 +113,10 @@ async def question_list(
         difficulty_state=difficulty_state,
         quality_status=quality_status,
         processing_status=processing_status,
+        textbook_node=textbook_node,
+        textbook_scope=textbook_scope,
+        textbook_state=textbook_state,
+        include_textbook_counts=include_textbook_counts,
         search_mode=search_mode,
         sort_by=sort_by,
         sort_order=sort_order,
@@ -136,6 +154,31 @@ async def get_question(
         paper_id=paper_id,
         source_order=source_order,
     )
+    return result
+
+
+@router.put("/{question_id}/textbook", response_model=TextbookView)
+async def put_question_textbook(
+    question_id: uuid.UUID,
+    body: TextbookDecision,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    view = await apply_decision(db, question_id, body, identity)
+    await db.commit()
+    return view
+
+
+@router.post("/{question_id}/textbook/model-result")
+async def post_question_textbook_model_result(
+    question_id: uuid.UUID,
+    body: TextbookModelResult,
+    identity: Identity = Depends(require_admin),
+    db: AsyncSession = Depends(get_async_session),
+):
+    del identity
+    result = await apply_model_result(db, question_id, body)
+    await db.commit()
     return result
 
 
@@ -185,10 +228,11 @@ async def patch_question(
     paper_count = len((await question_papers(db, question.id))["items"])
     figures = await question_figure_values(db, question.id)
     passage = await question_passage_fields(db, question)
+    textbook = (await textbook_views(db, [question.id])).get(question.id) or unlinked()
     await db.commit()
     if vector_content_changed:
         _dispatch_vector_refresh(question)
-    return {**serialize_question(question, paper_count=paper_count, figures=figures), **passage}
+    return {**serialize_question(question, paper_count=paper_count, figures=figures), **passage, "textbook": textbook}
 
 
 class ProcessingRequest(BaseModel):

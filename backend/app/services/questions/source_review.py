@@ -19,6 +19,7 @@ import pymupdf
 from sqlalchemy import and_, case, event, false, func, inspect, or_, select, true
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.models import (
     AuditEvent,
     CandidateStatus,
@@ -55,7 +56,7 @@ from app.services.questions.import_identity import lock_import_identity
 from app.services.questions.option_figures import unbound_option_labels
 from app.services.imports.job_ownership import job_creator_id, initial_job_creator_clause
 from app.models.question import ENGLISH_WRITTEN_KINDS
-from app.services.subjects import frozen_job_subject, is_english_subject, same_subject
+from app.services.subjects import frozen_job_subject, is_english_subject, is_math_subject, same_subject
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.tracing import ensure_entity_trace
 from app.services.questions.embeddings import ensure_embedding_trace, mark_embedding_content_changed
@@ -127,9 +128,11 @@ def mineru_review_visibility(identity):
     """历史审核队列仍共享；新版未发布结果按任务所有者收窄。"""
 
     legacy = and_(
-        ~ImportJob.stage_inputs.has_key("recognition_review"),
-        or_(ImportJob.stage_inputs["pipeline_version"].astext.is_(None),
-            ImportJob.stage_inputs["pipeline_version"].astext.notin_((PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION))),
+        ImportJob.has_recognition_review_input.is_(False),
+        or_(
+            ImportJob.pipeline_version.is_(None),
+            ImportJob.pipeline_version.notin_((PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION)),
+        ),
     )
     role = getattr(getattr(identity, "role", None), "value", getattr(identity, "role", None))
     if role == "admin":
@@ -681,11 +684,13 @@ def review_only_originally_succeeded(job) -> bool:
     )
 
 
-def reviewable_job_clause():
-    """当前正式结果，或最新一份尚未替换正式关联的新版待审结果。"""
-
-    pending = and_(
-        or_(ImportJob.stage_inputs.has_key("recognition_review"), ImportJob.stage_inputs["pipeline_version"].astext.in_((PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION))),
+def reviewable_pending_clause():
+    """新版可审核待处理任务过滤条件（基于存储生成列，避免解压大 JSONB）。"""
+    return and_(
+        or_(
+            ImportJob.has_recognition_review_input.is_(True),
+            ImportJob.pipeline_version.in_((PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION)),
+        ),
         or_(
             ImportJob.status.in_((ImportJobStatus.running, ImportJobStatus.succeeded)),
             # 仅审核恢复临时排队不应让原本可见的待审结果消失；不能使原本
@@ -694,23 +699,20 @@ def reviewable_job_clause():
                 ImportJob.status == ImportJobStatus.queued,
                 ImportJob.cancel_requested.is_(False),
                 ImportJob.current_stage == ImportJobStage.embedding,
-                ImportJob.stage_states["ai_review_recovery"]["mode"].astext == "current_model_review_only",
-                ImportJob.stage_states["ai_review_recovery"]["status"].astext.in_(("pending", "running")),
-                ImportJob.stage_states["ai_review_recovery"]["original_job"]["status"].astext == "succeeded",
-                ImportJob.stage_states["ai_review_recovery"]["pipeline_finished_at"].astext.is_(None),
+                ImportJob.ai_review_recovery_active.is_(True),
             ),
         ),
         or_(
-            ImportJob.stage_states["routing"]["status"].astext.in_(("awaiting_human_review", "succeeded")),
+            ImportJob.routing_state_status.in_(("awaiting_human_review", "succeeded")),
             and_(
-                ~ImportJob.stage_inputs.has_key("ai_review"),
-                ImportJob.stage_states["extracting_questions"]["status"].astext == "succeeded",
+                ImportJob.has_ai_review_input.is_(False),
+                ImportJob.extracting_state_status == "succeeded",
             ),
         ),
         or_(
-            ImportJob.stage_inputs["pipeline_version"].astext == PIPELINE_ZJW_QUESTION,
-            ImportJob.stage_outputs["question_review"]["status"].astext.is_(None),
-            ImportJob.stage_outputs["question_review"]["status"].astext.in_((
+            ImportJob.pipeline_version == PIPELINE_ZJW_QUESTION,
+            ImportJob.question_review_output_status.is_(None),
+            ImportJob.question_review_output_status.in_((
                 "awaiting",
                 "pending",
                 "",
@@ -718,6 +720,12 @@ def reviewable_job_clause():
             )),
         ),
     )
+
+
+def reviewable_job_clause(*, paper_ids=None):
+    """当前正式结果，或最新一份尚未替换正式关联的新版待审结果。"""
+
+    pending = reviewable_pending_clause()
     from app.services.imports.crop_recovery_authority import manual_review_clause
     manual = manual_review_clause()
     latest = (
@@ -728,6 +736,12 @@ def reviewable_job_clause():
         .order_by(ImportJob.paper_id, *review_job_order())
         .correlate(None)
     )
+    if paper_ids is not None:
+        latest = latest.where(
+            ImportJob.paper_id == paper_ids
+            if isinstance(paper_ids, (uuid.UUID, str))
+            else ImportJob.paper_id.in_(paper_ids)
+        )
     return or_(ImportJob.id == Paper.current_result_job_id, ImportJob.id.in_(latest))
 
 
@@ -866,6 +880,7 @@ def publish_approved_candidate(db: Session, job, candidate, *, context=None) -> 
             system_approval=approval if system_decision else None,
             link_relation=False,
             source_context=context,
+            defer_textbook_enqueue=True,
         )
     except PublishingError as exc:
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
@@ -882,6 +897,11 @@ def publish_approved_candidate(db: Session, job, candidate, *, context=None) -> 
         question.reviewed_by = candidate.reviewed_by
     ensure_entity_trace(question, attribute="embedding_trace_id")
     question.reviewed_at = question.reviewed_at or datetime.now(timezone.utc)
+    if settings.TEXTBOOK_AUTO_LINK_ON_PUBLISH and is_math_subject(question.subject):
+        from app.services.textbooks.jobs import enqueue_on_publish_sync as enqueue_textbook
+
+        db.flush()
+        enqueue_textbook(db, question)
     return question
 
 

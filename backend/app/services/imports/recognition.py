@@ -449,6 +449,12 @@ async def _freeze_region_selection(
     from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
 
     secondary, secondary_reason = await _resolve_binding(db, SECONDARY_REVIEW_PURPOSE, images=True)
+    if isinstance(secondary, dict) and isinstance(secondary.get("request_parameters"), dict):
+        # 仅独立二审复核动作放开 1 次瞬时技术故障自动补试（共 2 次），不污染单题视觉重解析与元数据复核角色基线。
+        secondary = {
+            **secondary,
+            "request_parameters": {**secondary["request_parameters"], "max_attempts": 2},
+        }
     fields["ai_review"] = {
         "response_schema": TRANSCRIPTION_V7_SCHEMA,
         **({"resolution_policy": ZJW_RESOLUTION_POLICY} if uses_solution_locator(fields) else {}),

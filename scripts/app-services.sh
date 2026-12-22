@@ -5,6 +5,12 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# 本机启用远端托管代理（如已迁移至 meng-wsl）时，将启停、状态与交付重启委托给远端同步脚本，
+# 避免误杀本机转发隧道或在本机重复拉起服务；确需本机执行可设置 MATH_AGENT_FORCE_LOCAL=1。
+REMOTE_DELEGATE="${HOME}/.local/share/meng-wsl-autostart/sync-mathagent.sh"
+if [[ -z "${MATH_AGENT_FORCE_LOCAL:-}" && -x "${REMOTE_DELEGATE}" ]] && "${REMOTE_DELEGATE}" --matches-repo "${ROOT_DIR}"; then
+  exec "${REMOTE_DELEGATE}" --mode=app-services --repo="${ROOT_DIR}" "$@"
+fi
 BACKEND_DIR="${ROOT_DIR}/backend"
 FRONTEND_DIR="${ROOT_DIR}/frontend"
 RUNTIME_DIR="${ROOT_DIR}/.runtime"

@@ -227,12 +227,16 @@ def test_ready_combined_source_ceiling_and_six_question_lookahead(monkeypatch, a
     traffic = Traffic()
 
     async def handler(request):
-        kind = "image" if request.url.host == "staticzujuan.xkw.com" else "answer"
         if request.url.path == "/zujuan-api/base":
             return await traffic(request)
+        kind = "image" if request.url.host == "staticzujuan.xkw.com" else "answer"
+        check = request.url.path == "/zujuan-api/check_ques_parse"
         active[kind] += 1
         active["all"] += 1
-        for name in active:
+        if check:
+            active["json"] += 1
+            peaks["json"] = max(peaks["json"], active["json"])
+        for name in ("image", "answer", "all"):
             peaks[name] = max(peaks[name], active[name])
         if active["all"] == expected:
             entered.set()
@@ -244,16 +248,21 @@ def test_ready_combined_source_ceiling_and_six_question_lookahead(monkeypatch, a
         finally:
             active[kind] -= 1
             active["all"] -= 1
+            if check:
+                active["json"] -= 1
 
     fetcher = QuestionFetcher(transport=httpx.MockTransport(handler), resolver=Resolver())
     with closing(ready.ReadySourceWindow(fetcher, HEADER, tasks)) as source:
-        # 首次窗口占满；主识别还没有空位时，暂不扩到后两道题。
-        for _ in range(16):
+        # 源门对每个进程共享：滑动 1 秒最多放行 6 次新请求、授权检查 json 并发≤2，最后 6 题共 12 个资源
+        # 需要按秒分批放行，所以按真实时间驱动 poll 直到窗口取完，而不是假设固定 16 次 0.1 秒轮询够用。
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             assert not source.poll(0)
             if not source.pending and len(source.data) == 12:
                 break
-        assert peaks["all"] <= max(4, answer_limit)
+        assert peaks["all"] <= min(max(4, answer_limit), 6)
         assert peaks["image"] <= 4 and peaks["answer"] <= answer_limit
+        assert peaks["json"] <= 2
         assert traffic.calls["/zujuan-api/check_ques_parse"] == 6
         assert len(source.data) == 12
 
@@ -278,9 +287,10 @@ def _ready_waf_challenge_html() -> str:
 
 
 def test_ready_single_flight_waf_challenge_renews_once_and_reuses_cookie_across_window(monkeypatch):
-    """ReadySourceWindow 并发 6 题同时命中 WAF 挑战时仅触发 1 次离线续签，全部重试成功且后续请求复用新 Cookie。"""
+    """ReadySourceWindow 并发 2 题同时命中 WAF 挑战时仅触发 1 次离线续签，全部重试成功且后续请求复用新 Cookie。"""
     monkeypatch.setattr(question_fetch, "_CHALLENGE_RETRY_INTERVAL_SECONDS", 0.0)
-    monkeypatch.setenv("ZJW_ANSWER_PREFETCH_CONCURRENCY", "6")
+    # 授权检查走全局 json 通道（并发≤2），预取并发也收到 2，首波才会稳定凑成 2 题。
+    monkeypatch.setenv("ZJW_ANSWER_PREFETCH_CONCURRENCY", "2")
     stale_header = f"{HEADER}; acw_sc__v2=stale-v2; acw_tc=stale-tc"
     page_image_url = "https://zujuan.xkw.com/asset/fig7.png"
     pictures = {str(i): _png(40 + i) for i in range(10)}
@@ -328,9 +338,9 @@ def test_ready_single_flight_waf_challenge_renews_once_and_reuses_cookie_across_
             if wave_ready is None:
                 wave_ready = asyncio.Event()
             initial_wave_arrived += 1
-            if initial_wave_arrived >= 6:
+            if initial_wave_arrived >= 2:
                 wave_ready.set()
-            await asyncio.wait_for(wave_ready.wait(), timeout=2.0)
+            await asyncio.wait_for(wave_ready.wait(), timeout=5.0)
             return httpx.Response(
                 200,
                 text=_ready_waf_challenge_html(),
@@ -360,14 +370,15 @@ def test_ready_single_flight_waf_challenge_renews_once_and_reuses_cookie_across_
     )
     results = []
     with closing(ready.ReadySourceWindow(fetcher, stale_header, tasks)) as source:
-        while source.waiting:
+        deadline = time.monotonic() + 30
+        while source.waiting and time.monotonic() < deadline:
             results.extend(source.poll(2))
             assert not source.restricted.is_set()
         assert not source.restricted.is_set()
 
     assert sorted(item.question["source_order"] for item in results) == list(range(1, 9))
     assert runner_calls == 1
-    assert check_calls == 14  # 首波 6 题挑战 + 6 题重试 + 第 7/8 题直接成功
+    assert check_calls == 10  # 首波 2 题挑战 + 2 题重试 + 其余 6 题直接成功
     assert len(page_image_cookies) == 1
     assert "acw_sc__v2=fresh-v2" in page_image_cookies[0]
     assert "acw_tc=fresh-tc" in page_image_cookies[0]
@@ -378,7 +389,7 @@ def test_ready_single_flight_waf_challenge_renews_once_and_reuses_cookie_across_
 def test_ready_waf_challenge_failure_or_persistent_challenge_sets_restricted(monkeypatch, mode):
     """并发挑战续签失败或重试一次后仍受限时，仅调用 1 次 runner、抛 source_restricted 并置 restricted。"""
     monkeypatch.setattr(question_fetch, "_CHALLENGE_RETRY_INTERVAL_SECONDS", 0.0)
-    monkeypatch.setenv("ZJW_ANSWER_PREFETCH_CONCURRENCY", "4")
+    monkeypatch.setenv("ZJW_ANSWER_PREFETCH_CONCURRENCY", "2")
     initial_wave_arrived = 0
     wave_ready: asyncio.Event | None = None
     runner_calls = 0
@@ -410,9 +421,9 @@ def test_ready_waf_challenge_failure_or_persistent_challenge_sets_restricted(mon
                 if wave_ready is None:
                     wave_ready = asyncio.Event()
                 initial_wave_arrived += 1
-                if initial_wave_arrived >= 4:
+                if initial_wave_arrived >= 2:
                     wave_ready.set()
-                await asyncio.wait_for(wave_ready.wait(), timeout=2.0)
+                await asyncio.wait_for(wave_ready.wait(), timeout=5.0)
             return httpx.Response(
                 200,
                 text=_ready_waf_challenge_html(),

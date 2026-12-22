@@ -52,6 +52,42 @@ _shared_sync_url: str | None = None
 _shared_sync_session_factory = None
 _cleanup_plan_sql: str | None = None
 _cleanup_plan_meta: dict[str, object] | None = None
+_clean_baseline_slot_id: int | None = None
+_slot_guard_depth: int = 0
+_dirty_tracker_installed: bool = False
+_cleanup_sql_executions: int = 0
+_cleanup_sql_skipped: int = 0
+
+
+def _invalidate_clean_baseline() -> None:
+    global _clean_baseline_slot_id
+    _clean_baseline_slot_id = None
+
+
+@contextmanager
+def _preserve_clean_baseline_during_guard():
+    global _slot_guard_depth
+    _slot_guard_depth += 1
+    try:
+        yield
+    finally:
+        _slot_guard_depth -= 1
+
+
+def _ensure_dirty_tracker_installed() -> None:
+    """惰性挂载 SQLAlchemy Engine SQL 监听：非守卫窗口内的任何 SQL 立即废止干净基线标记。"""
+    global _dirty_tracker_installed
+    if _dirty_tracker_installed:
+        return
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    def _on_before_cursor_execute(conn, cursor, statement, parameters, context, executemany):
+        if _slot_guard_depth == 0:
+            _invalidate_clean_baseline()
+
+    event.listen(Engine, "before_cursor_execute", _on_before_cursor_execute)
+    _dirty_tracker_installed = True
 
 
 def _attr(name: str):
@@ -157,6 +193,7 @@ def _get_sync_session_factory():
 def _dispose_shared_sync_engine() -> None:
     global _shared_sync_engine, _shared_sync_url, _shared_sync_session_factory
     global _cleanup_plan_sql, _cleanup_plan_meta
+    _invalidate_clean_baseline()
     engine_to_dispose = _shared_sync_engine
     _shared_sync_engine = None
     _shared_sync_url = None
@@ -249,6 +286,7 @@ def _reset_test_schema(slot) -> None:
     global _cleanup_plan_sql, _cleanup_plan_meta
     from sqlalchemy import text
 
+    _invalidate_clean_baseline()
     _cleanup_plan_sql = None
     _cleanup_plan_meta = None
     with _attr("guarded_transaction")(slot, exclusive=True) as connection:
@@ -753,11 +791,24 @@ def _build_cleanup_plan(connection) -> tuple[str, dict[str, object]]:
 
 def _truncate_business_tables(slot, *, exclusive=True) -> None:
     global _cleanup_plan_sql, _cleanup_plan_meta
+    global _clean_baseline_slot_id, _cleanup_sql_executions, _cleanup_sql_skipped
 
-    with _attr("guarded_transaction")(slot, exclusive=exclusive) as connection:
-        if _cleanup_plan_sql is None:
-            _cleanup_plan_sql, _cleanup_plan_meta = _build_cleanup_plan(connection)
-        connection.exec_driver_sql(_cleanup_plan_sql)
+    _ensure_dirty_tracker_installed()
+    can_track = exclusive and hasattr(slot, "info") and isinstance(getattr(slot, "info", None), dict)
+    already_clean = can_track and _clean_baseline_slot_id == id(slot) and _cleanup_plan_sql is not None
+
+    with _preserve_clean_baseline_during_guard():
+        with _attr("guarded_transaction")(slot, exclusive=exclusive) as connection:
+            if already_clean:
+                _cleanup_sql_skipped += 1
+                return
+            _invalidate_clean_baseline()
+            if _cleanup_plan_sql is None:
+                _cleanup_plan_sql, _cleanup_plan_meta = _build_cleanup_plan(connection)
+            connection.exec_driver_sql(_cleanup_plan_sql)
+            _cleanup_sql_executions += 1
+    if can_track:
+        _clean_baseline_slot_id = id(slot)
 
 
 @pytest.fixture(autouse=True)
@@ -778,8 +829,9 @@ def isolate_model_call_history(request, monkeypatch):
     if "setup_database" in request.fixturenames:
         lease = request.getfixturevalue("setup_database")
         try:
-            with _attr("guarded_transaction")(lease):
-                pass
+            with _preserve_clean_baseline_during_guard():
+                with _attr("guarded_transaction")(lease):
+                    pass
         except Exception:
             request.session.shouldstop = "测试库锁已失效"
             raise
@@ -1114,3 +1166,17 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(getattr(pytest.mark, primary_tier))
         if is_slow and "slow" not in existing:
             item.add_marker(pytest.mark.slow)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_call(item):
+    """进入任一用例正文即废止干净基线标记（覆盖直连 asyncpg/psycopg2 等非 SQLAlchemy 路径）。"""
+    _invalidate_clean_baseline()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """会话结束时自动回收本进程按需构建的临时迁移模板库（纯单测不触发重依赖导入）。"""
+    _invalidate_clean_baseline()
+    mig = sys.modules.get("tests.migration_support")
+    if mig is not None and hasattr(mig, "cleanup_ephemeral_migration_templates"):
+        mig.cleanup_ephemeral_migration_templates()

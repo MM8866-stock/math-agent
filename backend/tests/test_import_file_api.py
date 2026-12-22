@@ -211,6 +211,51 @@ async def test_duplicate_pdf_upload_does_not_dispatch_a_second_pipeline(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("grade", ["高一", "高二", "高三"])
+async def test_english_pdf_freezes_source_and_prevents_other_subject_reuse(
+    unauthenticated_client, db_session, tmp_path, monkeypatch, grade,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    content = _pdf("Read the passage and answer questions 1 and 2.")
+    metadata = dict(subject="english", grade=grade, review_mode="automatic")
+    first = await _upload(unauthenticated_client, content, **metadata)
+    assert first.status_code == 202, first.text
+    paper = await db_session.get(Paper, first.json()["paper_id"])
+    job = await db_session.get(ImportJob, first.json()["job_id"])
+    assert (paper.subject, paper.stage, paper.grade, paper.region) == (
+        "english", "high_school", grade, "上海",
+    )
+    assert job.stage_inputs["subject"] == "english"
+    assert not job.stage_inputs["metadata_analysis"]["enabled"]
+    duplicate = await _upload(unauthenticated_client, content, **metadata)
+    assert duplicate.status_code == 200 and duplicate.json()["duplicate"]
+    before = await _counts(db_session)
+    conflict = await _upload(unauthenticated_client, content, subject="math")
+    assert conflict.status_code in (409, 422), conflict.text
+    other = "高二" if grade == "高一" else "高一"
+    mismatch = await _upload(unauthenticated_client, content, subject="english", grade=other)
+    assert mismatch.status_code in (409, 422), mismatch.text
+    assert await _counts(db_session) == before
+    await db_session.refresh(paper)
+    assert (paper.subject, paper.grade) == ("english", grade)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [
+    {}, {"grade": "初三"}, {"grade": "高一", "metadata_course_scope": "hs_required"},
+    {"grade": "高二", "region": "北京"}, {"grade": "高三", "stage": "middle_school"},
+])
+async def test_english_pdf_invalid_selection_never_creates_a_job(
+    unauthenticated_client, db_session, tmp_path, monkeypatch, extra,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    before = await _counts(db_session)
+    response = await _upload(unauthenticated_client, subject="english", **extra)
+    assert response.status_code == 422, response.text
+    assert await _counts(db_session) == before
+
+
+@pytest.mark.asyncio
 async def test_pdf_upload_accepts_custom_title_and_structured_fields(
     unauthenticated_client,
     db_session,

@@ -23,6 +23,7 @@ from app.api import question_figures as question_figures_api
 from app.api import questions as questions_api
 from app.api import reviews as reviews_api
 from app.api import settings as settings_api
+from app.api import textbooks as textbooks_api
 from app.config import settings
 from app.services.zjw.cookie_session import shutdown_interactive_logins
 from app.utils.errors import BusinessError, ErrorCode, error_response
@@ -77,6 +78,7 @@ app.include_router(question_figures_api.router, prefix="/api/v1")
 app.include_router(questions_api.router, prefix="/api/v1")
 app.include_router(reviews_api.router, prefix="/api/v1")
 app.include_router(question_metadata_api.router, prefix="/api/v1")
+app.include_router(textbooks_api.router, prefix="/api/v1")
 
 
 def _attach_zjw_no_store(request: Request, response: JSONResponse) -> JSONResponse:

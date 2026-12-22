@@ -484,7 +484,7 @@ def frozen(tmp_path, monkeypatch):
             )
         ],
     )
-    for name in c.SNAPSHOT_TABLES:
+    for name in c.QUERIES:
         with gzip.open(base / (name + ".jsonl.gz"), "xt", encoding="utf8") as f:
             for row in tables.get(name, []):
                 f.write(c.encode(row) + "\n")

@@ -102,7 +102,7 @@ export function PaperPilotList({ items, children }: {
       )}
       <ol className="space-y-3">
         {rows.map((row) => (
-          <li key={occurrence(row)} className={row.pilot_solution ? styles.card : 'rounded-lg border border-slate-200 p-4'}>
+          <li key={occurrence(row)} className={row.pilot_solution ? styles.card + ' question-math-layout' : 'question-math-layout rounded-lg border border-slate-200 p-4'}>
             {children(row)}
             {row.pilot_solution && (
               <PilotCard key={focused ? 'focused' : 'list'} questionId={row.question_id} pilot={row.pilot_solution} focused={focused} />

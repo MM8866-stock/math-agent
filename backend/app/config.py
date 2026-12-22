@@ -136,6 +136,11 @@ class Settings(BaseSettings):
     QUESTION_PROCESSING_AUTO_ON_PUBLISH: bool = False
 
     # 题目元数据分析：首版默认关闭。下列限额是待实测调整的安全默认值，不是性能承诺。
+    TEXTBOOK_MODEL_BINDING_ID: str = ""
+    TEXTBOOK_CONTENTS_SOURCE_DIR: Path | None = None
+    TEXTBOOK_AUTO_LINK_ON_PUBLISH: bool = False
+    TEXTBOOK_DAILY_MODEL_CALL_LIMIT: int = Field(default=0, ge=0, le=10000)
+
     METADATA_ANALYSIS_ENABLED: bool = False
     METADATA_MAX_CALLS_PER_RUN: int = Field(default=4, ge=1, le=20)
     METADATA_RUN_DEADLINE_SECONDS: int = Field(default=180, ge=10, le=3600)

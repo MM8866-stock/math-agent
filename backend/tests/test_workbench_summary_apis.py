@@ -5,8 +5,18 @@ from datetime import timedelta
 
 import pytest
 
-from app.models import CandidateStatus, ImportJob, ImportJobStatus, QuestionCandidate, QuestionType
+from app.api.dependencies import Identity, UserRole
+from app.models import (
+    CandidateStatus,
+    ImportBatch,
+    ImportJob,
+    ImportJobStatus,
+    ImportJobType,
+    QuestionCandidate,
+    QuestionType,
+)
 from app.services.imports.recognition import PIPELINE_MINERU_REGION
+from app.services.questions.paper_review import count_actionable_review_papers, list_papers
 from tests.test_review_api import _make_import
 
 
@@ -212,3 +222,115 @@ async def test_workbench_counts_aggregates_imports_and_actionable_reviews(client
         "active_jobs": 0,
         "review_actionable_papers": 1,
     }
+
+
+@pytest.mark.asyncio
+async def test_superseded_actionable_job_not_counted_after_newer_approved_job(client, db_session):
+    """同一试卷旧任务有待审题、但被更新的无待审题任务覆盖时，不应误算待处理计数。"""
+    paper, old_job = await _make_import(db_session)
+    old_job.status = ImportJobStatus.succeeded
+    old_job.stage_inputs = {"pipeline_version": PIPELINE_MINERU_REGION}
+    old_job.stage_states = {"extracting_questions": {"status": "succeeded"}}
+    db_session.add(
+        QuestionCandidate(
+            import_job_id=old_job.id,
+            source_order=1,
+            question_type=QuestionType.fill_blank,
+            stem_text="旧任务待审题",
+            status=CandidateStatus.review_required,
+            content_fingerprint="4" * 64,
+        )
+    )
+
+    newer_job = ImportJob(
+        batch_id=old_job.batch_id,
+        paper_id=paper.id,
+        job_type=ImportJobType.reparse,
+        status=ImportJobStatus.succeeded,
+        stage_inputs={"pipeline_version": PIPELINE_MINERU_REGION},
+        stage_states={"extracting_questions": {"status": "succeeded"}},
+        created_at=old_job.created_at + timedelta(seconds=1),
+    )
+    db_session.add(newer_job)
+    await db_session.flush()
+    paper.current_result_job_id = newer_job.id
+    db_session.add(
+        QuestionCandidate(
+            import_job_id=newer_job.id,
+            source_order=1,
+            question_type=QuestionType.fill_blank,
+            stem_text="新任务已通过题",
+            status=CandidateStatus.approved,
+            content_fingerprint="5" * 64,
+        )
+    )
+    await db_session.commit()
+
+    admin = Identity(user_id=uuid.uuid4(), role=UserRole.admin)
+    assert await count_actionable_review_papers(db_session, admin) == 0
+    papers_resp = await client.get("/api/v1/reviews/papers", params={"status": "actionable"})
+    assert papers_resp.status_code == 200
+    assert papers_resp.json()["total"] == 0
+    counts_resp = await client.get("/api/v1/imports/workbench-counts")
+    assert counts_resp.status_code == 200
+    assert counts_resp.json()["review_actionable_papers"] == 0
+
+
+@pytest.mark.asyncio
+async def test_non_admin_review_visibility_isolation_on_generated_projections(db_session):
+    """非管理员仅可见自己创建的未发布待审试卷与全员可见的已发布待审试卷。"""
+    owner_id = uuid.uuid4()
+    other_id = uuid.uuid4()
+
+    p_private, j_private = await _make_import(db_session)
+    j_private.job_type = ImportJobType.initial_import
+    j_private.status = ImportJobStatus.succeeded
+    j_private.stage_inputs = {"pipeline_version": PIPELINE_MINERU_REGION}
+    j_private.stage_states = {"extracting_questions": {"status": "succeeded"}}
+    p_private.current_result_job_id = None
+    batch_private = await db_session.get(ImportBatch, j_private.batch_id)
+    assert batch_private is not None
+    batch_private.created_by = owner_id
+    db_session.add(
+        QuestionCandidate(
+            import_job_id=j_private.id,
+            source_order=1,
+            question_type=QuestionType.choice,
+            stem_text="所有者未发布待审题",
+            status=CandidateStatus.review_required,
+            content_fingerprint="6" * 64,
+        )
+    )
+
+    p_published, j_published = await _make_import(db_session)
+    j_published.job_type = ImportJobType.initial_import
+    j_published.status = ImportJobStatus.succeeded
+    j_published.stage_inputs = {}
+    p_published.current_result_job_id = j_published.id
+    batch_published = await db_session.get(ImportBatch, j_published.batch_id)
+    assert batch_published is not None
+    batch_published.created_by = other_id
+    db_session.add(
+        QuestionCandidate(
+            import_job_id=j_published.id,
+            source_order=1,
+            question_type=QuestionType.choice,
+            stem_text="历史共享已发布待审题",
+            status=CandidateStatus.review_required,
+            content_fingerprint="7" * 64,
+        )
+    )
+    await db_session.commit()
+
+    owner_ident = Identity(user_id=owner_id, role=UserRole.user)
+    other_ident = Identity(user_id=other_id, role=UserRole.user)
+    admin_ident = Identity(user_id=uuid.uuid4(), role=UserRole.admin)
+
+    assert await count_actionable_review_papers(db_session, owner_ident) == 2
+    assert await count_actionable_review_papers(db_session, other_ident) == 1
+    assert await count_actionable_review_papers(db_session, admin_ident) == 2
+
+    other_list = await list_papers(db_session, other_ident, "actionable", 1, 20)
+    assert [item["paper_id"] for item in other_list["items"]] == [p_published.id]
+    owner_list = await list_papers(db_session, owner_ident, "actionable", 1, 20)
+    assert {item["paper_id"] for item in owner_list["items"]} == {p_private.id, p_published.id}

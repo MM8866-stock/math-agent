@@ -23,16 +23,19 @@ from app.models import (
     QuestionType,
 )
 from app.schemas.candidates import (
+    CandidateAiReviewRetryRequest,
     CandidatePatch,
     DuplicateLink,
     FigureSupplement,
+    PaperApproval,
+    RegenerateCandidate,
     RejectCandidate,
+    RejectionPatch,
+    ReparseCandidate,
     ReviewAction,
     ReviewBatch,
     SolutionFigureSelection,
 )
-from app.schemas.candidates import PaperApproval, RegenerateCandidate, RejectionPatch
-from app.schemas.candidates import ReparseCandidate
 from app.services.imports.files import StoredUpload, remove_stored_upload
 from app.services.questions.content_provenance import (
     candidate_content_provenance,
@@ -206,6 +209,34 @@ async def reparse_candidate(
     return await _candidate_detail(db, candidate, job=job)
 
 
+@router.post(
+    "/question-candidates/{candidate_id}/ai-review/retry",
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def retry_candidate_ai_review_endpoint(
+    candidate_id: uuid.UUID,
+    body: CandidateAiReviewRetryRequest,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """仅对当前未人工触碰的 AI 审核技术故障单题发起持久重审，不重跑同卷其他题目。"""
+    from app.api.imports import _dispatch_job
+    from app.services.imports.ai_review_recovery import retry_candidate_ai_review
+
+    job, should_dispatch = await retry_candidate_ai_review(
+        db, candidate_id=candidate_id, operation_id=body.operation_id, identity=identity,
+    )
+    if should_dispatch:
+        _dispatch_job(job.id, getattr(job, "trace_id", None))
+    return {
+        "candidate_id": candidate_id,
+        "import_job_id": job.id,
+        "operation_id": body.operation_id,
+        "queued": should_dispatch,
+        "status": job.status.value,
+    }
+
+
 @router.get("/reviews")
 async def list_reviews(
     route: str | None = None,
@@ -350,7 +381,12 @@ async def review_context(
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Candidate review context not found")
     candidate, paper, relation, question = row
     job = await db.get(ImportJob, candidate.import_job_id)
-    data = await _candidate_detail(db, candidate, job=job)
+    from app.services.imports.ai_review_recovery import can_retry_candidate_ai_review
+
+    can_retry_ai = await can_retry_candidate_ai_review(
+        db, candidate, job, identity=identity, paper=paper, linked=relation is not None,
+    )
+    data = await _candidate_detail(db, candidate, job=job, can_retry_ai_review=can_retry_ai)
     data["rejection_reason"] = await saved_advice(db, candidate)
     return {
         "candidate": data,
@@ -822,7 +858,7 @@ def _review_item(candidate, paper, relation, question):
         "review_route": "provisional" if provisional else "required",
         "status": candidate.status.value,
         "question_type": candidate.question_type.value,
-        "stem_text": presented["stem_text"] or "题干未能从原文恢复",
+        "stem_text": presented["stem_text"] or "识别结果格式异常，待重新识别或对照原图补录",
         "question_no": candidate.question_no,
         "paper_id": paper.id,
         "paper_title": paper.paper_title,
@@ -852,8 +888,8 @@ def _presentation(candidate: QuestionCandidate) -> dict:
 
 
 
-async def _candidate_detail(db, candidate, *, job):
-    data = _candidate(candidate, detail=True, job=job)
+async def _candidate_detail(db, candidate, *, job, can_retry_ai_review: bool | None = None):
+    data = _candidate(candidate, detail=True, job=job, can_retry_ai_review=can_retry_ai_review)
     if data["english_question_kind"] == READING:
         passage = await candidate_reading_passage(db, candidate)
         if passage:
@@ -861,7 +897,7 @@ async def _candidate_detail(db, candidate, *, job):
     return data
 
 
-def _candidate(candidate, *, detail=False, job=None):
+def _candidate(candidate, *, detail=False, job=None, can_retry_ai_review: bool | None = None):
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
     provenance = candidate_content_provenance(candidate)
     ai_review = serialize_ai_review(evidence.get("ai_review"))
@@ -893,6 +929,7 @@ def _candidate(candidate, *, detail=False, job=None):
     if job is not None:
         from app.services.questions.visual_reparse import can_reparse_candidate
         data["can_reparse"] = can_reparse_candidate(candidate, job)
+        data["can_retry_ai_review"] = bool(can_retry_ai_review) if can_retry_ai_review is not None else False
     data.update(regeneration_fields(candidate))
     if detail:
         # 保留旧审核对照的 evidence ABI，只过滤本次新增的来源与 AI 审核数据。

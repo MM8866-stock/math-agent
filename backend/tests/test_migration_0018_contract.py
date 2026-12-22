@@ -5,13 +5,10 @@ from pathlib import Path
 import uuid
 
 from alembic import command
-from alembic.config import Config
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from tests.migration_support import (
-    admin_database_url as _admin_database_url,
     current_migration_head as _current_migration_head,
-    execute_database_ddl as _execute_database_ddl,
     temporary_migration_database as _temporary_migration_database,
 )
 
@@ -255,25 +252,13 @@ def test_0018_embeddings_use_vector_and_exactly_one_owner(migrated_database):
 
 def test_0019_backfills_revision_for_existing_provider():
     """确认 0019 为既有 provider 回填修订记录。"""
-    admin_url = _admin_database_url()
-    admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    database_name = f"questionbank_provider_revision_{uuid.uuid4().hex}"
-    database_url = admin_url.set(database=database_name)
-    database_engine = None
-    database_created = False
     provider_id = uuid.uuid4()
     actor_id = uuid.uuid4()
 
-    try:
-        _execute_database_ddl(admin_engine, "CREATE DATABASE {}", database_name)
-        database_created = True
-        alembic_config = Config()
-        alembic_config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
-        alembic_config.set_main_option(
-            "sqlalchemy.url", database_url.render_as_string(hide_password=False)
-        )
-        command.upgrade(alembic_config, "0018_shared_bank_foundation")
-        database_engine = create_engine(database_url, pool_pre_ping=True)
+    with _temporary_migration_database(
+        "provider_revision",
+        target_revision="0018_shared_bank_foundation",
+    ) as (alembic_config, database_engine):
         with database_engine.begin() as connection:
             connection.execute(
                 text(
@@ -325,14 +310,6 @@ def test_0019_backfills_revision_for_existing_provider():
             "api_key_mask": "****1234",
             "created_by": actor_id,
         }
-    finally:
-        if database_engine is not None:
-            database_engine.dispose()
-        if database_created:
-            _execute_database_ddl(
-                admin_engine, "DROP DATABASE {} WITH (FORCE)", database_name
-            )
-        admin_engine.dispose()
 
 
 def test_0019_downgrade_rejects_import_job_snapshot_references():

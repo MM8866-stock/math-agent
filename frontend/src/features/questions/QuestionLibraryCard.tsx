@@ -11,7 +11,7 @@ import { QuestionContent } from '@/components/QuestionContent'
 import { EnglishGroupPreview, EnglishReadingPassageBadge } from '@/components/EnglishGroupContent'
 import type { QuestionDto } from '@/lib/api'
 import { resolveEnglishGroup } from '@/lib/english-group'
-import { isEnglishSubject, normalizeEnglishReadingPassage, subjectLabel, subjectQuestionTypeLabel, supportsAiSolution } from '@/lib/subjects'
+import { isEnglishSubject, normalizeEnglishReadingPassage, subjectLabel, subjectQuestionTypeLabel, supportsAiSolution, supportsMathTextbook } from '@/lib/subjects'
 import { toQuestionView, type QuestionSourceView } from '@/lib/view-models/questions'
 import type { StatusTone } from '@/lib/view-models/status'
 import { processingLabel } from '@/lib/view-models/question-processing'
@@ -33,6 +33,7 @@ interface QuestionLibraryCardProps {
   disabled: boolean
   onToggle: () => void
   onDelete?: () => void
+  bankQuery?: string
 }
 
 export function QuestionLibraryCard({
@@ -42,13 +43,16 @@ export function QuestionLibraryCard({
   disabled,
   onToggle,
   onDelete,
+  bankQuery,
 }: QuestionLibraryCardProps) {
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const view = toQuestionView(question)
   const subjectText = subjectLabel(question.subject, '')
   const showProcessing = supportsAiSolution(question.subject)
+  const showTextbook = supportsMathTextbook(question.subject)
   const primarySource = view.sources[0]
+  const detailHref = `/questions/${view.id}${bankQuery ? `?${new URLSearchParams({ bank: bankQuery })}` : ''}`
 
   useEffect(() => () => {
     if (copyTimer.current) clearTimeout(copyTimer.current)
@@ -152,7 +156,7 @@ export function QuestionLibraryCard({
           </label>
         ) : (
           <Link
-            href={`/questions/${view.id}`}
+            href={detailHref}
             aria-disabled={disabled || undefined}
             tabIndex={disabled ? -1 : undefined}
             onClick={(event) => {
@@ -163,6 +167,13 @@ export function QuestionLibraryCard({
             {stem}
           </Link>
         )}
+        {showTextbook && question.textbook?.state === 'linked' && (
+          <p className="mt-1 text-xs text-slate-700">
+            {question.textbook.source === 'ai' ? 'AI 关联' : '教材关联'}：
+            {Array.from(new Set(question.textbook.links.map((link) => link.display_path.at(-1)))).join('、')}
+          </p>
+        )}
+        {showTextbook && question.textbook?.state === 'skipped' && <p className="mt-1 text-xs text-slate-500">暂不关联教材</p>}
       </div>
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-2.5 text-xs">
@@ -194,7 +205,7 @@ export function QuestionLibraryCard({
           {!selecting ? (
             <>
               <Link
-                href={`/questions/${view.id}`}
+                href={detailHref}
                 aria-disabled={disabled || undefined}
                 tabIndex={disabled ? -1 : undefined}
                 onClick={(event) => {

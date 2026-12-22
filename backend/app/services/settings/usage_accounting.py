@@ -49,6 +49,7 @@ class ModelCallContext:
     trace_id: str | None = field(default_factory=get_trace_id)
     # 对不可幂等的计费识别，已发出但回执不确定时不能用备用请求代替对账。
     require_confirmed_failure: bool = False
+    max_output_tokens_cap: int | None = None
 
     def fallback_safe(self, error):
         if not self.require_confirmed_failure:

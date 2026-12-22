@@ -7,6 +7,7 @@ from typing import Literal, get_args
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Computed,
     DateTime,
@@ -16,9 +17,11 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    desc,
     func,
     event,
     select,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ENUM as PGEnum
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID as PG_UUID
@@ -63,6 +66,56 @@ class Question(Base):
     __table_args__ = (
         Index("idx_questions_content_fingerprint", "content_fingerprint"),
         Index("idx_questions_merged_into", "merged_into_id"),
+        Index(
+            "idx_questions_provisional",
+            "id",
+            postgresql_where=text("quality_status = 'provisional'"),
+        ),
+        Index(
+            "idx_questions_active_created",
+            desc("created_at"),
+            desc("id"),
+            postgresql_where=text("merged_into_id IS NULL"),
+        ),
+        Index(
+            "idx_questions_active_subject_type_created",
+            "subject",
+            "question_type",
+            desc("created_at"),
+            desc("id"),
+            postgresql_where=text("merged_into_id IS NULL"),
+        ),
+        Index(
+            "idx_questions_active_text_flags",
+            "has_answer_text",
+            "has_solution_text",
+            desc("created_at"),
+            desc("id"),
+            postgresql_where=text("merged_into_id IS NULL"),
+        ),
+        Index(
+            "idx_questions_active_knowledge_state",
+            "knowledge_applicability",
+            "knowledge_review_status",
+            desc("created_at"),
+            desc("id"),
+            postgresql_where=text("merged_into_id IS NULL"),
+        ),
+        Index(
+            "idx_questions_active_difficulty_state",
+            "difficulty_applicability",
+            "difficulty_review_status",
+            desc("created_at"),
+            desc("id"),
+            postgresql_where=text("merged_into_id IS NULL"),
+        ),
+        Index(
+            "idx_questions_options_trgm",
+            "options_search_text",
+            postgresql_using="gin",
+            postgresql_ops={"options_search_text": "gin_trgm_ops"},
+            postgresql_where=text("options_search_text IS NOT NULL"),
+        ),
         CheckConstraint("merged_into_id <> id", name="ck_questions_no_self_merge"),
         CheckConstraint(
             "english_question_kind IS NULL OR (subject = 'english' AND "
@@ -191,6 +244,27 @@ class Question(Base):
         Computed(
             "to_tsvector('simple', coalesce(stem_text, ''))", persisted=True
         ),
+    )
+    has_answer_text: Mapped[bool] = mapped_column(
+        Boolean,
+        Computed(
+            r"COALESCE(length(btrim(answer_text, E'\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000')), 0) > 0",
+            persisted=True,
+        ),
+        nullable=False,
+    )
+    has_solution_text: Mapped[bool] = mapped_column(
+        Boolean,
+        Computed(
+            r"COALESCE(length(btrim(solution_text, E'\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000')), 0) > 0",
+            persisted=True,
+        ),
+        nullable=False,
+    )
+    options_search_text: Mapped[str | None] = mapped_column(
+        Text,
+        Computed("question_options_search_text(options_json)", persisted=True),
+        nullable=True,
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     __mapper_args__ = {"version_id_col": version}

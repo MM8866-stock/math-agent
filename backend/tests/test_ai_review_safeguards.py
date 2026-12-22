@@ -23,8 +23,10 @@ from app.services.imports.ai_review_safeguards import (
 def test_validate_repair_corrections_accepts_valid_latex_currency_and_plain_tab():
     validate_repair_corrections({
         "stem_text": (
-            r"价格为 $100元，且另一件价格为 $100，求 $2 + 3$ 与 $x+1$。已知 $f(x)=\left(\frac{1}{2}\right)^x$，"
+            r"价格为 $100元，且另一件价格为 $100，另有 $12.50. 与 $1,000元，求 $2 + 3$ 与 $x+1$。已知 $f(x)=\left(\frac{1}{2}\right)^x$，"
             r"求 $\$100$ 元在 $\{a, b\}$ 下的值，且 $x \leftarrow 1$，以及 \(a+b=1\) 和 \[c=2\]。"
+            r"编号为 $01,02,\cdots,50$，取 $1, 2, 3$ 与 $0, 1$；"
+            r"①长度为 $1.7\mathrm{cm}$；②面积为 $1.1\mathrm{cm}^2$；③体积为 $0.3\mathrm{cm}^3$；棱长为 $1\mathrm{cm}$。"
             "普通文本中的制表符 A\tanswer 不应误判。"
         ),
         "solution_text": r"$$\begin{aligned}a &= 1\\\left(x+1\right) &= 2\end{aligned}$$",

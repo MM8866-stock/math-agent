@@ -159,3 +159,71 @@ def test_execution_budget_does_not_invalidate_successful_cache(monkeypatch):
     monkeypatch.setattr(pipeline, "_VISION_TIMEOUT_SECONDS", 900)
     assert pipeline._input_fingerprint({"bundle_hash": "same"}, "hash", inputs) == fingerprint
     assert inputs["extract_binding"]["request_parameters"]["timeout_seconds"] == 120
+
+
+def test_backslash_escape_retry_feedback_pinpoints_offset_without_leaking_upstream_text(monkeypatch):
+    """反斜杠漏双写转义触发第 2 次重试时，提示精确字符坐标与转义规则，且不泄露任何上游原文。"""
+    calls = []
+
+    def invoke(correction):
+        calls.append(correction)
+        if correction is None:
+            return parse_question_response(envelope('{"stem_markdown":"PRIVATE $(i=1,2,3,\\cdots)$"}'))
+        return parse_question_response(envelope('{"stem_markdown":"$(i=1,2,3,\\\\cdots)$"}'))
+
+    monkeypatch.setattr(pipeline, "validate_visual_result", lambda bundle, raw, **kwargs: raw)
+    result = pipeline._recognize_prepared({"figure_assets": []}, invoke, source_order=11, edition="student")
+    assert result["stem_markdown"] == "$(i=1,2,3,\\cdots)$"
+    assert len(calls) == 2 and calls[0] is None and isinstance(calls[1], str)
+    assert "第 1 行第" in calls[1] and "字符偏移" in calls[1]
+    assert "反斜杠" in calls[1] and "\\\\cdots" in calls[1]
+    assert "PRIVATE" not in calls[1]
+
+
+def test_format_retry_temporarily_enables_lightweight_thinking_when_supported(monkeypatch):
+    """常规首轮保持 off 思考档位；格式纠错重试时在模型支持范围内临时升至 low 打破零温度死循环。"""
+    model = SimpleNamespace(
+        api_url="https://model.example", api_key="test-key", model_name="test-model",
+        api_path="/chat/completions", timeout_seconds=120,
+        max_output_tokens=4096, api_style="chat_completions", custom_headers={},
+        thinking_level="off",
+        thinking_levels=("off", "minimal", "low", "medium", "high", "max"),
+    )
+    job = SimpleNamespace(stage_inputs={"extract_binding": {}}, cancel_requested=False, status="running")
+    db = SimpleNamespace(get=lambda *_args, **_kwargs: job)
+    monkeypatch.setattr(pipeline, "load_frozen_model", lambda *_args, **_kwargs: model)
+    prepared = {"bundle": {"question_key": "q0011", "parts": [], "figure_assets": []}, "images": [], "assets": []}
+
+    first_req = pipeline._build_vision_request(db, "job", prepared, correction=None)
+    retry_req = pipeline._build_vision_request(db, "job", prepared, correction="单题视觉识别响应格式无效")
+
+    assert first_req["thinking_level"] == "off"
+    assert retry_req["thinking_level"] == "low"
+    assert model.thinking_level == "off"
+
+
+def test_review_item_empty_stem_uses_accurate_format_fallback_copy():
+    """列表摘要在题干为空时返回准确的格式异常待重新识别/补录提示，不再显示旧版“题干未能从原文恢复”。"""
+    import uuid
+    from app.api.reviews import _review_item
+    from app.models import CandidateStatus, QuestionType
+
+    candidate = SimpleNamespace(
+        id=uuid.uuid4(),
+        status=CandidateStatus.review_required,
+        question_type=QuestionType.unknown,
+        stem_text="",
+        options_json=None,
+        figures=[],
+        question_no="11",
+        version=3,
+        split_evidence={
+            "pipeline_version": "zjw-question-llm-v1",
+            "source_type": "zjw_question",
+            "recognition_failure": {"schema": "zjw-question-response-v1", "code": "ZJW_QUESTION_RESPONSE_INVALID"},
+        },
+    )
+    paper = SimpleNamespace(id=uuid.uuid4(), paper_title="上海市第三女子中学高一期末数学试卷")
+    item = _review_item(candidate, paper, None, None)
+    assert item["stem_text"] == "识别结果格式异常，待重新识别或对照原图补录"
+    assert item["manual_content_required"] is True

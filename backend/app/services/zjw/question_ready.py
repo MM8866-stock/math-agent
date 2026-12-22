@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
@@ -27,6 +28,7 @@ _POLL_SECONDS = 0.1
 _CHECK_URL = f"https://{PAGE_HOST}/zujuan-api/check_ques_parse"
 
 _Resource = tuple[str, str]
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -56,7 +58,11 @@ class ReadySourceWindow:
 
     def __init__(
         self, fetcher: QuestionFetcher, header: str | None, tasks: Sequence[tuple[dict, list[str]]],
+        *, job_id=None,
     ) -> None:
+        self.job_id = job_id
+        self.completed_resources = 0
+        self.cache_hits = 0
         self.fetcher = fetcher
         self.header = header
         self.runner = asyncio.Runner()
@@ -126,7 +132,12 @@ class ReadySourceWindow:
                 raise self.first_restriction
             started = time.monotonic()
             try:
-                return await self._fetch(kind, url)
+                data = await self._fetch(kind, url)
+                # 每个成功取回的依赖计一次，共用资源和 HTTP 重试不重复计数。
+                self.completed_resources += 1
+                if self.receipts[key]["cache_hit"]:
+                    self.cache_hits += 1
+                return data
             except ZjwQuestionFetchError as exc:
                 # 共用连接/基址任务可能把同一异常传播给多题；创建副本避免互相覆盖。
                 error = ZjwQuestionFetchError(
@@ -256,3 +267,8 @@ class ReadySourceWindow:
             self.runner.run(self._close())
         finally:
             self.runner.close()
+            if self.completed_resources:
+                logger.info(
+                    "ZJW resource cache job=%s hits=%d total=%d hit_rate=%.4f",
+                    self.job_id, self.cache_hits, self.completed_resources, self.cache_hits / self.completed_resources,
+                )

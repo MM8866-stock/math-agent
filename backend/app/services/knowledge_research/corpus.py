@@ -1,4 +1,4 @@
-"""P0 离线重放。原 freeze 和 history 依赖未入库的教材表、目录和研究文档，只保留已有快照的重放。"""
+"""P0 数据冻结与离线重放。freeze 是唯一数据库入口，history 在共享 Python 下执行。"""
 
 from __future__ import annotations
 
@@ -16,17 +16,65 @@ ROOT = HERE.parents[4]
 REPORTS = ROOT / ".runtime/reports"
 OUT = REPORTS / "上海高三知识体系P0_20261218"
 TAG = "高考真题"
-SNAPSHOT_TABLES = (
-    "papers",
-    "occurrences",
-    "lineage",
-    "other",
-    "questions",
-    "images",
-    "cards",
-    "assessments",
-    "books",
-)
+BASE = """WITH cohort AS (
+ SELECT DISTINCT q.id FROM papers p JOIN paper_questions pq ON pq.paper_id=p.id
+ JOIN questions q ON q.id=pq.question_id WHERE p.subject='math' AND p.grade='高三' AND p.region LIKE '上海%'
+ AND q.subject='math' AND q.quality_status='active' AND q.merged_into_id IS NULL)
+"""
+QUERIES = {
+    "papers": """SELECT p.id,p.paper_title,p.source_title,p.source_external_id,p.source_provider,
+ p.exam_year,p.exam_type,p.region,p.version,p.content_hash,p.created_at FROM papers p
+ WHERE p.subject='math' AND p.grade='高三' AND p.region LIKE '上海%' ORDER BY p.id""",
+    "occurrences": """SELECT pq.id,pq.paper_id,pq.question_id,pq.source_order,pq.question_no,
+ pq.candidate_id,pq.linked_by_job_id,c.import_job_id,c.stem_text,c.options_json,c.figures,
+ c.formulas,c.answer_text,c.solution_text,c.version FROM papers p JOIN paper_questions pq ON pq.paper_id=p.id
+ LEFT JOIN question_candidates c ON c.id=pq.candidate_id WHERE p.subject='math' AND p.grade='高三' AND p.region LIKE '上海%' ORDER BY pq.paper_id,pq.source_order,pq.id""",
+    "lineage": """SELECT id,question_number,merged_into_id,quality_status,subject FROM questions
+ WHERE subject='math' ORDER BY question_number""",
+    "other": """SELECT pq.question_id,p.id paper_id,p.grade,p.region,pq.id occurrence_id
+ FROM cohort h JOIN paper_questions pq ON pq.question_id=h.id JOIN papers p ON p.id=pq.paper_id
+ WHERE p.subject='math' AND (p.grade IN ('高一','高二') OR (p.grade='高三' AND
+ (p.region IS NULL OR p.region NOT LIKE '上海%'))) ORDER BY pq.question_id,pq.id""",
+    "questions": """SELECT q.id,q.question_number,q.version,q.subject,q.grade,q.stage,q.question_type,
+ q.stem_text,q.options_json,q.answer_text,q.solution_text,q.formulas,q.figures,q.content_fingerprint,
+ q.created_by_job_id,q.knowledge_review_status,q.difficulty_review_status,q.knowledge_applicability,
+ q.difficulty_applicability,q.current_knowledge_assessment_id,q.current_difficulty_assessment_id,
+ jsonb_build_object('answer',q.content_provenance->'answer','solution',q.content_provenance->'solution') content_provenance
+ FROM cohort h JOIN questions q ON q.id=h.id ORDER BY q.question_number""",
+    "images": """SELECT r.question_id,r.position,r.artifact_id,r.path,r.role,r.option_label,
+ a.artifact_type,a.checksum,a.import_job_id,a.metadata->'sha256' sha256,a.metadata->'bundle_hash' bundle_hash,
+ a.metadata->'source_part_id' source_part_id,a.metadata->'derived_from' derived_from,
+ a.metadata->'width' width,a.metadata->'height' height,
+ ARRAY(SELECT key FROM jsonb_object_keys(a.metadata) key WHERE key in
+ ('sha256','bundle_hash','source_part_id','derived_from','width','height') ORDER BY key) meta_keys,
+ f.mime_type,f.sha256 file_sha,f.size_bytes,f.storage_key FROM cohort h
+ JOIN question_figure_references r ON r.question_id=h.id LEFT JOIN processing_artifacts a ON a.id=r.artifact_id
+ LEFT JOIN files f ON f.id=a.file_id ORDER BY r.question_id,r.position""",
+    "cards": """SELECT pr.question_id,pr.valid,pr.input_hash projection_hash,pr.run_id,r.question_id owner,
+ r.status,r.input_hash,r.input_snapshot,r.result,r.config_snapshot->>'original_analysis_input_hash' original_hash
+ FROM cohort h JOIN question_processing_results pr ON pr.question_id=h.id
+ LEFT JOIN question_processing_runs r ON r.id=pr.run_id ORDER BY pr.question_id""",
+    "assessments": """SELECT a.id,a.question_id,a.run_id,a.source,a.question_version,a.input_hash,
+ a.knowledge_result,a.difficulty_label,a.evidence->'methods' methods,a.evidence->'unmapped_concepts' gaps,
+ a.evidence->'steps' steps,a.computed_result->'difficulty' difficulty,
+ r.question_id owner,r.input_hash run_hash,r.input_snapshot,r.course_scope,r.status,
+ r.config_snapshot->>'original_analysis_input_hash' original_hash,d.version_key
+ FROM question_metadata_assessments a LEFT JOIN question_metadata_runs r ON r.id=a.run_id
+ LEFT JOIN difficulty_rubrics d ON d.id=a.rubric_version_id WHERE a.id IN (
+ SELECT q.current_knowledge_assessment_id FROM cohort h JOIN questions q ON q.id=h.id
+ UNION SELECT q.current_difficulty_assessment_id FROM cohort h JOIN questions q ON q.id=h.id)
+ ORDER BY a.id""",
+    "books": """SELECT t.question_id,t.id,t.question_version,t.content_fingerprint,t.state,t.catalog_version,
+ l.scope_key,l.node_id,l.role FROM cohort h JOIN question_textbook_revisions t ON t.question_id=h.id
+ LEFT JOIN question_textbook_links l ON l.revision_id=t.id WHERE t.is_current AND t.textbook_key='sh-hs-math'
+ ORDER BY t.question_id,l.scope_key,l.node_id,l.role""",
+}
+for _name in ("other", "questions", "images", "cards", "assessments", "books"):
+    QUERIES[_name] = "".join((BASE, QUERIES[_name]))
+TRANSACTION = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+STAMP = """SELECT current_database() db,current_setting('transaction_read_only') ro,
+ current_setting('transaction_isolation') isolation, transaction_timestamp() AT TIME ZONE 'Asia/Shanghai' shanghai,
+ pg_current_snapshot()::text snapshot, (SELECT version_num FROM alembic_version) migration"""
 
 
 def encode(data):
@@ -58,13 +106,13 @@ def save(path, data):
 
 
 def frozen_hashes(base):
-    expected = {name + ".jsonl.gz" for name in SNAPSHOT_TABLES} | {
+    expected = {name + ".jsonl.gz" for name in QUERIES} | {
         "high_school_math_v1.json",
         "sh_hs_math_v1.json",
     }
     meta = json.loads((base / "snapshot.json").read_text())
     if set(meta["files"]) != expected or {p.name for p in base.glob("*.jsonl.gz")} != {
-        k + ".jsonl.gz" for k in SNAPSHOT_TABLES
+        k + ".jsonl.gz" for k in QUERIES
     }:
         raise ValueError("冻结清单不完整或出现额外压缩包")
     hashes = {}
@@ -93,6 +141,199 @@ def verify_seal(base):
     if json.loads(path.read_text()) != {"files": hashes, "sha256": digest(hashes)}:
         raise ValueError("封存校验失败")
     return hashes
+
+
+def freeze():
+    import psycopg2
+    from psycopg2.extras import RealDictCursor
+    from app.config import settings
+
+    OUT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    dst = OUT / "冻结"
+    dst.mkdir(mode=0o700)
+    db = psycopg2.connect(
+        settings.DATABASE_URL_SYNC.replace("postgresql+psycopg2:", "postgresql:"),
+        options="-c default_transaction_read_only=on",
+        cursor_factory=RealDictCursor,
+    )
+    try:
+        with db.cursor() as cur:
+            cur.execute(TRANSACTION)
+            cur.execute(STAMP)
+            meta = dict(cur.fetchone())
+        if (meta["db"], meta["ro"], meta["isolation"]) != (
+            "questionbank",
+            "on",
+            "repeatable read",
+        ):
+            raise RuntimeError("数据库或事务不符合只读冻结条件")
+        meta.update(
+            sql=QUERIES,
+            transaction=TRANSACTION,
+            stamp_sql=STAMP,
+            files={},
+            zone="Asia/Shanghai",
+        )
+        for key, query in QUERIES.items():
+            path = dst / (key + ".jsonl.gz")
+            n = 0
+            with (
+                db.cursor(name="p0_" + key) as cur,
+                gzip.open(path, "xt", encoding="utf8", compresslevel=2) as f,
+            ):
+                cur.itersize = 256
+                cur.execute(query)
+                for row in cur:
+                    if key == "images":
+                        root = settings.STORAGE_ROOT.resolve()
+                        file = (root / (row.pop("storage_key") or "")).resolve()
+                        row["actual_sha"] = (
+                            sha(file)
+                            if file.is_relative_to(root) and file.is_file()
+                            else None
+                        )
+                    f.write(encode(row) + "\n")
+                    n += 1
+            meta["files"][path.name] = {"rows": n, "sha256": sha(path)}
+
+    finally:
+        db.rollback()
+        db.close()
+    for file in ("metadata/high_school_math_v1.json", "textbooks/sh_hs_math_v1.json"):
+        path = dst / Path(file).name
+        with path.open("xb") as f:
+            f.write((HERE.parents[2] / "data" / file).read_bytes())
+        meta["files"][path.name] = {"sha256": sha(path)}
+    save(dst / "snapshot.json", meta)
+
+
+def history():
+    """只读工作簿与回执。原文仅用于构建完全相等的键，历史快照只保留键摘要。"""
+    import openpyxl
+
+    if (OUT / "冻结/history.json").exists():
+        raise FileExistsError("历史证据已冻结")
+    sources = {}
+
+    def record(path):
+        sources[str(path.relative_to(ROOT))] = sha(path)
+        return sources[str(path.relative_to(ROOT))]
+
+    def read(path):
+        record(path)
+        return json.loads(path.read_text())
+
+    (workbook,) = (REPORTS / "高三待补解析_20261217/outputs").glob("*/*.xlsx")
+    record(workbook)
+    book = openpyxl.load_workbook(workbook, read_only=True, data_only=True)
+    summary = list(book.worksheets[0].values)
+    ids = {
+        s.title: [r[14] for r in s.iter_rows(min_row=2, values_only=True)]
+        for s in book.worksheets[1:]
+    }
+    if [len(set(v)) for v in ids.values()] != [
+        9029,
+        217,
+        1128,
+        3,
+        83,
+        1301,
+        2474,
+    ] or len(set().union(*ids.values())) != 14235:
+        raise ValueError("历史分表数量或去重不符")
+    if not all(t in str(summary) for t in ("05:50:32", "24,012", "11,078", "1,342")):
+        raise ValueError("补解析清单时间或分母不符")
+    merge = REPORTS / "question-merge-20261217/live"
+    groups = defaultdict(dict)
+    for f in sorted(merge.glob("*/pairs.json")):
+        for item in read(f):
+            g = groups[item["final_id"]]
+            g[item["old_id"]] = item["old_level"]
+            g[item["final_id"]] = item["final_level"]
+    conflicts = {k: v for k, v in groups.items() if len(set(v.values()) - {None}) > 1}
+    if (len(groups), len(conflicts)) != (7489, 529):
+        raise ValueError("归并保护组不符")
+    base = REPORTS / "高三待解析题目分表_20261216/批量解题结果"
+    originals = defaultdict(list)
+    audit = read(base / "D2-final-audit.json")
+    count = success = 0
+    for file in sorted(base.glob("*D2/manifest.json")):
+        m = read(file)
+        path = Path(m["source_workbook"])
+        if (
+            record(path) != m["source_sha256"]
+            or sha(file) != audit["phases"][file.parent.name]["manifest_sha256"]
+        ):
+            raise ValueError("D2 来源变更")
+        w = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        for row in w.worksheets[-1].iter_rows(min_row=2, values_only=True):
+            count += 1
+            q = row[19]
+            receipt = read(file.parent / "receipts" / (q + ".json"))
+            if receipt["status"] != "已入库并回读":
+                continue
+            success += 1
+            if row[12] != "否":
+                continue
+            originals[row[17], row[18]].append(
+                (file.parent, q, row[20], row[9], receipt)
+            )
+    d2 = {}
+    for key, group in originals.items():
+        if len(group) < 2:
+            continue
+        members = []
+        for directory, q, p, order, r in group:
+            file = directory / "results" / (q + ".json")
+            result = read(file)
+            b = result["binding"]
+            if not (
+                sha(file) == r["result_sha256"]
+                and b["question_id"] == r["question_id"] == q
+                and b["paper_id"] == r["paper_id"] == p
+                and int(order) == b["source_order"]
+                and not b["figures"]
+            ):
+                raise ValueError("D2 原件与回读绑定不符")
+            dims = result["supplement"]["analysis"]["difficulty"]
+            members.append(
+                dict(
+                    id=q,
+                    paper=p,
+                    order=order,
+                    phase=directory.name,
+                    label=r["difficulty"],
+                    levels=[
+                        dims[k]["level"]
+                        for k in ("knowledge", "computation", "thinking")
+                    ],
+                    sha256=r["result_sha256"],
+                )
+            )
+        d2[digest(key)] = members
+    if (count, success, len(d2), sum(map(len, d2.values()))) != (5895, 5704, 290, 616):
+        raise ValueError("D2 分母不符")
+    for kind in ("plans", "specs"):
+        record(
+            next(
+                (ROOT / "docs/delivery" / kind).glob(
+                    "2026-12-17-上海高中数学知识体系与题库持续挖掘*.md"
+                )
+            )
+        )
+    save(
+        OUT / "冻结/history.json",
+        dict(
+            sources=sources,
+            summary=summary,
+            ids=ids,
+            merge=conflicts,
+            d2=d2,
+            historical_groups=len(groups),
+            d2_total=count,
+            d2_success=success,
+        ),
+    )
 
 
 def rows(key):
@@ -1305,9 +1546,11 @@ if __name__ == "__main__":
 
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["seal", "replay"])
+    parser.add_argument("action", choices=["freeze", "history", "seal", "replay"])
     action = parser.parse_args().action
     {
+        "freeze": freeze,
+        "history": history,
         "seal": lambda: seal(OUT / "冻结"),
         "replay": run_twice,
     }[action]()

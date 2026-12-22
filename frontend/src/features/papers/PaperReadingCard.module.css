@@ -19,9 +19,7 @@
 .layout svg { flex: none; }
 .layout summary svg { transition: transform 160ms ease-out; }
 .layout details[open] > summary svg { transform: rotate(180deg); }
-.layout :global(.katex), .layout :global(.math-phrase) { display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle; white-space: nowrap; scrollbar-width: thin; line-height: 1.45; }
-.layout :global(.katex) { font-size: 1.1em; }
-.layout :global(.katex-display) { max-width: 100%; overflow-x: auto; }
+.layout :global(.katex) { font-size: 1.1em; line-height: 1.45; }
 .layout h2, .layout h3 { font-weight: 650; line-height: 1.5; }
 .heading, .asideCard h2, .chips { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .heading h2 { font-size: 21px; }

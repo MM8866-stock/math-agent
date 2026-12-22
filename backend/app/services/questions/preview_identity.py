@@ -1,10 +1,11 @@
-"""只读题面查重。输入已经过正式题面校验，这里的两档键均不参与发布或归并。"""
+"""批量预演与日常入库共用的题面归一。严格键用于判同，候选键仅用于召回复核。"""
 
 from fractions import Fraction
 from itertools import groupby
 import re
 
 from app.services.questions.merge_identity import _MATH, _math_key, formal_display_key
+from app.services.questions.preview_math import mathematical_candidates
 
 
 _SEPARATOR = re.compile(r':?-{3,}:?')
@@ -129,7 +130,7 @@ def _candidate_math(math: tuple) -> tuple:
     return tuple(tokens)
 
 
-def _rational(tokens: list) -> Fraction | None:
+def _rational(tokens: tuple) -> Fraction | None:
     """仅比较整个字段就是有理数的写法，不在表达式内部猜测除法范围。"""
     if not tokens or len(tokens) > 80 or tokens[0] not in ('+', '-', r'\frac', *'0123456789'):
         return None
@@ -149,6 +150,67 @@ def _rational(tokens: list) -> Fraction | None:
     return None
 
 
+def _candidate_boundaries(tokens: list) -> list:
+    """保留正常的分段和数字间隔，只消去语法已确定的边界。"""
+    output = []
+    closing = -1
+    for i, token in enumerate(tokens):
+        if i == closing:
+            continue
+        # 构造集合时，分隔符后的纯中文说明可能来自 \text，也可能直接写在正文。
+        # 只处理完整中文组，不能拆掉指数、分母等数学参数的花括号。
+        if token == '{' and i and tokens[i - 1] in ('|', ',', ';'):
+            end = i + 1
+            while end < len(tokens) and isinstance(tokens[end], str) and re.fullmatch(r'[\u3400-\u9fff]', tokens[end]):
+                end += 1
+            if end > i + 1 and end < len(tokens) and tokens[end] == '}':
+                closing = end
+                continue
+        if (token == '<dgap>' and i >= 3 and tokens[i - 3:i - 1] == [r'\log', '_']
+                and tokens[i - 1] in tuple('23456789')):
+            # TeX 无括号下标只取一个字符，后面的数字属于真数。
+            continue
+        if (token is None and i and tokens[i - 1] in (')', ']') and tokens[i + 1:i + 2] == ['(']):
+            # 独立的括号条件：(θ,1) (0≤θ≤π/2)。不连接两个相邻变量或数字。
+            condition = tokens[i + 2:i + 82]
+            if ')' in condition and any(t in ('<', '>', '≤', '≥') for t in condition[:condition.index(')')]):
+                continue
+        if token == '。' and tokens[i + 1:i + 9] == [r'\end', '{', *'cases', '}']:
+            token = '.'
+        output.append(token)
+    return output
+
+
+def _question_wording(tokens: list) -> list:
+    """只在复核层对齐常用引导语和提问句式，保留数字、量词、对象与否定词。"""
+    if tokens[:2] == ['已', '知'] and ',' in tokens:
+        tokens[:2] = ['若']
+    if '求' in tokens:
+        for i in range(len(tokens) - 1, 0, -1):
+            if tokens[i - 1:i + 1] == ['试', '求'] and (i == 1 or tokens[i - 2] in (',', ';', ':')):
+                del tokens[i - 1]
+        if tokens[-2:] == ['的', '值']:
+            start = len(tokens) - 3
+            while start >= 0 and not (isinstance(tokens[start], str) and len(tokens[start]) == 1
+                                      and '\u3400' <= tokens[start] <= '\u9fff'):
+                start -= 1
+            if 0 <= start < len(tokens) - 3 and tokens[start] == '求':
+                del tokens[-2:]
+    if tokens[-1:] == ['?'] and '还' in tokens:
+        # “还有几个”与“还剩几个球”仅在题面里已有同一计数单位与对象时配对。
+        for i in range(len(tokens) - 4, 0, -1):
+            if tokens[i - 1] not in (',', ';', ':') or tokens[i:i + 2] not in (['还', '有'], ['还', '剩']):
+                continue
+            if tokens[i + 2] != '几':
+                continue
+            unit, noun = tokens[i + 3], tokens[i + 4:-1]
+            if noun and any(tokens[j:j + 1 + len(noun)] == [unit, *noun] for j in range(i)):
+                del tokens[i + 4:-1]
+            tokens[i + 1] = '剩'
+            break
+    return tokens
+
+
 def candidate_display_key(key: tuple) -> tuple:
     """仅作复核候选。保留命令、数字间隔、标点和所有单位，放宽字体和文数分段。"""
     if len(key) == 2 and key[0] == 'markdown':
@@ -161,7 +223,10 @@ def candidate_display_key(key: tuple) -> tuple:
             blocks.append((kind, part))
         return ('markdown', tuple(blocks))
     if len(key) == 1 and '\n' in key[0] and '|' in key[0]:
-        return key
+        # 多行题中嵌套绝对值也可能出现表格标记 |-|
+        if '|' in _MATH.sub('', key[0]) or '`' in key[0]:
+            return key
+        key = preview_display_key(formal_display_key(key[0].replace('\n', ' ')))
     tokens = []
     for i, part in enumerate(key):
         if i % 2:
@@ -175,5 +240,6 @@ def candidate_display_key(key: tuple) -> tuple:
             tokens.append(None)
         else:
             tokens.extend(part.replace('⋯', '…'))
-    value = _rational(tokens)
-    return (value,) if value is not None else tuple(tokens)
+    normalized = mathematical_candidates(_question_wording(_candidate_boundaries(tokens)))
+    value = _rational(normalized) if all(isinstance(t, str) for t in normalized) else None
+    return (value,) if value is not None else normalized

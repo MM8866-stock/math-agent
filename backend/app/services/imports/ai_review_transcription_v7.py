@@ -44,11 +44,10 @@ _FIGURE_ABSENCE_DIAGNOSTICS = frozenset({
     "存在配图时 content_checks.figure_correspondence 不能为 'not_applicable'",
 })
 _FORMULA_RETRY_MAX_CHARS = 400  # ai_review._with_retry_feedback 的诊断上限
-_SEVERE_TRUNCATION_FIELDS = frozenset({"stem_text", "solution_text"})
-_SEVERE_TRUNCATION_MIN_ORIGINAL_CHARS = 80
-_SEVERE_TRUNCATION_MIN_KEEP_RATIO = 0.25
-_SEVERE_TRUNCATION_MIN_KEEP_CHARS = 20
-
+_SEVERE_TRUNCATION_FIELDS = frozenset(_TEXT_FIELDS)
+_SEVERE_TRUNCATION_MIN_ORIGINAL_CHARS = 30
+_SEVERE_TRUNCATION_MIN_KEEP_RATIO = 0.50
+_SEVERE_TRUNCATION_MIN_KEEP_CHARS = 15
 
 class Repair(_Strict):
     value: JsonValue
@@ -351,7 +350,10 @@ def evaluate_transcription_v7_response(response: TranscriptionV7Response, reques
                         raise ReviewFailure(
                             "ai_review_invalid_response",
                             "修后正文大幅截断，疑似仅提交局部片段，未应用修正",
-                            diagnostic=f"fields.{field}：修后长度从 {before_len} 字骤减至 {after_len} 字，疑似仅提交局部片段。{ZJW_TEXT_ACTIONS}",
+                            diagnostic=(
+                                f"fields.{field}：修后长度从 {before_len} 字骤减至 {after_len} 字，疑似仅提交局部片段。"
+                                f"若是删除重复转录段落请改用 duplicate_transcription 与 deduplicate；否则{ZJW_TEXT_ACTIONS}"
+                            ),
                             fields=(field,),
                             reason=text_action_reason,
                         )
@@ -473,7 +475,7 @@ BASE_SYSTEM_PROMPT = r"""只对照全部送审原图审核候选转录、字段�
 {"schema_version":"question-ai-review-transcription-v7","echo_token":"输入短码","inspected_image_ids":["每张实际送审图 ID，不重复"],"material":"complete","fields":{"stem_text":"match","options_json":"absent","answer_text":"absent","analysis_text":"absent","solution_text":"absent","key_point_text":"absent","notes_text":"absent","figures":"absent","formulas":"absent"}}
 示意值不是默认答案。完整、属于本题的材料填 complete，否则 material 用下面的问题对象。逐项核实：原图内容存在且候选完整正确才填 match；两边均无该项才填 absent。候选 formulas 为 null 或空时填 absent，已正确内嵌正文的公式不另列，也不能据此填 match。答案、分析、解析、点睛、备注按全部原图独立确认，不能照抄材料状态。
 有明确原文证据的差异只给 {"issue_type":"duplicate_transcription","action":"deduplicate","value":"完整原文","evidence":{"image_ids":["实际图 ID"],"observation":"简短原图依据"}}。不可精确修复则给 {"problem":"ambiguous","evidence":{"image_ids":["实际图 ID"],"observation":"具体疑点"}}。problem 可选 source_incomplete/source_unreadable/ambiguous/asset_unavailable。原文缺失且候选多写时才可用 null 清除，题干不得清空。不要输出总评、修后结论或重复问题列表。
-options_json 保留真实 A-H 标签，格式 {"options":[{"label":"A","text":"原文"}]}；纯图选项可空文字但须有对应图。figures 用已有 figure_id、role(stem/solution)、option_label(A-H/null) 的完整映射数组，不增删换图、不按顺序猜；变更须引用该图或其原图。选项与图同时错就分别给完整替换。映射不明报 problem。formulas 原有非空值（含 {"items":[...]} 与字符串数组）准确无误直接填 match；确需修正时用原文字符串数组。组卷网可额外给 confirmed_formula_figure_ids，仅限逐图核实为纯公式、主识别已声明且转写确在正文的未绑定 content_asset；图表不得豁免。
+options_json 保留真实 A-H 标签，格式 {"options":[{"label":"A","text":"原文"}]}；纯图选项可空文字但须有对应图。figures 用已有 figure_id、role(stem/solution)、option_label(A-H/null) 的完整映射数组，不增删换图、不按顺序猜；纯图选项须将每张 figure:<id> 画面与整题原图中 A-H 标签旁的图形逐一视觉对号，严防选项图形循环顺延或错位；变更须引用该图或其原图。选项与图同时错就分别给完整替换。映射不明报 problem。细微数学记号须逐字核对：导数撇号（如 f'(x)）、对称/变换象点撇号（如 P',A',l'）、形近幂指数与上下标（如 x^a 与 x^d、A_1 与 A'）、向量箭头及集合上划线；原图若为缺字方框 □ 或字符残缺不可辨认须报 problem，禁止臆测补成真子集或包含符号。formulas 原有非空值（含 {"items":[...]} 与字符串数组）准确无误直接填 match；确需修正时用原文字符串数组。组卷网可额外给 confirmed_formula_figure_ids，仅限逐图核实为纯公式、主识别已声明且转写确在正文的未绑定 content_asset；图表不得豁免。
 """ + REVIEW_PREFIX_INSTRUCTION + """
 每条确定修正均须按主要差异填写 issue_type 和 action，补充空字段用 add，清空用 remove。""" + ZJW_TEXT_ACTIONS + """
 仅完全重复的转录可用 deduplicate。配图排重只走单独的 figure_exclusions（如已开放）。

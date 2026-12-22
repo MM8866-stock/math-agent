@@ -43,6 +43,7 @@ import {
 import { QuestionLibraryCard } from './QuestionLibraryCard'
 import { GenerationBatchActions } from './GenerationBatchActions'
 import { MetadataBatchActions } from './MetadataBatchActions'
+import { TextbookFilter } from './TextbookFilter'
 
 const DRAFT_FILTER_KEYS = [
   'subject', 'q', 'question_type', 'english_question_kind', 'english_reading_passage', 'grade', 'semester', 'exam_year', 'exam_year_max', 'region', 'school', 'exam_type',
@@ -133,11 +134,11 @@ function sanitizeFiltersForSubject(filters: QuestionListParams): QuestionListPar
   return next
 }
 
-function parseQuestionLibraryInitial(): { filters: QuestionListParams; params: QuestionListParams; sort: LibrarySort } {
-  if (typeof window === 'undefined') {
+function parseQuestionLibraryInitial(query?: string): { filters: QuestionListParams; params: QuestionListParams; sort: LibrarySort } {
+  if (query === undefined && typeof window === 'undefined') {
     return { filters: {}, params: { ...DEFAULT_LIBRARY_SORT, page: 1 }, sort: DEFAULT_LIBRARY_SORT }
   }
-  const sp = new URLSearchParams(window.location.search)
+  const sp = new URLSearchParams(query ?? window.location.search)
   const filters: QuestionListParams = {}
   const subject = normalizeSubjectParam(sp.get('subject'))
   if (subject) filters.subject = subject
@@ -183,6 +184,18 @@ function parseQuestionLibraryInitial(): { filters: QuestionListParams; params: Q
   if (METADATA_STATE_OPTIONS.some((item) => item.value === difficultyState)) {
     filters.difficulty_state = difficultyState as QuestionMetadataState
   }
+  const textbookNodes = [...new Set(sp.getAll('textbook_node'))].slice(0, 134)
+  if (textbookNodes.length) filters.textbook_node = textbookNodes
+  const textbookScope = sp.get('textbook_scope')
+  if (textbookScope === 'supporting' || textbookScope === 'all') filters.textbook_scope = textbookScope
+  const textbookState = sp.get('textbook_state')
+  if (textbookState === 'linked' || textbookState === 'unlinked' || textbookState === 'skipped') {
+    filters.textbook_state = textbookState
+    if (textbookState !== 'linked') {
+      delete filters.textbook_node
+      delete filters.textbook_scope
+    }
+  }
   const sort = toLibrarySort({
     sort_by: sp.get('sort_by') === 'name' ? 'name' : 'created_at',
     sort_order: sp.get('sort_order') === 'asc' ? 'asc' : 'desc',
@@ -197,9 +210,12 @@ function parseQuestionLibraryInitial(): { filters: QuestionListParams; params: Q
   }
 }
 
-function syncQuestionLibraryUrl(params: QuestionListParams) {
-  replaceQueryParams({
+function questionLibraryQuery(params: QuestionListParams) {
+  return {
     subject: params.subject,
+    textbook_node: params.textbook_node,
+    textbook_scope: params.textbook_scope !== 'primary' ? params.textbook_scope : undefined,
+    textbook_state: params.textbook_state,
     q: params.q?.trim(),
     source_title: params.source_title?.trim(),
     question_type: params.question_type,
@@ -222,12 +238,26 @@ function syncQuestionLibraryUrl(params: QuestionListParams) {
     sort_by: params.sort_by !== DEFAULT_LIBRARY_SORT.sort_by ? params.sort_by : undefined,
     sort_order: params.sort_order !== DEFAULT_LIBRARY_SORT.sort_order ? params.sort_order : undefined,
     page: params.page && params.page > 1 ? String(params.page) : undefined,
-  })
+  }
 }
 
-/** 渲染题目库：仿组卷网筛选面板、分页、批量加工与删除结果反馈。 */
-export function QuestionLibrary() {
-  const [initialState] = useState(parseQuestionLibraryInitial)
+function asQueryString(params: QuestionListParams) {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(questionLibraryQuery(params))) {
+    if (typeof value === 'string' && value) query.set(key, value)
+    else if (value) for (const item of value) query.append(key, item)
+  }
+  return query.toString()
+}
+
+function textbookFiltersKey(params: QuestionListParams) {
+  return JSON.stringify([...(params.textbook_node ?? [])].sort()) + ':' +
+    (params.textbook_scope ?? 'primary') + ':' + (params.textbook_state ?? '')
+}
+
+/** 渲染题目库：仿组卷网及教材筛选、分页、批量删除与删除结果反馈。 */
+export function QuestionLibrary({ initialQuery }: { initialQuery?: string } = {}) {
+  const [initialState] = useState(() => parseQuestionLibraryInitial(initialQuery))
   const [questions, setQuestions] = useState<QuestionDto[]>([])
   const [filters, setFilters] = useState<QuestionListParams>(initialState.filters)
   const [appliedFilters, setAppliedFilters] = useState<QuestionListParams>(initialState.params)
@@ -248,7 +278,10 @@ export function QuestionLibrary() {
   const requestRef = useRef(0)
   const appliedFiltersRef = useRef<QuestionListParams>(initialState.params)
   const fineFilterHintId = useId()
+  const [textbookOpen, setTextbookOpen] = useState(false)
+  const [textbookCounts, setTextbookCounts] = useState<Record<string, number>>()
   const [subjectSwitchNotice, setSubjectSwitchNotice] = useState<string | null>(null)
+  const textbookOpenRef = useRef(false)
 
   const load = useCallback(async (params: QuestionListParams, mode: 'initial' | 'search' | 'refresh' = 'search') => {
     const request = ++requestRef.current
@@ -258,19 +291,21 @@ export function QuestionLibrary() {
     if (mode !== 'refresh') setSelectedIds([])
     try {
       const cleaned = sanitizeFiltersForSubject(params)
-      const result = await listQuestions(cleaned)
+      const includeTextbookCounts = textbookOpenRef.current && !isShanghaiRolloutSubject(cleaned.subject)
+      const result = await listQuestions({ ...cleaned, ...(includeTextbookCounts ? { include_textbook_counts: true } : {}) })
       if (request !== requestRef.current) return
       const nextApplied = { ...cleaned, page: result.page, page_size: result.page_size }
       appliedFiltersRef.current = nextApplied
       setAppliedFilters(nextApplied)
       setSort(toLibrarySort(params))
       setQuestions(result.items)
+      setTextbookCounts(result.textbook_counts)
       if (mode === 'refresh') {
         setSelectedIds((ids) => ids.filter((id) => result.items.some((item) => item.id === id)))
       }
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
       setHasLoaded(true)
-      if (mode === 'search') syncQuestionLibraryUrl(nextApplied)
+      if (mode === 'search') replaceQueryParams(questionLibraryQuery(nextApplied))
     } catch (loadError) {
       if (request !== requestRef.current) return
       setListError(toErrorView(loadError).message)
@@ -292,6 +327,9 @@ export function QuestionLibrary() {
   }, [load])
 
   const busy = loading || searching || deleting || pendingDelete.length > 0
+  const bankQuery = asQueryString(appliedFilters)
+  const countsMatch = (filters.textbook_scope ?? 'primary') === (appliedFilters.textbook_scope ?? 'primary')
+    && filters.textbook_state === appliedFilters.textbook_state
   const selected = new Set(selectedIds)
   const selectedQuestions = questions.filter((question) => selected.has(question.id))
   const orderedSelectedQuestions = useMemo(() => {
@@ -315,10 +353,10 @@ export function QuestionLibrary() {
     selectedQuestions: orderedSelectedQuestions,
   })
 
-  const hasDraftChanges = DRAFT_FILTER_KEYS.some(
+  const hasDraftChanges = textbookFiltersKey(filters) !== textbookFiltersKey(appliedFilters) || DRAFT_FILTER_KEYS.some(
     (key) => draftFilterValue(filters, key) !== draftFilterValue(appliedFilters, key),
   )
-  const hasAppliedFilters = DRAFT_FILTER_KEYS.some(
+  const hasAppliedFilters = textbookFiltersKey(appliedFilters) !== textbookFiltersKey({}) || DRAFT_FILTER_KEYS.some(
     (key) => draftFilterValue(appliedFilters, key) !== draftFilterValue({}, key),
   )
 
@@ -343,6 +381,11 @@ export function QuestionLibrary() {
     const clearedUnsupported = isShanghaiRolloutSubject(normalized) && hasUnsupportedEnglishFilters(filters)
     const clearedEnglishKind = !isEnglishSubject(normalized) && Boolean(filters.english_question_kind || filters.english_reading_passage)
     const nextFilters = sanitizeFiltersForSubject({ ...filters, subject: normalized })
+    if (isShanghaiRolloutSubject(normalized)) {
+      textbookOpenRef.current = false
+      setTextbookOpen(false)
+      setTextbookCounts(undefined)
+    }
     setFilters(nextFilters)
     const targetName = subjectLabel(normalized, '全部学科')
     setSubjectSwitchNotice(
@@ -663,6 +706,18 @@ export function QuestionLibrary() {
             ) : null}
           </div>
         </fieldset>
+        {!rolloutFilter ? (
+          <TextbookFilter value={filters} onChange={(next) => setFilters({ ...filters, ...next })} open={textbookOpen}
+            onOpenChange={(open) => {
+              textbookOpenRef.current = open
+              setTextbookOpen(open)
+              // 展开目录不能再次触发收费的向量检索。语义模式只随显式搜索更新题数。
+              if (open && !busy && !textbookCounts && appliedFiltersRef.current.search_mode !== 'semantic') {
+                void load(appliedFiltersRef.current, 'refresh')
+              }
+            }} counts={countsMatch ? textbookCounts : undefined}
+            needsSearch={!countsMatch || (!textbookCounts && appliedFilters.search_mode === 'semantic')} disabled={busy} />
+        ) : null}
         {subjectSwitchNotice ? <p role="status" className="text-xs text-blue-700">{subjectSwitchNotice}</p> : null}
 
         <div className="flex flex-wrap items-center justify-end gap-2">
@@ -859,6 +914,7 @@ export function QuestionLibrary() {
               <QuestionLibraryCard
                 key={question.id}
                 question={question}
+                bankQuery={bankQuery}
                 selecting={selecting}
                 selected={selected.has(question.id)}
                 disabled={busy}

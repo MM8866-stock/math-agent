@@ -4,7 +4,7 @@ import hashlib
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select, func, or_, update
+from sqlalchemy import select, func, update
 
 from app.models import (ModelBinding, ModelBindingStatus, ModelProvider,
                         ModelProviderModel, ModelProviderRevision)
@@ -302,8 +302,7 @@ async def invalidate(db, question_id):
 
 def published_run():
     """普通任务沿用原状态，预览任务仅在明确保存后进入题库和检索列表。"""
-    return or_(QuestionProcessingRun.config_snapshot["preview_version"].astext.is_(None),
-               QuestionProcessingRun.status == "ready")
+    return QuestionProcessingRun.is_published_run
 
 
 def latest_run_query(question_id):

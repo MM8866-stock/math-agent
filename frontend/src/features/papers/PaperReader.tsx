@@ -46,7 +46,9 @@ export function PaperReader({ items, paperId, paperTitle, paperSubject, onRefres
     function onKey(event: KeyboardEvent) {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.isComposing) return
       if (document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"]')) return
-      if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest('input, select, textarea, [role=tablist]'))) return
+      // 聚焦实际超宽的公式时，方向键交给浏览器横向滚动，不切走当前题。
+      if (event.target instanceof HTMLElement && (event.target.isContentEditable ||
+        event.target.closest('input, select, textarea, [role=tablist], [data-math-scroll]'))) return
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
       event.preventDefault()
       move(index + (event.key === 'ArrowLeft' ? -1 : 1))

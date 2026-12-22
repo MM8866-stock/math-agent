@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -20,7 +21,7 @@ import app.database as database
 from app.api.dependencies import Identity, UserRole, get_current_identity
 from app.config import settings
 from app.main import app
-from app.models import ImportJob, ImportJobType, QuestionCandidate
+from app.models import ImportJob, ImportJobType, ModelProvider, QuestionCandidate
 from app.services.imports.question_source_bundle import load_confirmed_bundle
 from app.services.questions.source_review import supplement_candidate_figure
 from app.services.imports.region_review import confirm_regions, region_detail
@@ -45,8 +46,14 @@ from tests.mineru_region_fixtures import (
     mineru_result,
     seed_region_job,
 )
+from tests.snapshot_support import (
+    DbStorageSnapshot,
+    capture_db_and_storage_snapshot,
+    restore_db_and_storage_snapshot,
+)
 
 OTHER_USER = Identity(user_id="11111111-1111-1111-1111-111111111111", role=UserRole.user)
+_PREPARED_ROUTE_SNAPSHOT_CACHE: dict[str, DbStorageSnapshot] = {}
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -90,6 +97,16 @@ def storage(monkeypatch, tmp_path):
 def _prepare_confirmed(sessions, tmp_path, storage_root) -> dict:
     """跑完整流水线到已确认、已分流的两题材料，返回真实路由所需 ID 与字节。"""
     with sessions() as session:
+        current_key = str(settings.MODEL_SECRET_ENCRYPTION_KEY or "")
+        is_empty = (
+            session.scalar(select(ImportJob.id).limit(1)) is None
+            and session.scalar(select(ModelProvider.id).limit(1)) is None
+        )
+        cached = _PREPARED_ROUTE_SNAPSHOT_CACHE.get(current_key) if is_empty else None
+        if cached is not None:
+            meta = restore_db_and_storage_snapshot(session, storage_root, cached)
+            return meta["result"]
+
         seeded = seed_region_job(session, storage_root)
         job_id = seeded["job_id"]
         run_mineru(session, job_id, client=FakeMinerUClient(mineru_result(tmp_path)))
@@ -117,7 +134,7 @@ def _prepare_confirmed(sessions, tmp_path, storage_root) -> dict:
         crop_bytes = (storage_root / _storage_key(session, bundle["crop_pdf_artifact_id"])).read_bytes()
         part_bytes = (storage_root / _storage_key(session, bundle["parts"][0]["image_artifact_id"])).read_bytes()
         page_bytes = (storage_root / _storage_key(session, _standard_pdf_id(session, job))).read_bytes()
-        return {
+        result = {
             "job_id": job_id,
             "candidate_id": candidate.id,
             "bundle_hash": bundle["bundle_hash"],
@@ -128,6 +145,14 @@ def _prepare_confirmed(sessions, tmp_path, storage_root) -> dict:
             "page_preview_png": page_bytes,
             "part_rect": list(bundle["parts"][0]["rect"]),
         }
+        if is_empty and current_key not in _PREPARED_ROUTE_SNAPSHOT_CACHE:
+            _PREPARED_ROUTE_SNAPSHOT_CACHE[current_key] = capture_db_and_storage_snapshot(
+                session,
+                storage_root,
+                encryption_key=current_key,
+                metadata={"result": result},
+            )
+        return deepcopy(result)
 
 
 def _storage_key(session, artifact_id) -> str:

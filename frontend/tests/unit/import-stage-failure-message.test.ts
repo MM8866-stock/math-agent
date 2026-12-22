@@ -148,4 +148,16 @@ describe('定位失败原因', () => {
       stage_states: { locating_questions: { status: 'failed', error: { code: 'REGION_LAYOUT_TOO_LARGE', message } } },
     }))).toBe(message)
   })
+
+  it('独立 AI 审核或独立二审失败停在 embedding 前置点时，展示 ai_review 的具体报错说明', () => {
+    const message = '独立二审报错（第 3 题）：独立审核上游返回 HTTP 429（不会自动切换其他模型）。流程已暂停并保留已完成审核进度，请排查或待服务恢复后重试失败阶段。'
+    expect(stageFailureMessage(job({
+      stage: 'embedding',
+      error_code: 'AI_REVIEW_FAILED',
+      stage_states: {
+        extracting_questions: { status: 'succeeded' },
+        ai_review: { status: 'failed', error: { code: 'AI_REVIEW_FAILED', phase: 'secondary_review', message } },
+      },
+    }))).toBe(message)
+  })
 })

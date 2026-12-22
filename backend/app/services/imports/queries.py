@@ -30,10 +30,8 @@ from app.utils.errors import BusinessError, ErrorCode
 def _review_pending_clause():
     return func.coalesce(
         and_(
-            ImportJob.stage_inputs["pipeline_version"].astext.in_(
-                ("mineru-region-v1", "zjw-question-llm-v1")
-            ),
-            ImportJob.stage_states["question_review"]["status"].astext == "pending",
+            ImportJob.pipeline_version.in_(("mineru-region-v1", "zjw-question-llm-v1")),
+            ImportJob.question_review_state_status == "pending",
         ),
         False,
     )

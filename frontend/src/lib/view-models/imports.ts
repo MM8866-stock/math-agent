@@ -63,6 +63,31 @@ export function isBatchRetryQueued(
   return job.status === 'failed' && Boolean(job.batch_retry_queued)
 }
 
+/** AI 审核作为 embedding 调度前置子阶段失败时，任务 current_stage 仍停在 embedding，但真实卡点在 ai_review。 */
+export function isAiReviewStageFailed(
+  job: Pick<ImportJobDto, 'stage' | 'stage_states'>,
+): boolean {
+  return job.stage === 'embedding'
+    && job.stage_states?.ai_review?.status === 'failed'
+    && job.stage_states?.embedding?.status !== 'running'
+    && job.stage_states?.embedding?.status !== 'failed'
+}
+
+function aiReviewStageLabel(
+  dto: Pick<ImportJobDto, 'recognition_strategy' | 'stage_states'>,
+  failed: boolean,
+): string {
+  if (failed) {
+    const error = dto.stage_states?.ai_review?.error
+    const phase = error && typeof error === 'object' && !Array.isArray(error)
+      ? (error as { phase?: unknown }).phase
+      : undefined
+    if (phase === 'secondary_review') return '独立二审'
+    return dto.recognition_strategy === RULE_ASSEMBLY_STRATEGY ? 'AI 图文一致性审核' : '独立 AI 审核'
+  }
+  return 'AI 图文一致性审核'
+}
+
 /** 把导入任务 DTO 转成视图模型，并按状态推导可取消/可重试。 */
 export function toImportView(dto: ImportJobDto): ImportView {
   if (isBatchRetryQueued(dto)) {
@@ -81,13 +106,14 @@ export function toImportView(dto: ImportJobDto): ImportView {
   const manual = dto.workflow?.phase === 'manual_content_required'
   const humanReview = dto.workflow?.phase === 'question_review'
   const reviewing = !manual && !humanReview && isAiExceptionReview(dto) && dto.stage_states.ai_review?.status === 'running'
+  const aiReviewFailed = !manual && !humanReview && isAiExceptionReview(dto) && isAiReviewStageFailed(dto)
   const reviewProgress = reviewing ? aiReviewProgress(dto) : null
   return {
     id: dto.id,
     title: dto.paper_title,
     sourceLabel: sourceLabels[dto.source] || '其他来源',
     status: importStatusView(dto),
-    stageLabel: manual ? '人工内容补录' : humanReview ? '题目人工审核' : dto.workflow?.phase === 'crop_review' ? '人工裁剪核对' : reviewing ? 'AI 图文一致性审核' : dto.recognition_evaluation && dto.stage === 'extracting_questions'
+    stageLabel: manual ? '人工内容补录' : humanReview ? '题目人工审核' : dto.workflow?.phase === 'crop_review' ? '人工裁剪核对' : reviewing ? aiReviewStageLabel(dto, false) : aiReviewFailed ? aiReviewStageLabel(dto, true) : dto.recognition_evaluation && dto.stage === 'extracting_questions'
       ? '双路识别评估'
       : dto.stage === 'extracting_questions' && isAiExceptionReview(dto) && dto.recognition_strategy === RULE_ASSEMBLY_STRATEGY
         ? '规则字段组装'
@@ -95,6 +121,8 @@ export function toImportView(dto: ImportJobDto): ImportView {
     progressLabel: manual ? '待人工补录' : humanReview ? '待人工审核' : reviewing ? reviewProgress ? `${reviewProgress.percent}%` : '审核中' : `${Math.round(dto.progress * 100)}%`,
     stageDetail: manual ? '不会自动识别或批准' : humanReview ? '' : reviewing
       ? reviewProgress ? `已审核 ${reviewProgress.finished}/${reviewProgress.total}` : '正在获取审核进度'
+      : aiReviewFailed
+        ? (retainedRetryProgressLabel(dto, 'ai_review') ?? '')
       : dto.stage === 'extracting_questions' ? questionProgressLabel(dto) : '',
     canCancel: dto.status === 'queued' || dto.status === 'running' || dto.status === 'awaiting_region_review',
     canRetry: dto.status === 'failed' || dto.status === 'cancelled',
@@ -207,7 +235,9 @@ export function importStatusView(job: ImportJobDto): StatusView {
  */
 export function stageFailureMessage(job: ImportJobDto): string | null {
   if (!job.stage) return null
-  const state = job.stage_states[job.stage]
+  const state = isAiReviewStageFailed(job)
+    ? job.stage_states.ai_review
+    : job.stage_states[job.stage]
   const error = state?.error
   if (!error || typeof error !== 'object' || Array.isArray(error)) return null
   const message = (error as { message?: unknown }).message

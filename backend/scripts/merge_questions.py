@@ -32,7 +32,13 @@ from app.services.questions.publication import bump_question_corpus_revision, lo
 from app.services.questions.solution_sources import annotated_job_clause, published_target_clause  # noqa: E402
 from app.utils.errors import BusinessError  # noqa: E402
 
+from scripts.review_stem_candidates import PROMPT, build_cases  # noqa: E402
+
 RULE = 'formal-merge-v2'
+MERGE_LOCK = '''lock table questions, paper_questions, question_solution_sources, question_candidates,
+        question_figure_references, question_processing_runs, question_processing_results, question_metadata_runs,
+        question_textbook_revisions, textbook_jobs, zjw_solution_backfill_runs, question_metadata_assessments,
+        processing_artifacts, files, import_jobs, papers, audit_events in share row exclusive mode'''
 
 STEMS = """
 select id, question_number, stem_text, options_json, question_type, created_by_job_id from questions
@@ -392,7 +398,7 @@ def approved_stages(path, database, protected, stages, groups):
     return selected, summary['plan_sha256']
 
 
-def revalidate(db, rows, ids):
+def revalidate(db, rows, ids, *, frozen=False):
     # 只重算参与者和扫描后发生变化的记录，防止并发新增或修订把其他题带入已批准组。
     refs, aliases = image_refs(db), aliases_for(db, ids)
     stamps = dict(db.execute(text("""select id, xmin::text from questions
@@ -400,6 +406,8 @@ def revalidate(db, rows, ids):
     check(ids <= stamps.keys(), '参与题目已失效，请重新预演')
     changed = {qid for qid, stamp in stamps.items() if qid not in rows or stamp != rows[qid]['stamp']
                or tuple(tuple(ref) for ref in refs.get(qid, ())) != rows[qid]['image_refs']}
+    if frozen:
+        check(not changed and stamps.keys() == rows.keys(), '分级归并扫描后题库已变化，请重新预演')
     check(not (changed & ids), '参与题目或图件已改变，请重新预演')
     keys = {formal_identity(rows[qid], images_for(rows[qid], refs[qid])) for qid in ids} if changed else set()
     current = db.execute(text(ROWS + ' and q.id = any(:ids)'),  # noqa: S608 - 固定谓词
@@ -450,7 +458,7 @@ def visible_sources(db, ids):
     ))
 
 
-def apply_plan(db, rows, pairs, report, trace):
+def apply_plan(db, rows, pairs, report, trace, *, rule=RULE):
     db.execute(text('''create temporary table merge_map(
         old_id uuid primary key, new_id uuid not null, final_id uuid not null, stage int not null,
         check(old_id<>new_id and new_id=final_id and stage in (1,2))) on commit drop'''))
@@ -459,22 +467,19 @@ def apply_plan(db, rows, pairs, report, trace):
     db.execute(text('analyze merge_map'))
     lock_question_embedding_purpose(db)
     # 扫描和图片核验在锁外。锁内按当前读重新核对所有参与记录，拒绝并发改题或抢占。
-    db.execute(text('''lock table questions, paper_questions, question_solution_sources, question_candidates,
-        question_figure_references, question_processing_runs, question_processing_results, question_metadata_runs,
-        question_textbook_revisions, textbook_jobs, zjw_solution_backfill_runs, question_metadata_assessments,
-        processing_artifacts, files, import_jobs, papers, audit_events in share row exclusive mode'''))
+    db.execute(text(MERGE_LOCK))
     ids = {p[k] for p in pairs for k in ('old_id', 'new_id')}
-    revalidate(db, rows, ids)
+    revalidate(db, rows, ids, frozen=rule != RULE)
     visible = visible_sources(db, ids)
     check(not db.scalar(text('''select exists(select 1 from merge_map m join merge_map n on n.old_id=m.final_id)''')), '归并链异常')
     before = {name: [dict(r) for r in db.execute(text(stmt)).mappings()] for name, stmt in PREIMAGE.items()}
     save(report / 'before.json', before)
     # 逐项比较新旧记录，确保除题目外每个题次、候选、证据和图件均原样保留。
     db.execute(text('''create temporary table expected_refs on commit drop as
-        select p.id,m.final_id,to_jsonb(p)-'question_id' payload,'paper' kind from paper_questions p join merge_map m on p.question_id=m.old_id
-        union all select s.id,m.final_id,to_jsonb(s)-'question_id','source' from question_solution_sources s join merge_map m on s.question_id=m.old_id
-        union all select c.id,m.final_id,null,'candidate' from question_candidates c join merge_map m on c.duplicate_of_question_id=m.old_id
-        union all select q.id,m.final_id,null,'alias' from questions q join merge_map m on q.merged_into_id=m.old_id'''))
+        select p.id,m.final_id,to_jsonb(p)-'question_id' payload,'paper' kind,m.old_id from paper_questions p join merge_map m on p.question_id=m.old_id
+        union all select s.id,m.final_id,to_jsonb(s)-'question_id','source',m.old_id from question_solution_sources s join merge_map m on s.question_id=m.old_id
+        union all select c.id,m.final_id,null,'candidate',m.old_id from question_candidates c join merge_map m on c.duplicate_of_question_id=m.old_id
+        union all select q.id,m.final_id,null,'alias',m.old_id from questions q join merge_map m on q.merged_into_id=m.old_id'''))
     count = db.scalar(text('select count(*) from questions where merged_into_id is null'))
     for stage in (1, 2):
         params = {'stage': stage}
@@ -498,7 +503,7 @@ def apply_plan(db, rows, pairs, report, trace):
           where kind='source' and (s.question_id is distinct from e.final_id or to_jsonb(s)-'question_id' is distinct from payload))''')), '题次或原解析校验失败')
     db.execute(text('''insert into audit_events(id,entity_type,entity_id,action,question_id,trace_id,changes,rule_version)
         select gen_random_uuid(),'question',old_id,'question.merged',final_id,:trace,
-        jsonb_build_object('stage',stage,'target',new_id,'merged_into_id',final_id),:rule from merge_map'''), {'trace': trace, 'rule': RULE})
+        jsonb_build_object('stage',stage,'target',new_id,'merged_into_id',final_id),:rule from merge_map'''), {'trace': trace, 'rule': rule})
     return {'before': count, 'after': count - len(pairs), 'redirected': {k: len(v) for k,v in before.items()},
             'visible_sources': len(visible), 'corpus_revision': bump_question_corpus_revision(db)}
 
@@ -538,6 +543,11 @@ def main():
         if args.stems_only:
             option_refs = image_refs(db, options_only=True)
             preview = stem_groups(db.execute(text(STEMS)).mappings(), option_refs)
+            ids = [part[0]['id'] for group in preview.review for part in group]
+            representatives = {row.id: row for row in db.execute(
+                text('select id, stem_text, options_json from questions where id=any(:ids)'), {'ids': ids}
+            )} if ids else {}
+            cases = build_cases(preview.review, representatives, option_refs)
         else:
             rows, stages, excluded, mixed = plan(db, protected, preview_import_rules=args.preview_import_rules,
                                                  comparison=comparison)
@@ -553,6 +563,11 @@ def main():
         save(report / 'stem_groups.json', preview.matches)
         save(report / 'baseline_groups.json', preview.baseline)
         save(report / 'review_candidates.json', preview.review)
+        with (report / 'semantic_cases.jsonl').open('x', encoding='utf-8') as output:
+            for case in cases:
+                output.write(case.model_dump_json() + '\n')
+        summary['cases_sha256'] = sha256((report / 'semantic_cases.jsonl').read_bytes()).hexdigest()
+        (report / 'semantic_prompt.txt').write_text(PROMPT, encoding='utf-8')
         save(report / 'incomplete.json', preview.incomplete)
         save(report / 'summary.json', summary)
         sys.stdout.write(json.dumps(summary, ensure_ascii=False) + '\n')

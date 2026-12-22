@@ -21,9 +21,10 @@ import uuid
 
 from bs4 import BeautifulSoup
 import httpx
-from pydantic import AwareDatetime, BaseModel, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, Field, PrivateAttr, ValidationError
 
 from app.config import settings
+from app.services.zjw import source_gate
 from app.services.safe_http import (
     PinnedAsyncHTTPTransport,
     SystemPublicResolver,
@@ -112,6 +113,9 @@ _RENEW_MISSING_COOKIE_REASONS = frozenset({
 
 class ZjwSessionResponse(BaseModel):
     """仅供设置接口返回的非敏感字段。"""
+
+    # 本次巡检被来源暂停挡住时，历史投影不能用于确认或触发续登。
+    _probe_blocked: bool = PrivateAttr(default=False)
 
     configured: bool
     owner_matches: bool
@@ -869,14 +873,14 @@ async def _read_body(response: httpx.Response) -> str:
 
 async def _probe(cookie_header: str) -> tuple[CheckedStatus, ProbeReason | None, tuple[str, ...]]:
     try:
-        async with asyncio.timeout(_TOTAL_TIMEOUT):
+        async with source_gate.page_timeout(_TOTAL_TIMEOUT):
             target = await resolve_public_https_target(
                 PROBE_URL, resolver=SystemPublicResolver(), approved_hosts={PAGE_HOST},
             )
             async with httpx.AsyncClient(
                 transport=PinnedAsyncHTTPTransport(target), timeout=httpx.Timeout(5, connect=4),
                 follow_redirects=False, trust_env=False,
-            ) as client, client.stream(
+            ) as client, source_gate.request_slot("probe"), client.stream(
                 "GET", PROBE_URL,
                 headers={
                     "Cookie": cookie_header,
@@ -891,6 +895,8 @@ async def _probe(cookie_header: str) -> tuple[CheckedStatus, ProbeReason | None,
                 code = response.status_code
                 body = "" if 300 <= code < 400 or code in RESTRICTED_STATUS_REASONS else await _read_body(response)
                 status, reason = _classify_response(code, response.headers.get("location"), body)
+                if status == "restricted":
+                    source_gate.pause(response.headers.get("retry-after"))
                 headers = tuple(response.headers.get_list("set-cookie")) if status == "valid" else ()
                 return status, reason, headers
     except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
@@ -935,7 +941,8 @@ async def _check_locked(
     state = _load_state(name, directory)
     now = datetime.now(UTC)
     same_file = state is not None and state.cookie_mtime == version.st_mtime_ns
-    if _should_skip_scheduled_check(state, same_file=same_file, force=force, now=now):
+
+    def skipped() -> ZjwSessionResponse:
         _record_event(path, "check", source, "skipped", upkeep.SKIPPED, view=view)
         return _apply_login_projection(
             _projection(view, version, state),
@@ -943,12 +950,23 @@ async def _check_locked(
             directory=directory,
             session_state=state,
         )
+
+    # 暂停期间连 DNS 解析也跳过；排队中途发生的暂停仍由请求准入检查。
+    if source_gate.restricted():
+        view._probe_blocked = True
+        return skipped()
+    if _should_skip_scheduled_check(state, same_file=same_file, force=force, now=now):
+        return skipped()
     raw, version = read_private_file(name, dir_fd=directory)
     cookies = parse_session_cookies(decode_cookie_file(raw))
     header = probe_cookie_header(cookies, PROBE_PATH, now.timestamp())
-    status, reason, set_cookies = (
-        await _probe(header) if header else ("expired", "login_required", ())
-    )
+    try:
+        status, reason, set_cookies = (
+            await _probe(header) if header else ("expired", "login_required", ())
+        )
+    except source_gate.SourcePaused:
+        view._probe_blocked = True
+        return skipped()
     now = datetime.now(UTC)
     if file_version(private_file_info(name, dir_fd=directory)) != file_version(version):
         raise _CookieChanged
@@ -1060,6 +1078,8 @@ async def renew_cookie_session(
 
         if result.outcome in ("renewed_from_profile", "renewed_by_password"):
             checked = await check_cookie_session(user_id, force=True, source="renew")
+            if checked._probe_blocked:
+                return checked
             finished_at = datetime.now(UTC)
             confirmed = checked.status == "valid" and checked.reason is None
             _record_event(
@@ -1258,7 +1278,7 @@ async def _watch_interactive_login(
             finished_at = datetime.now(UTC)
             if checked.checked_at is not None and finished_at <= checked.checked_at:
                 finished_at = checked.checked_at + timedelta(microseconds=1)
-            if checked.status == "valid":
+            if checked.status == "valid" and not checked._probe_blocked:
                 final_state = _InteractiveLoginState(
                     status="succeeded",
                     started_at=started_at,
@@ -1544,6 +1564,8 @@ async def check_and_maybe_renew_cookie_session(
         not settings.ZJW_COOKIE_AUTO_RENEW_ENABLED
         or not checked.configured
         or not checked.owner_matches
+        or checked._probe_blocked
+        or source_gate.restricted()
         or checked.status == "restricted"
         or checked.interactive_login_status == "running"
     ):

@@ -45,16 +45,7 @@
   overflow-wrap: anywhere;
   container-type: inline-size;
 }
-.card :global(.katex), .card :global(.math-phrase) {
-  display: inline-block;
-  max-width: 100%;
-  overflow-x: auto;
-  vertical-align: middle;
-  white-space: nowrap;
-  scrollbar-width: thin;
-  line-height: 1.45;
-}
-.card :global(.katex-display) { max-width: 100%; overflow-x: auto; }
+.card :global(.katex) { line-height: 1.45; }
 .card figure, .card img { background-color: white; }
 .banner { margin-top: 1.15rem; border-radius: .85rem; background: #eaf6f1; padding: 1rem; }
 .badges { flex-wrap: wrap; font-size: .8rem; color: #005b50; }

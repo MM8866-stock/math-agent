@@ -8,7 +8,7 @@ import uuid
 import pytest
 
 from app.schemas.settings import ModelBindingResponse, QuestionSplitParameters, ReviewPolicyUpdate
-from app.services.imports import execution_config, recognition
+from app.services.imports import ai_review, execution_config, recognition
 from app.services.settings import review_policy
 from app.services.settings.model_capabilities import model_request_parameters
 from app.services.questions.duplicate_matcher import decide_duplicate
@@ -382,3 +382,69 @@ def test_load_frozen_model_follows_active_binding_for_hot_swap(monkeypatch):
     with pytest.raises(BusinessError) as revoked_exc:
         recognition.load_frozen_model(FakeDb(), old_snapshot, purpose="question_extract_vision", images=True)
     assert revoked_exc.value.code == ErrorCode.MODEL_NOT_CONFIGURED
+
+
+def test_record_model_valid_accepts_live_hot_swap_and_rejects_tampering():
+    """热切换审核模型后常规记录允许新公开模型标识，指定恢复记录与非法结构仍严格拒绝。"""
+    frozen_id = str(uuid.uuid4())
+    live_id = str(uuid.uuid4())
+    provider_id = str(uuid.uuid4())
+    candidate = SimpleNamespace(id=uuid.uuid4())
+    frozen_binding = {
+        "purpose": "question_review",
+        "binding_id": frozen_id,
+        "config_version": 13,
+        "model_name": "global:deepseek-v4.1-flash",
+        "provider_id": provider_id,
+        "provider_version": 22,
+        "process_policy_version": 14,
+    }
+    job = SimpleNamespace(
+        stage_inputs={"ai_review": {"binding": frozen_binding}},
+        stage_states={},
+    )
+    live_model = {
+        **frozen_binding,
+        "binding_id": live_id,
+        "config_version": 15,
+        "model_name": "cn:deepseek-v4.1-flash",
+    }
+
+    assert ai_review._record_model_valid(candidate, job, {"model": frozen_binding}) is True
+    assert ai_review._record_model_valid(candidate, job, {"model": live_model}) is True
+    # 显式指定模型的恢复记录不得偏离恢复绑定快照
+    assert ai_review._record_model_valid(
+        candidate, job, {"model": live_model, "_recovery_operation_id": "op-1"}
+    ) is False
+    # 含敏感或额外字段、非法 UUID、错误 purpose 或空模型名均须拒绝
+    assert ai_review._record_model_valid(
+        candidate, job, {"model": {**live_model, "api_key": "secret"}}
+    ) is False
+    assert ai_review._record_model_valid(
+        candidate, job, {"model": {**live_model, "purpose": "question_extract_vision"}}
+    ) is False
+    assert ai_review._record_model_valid(
+        candidate, job, {"model": {**live_model, "binding_id": "not-a-uuid"}}
+    ) is False
+    assert ai_review._record_model_valid(
+        candidate, job, {"model": {**live_model, "model_name": "   "}}
+    ) is False
+
+
+def test_is_ai_review_retryable_accepts_passed_record_with_invalid_replay(monkeypatch):
+    """历史已通过但回执重放失效（ai_review_invalid）且未受人工写保护的候选允许走 retry_ai_review。"""
+    candidate = SimpleNamespace(
+        id=uuid.uuid4(),
+        split_evidence={"ai_review": {"status": "passed", "issues": []}},
+    )
+    job = SimpleNamespace(stage_inputs={"ai_review": {"binding": {}}})
+    monkeypatch.setattr(ai_review, "ai_review_enabled", lambda _inputs: True)
+    monkeypatch.setattr(ai_review, "_write_protected", lambda _cand: False)
+    monkeypatch.setattr(ai_review, "_record_matches", lambda _c, _j, _r: True)
+
+    monkeypatch.setattr(ai_review, "current_ai_review_passed", lambda _c, _j: True)
+    assert ai_review.is_ai_review_retryable(candidate, job) is False
+
+    monkeypatch.setattr(ai_review, "current_ai_review_passed", lambda _c, _j: False)
+    assert ai_review.is_ai_review_retryable(candidate, job) is True
+    assert ai_review.is_ai_review_retryable(candidate, job, current_model=True) is False

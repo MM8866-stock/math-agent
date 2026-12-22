@@ -329,6 +329,8 @@ async def persist_local_pdf_submission(
             sha256=upload.sha256,
             file_type="standard_pdf",
         )
+        from app.services.papers.metadata_inference import infer_paper_school
+
         paper = Paper(
             paper_title=paper_title,
             source_provider="local_upload",
@@ -340,6 +342,7 @@ async def persist_local_pdf_submission(
             semester=metadata.semester,
             exam_year=metadata.exam_year,
             region=metadata.region,
+            school=infer_paper_school(paper_title),
             exam_type=metadata.exam_type,
         )
         db.add_all([batch, file_rec, paper])
@@ -951,7 +954,7 @@ async def _persist_zjw_paper(
             pre_conflict = find_source_grade_conflict(
                 grade,
                 title=paper.source_title,
-                raw_grade=getattr(paper, "source_grade", None),
+                raw_grade=paper.source_grade,
             )
             if pre_conflict is not None:
                 item = await _create_zjw_conflict_item(
@@ -975,7 +978,7 @@ async def _persist_zjw_paper(
         if is_shanghai_rollout_subject(subject):
             pre_region_conflict = find_shanghai_region_conflict(
                 title=paper.source_title,
-                province=getattr(paper, "source_province", None),
+                province=paper.source_province,
             )
             if pre_region_conflict is not None:
                 item = await _create_zjw_conflict_item(
@@ -1024,7 +1027,7 @@ async def _persist_zjw_paper(
             grade_conflict = find_source_grade_conflict(
                 grade,
                 title=paper.source_title or existing.source_title or existing.paper_title,
-                raw_grade=getattr(paper, "source_grade", None),
+                raw_grade=paper.source_grade,
                 existing_grade=existing.grade,
             )
             if grade_conflict is not None:
@@ -1050,7 +1053,7 @@ async def _persist_zjw_paper(
             region_conflict = (
                 find_shanghai_region_conflict(
                     title=paper.source_title,
-                    province=getattr(paper, "source_province", None),
+                    province=paper.source_province,
                     existing_region=existing.region,
                 )
                 or find_shanghai_region_conflict(
@@ -1126,12 +1129,19 @@ async def acquire_zjw_paper(
         return None, False
     fallback_title = _safe_zjw_title(paper)
     title_for_infer = paper.source_title or fallback_title
+    from app.services.papers.metadata_inference import infer_paper_metadata
+
+    inferred = infer_paper_metadata(
+        title_for_infer,
+        province=paper.source_province,
+        raw_grade=paper.source_grade,
+    )
     normalized_subject = normalize_subject_code(subject)
     rollout_subject = shanghai_rollout_subject_code(normalized_subject)
     if rollout_subject is not None:
         rollout_grade = normalize_shanghai_high_school_grade(grade, subject=rollout_subject)
         conflict = find_source_grade_conflict(
-            rollout_grade, title=paper.source_title, raw_grade=getattr(paper, "source_grade", None),
+            rollout_grade, title=paper.source_title, raw_grade=paper.source_grade,
         )
         if conflict is not None:
             raise BusinessError(
@@ -1140,7 +1150,7 @@ async def acquire_zjw_paper(
             )
         region_conflict = find_shanghai_region_conflict(
             title=paper.source_title,
-            province=getattr(paper, "source_province", None),
+            province=paper.source_province,
         )
         if region_conflict is not None:
             raise BusinessError(
@@ -1150,12 +1160,16 @@ async def acquire_zjw_paper(
         paper_subject = rollout_subject
         paper_stage: str | None = HIGH_SCHOOL_STAGE
         paper_grade: str | None = rollout_grade
-        paper_region: str | None = SHANGHAI_REGION
+        paper_region: str | None = (
+            inferred.region
+            if inferred.region and inferred.region.startswith(SHANGHAI_REGION)
+            else SHANGHAI_REGION
+        )
     else:
         batch_grade = normalize_batch_grade(normalized_subject, grade)
         if batch_grade is not None:
             conflict = find_source_grade_conflict(
-                batch_grade, title=paper.source_title, raw_grade=getattr(paper, "source_grade", None),
+                batch_grade, title=paper.source_title, raw_grade=paper.source_grade,
             )
             if conflict is not None:
                 raise BusinessError(
@@ -1164,8 +1178,8 @@ async def acquire_zjw_paper(
                 )
         paper_subject = subject
         paper_stage = None
-        paper_grade = batch_grade
-        paper_region = None
+        paper_grade = batch_grade if batch_grade is not None else inferred.grade
+        paper_region = inferred.region
     new_paper = Paper(
         paper_title=title_for_infer,
         source_provider="zjw",
@@ -1175,8 +1189,12 @@ async def acquire_zjw_paper(
         source_title=paper.source_title if paper.source_title != fallback_title else None,
         subject=paper_subject,
         stage=paper_stage,
+        exam_year=inferred.exam_year,
         region=paper_region,
+        school=inferred.school,
         grade=paper_grade,
+        semester=inferred.semester,
+        exam_type=inferred.exam_type,
     )
     try:
         async with db.begin_nested():
@@ -1365,7 +1383,8 @@ def _apply_paper_source_title(
     raw_exam_type: str | None = None,
     info_date: str | None = None,
 ) -> tuple[bool, str | None, str] | None:
-    del province, raw_grade, raw_exam_type, info_date
+    from app.services.papers.metadata_inference import apply_inferred_paper_metadata, infer_paper_metadata
+
     fallback_title = zjw_fallback_title(
         paper.source_external_id,
         paper.canonical_url or paper.source_url or fallback_url,
@@ -1374,6 +1393,15 @@ def _apply_paper_source_title(
     # These exact values are historical badge artifacts, not source titles.
     # A missing heading/fallback must never downgrade a known title.
     if not normalized or normalized in _HISTORICAL_BADGE_TITLES or normalized == fallback_title:
+        inferred = infer_paper_metadata(
+            paper.paper_title,
+            province=province,
+            raw_grade=raw_grade,
+            raw_exam_type=raw_exam_type,
+            info_date=info_date,
+        )
+        if apply_inferred_paper_metadata(paper, inferred):
+            return True, paper.source_title, fallback_title
         return None
     previous_source_title = paper.source_title
     follows_source = not (paper.paper_title or "").strip() or paper.paper_title in (
@@ -1386,6 +1414,15 @@ def _apply_paper_source_title(
         changed = True
     if paper.source_title != normalized:
         paper.source_title = normalized
+        changed = True
+    inferred = infer_paper_metadata(
+        paper.paper_title or normalized,
+        province=province,
+        raw_grade=raw_grade,
+        raw_exam_type=raw_exam_type,
+        info_date=info_date,
+    )
+    if apply_inferred_paper_metadata(paper, inferred):
         changed = True
     return changed, previous_source_title, fallback_title
 
@@ -1511,8 +1548,8 @@ def refresh_zjw_source_title(existing: Paper, paper: DiscoveredPaper) -> None:
         existing,
         paper.source_title,
         fallback_url=paper.canonical_url,
-        province=getattr(paper, "source_province", None),
-        raw_grade=getattr(paper, "source_grade", None),
+        province=paper.source_province,
+        raw_grade=paper.source_grade,
     )
 
 

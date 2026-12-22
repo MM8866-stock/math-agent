@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 
 from sqlalchemy import and_, func, or_, select, true
 
@@ -27,6 +28,7 @@ from app.services.questions.review import (
     assert_version,
     authorize_review_candidate,
 )
+from app.services.imports.crop_recovery_authority import manual_review_clause
 from app.services.imports.query_contracts import active_candidate_clause
 from app.services.questions.source_review import (
     assert_review_tokens,
@@ -34,13 +36,48 @@ from app.services.questions.source_review import (
     mineru_review_visibility,
     review_job_order,
     reviewable_job_clause,
+    reviewable_pending_clause,
 )
 from app.utils.errors import BusinessError, ErrorCode
 
 
-def current_jobs(identity):
+def _filter_paper_ids(statement, paper_ids):
+    if paper_ids is None:
+        return statement
+    return statement.where(
+        ImportJob.paper_id == paper_ids
+        if isinstance(paper_ids, (uuid.UUID, str))
+        else ImportJob.paper_id.in_(paper_ids)
+    )
+
+
+def current_jobs(identity, *, paper_ids=None):
     # The new pending result takes precedence over the prior published result.
-    return (
+    role = getattr(getattr(identity, "role", None), "value", getattr(identity, "role", None))
+    if role == "admin":
+        statement = (
+            select(
+                ImportJob.id.label("job_id"),
+                ImportJob.paper_id,
+                func.row_number()
+                .over(
+                    partition_by=ImportJob.paper_id,
+                    order_by=review_job_order(),
+                )
+                .label("rank"),
+            )
+            .join(Paper, Paper.id == ImportJob.paper_id)
+            .where(
+                or_(
+                    ImportJob.id == Paper.current_result_job_id,
+                    reviewable_pending_clause(),
+                    manual_review_clause(),
+                )
+            )
+        )
+        return _filter_paper_ids(statement, paper_ids).subquery()
+
+    statement = (
         select(
             ImportJob.id.label("job_id"),
             ImportJob.paper_id,
@@ -53,9 +90,12 @@ def current_jobs(identity):
         )
         .join(Paper, Paper.id == ImportJob.paper_id)
         .outerjoin(ImportBatch, ImportBatch.id == ImportJob.batch_id)
-        .where(reviewable_job_clause(), mineru_review_visibility(identity))
-        .subquery()
+        .where(
+            reviewable_job_clause(paper_ids=paper_ids),
+            mineru_review_visibility(identity),
+        )
     )
+    return _filter_paper_ids(statement, paper_ids).subquery()
 
 
 def pending_clause():
@@ -81,7 +121,7 @@ def approved_clause(*, manual: bool = False):
 
 
 def candidates_statement(identity, paper_id, *, history=False):
-    jobs = current_jobs(identity)
+    jobs = current_jobs(identity, paper_ids=paper_id)
     statement = (
         select(QuestionCandidate, Paper, PaperQuestion, Question)
         .join(ImportJob, ImportJob.id == QuestionCandidate.import_job_id)
@@ -96,16 +136,44 @@ def candidates_statement(identity, paper_id, *, history=False):
 
 def _review_list_jobs(identity, status):
     # 先确定每卷当前可见任务，再按候选题状态筛选，避免旧任务重新出现在列表中。
-    jobs = current_jobs(identity)
     candidates = select(QuestionCandidate.import_job_id).where(active_candidate_clause())
+    if status == "actionable":
+        # 先定位含待处理题的任务及所属试卷，再仅对这些试卷计算最新可见任务竞争。
+        direct = candidates.where(
+            QuestionCandidate.status.in_((CandidateStatus.review_required, CandidateStatus.rejected))
+        )
+        provisional = (
+            candidates.join(PaperQuestion, PaperQuestion.candidate_id == QuestionCandidate.id)
+            .join(Question, Question.id == PaperQuestion.question_id)
+            .where(
+                QuestionCandidate.status == CandidateStatus.approved,
+                Question.quality_status == QuestionQuality.provisional,
+            )
+        )
+        actionable_jobs = direct.union_all(provisional).cte("actionable_jobs")
+        actionable_papers = (
+            select(ImportJob.paper_id)
+            .where(ImportJob.id.in_(select(actionable_jobs.c.import_job_id)))
+            .distinct()
+        )
+        jobs = current_jobs(identity, paper_ids=actionable_papers)
+        return (
+            select(jobs.c.job_id, jobs.c.paper_id, ImportJob.created_at)
+            .join(ImportJob, ImportJob.id == jobs.c.job_id)
+            .where(
+                jobs.c.rank == 1,
+                jobs.c.job_id.in_(select(actionable_jobs.c.import_job_id)),
+            )
+        )
+
+    jobs = current_jobs(identity)
     eligible = (
         select(jobs.c.job_id, jobs.c.paper_id, ImportJob.created_at)
         .join(ImportJob, ImportJob.id == jobs.c.job_id)
         .where(jobs.c.rank == 1)
+        .where(jobs.c.job_id.in_(candidates))
     )
-    if status != "actionable":
-        eligible = eligible.where(jobs.c.job_id.in_(candidates))
-    if status in ("actionable", "completed"):
+    if status == "completed":
         # 普通待审和拒绝题无需关联正式库。仅从临时正式题反查已批准的候选题。
         direct = candidates.where(
             QuestionCandidate.status.in_((CandidateStatus.review_required, CandidateStatus.rejected))
@@ -118,8 +186,7 @@ def _review_list_jobs(identity, status):
                 Question.quality_status == QuestionQuality.provisional,
             )
         )
-        has_work = jobs.c.job_id.in_(direct.union_all(provisional))
-        eligible = eligible.where(has_work if status == "actionable" else ~has_work)
+        eligible = eligible.where(~jobs.c.job_id.in_(direct.union_all(provisional)))
     return eligible
 
 
@@ -207,7 +274,7 @@ async def list_papers(db, identity, status, page, page_size):
 
 async def _paper_summary(db, identity, paper_id):
     """查询单份可见试卷的标题与各审核状态计数；不可见或不存在时返回 None。"""
-    jobs = current_jobs(identity)
+    jobs = current_jobs(identity, paper_ids=paper_id)
     regen = QuestionCandidate.split_evidence["regeneration"]["status"].astext
     pending = pending_clause()
 
@@ -329,7 +396,7 @@ async def paper_candidates(db, identity, paper_id, status, page, page_size, pres
 
 
 async def approve_paper(db, identity, paper_id, body):
-    jobs = current_jobs(identity)
+    jobs = current_jobs(identity, paper_ids=paper_id)
     job_id = await db.scalar(
         select(jobs.c.job_id).where(jobs.c.paper_id == paper_id, jobs.c.rank == 1)
     )

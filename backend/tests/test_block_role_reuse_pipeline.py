@@ -9,13 +9,19 @@ from datetime import timedelta
 import json
 import uuid
 
+from cryptography.fernet import Fernet
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import select
 
 from app.config import settings
-from app.models import CandidateStatus, ImportJob, ImportJobStatus, ModelBinding, QuestionCandidate
+from app.models import (
+    CandidateStatus,
+    ImportJob,
+    ImportJobStatus,
+    ModelBinding,
+    ModelProvider,
+    QuestionCandidate,
+)
 from app.services.imports import mineru_reuse as reuse
 from app.services.imports.execution_config import execution_summary, incomplete_reason, snapshot_bindings
 from app.services.imports.mineru_reuse_labels import read_label_context, require_bundle_roles
@@ -30,7 +36,8 @@ from app.services.imports.stages.layout import run_locating_questions
 from app.services.imports.stages.mineru import run_mineru
 from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
 from app.utils.errors import BusinessError
-from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal
+from tests import mineru_region_fixtures
+from tests.conftest import TestSessionLocal
 from tests.mineru_region_fixtures import (
     ADMIN,
     FakeMinerUClient,
@@ -42,15 +49,21 @@ from tests.mineru_region_fixtures import (
     mineru_result,
     seed_region_job,
 )
+from tests.snapshot_support import (
+    DbStorageSnapshot,
+    capture_db_and_storage_snapshot,
+    restore_db_and_storage_snapshot,
+)
+
+_DEFAULT_STANDARD_PDF = mineru_region_fixtures.standard_pdf
+_FALLBACK_FERNET_KEY = Fernet.generate_key().decode()
+_SEED_SNAPSHOT_CACHE: dict[tuple[str, str, str], DbStorageSnapshot] = {}
 
 
 @pytest.fixture
-def sessions(clean_business_tables):
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    try:
-        yield sessionmaker(engine, expire_on_commit=False)
-    finally:
-        engine.dispose()
+def sessions(clean_business_tables, sync_session_factory):
+    del clean_business_tables
+    return sync_session_factory
 
 
 class Gateway(RecordingGateway):
@@ -73,10 +86,32 @@ class Gateway(RecordingGateway):
 
 def seed(session, tmp_path, monkeypatch, *, version=BLOCK_FIELDS_VERSION, edition="student"):
     """整卷 MinerU → 定位 → 裁剪确认；返回可继续断言的任务与替身。"""
-    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    storage_root = tmp_path / "storage"
+    monkeypatch.setattr(settings, "STORAGE_ROOT", storage_root)
+    if not (settings.MODEL_SECRET_ENCRYPTION_KEY or "").strip():
+        monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", _FALLBACK_FERNET_KEY)
+    current_key = str(settings.MODEL_SECRET_ENCRYPTION_KEY or "")
     gateway = Gateway()
     install_gateway(monkeypatch, gateway)
     monkeypatch.setattr("app.services.imports.recognition_execution.get_model_http_gateway", lambda: gateway)
+
+    cache_key = (current_key, str(version), str(edition))
+    is_clean_default = (
+        mineru_region_fixtures.standard_pdf is _DEFAULT_STANDARD_PDF
+        and session.scalar(select(ImportJob.id).limit(1)) is None
+        and session.scalar(select(ModelProvider.id).limit(1)) is None
+    )
+    cached = _SEED_SNAPSHOT_CACHE.get(cache_key) if is_clean_default else None
+    if cached is not None:
+        meta = restore_db_and_storage_snapshot(session, storage_root, cached)
+        seeded = meta["seeded"]
+        job = session.get(ImportJob, seeded["job_id"])
+        whole = FakeMinerUClient(mineru_result(tmp_path))
+        whole.submit_calls = 1
+        whole.poll_calls = 1
+        whole.submitted_names = list(meta["submitted_names"])
+        return job, seeded, gateway, whole, meta["detail"]
+
     seeded = seed_region_job(session, settings.STORAGE_ROOT)
     job = session.get(ImportJob, seeded["job_id"])
     inputs = dict(job.stage_inputs)
@@ -100,6 +135,17 @@ def seed(session, tmp_path, monkeypatch, *, version=BLOCK_FIELDS_VERSION, editio
     assert detail["reuse_extraction_version"] == version
     confirm_regions(session, job.id, detail["revision"], [], ADMIN, **confirm_kwargs(detail))
     session.refresh(job)
+    if is_clean_default and cache_key not in _SEED_SNAPSHOT_CACHE:
+        _SEED_SNAPSHOT_CACHE[cache_key] = capture_db_and_storage_snapshot(
+            session,
+            storage_root,
+            encryption_key=current_key,
+            metadata={
+                "seeded": seeded,
+                "detail": detail,
+                "submitted_names": list(whole.submitted_names),
+            },
+        )
     return job, seeded, gateway, whole, detail
 
 

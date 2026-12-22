@@ -154,9 +154,12 @@ export function JobTimeline({ job }: { job: ImportJobDto }) {
       {visible.map(([key, label]) => {
         const state = job.stage_states[key]
         const rawStatus = typeof state?.status === 'string' ? state.status : null
+        const aiFailedAtEmbedding = job.stage === 'embedding'
+          && job.stage_states.ai_review?.status === 'failed'
+          && !job.stage_states.embedding?.status
         const stageRetryQueued = retryQueued && (
           rawStatus === 'failed'
-          || (job.stage === key && rawStatus !== 'succeeded' && rawStatus !== 'skipped')
+          || (job.stage === key && !(key === 'embedding' && aiFailedAtEmbedding) && rawStatus !== 'succeeded' && rawStatus !== 'skipped')
         )
         const status = stageRetryQueued
           ? { label: '排队重试中', tone: 'info' as const }
@@ -168,7 +171,9 @@ export function JobTimeline({ job }: { job: ImportJobDto }) {
           ? (retainedRetryProgressLabel(job, key) ?? '')
           : reviewing
             ? reviewProgress ? `已审核 ${reviewProgress.finished}/${reviewProgress.total}（${reviewProgress.percent}%）` : '正在获取审核进度'
-            : key === 'extracting_questions' && rawStatus === 'running' ? questionProgress : ''
+            : (key === 'ai_review' || key === 'extracting_questions') && rawStatus === 'failed'
+              ? (retainedRetryProgressLabel(job, key) ?? '')
+              : key === 'extracting_questions' && rawStatus === 'running' ? questionProgress : ''
         const time = stageRetryQueued
           ? ''
           : (stageTimeLabel(state, now) || (status.label === '已完成' ? '耗时未记录' : ''))

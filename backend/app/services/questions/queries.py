@@ -1,10 +1,11 @@
 """共享题库题目查询投影。"""
 
+import re
 import uuid
 from typing import Literal
 
-from sqlalchemy import and_, case, column, exists, func, or_, select
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Text, and_, case, cast, column, exists, func, literal_column, or_, select, union
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -37,9 +38,17 @@ from app.services.subjects import (
     subject_zh_name,
 )
 from app.utils.errors import BusinessError, ErrorCode
+from app.schemas.textbook import TextbookScope, TextbookState
+from app.services.textbooks.queries import textbook_counts, textbook_predicate, textbook_views, unlinked
 from app.models.question_metadata import QuestionMetadataAssessment
-from app.models.question_processing import QuestionProcessingResult
-from app.services.question_processing.search import in_retrieval_space, latest_status, semantic_query, valid_projection
+from app.models.question_processing import QuestionProcessingResult, QuestionProcessingRun
+from app.services.question_processing.search import (
+    current_protocol,
+    in_retrieval_space,
+    latest_status,
+    processing_status_predicate,
+    semantic_query,
+)
 
 
 TextPresence = Literal["present", "missing"]
@@ -84,6 +93,101 @@ def _metadata_state_predicate(
     raise BusinessError(ErrorCode.VALIDATION_ERROR, "Invalid question metadata state")
 
 
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+
+
+def _extract_cjk_bigrams(value: str) -> list[str]:
+    """抽取查询词中全部长度 >= 2 的连续中文双字词元，用于命中 GIN 数组倒排索引。"""
+    seen: set[str] = set()
+    bigrams: list[str] = []
+    for run in _CJK_RUN_RE.findall(value):
+        for idx in range(len(run) - 1):
+            token = run[idx : idx + 2]
+            if token not in seen:
+                seen.add(token)
+                bigrams.append(token)
+    return bigrams
+
+
+def _question_cjk_bigrams_expr():
+    """与迁移 0078 中 idx_questions_cjk_bigrams 函数索引定义保持完全一致的表达式。"""
+    empty = literal_column("''::text")
+    sep = literal_column("chr(31)")
+    return func.cjk_bigrams(
+        func.coalesce(Question.stem_text, empty)
+        .op("||")(sep)
+        .op("||")(func.coalesce(Question.answer_text, empty))
+        .op("||")(sep)
+        .op("||")(func.coalesce(Question.options_search_text, empty))
+    )
+
+
+def _keyword_match_predicate(q: str) -> ColumnElement[bool]:
+    """将多路关键词检索拆为独立可走索引的 UNION CTE，兼顾 2 字中文与 3+ 字三元组检索。"""
+    pattern = _literal_substring_pattern(q)
+    bigrams = _extract_cjk_bigrams(q)
+    branches = []
+    if bigrams:
+        bigram_array = cast(bigrams, ARRAY(Text))
+        branches.append(
+            select(Question.id.label("question_id")).where(
+                Question.merged_into_id.is_(None),
+                _question_cjk_bigrams_expr().op("@>")(bigram_array),
+                or_(
+                    Question.stem_text.ilike(pattern, escape="\\"),
+                    Question.answer_text.ilike(pattern, escape="\\"),
+                    _options_text_ilike(pattern),
+                ),
+            )
+        )
+        branches.append(
+            select(QuestionProcessingResult.question_id.label("question_id"))
+            .join(QuestionProcessingRun, QuestionProcessingRun.id == QuestionProcessingResult.run_id)
+            .where(
+                QuestionProcessingResult.valid,
+                current_protocol(),
+                func.cjk_bigrams(QuestionProcessingResult.search_text).op("@>")(bigram_array),
+                QuestionProcessingResult.search_text.ilike(pattern, escape="\\"),
+            )
+        )
+    else:
+        branches.extend(
+            [
+                select(Question.id.label("question_id")).where(
+                    Question.merged_into_id.is_(None),
+                    Question.stem_text.ilike(pattern, escape="\\"),
+                ),
+                select(Question.id.label("question_id")).where(
+                    Question.merged_into_id.is_(None),
+                    Question.answer_text.ilike(pattern, escape="\\"),
+                ),
+                select(Question.id.label("question_id")).where(
+                    Question.merged_into_id.is_(None),
+                    _options_text_ilike(pattern),
+                ),
+                select(QuestionProcessingResult.question_id.label("question_id"))
+                .join(
+                    QuestionProcessingRun,
+                    QuestionProcessingRun.id == QuestionProcessingResult.run_id,
+                )
+                .where(
+                    QuestionProcessingResult.valid,
+                    current_protocol(),
+                    QuestionProcessingResult.search_text.ilike(pattern, escape="\\"),
+                ),
+            ]
+        )
+    if q.isdigit():
+        original = Question.__table__.alias("original_question")
+        branches.append(
+            select(
+                func.coalesce(original.c.merged_into_id, original.c.id).label("question_id")
+            ).where(original.c.question_number == int(q))
+        )
+    kw_cte = union(*branches).cte("keyword_matches").prefix_with("MATERIALIZED")
+    return Question.id.in_(select(kw_cte.c.question_id))
+
+
 def _literal_substring_pattern(value: str) -> str:
     escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
@@ -118,10 +222,14 @@ def _options_text_ilike(pattern: str) -> ColumnElement[bool]:
         ),
         else_=None,
     )
-    return exists(
-        select(1)
-        .select_from(elements)
-        .where(option_text.ilike(pattern, escape="\\"))
+    return and_(
+        Question.options_search_text.is_not(None),
+        Question.options_search_text.ilike(pattern, escape="\\"),
+        exists(
+            select(1)
+            .select_from(elements)
+            .where(option_text.ilike(pattern, escape="\\"))
+        ),
     )
 
 
@@ -150,11 +258,14 @@ async def list_questions(
     q=None,
     subject=None,
     question_type=None,
-    english_reading_passage: ReadingPassage | None = None,
     english_question_kind=None,
+    english_reading_passage: ReadingPassage | None = None,
     grade=None,
+    semester=None,
     exam_year=None,
+    exam_year_max=None,
     region=None,
+    school=None,
     exam_type=None,
     source_title: str | None = None,
     answer_text_status: TextPresence | None = None,
@@ -163,6 +274,10 @@ async def list_questions(
     difficulty_state: MetadataState | None = None,
     quality_status=None,
     processing_status=None,
+    textbook_node: list[str] | None = None,
+    textbook_scope: TextbookScope = "primary",
+    textbook_state: TextbookState | None = None,
+    include_textbook_counts: bool = False,
     search_mode="keyword",
     sort_by: Literal["name", "created_at"] = "created_at",
     sort_order: Literal["asc", "desc"] = "desc",
@@ -186,12 +301,13 @@ async def list_questions(
         .scalar_subquery()
     )
     processing = func.coalesce(latest_status(Question.id), "pending")
-    has_answer_text = _has_text(Question.answer_text)
-    has_solution_text = _has_text(Question.solution_text)
+    has_answer_text = Question.has_answer_text
+    has_solution_text = Question.has_solution_text
+    chapter_filter = textbook_predicate(textbook_node or [], textbook_scope, textbook_state)
     # 分页总数及教材统计将查询嵌入 Core 子查询，必须在嵌入前限定有效题。
     statement = select(Question).where(Question.merged_into_id.is_(None))
     if processing_status:
-        statement = statement.where(processing == processing_status)
+        statement = statement.where(processing_status_predicate(processing_status))
     if english_reading_passage is not None:
         if english_question_kind not in (None, READING) or question_type not in (None, "subjective"):
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "英语阅读篇别仅限阅读理解题组")
@@ -219,32 +335,13 @@ async def list_questions(
         ).where(in_retrieval_space(space))
         ordering = (QuestionProcessingResult.embedding.cosine_distance(vector).asc(), Question.id.asc())
     elif q:
-        pattern = _literal_substring_pattern(q)
-        predicates = [
-            Question.stem_text.ilike(pattern, escape="\\"),
-            Question.answer_text.ilike(pattern, escape="\\"),
-            _options_text_ilike(pattern),
-            exists(select(QuestionProcessingResult.question_id).where(
-                QuestionProcessingResult.question_id == Question.id,
-                valid_projection(),
-                QuestionProcessingResult.search_text.ilike(pattern, escape="\\"))),
-        ]
-        if q.isdigit():
-            original = Question.__table__.alias("original_question")
-            predicates.append(Question.id == select(
-                func.coalesce(original.c.merged_into_id, original.c.id)
-            ).where(original.c.question_number == int(q)).scalar_subquery())
-        statement = statement.where(or_(*predicates))
+        statement = statement.where(_keyword_match_predicate(q))
     if subject is not None:
         statement = statement.where(
             Question.subject == (rollout_subject if rollout_subject is not None else subject)
         )
     if question_type is not None:
         statement = statement.where(Question.question_type == question_type)
-    if grade is not None and not rollout_filter:
-        statement = statement.where(
-            and_(Question.subject.notin_(tuple(SHANGHAI_ROLLOUT_SUBJECTS)), Question.grade == grade)
-        )
     if quality_status is not None:
         statement = statement.where(Question.quality_status == quality_status)
     for status, has_text in (
@@ -252,7 +349,9 @@ async def list_questions(
         (solution_text_status, has_solution_text),
     ):
         if status is not None:
-            statement = statement.where(has_text if status == "present" else ~has_text)
+            statement = statement.where(
+                has_text.is_(True) if status == "present" else has_text.is_(False)
+            )
     if knowledge_state is not None:
         statement = statement.where(
             _metadata_state_predicate(
@@ -267,16 +366,24 @@ async def list_questions(
                 Question.current_difficulty_assessment_id,
             )
         )
-    source_values = {
-        Paper.exam_year: exam_year,
-        Paper.region: region,
-        Paper.exam_type: exam_type,
-    }
-    source_predicates = [
-        column == value for column, value in source_values.items() if value is not None
-    ]
-    if grade is not None and rollout_filter:
-        source_predicates.append(Paper.grade == grade)
+    from app.services.papers.queries import paper_source_predicates
+
+    source_predicates = paper_source_predicates(
+        grade=grade if rollout_filter else None,
+        semester=semester,
+        exam_year=exam_year,
+        exam_year_max=exam_year_max,
+        region=region,
+        school=school,
+        exam_type=exam_type,
+    )
+    if grade is not None and not rollout_filter:
+        source_predicates.append(
+            or_(
+                Paper.grade == grade,
+                and_(Question.subject.notin_(tuple(SHANGHAI_ROLLOUT_SUBJECTS)), Question.grade == grade),
+            )
+        )
     source_title = source_title.strip() if source_title else None
     if source_title:
         source_predicates.append(
@@ -301,6 +408,13 @@ async def list_questions(
         reading_ids = list(await db.scalars(statement.with_only_columns(Question.id)))
         passages = await formal_reading_passages(db, reading_ids)
         statement = statement.where(passage_filter(passages, english_reading_passage))
+    counts = None
+    if include_textbook_counts:
+        state_filter = textbook_predicate([], textbook_scope, textbook_state)
+        count_base = statement.where(state_filter) if state_filter is not None else statement
+        counts = await textbook_counts(db, count_base, textbook_scope)
+    if chapter_filter is not None:
+        statement = statement.where(chapter_filter)
     total = await db.scalar(select(func.count()).select_from(statement.subquery()))
     rows = (
         await db.execute(
@@ -320,6 +434,7 @@ async def list_questions(
     sources = await _paper_sources(db, question_ids)
     if passages is None:
         passages = await formal_reading_passages(db, [row[0].id for row in rows if row[0].english_question_kind == READING])
+    textbook = await textbook_views(db, question_ids, summary=True)
     return {
         "items": [
             {
@@ -330,8 +445,9 @@ async def list_questions(
                     question_no=display_numbers.get(question.id),
                 ),
                 "sources": sources.get(question.id, []),
-                **({"english_reading_passage": passages[question.id]} if question.id in passages else {}),
                 "processing_status": state,
+                **({"english_reading_passage": passages[question.id]} if question.id in passages else {}),
+                "textbook": textbook.get(question.id) or unlinked(),
                 "has_answer_text": has_answer,
                 "has_solution_text": has_solution,
             }
@@ -339,6 +455,7 @@ async def list_questions(
         ],
         "total": total or 0,
         "search_mode": search_mode,
+        **({"textbook_counts": counts} if counts is not None else {}),
     }
 
 
@@ -354,10 +471,12 @@ async def question_detail(db, question_id: uuid.UUID, *, paper_id: uuid.UUID | N
     )
     figures = await question_figure_values(db, question.id)
     display_numbers = await _paper_numbers(db, [question.id])
+    textbook = (await textbook_views(db, [question.id])).get(question.id) or unlinked()
     return {
         **await question_passage_fields(db, question, paper_id=paper_id),
         **serialize_question(question, paper_count=paper_count or 0, figures=figures,
                              question_no=display_numbers.get(question.id)),
+        "textbook": textbook,
         **({"merged_from_id": question_id} if question.id != question_id else {}),
     }
 
@@ -409,6 +528,7 @@ async def question_papers(db, question_id: uuid.UUID):
                 "source_citation": source_citation(paper),
                 "exam_year": paper.exam_year,
                 "region": paper.region,
+                "school": paper.school,
                 "exam_type": paper.exam_type,
             }
             for relation, paper in rows
@@ -571,20 +691,32 @@ async def _paper_sources(
                 Paper.id,
                 Paper.paper_title,
                 Paper.source_provider,
+                Paper.exam_year,
+                Paper.region,
+                Paper.school,
+                Paper.grade,
+                Paper.semester,
+                Paper.exam_type,
             )
             .join(Paper, Paper.id == PaperQuestion.paper_id)
             .where(PaperQuestion.question_id.in_(question_ids))
             .distinct()
-            .order_by(PaperQuestion.question_id, Paper.id)
+            .order_by(PaperQuestion.question_id, Paper.exam_year.desc().nullslast(), Paper.id)
         )
     ).all()
-    grouped: dict[uuid.UUID, list[dict[str, uuid.UUID | str]]] = {}
-    for question_id, paper_id, paper_title, source_provider in rows:
+    grouped: dict[uuid.UUID, list[dict[str, uuid.UUID | str | int | None]]] = {}
+    for question_id, paper_id, paper_title, source_provider, exam_year, region, school, grade, semester, exam_type in rows:
         grouped.setdefault(question_id, []).append(
             {
                 "paper_id": paper_id,
                 "paper_title": paper_title,
                 "source_provider": source_provider,
+                "exam_year": exam_year,
+                "region": region,
+                "school": school,
+                "grade": grade,
+                "semester": semester,
+                "exam_type": exam_type,
             }
         )
     return grouped

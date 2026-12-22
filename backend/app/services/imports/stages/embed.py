@@ -173,6 +173,15 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
     if job is None:
         db.rollback()
         raise ImportStageError("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
+    ai_review_state = dict((job.stage_states or {}).get("ai_review") or {})
+    if job.status is ImportJobStatus.failed and ai_review_state.get("status") == "failed":
+        err = dict(ai_review_state.get("error") or {})
+        db.commit()
+        raise ImportStageFailurePersisted(
+            str(err.get("code") or job.error_code or "AI_REVIEW_FAILED"),
+            str(err.get("message") or "独立 AI 审核报错，任务已暂停"),
+            retryable=bool(err.get("retryable", True)),
+        )
     assert_recovery_current_sync(db, job, allow_cancel=True)
     state = dict((job.stage_states or {}).get("embedding") or {})
     recovery = recovery_pipeline_state(job)

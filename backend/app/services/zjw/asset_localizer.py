@@ -13,6 +13,9 @@ from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit
 import fitz
 import httpx
+
+from app.services.zjw import source_gate
+from app.services.zjw.restrictions import RESTRICTED_STATUS_REASONS
 from bs4 import BeautifulSoup, Tag
 
 from app.services.safe_http import (
@@ -425,16 +428,14 @@ class SafeAssetFetcher:
             raise _InlineBudgetExceeded("inline asset total budget exceeded")
         tally = _tally if _tally is not None else _DownloadTally()
         try:
-            return await asyncio.wait_for(
-                self._fetch_alone(
+            async with source_gate.page_timeout(request_timeout):
+                return await self._fetch_alone(
                     url,
                     timeout_seconds=request_timeout,
                     remaining_bytes=remaining_bytes,
                     validate_payload=validate_payload,
                     tally=tally,
-                ),
-                timeout=request_timeout,
-            )
+                )
         except TimeoutError as exc:
             raise _InlineDeadlineExceeded("inline asset fetch timed out") from exc
 
@@ -582,16 +583,14 @@ class SafeAssetFetcher:
             granted = budget.reserve(MAX_INLINE_ASSET_BYTES)
             tally = _DownloadTally()
             try:
-                fetched = await asyncio.wait_for(
-                    self._fetch_with_client(
+                async with source_gate.page_timeout(request_timeout):
+                    fetched = await self._fetch_with_client(
                         client,
                         url,
                         remaining_bytes=granted,
                         validate_payload=True,
                         tally=tally,
-                    ),
-                    timeout=request_timeout,
-                )
+                    )
             except (
                 _InlineBudgetExceeded,
                 _InlineDeadlineExceeded,
@@ -628,7 +627,7 @@ class SafeAssetFetcher:
             "Accept-Encoding": "identity",
             "User-Agent": "MathAgent-ZJW-Asset/1.0",
         }
-        async with client.stream(
+        async with source_gate.request_slot("image"), client.stream(
             "GET",
             url,
             auth=None,
@@ -638,6 +637,8 @@ class SafeAssetFetcher:
             # 静态公式 URL 本身是确定地址；禁重定向可避免重定向链绕过 IP 钉扎。
             if response.is_redirect:
                 raise ZjwAssetLocalizationError("inline asset redirect is not allowed")
+            if response.status_code in RESTRICTED_STATUS_REASONS:
+                source_gate.pause(response.headers.get("retry-after"))
             response.raise_for_status()
             content_encoding = response.headers.get("content-encoding", "identity").lower()
             if content_encoding not in {"", "identity"}:

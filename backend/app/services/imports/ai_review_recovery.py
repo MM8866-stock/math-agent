@@ -151,6 +151,49 @@ async def ai_review_retryable_counts(db, rows, *, identity) -> dict[uuid.UUID, i
     return counts
 
 
+async def can_retry_candidate_ai_review(
+    db,
+    candidate,
+    job,
+    *,
+    identity,
+    paper=None,
+    linked: bool | None = None,
+) -> bool:
+    """单题审核页重审按钮准入：零额外查询短路常态候选，仅在存在未触碰技术故障时核验权限与任务状态。"""
+    if job is None or job.status not in _TERMINAL:
+        return False
+    from app.services.imports.ai_review import _material_pointer, is_ai_review_retryable
+
+    if not (
+        is_ai_review_retryable(candidate, job)
+        or is_ai_review_retryable(candidate, job, current_model=True)
+    ):
+        return False
+    try:
+        await _assert_control_permission(db, job, identity)
+    except BusinessError as exc:
+        if exc.code == ErrorCode.PERMISSION_DENIED:
+            return False
+        raise
+
+    def _check(sync):
+        if linked is True or _material_pointer(candidate, job) is None:
+            return False
+        target_paper = paper if paper is not None else sync.get(Paper, job.paper_id)
+        if not _can_recover(job, target_paper, _latest_job_id(sync, job), _manifest_items(sync, job)):
+            return False
+        if linked is None:
+            is_linked = sync.scalar(
+                select(PaperQuestion.candidate_id).where(PaperQuestion.candidate_id == candidate.id).limit(1)
+            ) is not None
+            if is_linked:
+                return False
+        return True
+
+    return await db.run_sync(_check)
+
+
 def assert_recrop_handoff_current_sync(db, job, *, allow_cancel: bool = False, lock: bool = True) -> None:
     """重裁续跑在每次写回持 job→paper 锁核验来源，不改变普通识别流程。"""
     marker = _mapping(_mapping(job.stage_states).get(RECOVERY_STATE))
@@ -388,6 +431,7 @@ async def recover_with_current_model(db, *, job_id, operation_id: uuid.UUID, ide
     }
     if verify_candidates:
         secondary = await _freeze_binding(db, SECONDARY_REVIEW_PURPOSE, images=True, review_pipeline=review_pipeline)
+        secondary["request_parameters"] = {**secondary["request_parameters"], "max_attempts": 2}
         _validate_binding(secondary, purpose=SECONDARY_REVIEW_PURPOSE)
         frozen_primary = _mapping(_mapping(_mapping(job.stage_inputs).get("ai_review")).get("binding")).get("binding_id")
         if secondary["binding_id"] in {binding["binding_id"], frozen_primary}:
@@ -508,6 +552,158 @@ async def retry_ai_review(db, *, job_id, operation_id: uuid.UUID, identity):
             import_job_id=job.id, paper_id=job.paper_id,
             changes={"status": {"old": old_status, "new": "queued"}},
             evidence={key: value for key, value in marker.items() if key != "_history"},
+        ))
+        await db.commit()
+        return job, True
+
+
+async def retry_candidate_ai_review(db, *, candidate_id: uuid.UUID, operation_id: uuid.UUID, identity):
+    """仅对指定单道未人工触碰的 AI 审核技术故障候选题提交持久重审恢复，不重跑同卷其余题目。"""
+    from app.clients.split_constants import SECONDARY_REVIEW_PURPOSE
+    from app.models import ModelBinding
+    from app.models.model_binding import ModelBindingStatus
+    from app.services.imports.ai_review import _material_pointer, is_ai_review_retryable
+    from app.services.imports.ai_review_config import REVIEW_PURPOSE, _validate_binding
+    from app.services.imports.recognition import _freeze_binding, pipeline_version
+    from app.services.questions.review import authorize_review_candidate, candidate_or_404
+    from app.services.settings.model_bindings import _chat_version_lock
+
+    initial = await candidate_or_404(db, candidate_id)
+    await authorize_review_candidate(db, initial, identity)
+    job_id = initial.import_job_id
+
+    # 统一按 配置锁 -> job -> paper -> candidate 顺序加锁，兼容技术重审与当前模型恢复两条分支。
+    for purpose in (REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE):
+        await db.execute(select(func.pg_advisory_xact_lock(_chat_version_lock(purpose))))
+        await db.scalar(select(ModelBinding).where(
+            ModelBinding.purpose == purpose, ModelBinding.status == ModelBindingStatus.active,
+        ).with_for_update().execution_options(populate_existing=True))
+
+    job = await db.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update()
+                          .execution_options(populate_existing=True))
+    if job is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    await _assert_control_permission(db, job, identity)
+    trace_id = await db.run_sync(lambda sync: restore_import_trace(sync, job))
+    with trace_context(trace_id):
+        previous = deepcopy(_mapping(_mapping(job.stage_states).get(RECOVERY_STATE)))
+        history = previous.get("_history") if isinstance(previous.get("_history"), list) else []
+        matched = next(
+            (_mapping(item) for item in [previous, *history] if _mapping(item).get("operation_id") == str(operation_id)),
+            None,
+        )
+        if matched is not None:
+            if matched.get("candidate_ids") != [str(candidate_id)]:
+                raise BusinessError(ErrorCode.IDEMPOTENCY_CONFLICT, "Operation ID already used for another recovery scope")
+            await db.commit()
+            return job, False
+        if retired := retired_recognition_error(job.stage_inputs):
+            raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
+        if (previous.get("status") in {"pending", "running"}
+                or (previous.get("mode") == "current_model_review_only" and not previous.get("pipeline_finished_at"))
+                or job.status in {ImportJobStatus.queued, ImportJobStatus.running}):
+            raise BusinessError(ErrorCode.IDEMPOTENCY_CONFLICT, "An AI review recovery is already active")
+        paper = await db.scalar(select(Paper).where(Paper.id == job.paper_id).with_for_update()
+                                .execution_options(populate_existing=True))
+        latest_id, items = await db.run_sync(lambda sync: (_latest_job_id(sync, job), _manifest_items(sync, job)))
+        if not _can_recover(job, paper, latest_id, items):
+            raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Only current unfinished technical AI review failures may be retried")
+
+        def _lock_target(sync):
+            target = sync.scalar(
+                select(QuestionCandidate)
+                .where(QuestionCandidate.id == candidate_id, QuestionCandidate.import_job_id == job.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if target is None:
+                return None, True
+            linked = sync.scalar(
+                select(PaperQuestion.candidate_id).where(PaperQuestion.candidate_id == target.id).limit(1)
+            ) is not None
+            return target, linked
+
+        target, is_linked = await db.run_sync(_lock_target)
+        if target is None:
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question candidate not found")
+        if is_linked or _material_pointer(target, job) is None:
+            raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Candidate is no longer eligible for AI review retry")
+
+        standard_retry = is_ai_review_retryable(target, job, current_model=False)
+        current_retry = False if standard_retry else is_ai_review_retryable(target, job, current_model=True)
+        if not standard_retry and not current_retry:
+            raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Candidate has no untouched technical AI review failure")
+
+        review_pipeline = pipeline_version(job.stage_inputs)
+        binding = await _freeze_binding(db, REVIEW_PURPOSE, images=True, review_pipeline=review_pipeline)
+        _validate_binding(binding)
+        now = datetime.now(timezone.utc).isoformat()
+        item = _current_manifest_item(job, items)
+        marker: dict[str, object] = {
+            "operation_id": str(operation_id), "status": "pending",
+            "candidate_ids": [str(target.id)],
+            "request_parameters": {"max_attempts": 5, "retry_delay_seconds": 10},
+            "binding": binding, "binding_fingerprint": canonical_hash(binding),
+            "requested_at": now, "actor_user_id": str(identity.user_id),
+            "paper_result_job_id": str(paper.current_result_job_id) if paper.current_result_job_id else None,
+            "input_fingerprint": canonical_hash(job.stage_inputs),
+            "manifest_item_id": str(item.id) if item else None,
+        }
+        reset_downstream = True
+        audit_action = "import.ai_review_retry_requested"
+        if not standard_retry:
+            verify_only = _mapping(_mapping(target.split_evidence).get("ai_review")).get("status") == "needs_review"
+            marker["mode"] = "current_model_verify" if verify_only else "current_model_review_only"
+            audit_action = "import.ai_review_current_model_recovery_requested"
+            if verify_only:
+                secondary = await _freeze_binding(db, SECONDARY_REVIEW_PURPOSE, images=True, review_pipeline=review_pipeline)
+                secondary["request_parameters"] = {**secondary["request_parameters"], "max_attempts": 2}
+                _validate_binding(secondary, purpose=SECONDARY_REVIEW_PURPOSE)
+                frozen_primary = _mapping(_mapping(_mapping(job.stage_inputs).get("ai_review")).get("binding")).get("binding_id")
+                if secondary["binding_id"] in {binding["binding_id"], frozen_primary}:
+                    raise BusinessError(ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, "二次审核模型不能与初审模型相同")
+                marker.update({
+                    "verify_candidate_ids": [str(target.id)],
+                    "secondary_review": secondary,
+                    "secondary_review_fingerprint": canonical_hash(secondary),
+                })
+            else:
+                reset_downstream = False
+                marker["original_job"] = {
+                    "status": job.status.value, "current_stage": job.current_stage.value,
+                    "progress": str(job.progress) if job.progress is not None else None,
+                    "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+                    "error_code": job.error_code, "error_detail": deepcopy(job.error_detail),
+                    "celery_task_id": job.celery_task_id,
+                }
+        if previous:
+            previous.pop("_history", None)
+            marker["_history"] = [*history, previous]
+        states, outputs = deepcopy(job.stage_states or {}), deepcopy(job.stage_outputs or {})
+        states["ai_review"] = {**_mapping(states.get("ai_review")), "status": "pending",
+                               "attempt_token": None, "attempt_owner": None, "attempt_executor": None,
+                               "attempt_expires_at": None, "finished_at": None}
+        states[RECOVERY_STATE] = marker
+        old_status = job.status.value
+        if reset_downstream:
+            for stage in ("embedding", "deduplicating", "routing"):
+                states[stage] = {"status": "pending", "recovery_operation_id": str(operation_id)}
+                outputs.pop(stage, None)
+            job.stage_outputs = outputs
+            job.progress = min(job.progress or Decimal("0"), Decimal("0.5000"))
+            job.error_code = None
+            job.error_detail = None
+        job.stage_states = states
+        job.status = ImportJobStatus.queued
+        job.current_stage = ImportJobStage.embedding
+        job.finished_at = None
+        job.celery_task_id = None
+        db.add(AuditEvent(
+            entity_type="import_job", entity_id=job.id, action=audit_action,
+            actor_user_id=identity.user_id, actor_role=identity.role.value,
+            import_job_id=job.id, paper_id=job.paper_id,
+            changes={"status": {"old": old_status, "new": "queued"}},
+            evidence={**{key: value for key, value in marker.items() if key != "_history"}, "scope": "single_candidate"},
         ))
         await db.commit()
         return job, True

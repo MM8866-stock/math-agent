@@ -1,7 +1,8 @@
 // 模块职责：前端自动化测试（frontend/tests/unit/question-content.test.tsx）。
 
 import { renderStaticAsAdministrator as renderToStaticMarkup } from '../helpers/authenticated-component-fixture'
-import { describe, expect, it } from 'vitest'
+import { cleanup, render } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 
 import { QuestionContent, QuestionFigures, QuestionOptions } from '../../src/components/QuestionContent'
 
@@ -27,6 +28,52 @@ describe('QuestionContent', () => {
     expect(markup).toContain('x = ____。')
     expect(markup).not.toContain('\\_')
     expect(markup).toContain('class="katex"')
+  })
+
+  it('adds a keyboard-accessible scroll region only to a measured wide formula', () => {
+    let viewportWidth = 100
+    const observe = vi.fn()
+    const unobserve = vi.fn()
+    let resize: ResizeObserverCallback | undefined
+    vi.stubGlobal('ResizeObserver', class {
+      observe = observe
+      unobserve = unobserve
+
+      constructor(callback: ResizeObserverCallback) {
+        resize = callback
+      }
+    })
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const formula = this.querySelector('[data-testid="react-katex"]')
+      const tex = formula?.querySelector('annotation')?.textContent
+      const width = formula?.parentElement === this ? (tex === 'x' ? 10 : 180) : viewportWidth
+      return new DOMRect(0, 0, width, 24)
+    })
+    try {
+      const { container } = render(<div className="question-math-layout"><QuestionContent text={'$x$ 和 $x+y+z$'} /></div>)
+      const first = container.querySelectorAll('[data-testid="react-katex"]')[0].parentElement!.parentElement!
+      const second = container.querySelectorAll('[data-testid="react-katex"]')[1].parentElement!.parentElement!
+      expect(first).not.toHaveAttribute('data-math-scroll')
+      expect(second).toHaveAttribute('data-math-scroll')
+      expect(second).toHaveAccessibleName('长公式，可左右滚动')
+      expect(second.tabIndex).toBe(0)
+      viewportWidth = 200
+      resize?.([{
+        target: second,
+        borderBoxSize: [],
+        contentBoxSize: [],
+        contentRect: new DOMRect(0, 0, 200, 24),
+        devicePixelContentBoxSize: [],
+      }], {} as ResizeObserver)
+      expect(second).not.toHaveAttribute('data-math-scroll')
+      expect(second).not.toHaveAttribute('tabindex')
+      expect(second).not.toHaveAttribute('aria-label')
+    } finally {
+      cleanup()
+      expect(unobserve).toHaveBeenCalledTimes(4)
+      measure.mockRestore()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('does not change escaped underscores inside a math expression', () => {
