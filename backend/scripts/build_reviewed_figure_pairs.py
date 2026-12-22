@@ -62,22 +62,36 @@ def _reviewed_pairs(archive: Path):
 
 
 def build(db, archive: Path, *, apply: bool = False):
-    pairs = list(_reviewed_pairs(archive))
-    ids = {qid for pair in pairs for _, member, _ in pair if member for qid in member[:2]}
+    skipped = Counter()
+
+    def skip(pair, reason):
+        skipped[reason] += 1
+        logging.info("跳过 %s / %s：%s", pair[0][0], pair[1][0], reason)
+
+    pairs = []
+    for pair in _reviewed_pairs(archive):
+        if len(pair[0][2]) == len(pair[1][2]):
+            skip(pair, "图数相同")
+        elif any(member is None for _, member, _ in pair):
+            skip(pair, "未参与严格归并")
+        else:
+            pairs.append(pair)
+    if not pairs:
+        logging.info("待签发 0 条，跳过统计 %s", dict(skipped))
+        return 0, 0, dict(skipped)
+
+    ids = {qid for pair in pairs for _, member, _ in pair for qid in member[:2]}
     rows = {q.id: q for q in db.scalars(
         select(Question).where(Question.id.in_(ids)).execution_options(include_merged_questions=True)
     )}
     refs = batch_load_figure_rows(db, ids)
     ctx = _get_ctx(db)
     proofs = {}
-    skipped = Counter()
 
     def inspect_pair(pair):
         keys = []
         roots = set()
         for number, member, expected in pair:
-            if member is None:
-                return "未参与严格归并"
             qid, root_id, version = member
             q, root = rows.get(qid), rows.get(root_id)
             if q is None or root is None or root.merged_into_id or (q.merged_into_id or q.id) != root_id:
@@ -85,7 +99,7 @@ def build(db, archive: Path, *, apply: bool = False):
             roots.add(root_id)
             actual = [[r.option_label, r.sha256] for r in refs[qid] if r.role == "stem"]
             if (q.question_number, q.version, actual) != (number, version, expected):
-                raise ValueError(f"题目版本或核图记录已变更 {number}")
+                return "归档后版本或核图记录已变更"
             images = verify_question_images(db, q, ctx=ctx, prefetched_refs=refs[qid])
             if images is None:
                 raise ValueError(f"题图文件未通过校验 {number}")
@@ -100,8 +114,6 @@ def build(db, archive: Path, *, apply: bool = False):
         if len(roots) != 1:
             return "严格归并主记录不同"
         (short_id, short), (long_id, long) = sorted(keys, key=lambda item: len(item[1][-1]))
-        if len(short[-1]) == len(long[-1]):
-            return "图数相同"
         if short[:-1] != long[:-1]:
             return "题面不一致"
         digest = reviewed_figure_pair_digest(short, short[-1], long[-1])
@@ -118,8 +130,7 @@ def build(db, archive: Path, *, apply: bool = False):
     for pair in pairs:
         reason = inspect_pair(pair)
         if reason:
-            skipped[reason] += 1
-            logging.info("跳过 %s / %s：%s", pair[0][0], pair[1][0], reason)
+            skip(pair, reason)
     logging.info("待签发 %d 条，跳过统计 %s", len(proofs), dict(skipped))
     if apply and proofs:
         stmt = insert(ReviewedFigurePairProof).on_conflict_do_nothing(index_elements=["digest"])

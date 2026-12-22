@@ -1143,15 +1143,33 @@ def test_archive_issues_all_direct_pairs_and_skips_unmapped(sync_session_factory
             (archive / name).write_bytes(raw)
             checksums[name] = sha256(raw).hexdigest()
 
-        write("figures.json", [dict(same=True, figures=figures)])
         write("live-strict/pairs.json", pairs)
         write("live-strict/rollback.json", dict(
             tier="strict", pairs_sha256=checksums["live-strict/pairs.json"],
             state={"versions": {str(q.id): q.version for q in members}},
         ))
-        (archive / "SHA256SUMS").write_text("".join(f"{v}  ./{k}\n" for k, v in checksums.items()))
+        def write_figures(record):
+            write("figures.json", [dict(same=True, figures=record)])
+            (archive / "SHA256SUMS").write_text("".join(f"{v}  ./{k}\n" for k, v in checksums.items()))
+
         db.commit()
-        skipped = {"未参与严格归并": 3}
+        # 三道归档题图数相同时，连数据库会话都不需要。
+        write_figures({str(q.question_number): figures[str(root.question_number)] for q in members})
+        assert build(None, archive, apply=True) == (0, 0, {"图数相同": 3})
+
+        skipped = {"图数相同": 1, "未参与严格归并": 2}
+        stale = {**skipped, "归档后版本或核图记录已变更": 2}
+        write_figures({**figures, str(root.question_number): [[None, "f" * 64]]})
+        assert build(db, archive) == (1, 0, stale)
+        write_figures(figures)
+        with db.begin_nested() as savepoint:
+            zero.version += 1
+            db.flush()
+            assert build(db, archive, apply=True) == (1, 0, stale)
+            proof = db.scalars(select(ReviewedFigurePairProof)).one()
+            assert (proof.short_question_id, proof.long_question_id) == (root.id, two.id)
+            savepoint.rollback()
+
         assert build(db, archive) == (3, 0, skipped)
         assert db.scalar(select(ReviewedFigurePairProof.id)) is None
         assert build(db, archive, apply=True) == (3, 0, skipped)
@@ -1178,10 +1196,6 @@ def test_archive_issues_all_direct_pairs_and_skips_unmapped(sync_session_factory
                 assert not compatible()
                 savepoint.rollback()
         assert compatible()
-        zero.version += 1
-        db.flush()
-        with pytest.raises(ValueError, match="版本或核图记录"):
-            build(db, archive, apply=True)
         (archive / "figures.json").write_text("[]")
         with pytest.raises(ValueError, match="归档校验失败"):
             build(db, archive)
