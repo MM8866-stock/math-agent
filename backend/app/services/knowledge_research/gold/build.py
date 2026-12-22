@@ -174,7 +174,7 @@ def rubric():
     )
 
 
-def template(main):
+def katex_assets(main):
     dist = main / "frontend/node_modules/katex/dist"
 
     def font(m):
@@ -192,15 +192,18 @@ def template(main):
     js = "\n".join(
         (dist / f).read_text() for f in ("katex.min.js", "contrib/auto-render.min.js")
     )
+    return css, js, (dist.parent / "LICENSE").read_text()
+
+
+def template(main):
+    css, js, license_text = katex_assets(main)
     return (
         Path(__file__)
         .with_name("page.html")
         .read_text()
         .replace("/*KATEX_CSS*/", css)
         .replace("/*KATEX_JS*/", js)
-        .replace(
-            "<!--LICENSE-->", "<!--" + (dist.parent / "LICENSE").read_text() + "-->"
-        )
+        .replace("<!--LICENSE-->", "<!--" + license_text + "-->")
     )
 
 
