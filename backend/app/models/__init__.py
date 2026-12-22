@@ -1,5 +1,7 @@
 """Register retained difficulty models and active shared-bank entities."""
 
+from app.models.ai_concurrency import AiConcurrencyConfig
+
 from app.models.audit_event import AuditEvent
 from app.models.browser_auth import BrowserSession, User
 from app.models.composer_snapshot import ComposerResource, ComposerSnapshot, ComposerSnapshotFigure
@@ -64,6 +66,7 @@ from app.models.zjw_import_concurrency import ZjwImportConcurrencyConfig
 from app.models.zjw_solution_backfill import ZjwSolutionBackfillConfig, ZjwSolutionBackfillRun
 
 __all__ = [
+    "AiConcurrencyConfig",
     "AuditEvent",
     "BrowserSession",
     "User",

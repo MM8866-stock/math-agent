@@ -711,3 +711,43 @@ async def test_gateway_chat_uses_fallback_after_primary_timeout_and_noop_without
             ),
         )
     assert exc_info.value.response.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_gateway_chat_require_confirmed_failure_keeps_primary_503_on_fallback_403_and_surfaces_uncertain_500(
+    clean_business_tables, sync_session_factory
+):
+    """require_confirmed_failure=True 时：备用明确拒绝(403)重抛主 503；备用回执不确定(500)保留备用异常。"""
+    with sync_session_factory() as session:
+        p1, r1, _p2, _r2, binding = _seed_primary_and_fallback(session)
+        p1_id, r1_id, binding_id = p1.id, r1.id, binding.id
+        session.commit()
+
+    for fallback_status, expected_status in ((403, 503), (500, 500)):
+        def handler(request: httpx.Request, fb_status: int = fallback_status) -> httpx.Response:
+            if request.url.host == "primary.example.invalid":
+                return httpx.Response(503, json={"error": "primary transient"})
+            return httpx.Response(fb_status, json={"error": f"fallback {fb_status}"})
+
+        gateway = ModelProviderHttpGateway(
+            resolver=_StaticResolver(),
+            transport=httpx.MockTransport(handler),
+            runtime_session_factory=sync_session_factory,
+        )
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            await gateway.chat(
+                api_url="https://primary.example.invalid/v1",
+                api_key="sk-primary-secret",
+                model="primary-model",
+                messages=[{"role": "user", "content": "hi"}],
+                timeout_seconds=30.0,
+                context=ModelCallContext(
+                    role="question_extract_vision",
+                    purpose="question_extract_vision",
+                    require_confirmed_failure=True,
+                    provider_id=p1_id,
+                    binding_id=binding_id,
+                    revision_id=r1_id,
+                ),
+            )
+        assert exc_info.value.response.status_code == expected_status

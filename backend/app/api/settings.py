@@ -27,6 +27,8 @@ from app.clients.split_constants import (
 from app.database import SyncSessionLocal, get_async_session, sync_engine
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.schemas.settings import (
+    AiConcurrencyResponse,
+    AiConcurrencyUpdateRequest,
     ModelBindingActivateRequest,
     ModelBindingFallbackResponse,
     ModelBindingFallbackUpsert,
@@ -56,6 +58,7 @@ from app.schemas.settings import (
     ZjwSolutionBackfillRunOnceResponse,
     ZjwSolutionBackfillStatusResponse,
 )
+from app.services.settings.ai_concurrency import get_ai_concurrency, update_ai_concurrency
 from app.services.settings.model_bindings import (
     activate_chat_binding,
     create_chat_binding_draft,
@@ -1136,6 +1139,29 @@ async def post_zjw_solution_backfill_run_once(
             return {"result": outcome, "status": snapshot}
 
     return await asyncio.to_thread(_execute_once)
+
+
+@router.get("/ai-concurrency", response_model=AiConcurrencyResponse)
+async def get_ai_concurrency_settings(
+    response: Response,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return await db.run_sync(get_ai_concurrency)
+
+
+@router.put("/ai-concurrency", response_model=AiConcurrencyResponse)
+async def put_ai_concurrency_settings(
+    response: Response,
+    body: AiConcurrencyUpdateRequest,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    response.headers["Cache-Control"] = "no-store"
+    result = await db.run_sync(update_ai_concurrency, payload=body, actor=actor)
+    await db.commit()
+    return result
 
 
 @router.get("/zjw-import-concurrency", response_model=ZjwImportConcurrencyResponse)

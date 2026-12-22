@@ -735,6 +735,8 @@ class ModelProviderHttpGateway:
                 default_thinking_level = runtime["default_thinking_level"]
                 if supports_reasoning is None:
                     supports_reasoning = bool(runtime.get("supports_reasoning"))
+            if call_context.max_output_tokens_cap is not None:
+                max_output_tokens = min(max_output_tokens, call_context.max_output_tokens_cap)
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 raise TimeoutError
@@ -898,9 +900,14 @@ class ModelProviderHttpGateway:
                     load_runtime_parameters=False,
                 )
             except Exception as fallback_exc:
-                # 备用也失败时：若备用是可重试故障，抛出备用异常让上层退避重试；
-                # 若备用因自身配置/权限失败，重抛主异常，不掩盖主链路可重试语义。
-                if context.require_confirmed_failure or is_retryable_transport_error(fallback_exc):
+                # 备用也失败时：
+                # 1) 要求确认失败且备用回执不确定（如超时/断流/500）时，抛出备用异常以保留核账语义；
+                # 2) 若备用本身是可重试故障，抛出备用异常让上层退避重试；
+                # 3) 若备用因自身配置/权限（如 401/403）明确拒绝，重抛主异常，不掩盖主链路可重试语义。
+                if (
+                    (context.require_confirmed_failure and not context.fallback_safe(fallback_exc))
+                    or is_retryable_transport_error(fallback_exc)
+                ):
                     raise
                 raise primary_exc from fallback_exc
 
