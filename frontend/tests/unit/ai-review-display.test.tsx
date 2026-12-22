@@ -287,6 +287,59 @@ describe('AI 审核固定模板展示', () => {
       expect(textContent).not.toContain('FREE_MODEL_CORRECTION_REASON')
     })
 
+    it('二审已通过但结构检查未通过时，逐项列出具体原因并单独标明二审结论', () => {
+      renderDisplay(
+        {
+          status: 'needs_review',
+          items: [
+            { action: 'none', outcome: 'verified' },
+            {
+              action: 'none',
+              outcome: 'unresolved',
+              issue_type: 'structure_inconsistent',
+              code: 'ai_review_structural_gate',
+              detail: '跨来源片段归属无法唯一证明，请人工核对',
+            },
+            {
+              action: 'none',
+              outcome: 'unresolved',
+              issue_type: 'structure_inconsistent',
+              code: 'ai_review_structural_gate',
+              detail: '题目缺少所依赖的共享背景或语篇词库材料，请人工核对',
+            },
+          ],
+        },
+        {
+          extra: {
+            post_repair_verification: {
+              triggered: true,
+              verified: true,
+              reasons: ['primary_review_uncertain'],
+              issues: [],
+              model_name: 'global:deepseek-v4.1-flash',
+            },
+          },
+        },
+      )
+
+      const region = panel()
+      expect(region.getByText('图文转录已通过独立二审复核；仍有 2 项需人工确认，请逐项对照原图处理。')).toBeVisible()
+      const verification = within(region.getByLabelText('独立二审结果'))
+      expect(verification.getByText('已通过')).toBeVisible()
+      expect(verification.getByText('触发原因：初审仍有疑问')).toBeVisible()
+
+      const pendingList = within(region.getByRole('list', { name: '待确认事项' }))
+      expect(pendingList.getAllByText('整题 · 结构检查未通过')).toHaveLength(2)
+      expect(pendingList.getByText('跨来源片段归属无法唯一证明，请人工核对')).toBeVisible()
+      expect(pendingList.getByText('题目缺少所依赖的共享背景或语篇词库材料，请人工核对')).toBeVisible()
+
+      // 二审占位条目不再渲染成“整题 · 独立二审复核”卡片
+      expect(region.queryByText('整题 · 独立二审复核')).not.toBeInTheDocument()
+      expect(region.queryByText('独立二审已确认')).not.toBeInTheDocument()
+      const fullText = screen.getByRole('region', { name: 'AI审核' }).textContent ?? ''
+      expect(fullText).not.toContain('ai_review_structural_gate')
+    })
+
     it('failed 状态（第 4 题同类场景）直出中文失败原因与原图入口，不生成假待确认项也不泄露内部码', async () => {
       const onLocateSource = vi.fn(() => ({ ok: true, message: '已定位到原图对照区。' }))
       const user = userEvent.setup()

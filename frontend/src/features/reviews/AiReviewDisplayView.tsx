@@ -685,7 +685,6 @@ function ValidAiReviewDisplay({
   ))
   const showCheckDetails = !isStale && (
     conflicts.length > 0
-    || classified.verified.length > 0
     || diagnostics.verificationTriggered
     || display.status === 'passed'
     || display.status === 'corrected'
@@ -714,6 +713,35 @@ function ValidAiReviewDisplay({
         </div>
         <p className="text-xs text-slate-600">{header.conclusion}</p>
       </header>
+
+      {!isStale && !isFailed && diagnostics.verificationTriggered ? (
+        <div
+          aria-label="独立二审结果"
+          className={`space-y-1 border-l-2 pl-2.5 text-xs ${diagnostics.verificationVerified ? 'border-emerald-500' : 'border-rose-400'}`}
+        >
+          <p className="font-medium text-slate-800">
+            独立二审：
+            <span className={diagnostics.verificationVerified ? 'text-emerald-800' : 'text-rose-800'}>
+              {diagnostics.verificationVerified ? '已通过' : diagnostics.verificationFailureKind || '未通过'}
+            </span>
+          </p>
+          {diagnostics.verificationReasons.length ? (
+            <p className="text-slate-600">触发原因：{diagnostics.verificationReasons.join('、')}</p>
+          ) : null}
+          {verificationIssues.length ? (
+            <LazyDisclosure
+              summaryClassName="font-medium text-slate-700"
+              summary="查看独立二审证据意见"
+            >
+              <ul className="mt-1 list-disc space-y-1 pl-4 text-slate-600">
+                {verificationIssues.map((issue, idx) => (
+                  <li key={idx} className="whitespace-pre-wrap break-words">{issue.message}</li>
+                ))}
+              </ul>
+            </LazyDisclosure>
+          ) : null}
+        </div>
+      ) : null}
 
       {solutionFiguresPending ? (
         <div aria-label="解析配图待核实" className="space-y-1.5 border-l-2 border-amber-500 pl-2.5 text-xs">
@@ -827,49 +855,13 @@ function ValidAiReviewDisplay({
         <LazyDisclosure
           className="border-t border-slate-100 pt-2.5"
           summaryClassName="text-xs font-medium text-slate-700"
-          summary={classified.verified.length > 0 ? `核对详情（独立二审 ${classified.verified.length} 项）` : '核对详情'}
+          summary="核对详情"
         >
           <div className="mt-2 space-y-2 text-xs text-slate-700">
             <p className="text-slate-600">
               仅核对题干、选项、答案、解析、备注、公式与配图是否与原图转录一致；不验算、不判断数学正确性、不自动生成答案或解析。
             </p>
             {sourceNotes}
-            {diagnostics.verificationTriggered ? (
-              <div className="space-y-1 rounded border border-slate-200 bg-slate-50/60 p-2">
-                <p className="font-medium text-slate-800">
-                  {diagnostics.verificationVerified ? '已通过独立二审复核' : '独立二审未确认通过'}
-                  {diagnostics.verificationModel ? ` · ${diagnostics.verificationModel}` : ''}
-                </p>
-                {diagnostics.verificationReasons.length ? (
-                  <p className="text-slate-600">复核触发原因：{diagnostics.verificationReasons.join('、')}</p>
-                ) : null}
-                {verificationIssues.length ? (
-                  <LazyDisclosure
-                    className="pt-1"
-                    summaryClassName="font-medium text-slate-700"
-                    summary="查看独立二审证据意见"
-                  >
-                    <ul className="mt-1 list-disc space-y-1 pl-4 text-slate-600">
-                      {verificationIssues.map((issue, idx) => (
-                        <li key={idx} className="whitespace-pre-wrap break-words">{issue.message}</li>
-                      ))}
-                    </ul>
-                  </LazyDisclosure>
-                ) : null}
-              </div>
-            ) : null}
-            {classified.verified.length > 0 ? (
-              <ul aria-label="独立二审确认事项" className="divide-y divide-slate-100">
-                {classified.verified.map((item, index) => (
-                  <DisplayItemCard
-                    key={`verified-${item.field ?? 'all'}-${item.issue_type ?? item.action}-${index}`}
-                    item={item}
-                    candidate={candidate}
-                    onLocateSource={onLocateSource}
-                  />
-                ))}
-              </ul>
-            ) : null}
           </div>
         </LazyDisclosure>
       ) : null}

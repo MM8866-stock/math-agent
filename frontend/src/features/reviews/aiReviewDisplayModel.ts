@@ -58,7 +58,7 @@ export const DISPLAY_ISSUE_LABELS: Record<AiReviewIssueType, string> = {
   asset_unavailable: '图片资产不可用',
   answer_option_mismatch: '答案与选项不匹配',
   figure_reference: '配图引用有误',
-  structure_inconsistent: '题目结构不一致',
+  structure_inconsistent: '结构检查未通过',
 }
 
 export const DISPLAY_ACTION_LABELS: Record<DisplayAction, string> = {
@@ -319,11 +319,14 @@ export function resolveDisplayHeader(
   if (display.status === 'needs_review') {
     const pendingCount = classified.pendingConfirm.length
     const appliedCount = classified.applied.length
-    const conclusion = appliedCount > 0 && pendingCount > 0
-      ? `已保存 ${appliedCount} 项修正，仍有 ${pendingCount} 项待人工确认。`
-      : pendingCount > 0
-        ? `有 ${pendingCount} 项待人工确认，未自动保存的建议需对照原图核对。`
-        : '存在待人工确认事项，请对照原图核对。'
+    const saved = appliedCount > 0 ? `已保存 ${appliedCount} 项修正` : ''
+    const remaining = pendingCount > 0 ? ` ${pendingCount} 项需人工确认` : '待人工确认事项'
+    // 二审只复核 AI 图文转录结论；程序结构检查不因二审通过而解除，须明确告诉审核人。
+    const conclusion = secondaryVerified
+      ? `${saved ? `${saved}，` : ''}图文转录已通过独立二审复核；仍有${remaining}，请逐项对照原图处理。`
+      : saved
+        ? `${saved}，仍有${remaining}，请逐项对照原图处理。`
+        : `有${remaining}，请逐项对照原图处理。`
     return {
       title: 'AI 审核待人工确认',
       badge: '待人工确认',
@@ -425,13 +428,15 @@ export function formatDisplayItemHeading(
     return { title, subtitle, outcomeLabel, outcomeTone }
   }
 
-  // unresolved
+  // unresolved：服务端给出具体说明时直接展示，否则按字段给出通用提示。
   const title = `${fieldLabel} · ${issueLabel || '待人工核对'}`
-  const subtitle = item.action === 'exclude_figure'
-    ? '无法自动确认重复配图，请对照两图人工处理'
-    : item.field || item.issue_type
-      ? '无法自动修复，请对照原图人工核对'
-      : '未能完成自动核对，请对照原图人工核对'
+  const subtitle = item.detail
+    ? item.detail
+    : item.action === 'exclude_figure'
+      ? '无法自动确认重复配图，请对照两图人工处理'
+      : item.field || item.issue_type
+        ? '无法自动修复，请对照原图人工核对'
+        : '未能完成自动核对，请对照原图人工核对'
   return { title, subtitle, outcomeLabel, outcomeTone }
 }
 

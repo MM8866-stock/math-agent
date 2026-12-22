@@ -14,6 +14,8 @@ export interface AiReviewDisplayItem {
   figure_id?: string
   kept_figure_id?: string
   code?: string
+  /** 服务端固定中文说明（如结构检查未通过的具体原因），不含模型自由文本。 */
+  detail?: string
 }
 
 export interface AiReviewDisplay {
@@ -40,6 +42,7 @@ function validItem(item: unknown): item is AiReviewDisplayItem {
   if (field !== undefined && !member(fields, field)) return false
   if (issue !== undefined && !member(issues, issue)) return false
   if (item.code !== undefined && typeof item.code !== 'string') return false
+  if (item.detail !== undefined && !nonempty(item.detail)) return false
   if (evidence !== undefined && (!object(evidence) || !nonempty(evidence.observation)
     || !Array.isArray(evidence.image_ids) || !evidence.image_ids.length || !evidence.image_ids.every(nonempty))) return false
 
