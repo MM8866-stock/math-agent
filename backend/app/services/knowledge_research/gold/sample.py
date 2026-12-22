@@ -222,6 +222,7 @@ def candidates(root, catalog, *, reviewed=None):
                         strict=True,
                     ),
                     question=q,
+                    shared=part.shared,
                     body=part.condition,
                     focus=main or explicit,
                     prediction=dict(

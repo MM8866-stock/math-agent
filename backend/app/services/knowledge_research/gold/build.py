@@ -2,7 +2,8 @@
 
 在当前树 backend 目录运行
 python -B -m app.services.knowledge_research.gold.build --main /path/to/MathAgent
-加 --version v2 生成扩充版。首次冻结时加 --freeze，默认复算并核对清单。
+加 --version v2 生成扩充版，冻结样本仍按 v1 抽取，题族与推荐用 v3。
+首次冻结时加 --freeze，默认复算并核对清单。
 """
 
 import argparse
@@ -19,12 +20,12 @@ from dotenv import dotenv_values
 from sqlalchemy import create_engine, text
 
 from app.services.metadata.matrix import load_matrix_seed
+from ..assessment_14m import recommend_14m
 from ..catalog import DATA, load_s5b
-from ..corpus import ROOT
+from . import DICTIONARY_BY_SAMPLE, OUT
 from .expansion import V2, V2_FIELDS, expand
+from .migrate import migration_plan, project, search_aliases
 from .sample import GRADES, FIELDS, MANIFEST, SEED, candidates, rows, s7_dir, sample
-
-OUT = ROOT / ".runtime/gold"
 
 
 def data_url(content, mime):
@@ -203,8 +204,28 @@ def template(main):
     )
 
 
+def replay_v3(selected):
+    index, families, _ = load_s5b(version="v3")
+    mapping, decisions = migration_plan(index)
+    for x in selected:
+        pred = x["prediction"]
+        pred["families"] = recommend_14m(x["shared"], x["body"], [], families)[:3]
+        if pred["s5a"] is not None:
+            pred["s5a_v1"] = pred["s5a"]
+            # 历史结果只统计能确定去向的命中，拆分待定不能扩成多次猜测。
+            choices = decisions[x["public"]["id"]]
+            resolved = [
+                old
+                for old in pred["s5a_v1"]
+                if len(mapping[old]) == 1 or choices.get(old)
+            ]
+            pred["s5a"] = project(resolved, mapping, choices)
+    return families
+
+
 def generate(main, selected, catalog, version):
     out = OUT / f"单调性_{version}"
+    dictionary = DICTIONARY_BY_SAMPLE[version]
     root = main / ".runtime/reports"
     types = [
         dict(code=t["编号"], branch=t["教学分支"], name=t["研究项"], note=t["判别依据"])
@@ -217,7 +238,7 @@ def generate(main, selected, catalog, version):
             code=f["family_id"],
             name=f["canonical_name"],
             topic=f["topic"],
-            aliases=f["handout_aliases"],
+            aliases=search_aliases(f),
         )
         for f in catalog
     ]
@@ -228,6 +249,7 @@ def generate(main, selected, catalog, version):
         random.Random(SEED + 1 + i).shuffle(items)
         payload = dict(
             version=version,
+            dictionaryVersion=dictionary,
             name=name,
             items=items,
             types=types,
@@ -236,10 +258,11 @@ def generate(main, selected, catalog, version):
         )
         data = json.dumps(payload, ensure_ascii=False).replace("<", r"\u003c")
         (out / f"{name}.html").write_text(html.replace("/*DATA*/", data))
+    source = "S5-B" if dictionary == "v1" else dictionary
     ai = {
         x["public"]["id"]: {
             **x["prediction"],
-            "family_source": "S5-B 288 族题干规则离线重放（recommend_14m）",
+            "family_source": f"{source} {len(catalog)} 族题干规则离线重放（recommend_14m）",
         }
         for x in selected
     }
@@ -282,6 +305,8 @@ def main():
         raise ValueError("样本重放与清单不一致")
     retained = {x["题目ID"] for x in rows(MANIFEST)} if args.version == "v2" else set()
     materials(args.main, selected, retained=retained)
+    if DICTIONARY_BY_SAMPLE[args.version] == "v3":
+        catalog = replay_v3(selected)
     generate(args.main, selected, catalog, args.version)
     if args.freeze:
         path.write_text(content)

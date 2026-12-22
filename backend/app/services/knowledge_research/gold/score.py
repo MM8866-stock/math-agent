@@ -1,9 +1,11 @@
 """单调性离线评分，在 backend 目录运行
 
 python -m app.services.knowledge_research.gold.score 初标.json predictions.json --repeat 复标.csv
---version v2 使用扩充清单，默认 v1。--ai-repeat 可另外传同格式第二轮预测。预测 JSON 以 UUID/小问 为键，
+--version v2 使用扩充清单与 v3 题族，默认 v1 清单与 v1 题族。
+--dictionary-version 可单独指定题族版本（如评分备份中的 v1 预测）。
+--ai-repeat 可另外传同格式第二轮预测。预测 JSON 以 UUID/小问 为键，
 families 为按推荐顺序排列的题族 ID 数组，[] 表示拒判，缺字段表示未评。
-family_source 标明排名来源。生成器用 S5-B 规则重放，s5a 与 s7 单独保留历史记录。
+family_source 标明排名来源。s5a 与 s7 分别供历史对照，s5a_v1 留存改版前的 ID。
 difficulty 取四档中文名或 null。评分不读取数据库，也不调用模型。
 """
 
@@ -14,6 +16,7 @@ from pathlib import Path
 import sys
 
 from ..catalog import load_s5b
+from . import DICTIONARY_BY_SAMPLE
 from .expansion import V2
 from .sample import GRADES, GROUPS, MANIFEST, rows
 
@@ -271,7 +274,7 @@ def report(manifest, gold, ai, repeat, again):
             "问题题、不确定及未完成不作金标。缺预测单列，空数组为拒判。分母为零或期望一致率为一时相应结果为空。",
             "首选、前三以命中任一合理归属为准，严格首选只认教师首选。无现成归属不计入准确率和漏召回率。",
             "误套按有推荐但首项不被接受计，漏召回按前三均未命中计（含拒判）。拒判分母为有题族结果的有效小问。",
-            "S5-A 为已存单问题族集合。S7 仅在留有记录的子集按单调性主考评估，另列初筛漏召回。",
+            "S5-A 为已存单问题族集合，换版时仅计入能明确分配的候选。S7 仅在留有记录的子集按单调性主考评估，另列初筛漏召回。",
             "复标用双方有效交集，纯新题族记为同一类别。AI 复测比较两次共同评测的首选（含拒判），均使用未加权 kappa。",
         ],
         "分层": {
@@ -283,6 +286,7 @@ def report(manifest, gold, ai, repeat, again):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", choices=("v1", "v2"), default="v1")
+    parser.add_argument("--dictionary-version", choices=("v1", "v2", "v3"))
     parser.add_argument("gold", type=Path)
     parser.add_argument("ai", type=Path)
     parser.add_argument("--repeat", type=Path)
@@ -299,14 +303,18 @@ def main():
         parser.error("评分报告不能覆盖标注、预测或抽样清单")
     manifest = {r["题目ID"] + "/" + r["小问"]: r for r in rows(path)}
     subset = {k for k, r in manifest.items() if r["复标"] == "1"}
-    catalog = load_s5b()[0]
+    dictionary = args.dictionary_version or DICTIONARY_BY_SAMPLE[args.version]
+    catalog = load_s5b(version=dictionary)[0]
     gold = labels(args.gold, manifest, catalog)
     ai = predictions(args.ai, manifest, catalog)
     repeat = labels(args.repeat, subset, catalog) if args.repeat else {}
     again = predictions(args.ai_repeat, manifest, catalog) if args.ai_repeat else {}
     result = (
         json.dumps(
-            report(manifest, gold, ai, repeat, again), ensure_ascii=False, indent=2
+            {"清单版本": args.version, "题族版本": dictionary}
+            | report(manifest, gold, ai, repeat, again),
+            ensure_ascii=False,
+            indent=2,
         )
         + "\n"
     )

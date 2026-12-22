@@ -123,9 +123,11 @@ footer .bar{padding-block:8px}
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const {version,name:round,items,types,families,rubric}=JSON.parse($("data").textContent);
+const {version,dictionaryVersion,name:round,items,types,families,rubric}=JSON.parse($("data").textContent);
 const byCode=new Map(families.map(f=>[f.code,f]));
-const key="math-gold-"+version+"-"+round;
+// 保留同一清单用旧题族标注的浏览器进度，避免新页校验失败后覆盖旧记录。
+const edition=version+(dictionaryVersion==="v1"?"":"_题族"+dictionaryVersion);
+const key="math-gold-"+edition+"-"+round;
 const blank=id=>({id,families:[],first:"",types:[],other:"",need:false,newNote:"",grade:"",issue:"",issueNote:"",uncertain:false});
 const columns=Object.keys(blank(""));
 const notes=["newNote","other","issueNote"];
@@ -221,7 +223,7 @@ function move(index,persist=true){
   $("sheet").scrollTop=0;window.scrollTo(0,0);
 }
 function init(){
-  document.title=$("title").textContent="高中数学 · "+round+" · "+version;
+  document.title=$("title").textContent="高中数学 · "+round+" · "+version+" · 题族 "+dictionaryVersion;
   $("meter").max=items.length;
   items.forEach((q,i)=>$("jump").add(new Option("",i)));
   $("jump").onchange=e=>move(+e.target.value);
@@ -336,7 +338,7 @@ function readCSV(text){
 function download(ext){
   const content=ext==="csv"?csvText():JSON.stringify(records,null,2);
   const url=URL.createObjectURL(new Blob([content],{type:ext==="csv"?"text/csv;charset=utf-8":"application/json"}));
-  const a=document.createElement("a");a.download="数学标注_"+version+"_"+round+"."+ext;a.href=url;a.click();
+  const a=document.createElement("a");a.download="数学标注_"+edition+"_"+round+"."+ext;a.href=url;a.click();
   setTimeout(()=>URL.revokeObjectURL(url),10000);
 }
 $("csv").onclick=()=>download("csv");
