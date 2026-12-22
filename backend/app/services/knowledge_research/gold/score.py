@@ -1,7 +1,7 @@
 """单调性离线评分，在 backend 目录运行
 
 python -m app.services.knowledge_research.gold.score 初标.json predictions.json --repeat 复标.csv
---version v2 使用扩充清单与 v3 题族，默认 v1 清单与 v1 题族。
+--version v2 使用扩充清单与 v3.1 题族，默认 v1 清单与 v1 题族。
 --dictionary-version 可单独指定题族版本（如评分备份中的 v1 预测）。
 --ai-repeat 可另外传同格式第二轮预测。预测 JSON 以 UUID/小问 为键，
 families 为按推荐顺序排列的题族 ID 数组，[] 表示拒判，缺字段表示未评。
@@ -14,8 +14,9 @@ from collections import Counter, defaultdict
 import json
 from pathlib import Path
 import sys
+from typing import get_args
 
-from ..catalog import load_s5b
+from ..catalog import Version, load_s5b
 from . import DICTIONARY_BY_SAMPLE
 from .expansion import V2
 from .sample import GRADES, GROUPS, MANIFEST, rows
@@ -286,7 +287,7 @@ def report(manifest, gold, ai, repeat, again):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", choices=("v1", "v2"), default="v1")
-    parser.add_argument("--dictionary-version", choices=("v1", "v2", "v3"))
+    parser.add_argument("--dictionary-version", choices=get_args(Version))
     parser.add_argument("gold", type=Path)
     parser.add_argument("ai", type=Path)
     parser.add_argument("--repeat", type=Path)

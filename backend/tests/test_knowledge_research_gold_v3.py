@@ -10,7 +10,7 @@ pytestmark = pytest.mark.unit
 
 
 def test_dictionary_per_sample():
-    assert DICTIONARY_BY_SAMPLE == {"v1": "v1", "v2": "v3"}
+    assert DICTIONARY_BY_SAMPLE == {"v1": "v1", "v2": "v3.1"}
     mapping, decisions = migration_plan(load_s5b(version="v3")[0])
     assert len(mapping) == 288
     assert decisions

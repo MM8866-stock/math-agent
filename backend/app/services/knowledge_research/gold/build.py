@@ -2,7 +2,7 @@
 
 在当前树 backend 目录运行
 python -B -m app.services.knowledge_research.gold.build --main /path/to/MathAgent
-加 --version v2 生成扩充版，冻结样本仍按 v1 抽取，题族与推荐用 v3。
+加 --version v2 生成扩充版，冻结样本仍按 v1 抽取，题族与推荐用 v3.1。
 首次冻结时加 --freeze，默认复算并核对清单。
 """
 
@@ -205,7 +205,7 @@ def template(main):
 
 
 def replay_v3(selected):
-    index, families, _ = load_s5b(version="v3")
+    index, families, _ = load_s5b(version=DICTIONARY_BY_SAMPLE["v2"])
     mapping, decisions = migration_plan(index)
     for x in selected:
         pred = x["prediction"]
@@ -223,9 +223,12 @@ def replay_v3(selected):
     return families
 
 
-def generate(main, selected, catalog, version):
-    out = OUT / f"单调性_{version}"
-    dictionary = DICTIONARY_BY_SAMPLE[version]
+def type_list(main):
+    notes = {
+        "M03": "导数判号，含由图像读导数符号。检查恒零区段与严格单调的区别。",
+        "M07": "仅用于在某个指定子区间上单调；分段函数在整个定义域上单调不标本项。",
+        "M11": "核查各段单调性与分界点衔接，按实际兼标 M12、M13。不再与 M07–M10 联合出现。",
+    }
     root = main / ".runtime/reports"
     types = [
         dict(code=t["编号"], branch=t["教学分支"], name=t["研究项"], note=t["判别依据"])
@@ -233,7 +236,14 @@ def generate(main, selected, catalog, version):
     ]
     if [t["code"] for t in types] != [f"M{i:02}" for i in range(1, 15)]:
         raise ValueError("清单不完整")
-    families = [
+    for t in types:
+        if t["code"] in notes:
+            t["note"] = notes[t["code"]]
+    return types
+
+
+def family_list(catalog):
+    return [
         dict(
             code=f["family_id"],
             name=f["canonical_name"],
@@ -242,6 +252,13 @@ def generate(main, selected, catalog, version):
         )
         for f in catalog
     ]
+
+
+def generate(main, selected, catalog, version):
+    out = OUT / f"单调性_{version}"
+    dictionary = DICTIONARY_BY_SAMPLE[version]
+    types = type_list(main)
+    families = family_list(catalog)
     html = template(main)
     out.mkdir(parents=True, exist_ok=True)
     for i, name in enumerate(("初标", "复标")):
@@ -305,7 +322,7 @@ def main():
         raise ValueError("样本重放与清单不一致")
     retained = {x["题目ID"] for x in rows(MANIFEST)} if args.version == "v2" else set()
     materials(args.main, selected, retained=retained)
-    if DICTIONARY_BY_SAMPLE[args.version] == "v3":
+    if args.version == "v2":
         catalog = replay_v3(selected)
     generate(args.main, selected, catalog, args.version)
     if args.freeze:
