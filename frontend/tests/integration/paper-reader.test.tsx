@@ -340,6 +340,16 @@ describe('paper reader', () => {
     expect(screen.getByRole('button', { name: '上一题' })).toBeEnabled()
     expect(screen.getByRole('button', { name: '下一题' })).toBeEnabled()
 
+    const formula = document.createElement('span')
+    formula.dataset.mathScroll = ''
+    formula.tabIndex = 0
+    screen.getByRole('region', { name: /^题目$/ }).append(formula)
+    formula.focus()
+    expect(fireEvent.keyDown(formula, { key: 'ArrowRight' })).toBe(true)
+    expect(screen.getByRole('heading', { name: '第 2 题' })).toBeVisible()
+    expect(new URLSearchParams(window.location.search).get('order')).toBe('2')
+    formula.remove()
+
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: '下一题' }))
     expect(await screen.findByRole('heading', { name: '第 3 题' })).toBeVisible()

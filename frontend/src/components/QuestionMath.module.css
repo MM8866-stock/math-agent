@@ -1,0 +1,29 @@
+/* 保持短公式自然排版，只限制能够实际超宽的外层。 */
+:global(.question-math-layout) .inline {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+:global(.question-math-layout) .block {
+  display: block;
+  max-width: 100%;
+  text-align: center;
+}
+:global(.question-math-layout) .content {
+  display: inline-block;
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
+:global(.question-math-layout) :is(.inline, .block)[data-math-scroll] {
+  overflow: auto hidden;
+  scrollbar-width: thin;
+  text-align: start;
+}
+:global(.question-math-layout) [data-math-scroll] > .content {
+  /* 给超宽公式的上划线、分式和下标留出画布，不改变正常短公式的行高。 */
+  padding-block: .6em;
+}
+@media print {
+  :global(.question-math-layout) :is(.inline, .block)[data-math-scroll] { overflow: visible; }
+  :global(.question-math-layout) [data-math-scroll] > .content { padding-block: 0; }
+}
