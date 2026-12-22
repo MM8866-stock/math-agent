@@ -23,6 +23,10 @@ from app.models.embedding_rebuild_job import (
     EmbeddingRebuildStatus,
 )
 from app.models.embedding_refresh_failure import EmbeddingRefreshFailure
+from app.models.english_vocabulary import (
+    EnglishQuestionVocabularyState,
+    EnglishWordOccurrence,
+)
 from app.models.file import File
 from app.models.import_batch import ImportBatch, ImportBatchDiscoveryStatus, ImportBatchExecutionStatus
 from app.models.import_batch_item import ImportBatchItem, ImportBatchItemStatus
@@ -91,6 +95,8 @@ __all__ = [
     "EmbeddingRebuildJob",
     "EmbeddingRebuildStatus",
     "EmbeddingRefreshFailure",
+    "EnglishQuestionVocabularyState",
+    "EnglishWordOccurrence",
     "File",
     "ImportBatch",
     "ImportBatchDiscoveryStatus",

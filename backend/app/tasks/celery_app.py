@@ -153,6 +153,7 @@ celery_app = Celery(
         "app.tasks.storage_tasks",
         "app.tasks.parse_tasks",
         "app.tasks.embedding_rebuild_tasks",
+        "app.tasks.english_vocabulary_tasks",
         "app.tasks.question_embedding_tasks",
         "app.tasks.question_regeneration_tasks",
         "app.tasks.question_metadata_tasks",
