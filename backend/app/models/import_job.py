@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, func, text
+from sqlalchemy import Boolean, CheckConstraint, Computed, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, desc, func, text
 from sqlalchemy.dialects.postgresql import ENUM as PGEnum
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -61,6 +61,7 @@ class ImportJob(Base):
         ),
         Index("idx_import_jobs_batch_created", "batch_id", "created_at"),
         Index("idx_import_jobs_paper_created", "paper_id", "created_at"),
+        Index("idx_import_jobs_paper_review_order", "paper_id", desc("manual_review_self_ready"), desc("created_at"), desc("id")),
         Index("idx_import_jobs_status_updated", "status", "updated_at"),
         Index(
             "uq_import_jobs_one_running_per_paper",
@@ -124,6 +125,96 @@ class ImportJob(Base):
     )
     stage_outputs: Mapped[dict] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    pipeline_version: Mapped[str | None] = mapped_column(
+        Text,
+        Computed("stage_inputs ->> 'pipeline_version'", persisted=True),
+        nullable=True,
+    )
+    has_recognition_review_input: Mapped[bool] = mapped_column(
+        Boolean,
+        Computed("COALESCE(stage_inputs ? 'recognition_review', false)", persisted=True),
+        nullable=False,
+    )
+    has_ai_review_input: Mapped[bool] = mapped_column(
+        Boolean,
+        Computed("COALESCE(stage_inputs ? 'ai_review', false)", persisted=True),
+        nullable=False,
+    )
+    question_review_state_status: Mapped[str | None] = mapped_column(
+        Text,
+        Computed("stage_states -> 'question_review' ->> 'status'", persisted=True),
+        nullable=True,
+    )
+    routing_state_status: Mapped[str | None] = mapped_column(
+        Text,
+        Computed("stage_states -> 'routing' ->> 'status'", persisted=True),
+        nullable=True,
+    )
+    extracting_state_status: Mapped[str | None] = mapped_column(
+        Text,
+        Computed("stage_states -> 'extracting_questions' ->> 'status'", persisted=True),
+        nullable=True,
+    )
+    question_review_output_status: Mapped[str | None] = mapped_column(
+        Text,
+        Computed("stage_outputs -> 'question_review' ->> 'status'", persisted=True),
+        nullable=True,
+    )
+    ai_review_recovery_active: Mapped[bool] = mapped_column(
+        Boolean,
+        Computed(
+            "COALESCE("
+            "(stage_states -> 'ai_review_recovery' ->> 'mode') = 'current_model_review_only' "
+            "AND (stage_states -> 'ai_review_recovery' ->> 'status') IN ('pending', 'running') "
+            "AND (stage_states -> 'ai_review_recovery' -> 'original_job' ->> 'status') = 'succeeded' "
+            "AND (stage_states -> 'ai_review_recovery' ->> 'pipeline_finished_at') IS NULL, "
+            "false)",
+            persisted=True,
+        ),
+        nullable=False,
+    )
+    crop_recovery_draft_self_ready: Mapped[bool] = mapped_column(
+        Boolean,
+        Computed(
+            "COALESCE("
+            "(stage_inputs ->> 'pipeline_version') = 'mineru-region-v1' "
+            "AND status = 'awaiting_region_review'::import_job_status_enum "
+            "AND current_stage = 'awaiting_region_review'::import_job_stage_enum "
+            "AND cancel_requested IS FALSE "
+            "AND (stage_outputs -> 'regions' -> 'recovery' ->> 'schema_version') = 'crop-review-draft-v1' "
+            "AND (stage_outputs -> 'regions' -> 'recovery' ->> 'policy') = 'pdf-draft-v1' "
+            "AND (stage_outputs -> 'regions' -> 'recovery' -> 'authority' ->> 'schema_version') = 'crop-recovery-authority-v1' "
+            "AND (stage_outputs -> 'regions' -> 'recovery' -> 'authority' ->> 'operation_id') = (stage_outputs -> 'regions' -> 'recovery' ->> 'operation_id') "
+            "AND (stage_outputs -> 'regions' -> 'recovery' -> 'authority' ->> 'operation_id') IS NOT NULL "
+            "AND (stage_outputs -> 'regions' -> 'recovery' -> 'authority') ? 'paper_result_job_id', "
+            "false)",
+            persisted=True,
+        ),
+        nullable=False,
+    )
+    manual_review_self_ready: Mapped[bool] = mapped_column(
+        Boolean,
+        Computed(
+            "COALESCE("
+            "(stage_inputs ->> 'pipeline_version') = 'mineru-region-v1' "
+            "AND status = 'awaiting_region_review'::import_job_status_enum "
+            "AND current_stage = 'awaiting_region_review'::import_job_stage_enum "
+            "AND cancel_requested IS FALSE "
+            "AND (stage_outputs -> 'regions' -> 'recovery' ->> 'schema_version') = 'crop-review-draft-v1' "
+            "AND (stage_outputs -> 'regions' -> 'recovery' ->> 'policy') = 'pdf-draft-v1' "
+            "AND (stage_outputs -> 'regions' -> 'recovery' -> 'authority' ->> 'schema_version') = 'crop-recovery-authority-v1' "
+            "AND (stage_outputs -> 'regions' -> 'recovery' -> 'authority' ->> 'operation_id') = (stage_outputs -> 'regions' -> 'recovery' ->> 'operation_id') "
+            "AND (stage_outputs -> 'regions' -> 'recovery' -> 'authority' ->> 'operation_id') IS NOT NULL "
+            "AND (stage_outputs -> 'regions' -> 'recovery' -> 'authority') ? 'paper_result_job_id' "
+            "AND (stage_outputs -> 'regions' -> 'manual_bundles' ->> 'active') = 'true' "
+            "AND (stage_outputs -> 'regions' ->> 'confirmed_revision') = (stage_outputs -> 'regions' ->> 'revision') "
+            "AND (stage_outputs -> 'workflow' ->> 'phase') = 'manual_content_required' "
+            "AND (stage_outputs -> 'question_review' ->> 'status') = 'pending', "
+            "false)",
+            persisted=True,
+        ),
+        nullable=False,
     )
     celery_task_id: Mapped[str | None] = mapped_column(String(256))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

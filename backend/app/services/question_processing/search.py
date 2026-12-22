@@ -1,6 +1,6 @@
 """派生检索只消费当前有效投影，向量查询严格使用同一当前空间。"""
 
-from sqlalchemy import select, case, and_, or_
+from sqlalchemy import select, case, and_, or_, exists
 
 from app.clients.split_constants import QUESTION_RETRIEVAL_EMBEDDING_PURPOSE
 from app.models.question import Question
@@ -12,11 +12,11 @@ from app.utils.errors import BusinessError, ErrorCode
 
 
 def current_protocol():
-    return QuestionProcessingRun.input_snapshot["schema_version"].astext == SCHEMA_VERSION
+    return QuestionProcessingRun.schema_version == SCHEMA_VERSION
 
 
 def valid_projection():
-    return and_(QuestionProcessingResult.valid.is_(True), select(QuestionProcessingRun.id).where(
+    return and_(QuestionProcessingResult.valid, select(QuestionProcessingRun.id).where(
         QuestionProcessingRun.id == QuestionProcessingResult.run_id, current_protocol(),
     ).correlate(QuestionProcessingResult).exists())
 
@@ -31,6 +31,63 @@ def latest_status(question_id):
     return (select(status).where(QuestionProcessingRun.question_id == question_id, published_run())
         .order_by(QuestionProcessingRun.created_at.desc(), QuestionProcessingRun.id.desc()).limit(1)
         .correlate_except(QuestionProcessingRun).scalar_subquery())
+
+
+def processing_status_predicate(status: str):
+    """基于发布态索引的集合过滤，避免全题库逐行关联子查询。"""
+    if status == "pending":
+        return ~exists(
+            select(1).where(
+                QuestionProcessingRun.question_id == Question.id,
+                published_run(),
+            )
+        )
+    latest_published = (
+        select(
+            QuestionProcessingRun.question_id,
+            QuestionProcessingRun.status,
+            QuestionProcessingRun.schema_version,
+        )
+        .where(published_run())
+        .distinct(QuestionProcessingRun.question_id)
+        .order_by(
+            QuestionProcessingRun.question_id,
+            QuestionProcessingRun.created_at.desc(),
+            QuestionProcessingRun.id.desc(),
+        )
+        .subquery("latest_published_processing")
+    )
+    invalid_res = QuestionProcessingResult.__table__.alias("invalid_processing_res")
+    # 与 ~current_protocol() 保持严格一致的 SQL 三值逻辑：schema_version IS NULL 时不落入 stale。
+    effective_status = case(
+        (
+            or_(
+                ~(latest_published.c.schema_version == SCHEMA_VERSION),
+                and_(
+                    latest_published.c.status.in_(("ready", "needs_review")),
+                    invalid_res.c.question_id.is_not(None),
+                ),
+            ),
+            "stale",
+        ),
+        else_=latest_published.c.status,
+    )
+    matched_cte = (
+        select(latest_published.c.question_id)
+        .select_from(
+            latest_published.outerjoin(
+                invalid_res,
+                and_(
+                    invalid_res.c.question_id == latest_published.c.question_id,
+                    ~invalid_res.c.valid,
+                ),
+            )
+        )
+        .where(effective_status == status)
+        .cte("matched_processing_questions")
+        .prefix_with("MATERIALIZED")
+    )
+    return Question.id.in_(select(matched_cte.c.question_id))
 
 
 def in_retrieval_space(space):

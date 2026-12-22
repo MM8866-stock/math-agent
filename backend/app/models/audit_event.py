@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Index, Integer, String, Text, func
+from sqlalchemy import DateTime, Index, Integer, String, Text, desc, func, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -19,6 +19,20 @@ class AuditEvent(Base):
         Index("idx_audit_events_entity_created", "entity_type", "entity_id", "created_at"),
         Index("idx_audit_events_actor_created", "actor_user_id", "created_at"),
         Index("idx_audit_events_action_created", "action", "created_at"),
+        Index(
+            "idx_audit_events_paper_created",
+            "paper_id",
+            desc("created_at"),
+            desc("id"),
+            postgresql_where=text("paper_id IS NOT NULL"),
+        ),
+        Index(
+            "idx_audit_events_question_created",
+            "question_id",
+            desc("created_at"),
+            desc("id"),
+            postgresql_where=text("question_id IS NOT NULL"),
+        ),
     )
 
     def __init__(self, **kwargs) -> None:
