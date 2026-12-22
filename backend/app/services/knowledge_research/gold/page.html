@@ -114,7 +114,7 @@ footer .bar{padding-block:8px}
 <textarea id="issueNote" hidden rows="2" placeholder="说明问题和位置，可跳过其余标注" aria-label="问题说明"></textarea>
 <label><input id="uncertain" type="checkbox"> 不确定，留待讨论</label>
 </fieldset>
-<p class="muted">进度仅保存在当前浏览器。换设备或移动文件前，请导出备份。初标和复标分别保存。</p>
+<p class="muted">进度仅保存在当前浏览器。换设备或移动文件前，请导出备份。初标和复标分别保存。导入按小问 ID 匹配，只更新匹配项。</p>
 </aside>
 </main>
 <footer><div class="bar"><span id="status" role="status"></span><button id="prev" class="right">上一题</button><button id="next" class="primary">下一题</button></div></footer>
@@ -123,9 +123,9 @@ footer .bar{padding-block:8px}
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const {name:round,items,types,families,rubric}=JSON.parse($("data").textContent);
+const {version,name:round,items,types,families,rubric}=JSON.parse($("data").textContent);
 const byCode=new Map(families.map(f=>[f.code,f]));
-const key="math-gold-v1-"+round;
+const key="math-gold-"+version+"-"+round;
 const blank=id=>({id,families:[],first:"",types:[],other:"",need:false,newNote:"",grade:"",issue:"",issueNote:"",uncertain:false});
 const columns=Object.keys(blank(""));
 const notes=["newNote","other","issueNote"];
@@ -221,7 +221,7 @@ function move(index,persist=true){
   $("sheet").scrollTop=0;window.scrollTo(0,0);
 }
 function init(){
-  document.title=$("title").textContent="高中数学 · "+round;
+  document.title=$("title").textContent="高中数学 · "+round+" · "+version;
   $("meter").max=items.length;
   items.forEach((q,i)=>$("jump").add(new Option("",i)));
   $("jump").onchange=e=>move(+e.target.value);
@@ -287,12 +287,17 @@ function init(){
 }
 </script>
 <script>
-function validate(list){
-  const fail=()=>{throw Error("文件与本页不匹配或记录有误，请使用本轮导出的完整文件。")};
-  if(!Array.isArray(list)||list.length!==items.length)fail();
-  const indexed=new Map(list.map(r=>[r.id,r]));
+function validate(list,merge=false){
+  const fail=()=>{throw Error("文件与本页不匹配或记录有误。")};
+  if(!Array.isArray(list)||(!merge&&list.length!==items.length))fail();
+  const indexed=new Map();
+  for(const r of list){
+    if(!r||typeof r.id!=="string"||!r.id||indexed.has(r.id))fail();
+    indexed.set(r.id,r);
+  }
   const allowed=new Set([...types.map(t=>t.code),"none","other"]);
-  return items.map(q=>{
+  return items.map((q,i)=>{
+    if(merge&&!indexed.has(q.id))return records[i];
     const r=indexed.get(q.id);
     if(!r||Object.keys(r).length!==columns.length)fail();
     for(const k of columns){
@@ -331,7 +336,7 @@ function readCSV(text){
 function download(ext){
   const content=ext==="csv"?csvText():JSON.stringify(records,null,2);
   const url=URL.createObjectURL(new Blob([content],{type:ext==="csv"?"text/csv;charset=utf-8":"application/json"}));
-  const a=document.createElement("a");a.download="数学标注_"+round+"."+ext;a.href=url;a.click();
+  const a=document.createElement("a");a.download="数学标注_"+version+"_"+round+"."+ext;a.href=url;a.click();
   setTimeout(()=>URL.revokeObjectURL(url),10000);
 }
 $("csv").onclick=()=>download("csv");
@@ -342,12 +347,16 @@ $("file").onchange=async e=>{
   e.target.value="";
   try{
     const text=await file.text();
-    const next=validate(/\.csv$/i.test(file.name)?readCSV(text):JSON.parse(text));
-    if(records.some(r=>JSON.stringify(r)!==JSON.stringify(blank(r.id)))&&
-       !confirm("导入会覆盖本页当前进度。已备份并确定继续吗？"))return;
+    const list=/\.csv$/i.test(file.name)?readCSV(text):JSON.parse(text);
+    const next=validate(list,true);
+    const matched=next.filter((r,i)=>r!==records[i]).length;
+    const summary="匹配 "+matched+" 条，文件未匹配 "+(list.length-matched)+" 条，本页保留 "+(items.length-matched)+" 条";
+    if(!matched){$("warning").textContent=summary+"，原进度保留。";return}
+    if(records.some((r,i)=>r!==next[i]&&JSON.stringify(r)!==JSON.stringify(blank(r.id)))&&
+       !confirm(summary+"。会覆盖匹配题的已有进度，确定继续吗？"))return;
     records=next;$("warning").textContent="";
     move(Math.max(0,records.findIndex(r=>reason(r))));
-    $("save").textContent="已导入 · "+$("save").textContent;
+    $("save").textContent="已导入 · "+summary+" · "+$("save").textContent;
   }catch{$("warning").textContent="导入失败，原进度保留。请核对文件格式及标注轮次。"}
 };
 init();

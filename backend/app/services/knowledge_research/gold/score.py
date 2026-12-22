@@ -1,7 +1,7 @@
-"""单调性 v1 离线评分，在 backend 目录运行
+"""单调性离线评分，在 backend 目录运行
 
 python -m app.services.knowledge_research.gold.score 初标.json predictions.json --repeat 复标.csv
---ai-repeat 可另外传同格式第二轮预测。预测 JSON 以 UUID/小问 为键，
+--version v2 使用扩充清单，默认 v1。--ai-repeat 可另外传同格式第二轮预测。预测 JSON 以 UUID/小问 为键，
 families 为按推荐顺序排列的题族 ID 数组，[] 表示拒判，缺字段表示未评。
 family_source 标明排名来源。生成器用 S5-B 规则重放，s5a 与 s7 单独保留历史记录。
 difficulty 取四档中文名或 null。评分不读取数据库，也不调用模型。
@@ -14,6 +14,7 @@ from pathlib import Path
 import sys
 
 from ..catalog import load_s5b
+from .expansion import V2
 from .sample import GRADES, GROUPS, MANIFEST, rows
 
 TYPES = {"none", "other"} | {f"M{i:02}" for i in range(1, 15)}
@@ -259,7 +260,9 @@ def report(manifest, gold, ai, repeat, again):
         for label in ("含图", "AI未召回", "易混淆", "曾用于发现", "讲义同源", "复标"):
             if row[label] == "1":
                 groups[label].append(k)
-        if row["曾用于发现"] == "0":
+        if row.get("分区") == "高疑待核":
+            groups["近重复核对后选入"].append(k)
+        elif row["曾用于发现"] == "0":
             groups["未用于发现"].append(k)
             if row["讲义同源"] == "0":
                 groups["未用于发现且无已知讲义同源"].append(k)
@@ -279,20 +282,22 @@ def report(manifest, gold, ai, repeat, again):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", choices=("v1", "v2"), default="v1")
     parser.add_argument("gold", type=Path)
     parser.add_argument("ai", type=Path)
     parser.add_argument("--repeat", type=Path)
     parser.add_argument("--ai-repeat", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    inputs = (args.gold, args.ai, args.repeat, args.ai_repeat, MANIFEST)
+    path = V2 if args.version == "v2" else MANIFEST
+    inputs = (args.gold, args.ai, args.repeat, args.ai_repeat, MANIFEST, V2)
     if (
         args.output
         and args.output.exists()
         and any(path and args.output.samefile(path) for path in inputs)
     ):
         parser.error("评分报告不能覆盖标注、预测或抽样清单")
-    manifest = {r["题目ID"] + "/" + r["小问"]: r for r in rows(MANIFEST)}
+    manifest = {r["题目ID"] + "/" + r["小问"]: r for r in rows(path)}
     subset = {k for k, r in manifest.items() if r["复标"] == "1"}
     catalog = load_s5b()[0]
     gold = labels(args.gold, manifest, catalog)

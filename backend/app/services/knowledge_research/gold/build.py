@@ -2,7 +2,7 @@
 
 在当前树 backend 目录运行
 python -B -m app.services.knowledge_research.gold.build --main /path/to/MathAgent
-首次冻结或有意更新样本时加 --freeze。默认复算并核对已提交清单。
+加 --version v2 生成扩充版。首次冻结时加 --freeze，默认复算并核对清单。
 """
 
 import argparse
@@ -21,16 +21,29 @@ from sqlalchemy import create_engine, text
 from app.services.metadata.matrix import load_matrix_seed
 from ..catalog import DATA, load_s5b
 from ..corpus import ROOT
+from .expansion import V2, V2_FIELDS, expand
 from .sample import GRADES, FIELDS, MANIFEST, SEED, candidates, rows, s7_dir, sample
 
-OUT = ROOT / ".runtime/gold/单调性_v1"
+OUT = ROOT / ".runtime/gold"
 
 
 def data_url(content, mime):
     return f"data:{mime};base64," + b64encode(content).decode("ascii")
 
 
-def materials(main, selected):
+def check_merges(live, retained):
+    # v1 冻结后有原题被归并。仅保留原 ID 的历史材料，不能用归并目标题替换或重复入样。
+    seen = set()
+    for uid, row in live.items():
+        target = row["merged_into_id"]
+        if target and uid not in retained:
+            raise ValueError(f"题目已合并 {uid}")
+        if (target or uid) in seen:
+            raise ValueError(f"归并后同源 {uid}")
+        seen.add(target or uid)
+
+
+def materials(main, selected, *, retained=()):
     """只取清单题，核对快照与正式题、配图文件。事务退出时回滚。"""
     engine = create_engine(
         dotenv_values(main / "backend/.env")["DATABASE_URL_SYNC"],
@@ -45,11 +58,11 @@ def materials(main, selected):
             r["id"]: r
             for r in db.execute(
                 text("""
-            SELECT q.id::text, q.stem_text,q.options_json,q.answer_text,q.solution_text,q.figures,
+            SELECT q.id::text, q.merged_into_id::text, q.stem_text,q.options_json,q.answer_text,q.solution_text,q.figures,
                    a.difficulty_label, q.difficulty_applicability, a.source
             FROM questions q LEFT JOIN question_metadata_assessments a
               ON a.id=q.current_difficulty_assessment_id AND a.question_id=q.id
-            WHERE q.id=ANY(CAST(:ids AS uuid[])) AND q.merged_into_id IS NULL
+            WHERE q.id=ANY(CAST(:ids AS uuid[]))
         """),
                 args,
             ).mappings()
@@ -65,6 +78,7 @@ def materials(main, selected):
                 args,
             ).mappings()
         }
+    check_merges(live, retained)
     storage = (main / "backend/storage").resolve()
     for x in selected:
         q = x["question"]
@@ -72,7 +86,7 @@ def materials(main, selected):
         if not row or any(
             q[k] != row[k] for k in ("stem_text", "options_json", "figures")
         ):
-            raise ValueError(f"题面已变或已合并 #{x['题库号']}")
+            raise ValueError(f"题面已变或记录缺失 #{x['题库号']}")
         if not row["answer_text"] or not row["solution_text"]:
             raise ValueError(f"答解缺失 #{x['题库号']}")
         pred = x["prediction"]
@@ -129,9 +143,9 @@ def materials(main, selected):
         )
 
 
-def manifest(selected):
+def manifest(selected, fields=FIELDS):
     buf = io.StringIO(newline="")
-    writer = csv.DictWriter(buf, FIELDS, extrasaction="ignore", lineterminator="\n")
+    writer = csv.DictWriter(buf, fields, extrasaction="ignore", lineterminator="\n")
     writer.writeheader()
     writer.writerows(sorted(selected, key=lambda x: x["题目ID"]))
     return buf.getvalue()
@@ -189,7 +203,8 @@ def template(main):
     )
 
 
-def generate(main, selected, catalog):
+def generate(main, selected, catalog, version):
+    out = OUT / f"单调性_{version}"
     root = main / ".runtime/reports"
     types = [
         dict(code=t["编号"], branch=t["教学分支"], name=t["研究项"], note=t["判别依据"])
@@ -207,15 +222,20 @@ def generate(main, selected, catalog):
         for f in catalog
     ]
     html = template(main)
-    OUT.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     for i, name in enumerate(("初标", "复标")):
         items = [x["public"] for x in selected if not i or x["复标"]]
         random.Random(SEED + 1 + i).shuffle(items)
         payload = dict(
-            name=name, items=items, types=types, families=families, rubric=rubric()
+            version=version,
+            name=name,
+            items=items,
+            types=types,
+            families=families,
+            rubric=rubric(),
         )
         data = json.dumps(payload, ensure_ascii=False).replace("<", r"\u003c")
-        (OUT / f"{name}.html").write_text(html.replace("/*DATA*/", data))
+        (out / f"{name}.html").write_text(html.replace("/*DATA*/", data))
     ai = {
         x["public"]["id"]: {
             **x["prediction"],
@@ -223,8 +243,8 @@ def generate(main, selected, catalog):
         }
         for x in selected
     }
-    (OUT / "predictions.json").write_text(json.dumps(ai, ensure_ascii=False, indent=2))
-    with (OUT / "难度缺口.csv").open("w", encoding="utf-8-sig", newline="") as f:
+    (out / "predictions.json").write_text(json.dumps(ai, ensure_ascii=False, indent=2))
+    with (out / "难度缺口.csv").open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["题库号", "小问", "题目ID", "仅供核对的整题档"])
         writer.writerows(
@@ -241,24 +261,30 @@ def generate(main, selected, catalog):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", choices=("v1", "v2"), default="v1")
     parser.add_argument("--main", type=Path, required=True)
-    parser.add_argument(
-        "--freeze", action="store_true", help="更新版本库内的纯 ID 清单"
-    )
+    parser.add_argument("--freeze", action="store_true", help="更新版本库内的抽样清单")
     args = parser.parse_args()
     reports = args.main / ".runtime/reports"
     catalog = load_s5b()[1]
-    selected = sample(
-        candidates(reports, catalog),
-        rows(reports / "上海高三知识体系P0_20261218/重放1/近重复待核.csv"),
-    )
-    content = manifest(selected)
-    if not args.freeze and MANIFEST.read_text() != content:
+    if args.version == "v2":
+        path = V2
+        selected = expand(reports, catalog)
+        content = manifest(selected, V2_FIELDS)
+    else:
+        path = MANIFEST
+        selected = sample(
+            candidates(reports, catalog),
+            rows(reports / "上海高三知识体系P0_20261218/重放1/近重复待核.csv"),
+        )
+        content = manifest(selected)
+    if not args.freeze and path.read_text() != content:
         raise ValueError("样本重放与清单不一致")
-    materials(args.main, selected)
-    generate(args.main, selected, catalog)
+    retained = {x["题目ID"] for x in rows(MANIFEST)} if args.version == "v2" else set()
+    materials(args.main, selected, retained=retained)
+    generate(args.main, selected, catalog, args.version)
     if args.freeze:
-        MANIFEST.write_text(content)
+        path.write_text(content)
 
 
 if __name__ == "__main__":

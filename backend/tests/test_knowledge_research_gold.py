@@ -200,3 +200,100 @@ def test_frozen_sample_and_retest_quotas():
         assert sum(int(x["含图"]) for x in selected) >= images
         assert sum(int(x["AI未召回"]) for x in selected) >= misses
         assert sum(int(x["易混淆"]) for x in selected) >= edges
+
+
+def test_v2_retains_v1_and_replays_repeat_by_stratum():
+    from app.services.knowledge_research.gold.expansion import V2, repeat_sample
+
+    original = {r["题目ID"]: r for r in rows(MANIFEST)}
+    full = list(rows(V2))
+    assert len(full) == len({x["题目ID"] for x in full}) == 180
+    assert len({x["同源簇"] for x in full}) == 180
+    added = []
+    for x in full:
+        if old := original.get(x["题目ID"]):
+            assert {k: x[k] for k in old} == old
+            assert not x["抽样细分"]
+        else:
+            assert x["选入依据"] and x["抽样细分"]
+            added.append(x)
+    assert len(added) == 90
+    assert sum(int(x["复标"]) for x in full) == 50
+    required = {"M06"} | {f"M{i:02}" for i in range(8, 15)}
+    counts = Counter(t for x in added for t in x["抽样细分"].split("、"))
+    assert counts["M10"] == 3
+    assert all(counts[t] >= 6 for t in required - {"M10"})
+    assert (
+        sum(bool(required.intersection(x["抽样细分"].split("、"))) for x in added) >= 48
+    )
+    assert sum(int(x["含图"]) for x in added) >= 15
+    assert {"春考", "秋考", "一模", "二模", "校考"} <= {x["卷类"] for x in added}
+    expected = {x["题目ID"] for x in added if x["复标"] == "1"}
+    replay = [
+        dict(x, 复标=0, 含图=int(x["含图"]), 易混淆=int(x["易混淆"]))
+        for x in reversed(added)
+    ]
+    repeat_sample(replay)
+    assert len(expected) == 20
+    assert {x["题目ID"] for x in replay if x["复标"]} == expected
+    covered = {t for x in replay if x["复标"] for t in x["抽样细分"].split("、")}
+    assert {f"M{i:02}" for i in range(1, 15)} <= covered
+
+
+def test_v2_rejects_cluster_neighbors_and_merged_additions():
+    from app.services.knowledge_research.gold.build import check_merges
+    from app.services.knowledge_research.gold.expansion import check_clusters
+
+    sample = [{"同源簇": "a", "题库号": "1"}, {"同源簇": "b", "题库号": "2"}]
+    facts = {"alias": {"cluster": "a"}, "other": {"cluster": "b"}}
+    with pytest.raises(ValueError, match="跨簇近重复"):
+        check_clusters(sample, facts, [{"a": "alias", "b": "other"}])
+    with pytest.raises(ValueError, match="同源簇重复"):
+        check_clusters(sample[:1] * 2, facts, [])
+    merged = {"old": {"merged_into_id": "new"}}
+    check_merges(merged, {"old"})
+    with pytest.raises(ValueError, match="题目已合并"):
+        check_merges(merged, set())
+    with pytest.raises(ValueError, match="归并后同源"):
+        check_merges(merged | {"new": {"merged_into_id": None}}, {"old"})
+
+
+def test_score_v2_uses_full_and_repeat_manifests(tmp_path, monkeypatch):
+    from app.services.knowledge_research.gold.expansion import V2
+
+    manifest = list(rows(V2))
+    gold = tmp_path / "gold.json"
+    repeat = tmp_path / "repeat.json"
+    ai = tmp_path / "ai.json"
+    output = tmp_path / "score.json"
+    for path in (gold, repeat):
+        records = [
+            marked(
+                x["题目ID"] + "/" + x["小问"], families=["FUNC-F08"], first="FUNC-F08"
+            )
+            for x in manifest
+            if path == gold or x["复标"] == "1"
+        ]
+        path.write_text(json.dumps(records))
+    ai.write_text("{}")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "score",
+            str(gold),
+            str(ai),
+            "--version",
+            "v2",
+            "--repeat",
+            str(repeat),
+            "--output",
+            str(output),
+        ],
+    )
+    main()
+    result = json.loads(output.read_text())["分层"]
+    assert result["整体"]["样本数"] == 180
+    assert result["整体"]["复标交集数"] == 50
+    assert result["整体"]["复标细分一致率"]["分子"] == 50
+    assert result["未用于发现"]["样本数"] == sum(x["分区"] == "验证" for x in manifest)
