@@ -240,8 +240,9 @@ def load_s5b(
             )
             if status == "reusable":
                 reusable.add(key)
-    if version == "v2" and len(by_id) != 251:
-        raise ValueError(f"v2 题族数量异常，共 {len(by_id)} 族")
+    expected = {"v2": 251, "v3": 245}
+    if version in expected and len(by_id) != expected[version]:
+        raise ValueError(f"{version} 题族数量异常，共 {len(by_id)} 族")
     if version == "v1" and (len(by_id) != 288 or len(reusable) != 276):
         raise ValueError(
             f"S5-B 题族数量异常，共 {len(by_id)} 族，可复用 {len(reusable)} 族"

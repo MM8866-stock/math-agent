@@ -71,6 +71,15 @@ def test_duplicate_rejected(tmp_path):
         load_s5b(path, version="v3")
 
 
+def test_truncated_catalog_rejected(tmp_path):
+    with DICTIONARY_V3.open() as file:
+        line = next(file)
+    path = tmp_path / "truncated.jsonl"
+    path.write_text(line)
+    with pytest.raises(ValueError, match="v3 题族数量异常"):
+        load_s5b(path, version="v3")
+
+
 def test_principles(index):
     for key, span in zip(
         ("FUNC-F08", "FUNC-F12", "DERIV-F07", "FUNC-F05"),
@@ -124,6 +133,18 @@ def test_goals(index, stem, expected, excluded):
     assert excluded not in hits
 
 
+def test_monotonicity_belongs_to_the_named_function(index):
+    base = r"已知f(x)在R上递增，g(x)=\begin{cases}f(x)&x<0\\f(x-a)&x\ge0\end{cases}。"
+    families = list(index.values())
+    hits = recommend_14m(
+        base, "若存在实数t，满足g(t+1)=g(t)，求实数a的取值范围。", [], families
+    )
+    assert {"FUNC-F05", "AMGM-F10"}.isdisjoint(hits)
+    assert "FUNC-F05" in recommend_14m(
+        base, "若g(x)在R上递增，求实数a的取值范围。", [], families
+    )
+
+
 def test_scope_review(index):
     old = load_s5b(version="v2")[0]
     with (DATA / "family_v3_syllabus.csv").open() as file:
@@ -157,3 +178,72 @@ def test_scope_review(index):
         index[i]["syllabus"] == "in"
         for i in ("TRIG-F16", "SEQ-F19", "SEQ-F20", "SOLID-F12", "STAT-F06", "PROB-F11")
     )
+
+
+ADDITIONS = {
+    "FUNC-F20": (10428, 5396, 11965),
+    "FUNC-F21": (3905, 12994, 4200, 8670, 5228),
+    "SOLID-F18": (3460, 10957, 3945),
+    "SOLID-F19": (5310, 3841, 2372),
+    "SOLID-F20": (4702, 25598),
+    "TRIG-F24": (10343, 10326, 17186),
+    "FUNC-F22": (3785, 3734, 3445),
+    "FUNC-F23": (3785, 3932),
+    "STAT-F09": (1031, 1723, 2415),
+    "SEQ-F25": (27932, 5164),
+    "STAT-F10": (1174, 1215),
+    "FUNC-F24": (4093, 13185),
+    "FUNC-F25": (60662, 4559, 6139, 7121),
+    "FUNC-F26": (4165, 11036),
+}
+
+
+def test_fourteen_new_families(index):
+    assert len(index) == 245
+    assert index.keys() - load_s5b(version="v2")[0].keys() == ADDITIONS.keys() | {
+        "FUNC-F19"
+    }
+    for key, numbers in ADDITIONS.items():
+        f = index[key]
+        assert {f"#{n}" for n in numbers} <= set(f["question_numbers"])
+        assert f["knowledge_ids"] and f["handout_evidence"]
+        assert f["syllabus"] == "in"
+        assert all(f["math_contract"].values()) and all(f["seven_dimensions"].values())
+        assert "empirical_s5b" not in f
+    for key in ("FUNC-F20", "FUNC-F21"):
+        assert "other" in str(index[key]["seven_dimensions"])
+
+
+@pytest.mark.parametrize(
+    ("stem", "target", "exclude"),
+    [
+        (
+            "下列函数中，在区间(0,1)上是严格减函数的是（）",
+            "FUNC-F20",
+            {"FUNC-F08", "DERIV-F07", "FUNC-F21"},
+        ),
+        (
+            "下列函数中，既是奇函数又是增函数的是（）",
+            "FUNC-F21",
+            {"FUNC-F10", "FUNC-F20", "FUNC-F12"},
+        ),
+        (
+            "函数f(x)=[x]，其中[x]表示不超过x的最大整数，求f(-1.2)。",
+            "FUNC-F24",
+            {"FUNC-F25"},
+        ),
+        (r"函数f(x)=\max\{x,-x\}，求其值域。", "FUNC-F25", {"FUNC-F18"}),
+        (
+            "已知函数f(x)=|x-a|在区间[0,2]上的最大值为M，求M的最小值。",
+            "FUNC-F26",
+            {"FUNC-F25"},
+        ),
+        ("求不等式x<2的最大整数解。", None, {"FUNC-F24", "FUNC-F26"}),
+        ("已知气温与海水温度正相关，对此描述正确的是（）", "STAT-F10", {"STAT-F07"}),
+    ],
+)
+def test_new_boundaries(index, stem, target, exclude):
+    hits = recommend_14m("", stem, [], list(index.values()))
+    if target:
+        assert target in hits
+    assert not exclude.intersection(hits)
