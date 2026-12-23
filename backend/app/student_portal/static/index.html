@@ -5,6 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>作业批改</title>
+  <meta name="theme-color" content="#19283a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="作业批改">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="stylesheet" href="/katex/katex.min.css">
   <link rel="stylesheet" href="/style.css">
   <script defer src="/katex/katex.min.js"></script>
@@ -57,8 +62,8 @@
             <input id="photos" type="file" accept="image/*" multiple hidden>
           </label>
         </div>
-        <p class="muted small">请拍清整页，字迹和题号完整。照片只用于本次批改，不会保存。</p>
-        <button class="primary block" type="submit">提交批改</button>
+        <p class="muted small">请拍清整页，字迹和题号完整。可用 ⟳ 旋转、← → 调整顺序。照片会保存，方便你和老师对照。</p>
+        <button class="primary block" type="submit">提交给老师</button>
         <p class="error" role="alert"></p>
       </form>
     </section>

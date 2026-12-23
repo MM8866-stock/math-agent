@@ -1,10 +1,15 @@
-// 学生端单页：登录、作业列表、上传与逐题结果。所有文本经 textContent 写入，公式再交给 KaTeX 渲染。
+// 学生端单页：登录、作业列表、分张上传与结果查看。所有文本经 textContent 写入，公式再交给 KaTeX 渲染。
 
 const API = '/api/v1/student'
 const MAX_PHOTOS = 12
-const MAX_SIDE = 2048
+const MAX_SIDE = 1800
+const QUALITY = 0.82
+const PAGE_RETRIES = 2
 const KIND = { homework: '作业', test: '阶段测试' }
-const RUN = { processing: '批改中', ready: '已批改', confirmed: '老师已确认', failed: '失败' }
+const STATUS = {
+  uploading: ['上传未完成', 'muted'], waiting: ['等待老师批改', 'warn'],
+  returned: ['已退回', 'bad'], done: ['已批改', 'ok'],
+}
 const ITEM = {
   correct: ['对', 'ok'], partial: ['部分对', 'warn'], incorrect: ['错', 'bad'],
   blank: ['未作答', 'bad'], uncertain: ['待老师复核', 'muted'],
@@ -14,30 +19,36 @@ let poll = null
 
 class SignedOut extends Error {}
 
-async function call(path, { method = 'GET', body } = {}) {
-  const headers = method === 'GET' ? {} : { 'X-Student-Portal': '1' }
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
-  let response
-  try {
-    response = await fetch(API + path, {
-      method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body),
-    })
-  } catch {
-    throw new Error('网络连接失败，请检查网络后重试')
-  }
-  if (response.status === 401 && path !== '/session') throw new SignedOut()
-  if (!response.ok) {
-    const data = await response.json().catch(() => null)
-    throw new Error(data?.error?.message || `请求失败（${response.status}）`)
-  }
-  return response.status === 204 ? null : response.json()
+function send(method, path, { json, blob, onProgress } = {}) {
+  // 用 XHR 而不是 fetch，才能拿到上传进度。
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open(method, API + path)
+    xhr.responseType = 'json'
+    if (method !== 'GET') xhr.setRequestHeader('X-Student-Portal', '1')
+    if (json !== undefined) xhr.setRequestHeader('Content-Type', 'application/json')
+    if (blob !== undefined) xhr.setRequestHeader('Content-Type', 'image/jpeg')
+    if (onProgress) xhr.upload.onprogress = event => event.lengthComputable && onProgress(event.loaded / event.total)
+    xhr.onerror = () => reject(new Error('网络连接失败，请检查网络后重试'))
+    xhr.ontimeout = xhr.onerror
+    xhr.onload = () => {
+      if (xhr.status === 401 && path !== '/session') return reject(new SignedOut())
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(xhr.status === 204 ? null : xhr.response)
+      reject(new Error(xhr.response?.error?.message || `请求失败（${xhr.status}）`))
+    }
+    xhr.timeout = 120000
+    xhr.send(json !== undefined ? JSON.stringify(json) : blob)
+  })
 }
+
+const call = (path, options = {}) => send(options.method || 'GET', path, options)
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag)
   for (const [key, value] of Object.entries(attrs)) {
     if (key === 'class') node.className = value
     else if (key === 'text') node.textContent = value
+    else if (key.startsWith('on')) node.addEventListener(key.slice(2), value)
     else node.setAttribute(key, value)
   }
   node.append(...children.filter(child => child !== null && child !== undefined && child !== false))
@@ -78,6 +89,7 @@ function fail(error) {
 
 async function route() {
   stopPolling()
+  closeViewer()
   const hash = location.hash
   const code = hash.match(/^#code=([A-Za-z0-9-]+)/)?.[1]
   try {
@@ -106,7 +118,7 @@ function renderLogin(prefill = '') {
     button.disabled = true
     form.querySelector('.error').textContent = ''
     try {
-      await call('/session', { method: 'POST', body: { code: input.value } })
+      await call('/session', { method: 'POST', json: { code: input.value } })
       // 登录码不留在地址栏和浏览历史里。
       history.replaceState(null, '', '/#/')
       route()
@@ -117,9 +129,14 @@ function renderLogin(prefill = '') {
   })
 }
 
-function badge(status) {
-  return el('span', { class: `badge ${status}`, text: RUN[status] })
+function badge(work) {
+  const [label, tone] = work.status === 'done' && work.confirmed ? ['老师已确认', 'ok'] : STATUS[work.status]
+  return el('span', { class: `chip ${tone}`, text: label })
 }
+
+const pageUrl = (id, page) => `${API}/works/${id}/pages/${page}`
+
+/* ---------- 列表 ---------- */
 
 async function renderList() {
   const works = await call('/works')
@@ -128,14 +145,57 @@ async function renderList() {
   if (!works.length) list.append(el('li', { class: 'muted center', text: '还没有上传记录。' }))
   for (const work of works) {
     list.append(el('li', {}, el('a', { class: 'work', href: `#/work/${work.id}` },
-      el('div', { class: 'row' }, el('strong', { text: work.title || KIND[work.kind] }), badge(work.status)),
+      el('div', { class: 'row' }, el('strong', { text: work.title || KIND[work.kind] }), badge(work)),
       el('div', { class: 'muted small', text: `${work.work_date} · ${KIND[work.kind]} · ${work.page_count} 张` }),
-      work.status === 'failed' ? el('div', { class: 'error small', text: work.error }) : null,
+      work.status === 'returned' ? el('div', { class: 'error small', text: `老师退回：${work.return_note}` }) : null,
     )))
   }
-  if (works.some(work => work.status === 'processing')) {
-    poll = setTimeout(() => renderList().catch(fail), 5000)
+  // 老师批改需要时间，页面打开时每 30 秒刷新一次。
+  if (works.some(work => work.status === 'waiting')) {
+    poll = setTimeout(() => { if (location.hash === '#/' || !location.hash) renderList().catch(fail) }, 30000)
   }
+}
+
+/* ---------- 详情 ---------- */
+
+let viewer = null
+
+function closeViewer() {
+  viewer?.remove()
+  viewer = null
+}
+
+function openViewer(id, count, start) {
+  closeViewer()
+  let page = start
+  const image = el('img', { alt: '' })
+  const caption = el('span')
+  const draw = () => {
+    image.src = pageUrl(id, page)
+    image.alt = `第 ${page} 张照片`
+    image.classList.remove('zoomed')
+    caption.textContent = `${page} / ${count}`
+  }
+  const step = delta => { page = Math.min(count, Math.max(1, page + delta)); draw() }
+  image.addEventListener('click', () => image.classList.toggle('zoomed'))
+  viewer = el('div', { class: 'viewer', role: 'dialog', 'aria-modal': 'true', 'aria-label': '查看照片' },
+    el('div', { class: 'viewer-bar' },
+      el('button', { type: 'button', class: 'ghost', text: '‹', 'aria-label': '上一张', onclick: () => step(-1) }),
+      caption,
+      el('button', { type: 'button', class: 'ghost', text: '›', 'aria-label': '下一张', onclick: () => step(1) }),
+      el('button', { type: 'button', class: 'ghost', text: '关闭', onclick: closeViewer })),
+    el('div', { class: 'viewer-body' }, image),
+    el('p', { class: 'viewer-hint', text: '点图片放大或缩小，可双指缩放' }))
+  draw()
+  document.body.append(viewer)
+}
+
+function photoStrip(work) {
+  return el('div', { class: 'strip' }, ...Array.from({ length: work.page_count }, (_, index) =>
+    el('button', { type: 'button', class: 'strip-item', 'aria-label': `查看第 ${index + 1} 张照片`,
+      onclick: () => openViewer(work.id, work.page_count, index + 1) },
+    el('img', { src: pageUrl(work.id, index + 1), alt: '', loading: 'lazy' }),
+    el('span', { text: String(index + 1) }))))
 }
 
 function section(label, text, extra = '') {
@@ -143,19 +203,33 @@ function section(label, text, extra = '') {
   return el('div', { class: `part ${extra}` }, el('div', { class: 'label', text: label }), math(el('div', { class: 'text', text })))
 }
 
+async function removeWork(id) {
+  if (!confirm('确定删除这次上传吗？照片和记录都会删除。')) return
+  try {
+    await call(`/works/${id}`, { method: 'DELETE' })
+    location.hash = '#/'
+  } catch (error) {
+    if (error instanceof SignedOut) return renderLogin()
+    alert(error.message)
+  }
+}
+
 async function renderWork(id) {
   const work = await call(`/works/${id}`)
   stopPolling()
   const head = el('section', { class: 'card' },
-    el('div', { class: 'row' }, el('h1', { text: work.title || KIND[work.kind] }), badge(work.status)),
+    el('div', { class: 'row' }, el('h1', { text: work.title || KIND[work.kind] }), badge(work)),
     el('p', { class: 'muted small', text: `${work.work_date} · ${KIND[work.kind]} · ${work.page_count} 张照片` }),
   )
   const nodes = [el('a', { class: 'back', href: '#/', text: '‹ 返回列表' }), head]
-  if (work.status === 'processing') {
-    head.append(el('p', { text: '正在批改，通常需要 1 到 3 分钟，本页会自动刷新。' }))
-    poll = setTimeout(() => renderWork(id).catch(fail), 5000)
-  } else if (work.status === 'failed') {
-    head.append(el('p', { class: 'error', text: work.error }))
+  if (work.status !== 'uploading') head.append(photoStrip(work))
+  if (work.status === 'uploading') {
+    head.append(el('p', { text: '这次上传没有完成。请删除后重新上传，24 小时后也会自动清除。' }))
+  } else if (work.status === 'waiting') {
+    head.append(el('p', { text: '已提交，等待老师批改。老师审核后，这里会显示每道题的结果。' }))
+  } else if (work.status === 'returned') {
+    head.append(el('p', { class: 'error', text: `老师退回：${work.return_note}` }),
+      el('p', { class: 'muted small', text: '请删除这次上传，按老师的要求重新拍照上传。' }))
   } else {
     const counts = {}
     for (const item of work.items) counts[item.status] = (counts[item.status] || 0) + 1
@@ -165,20 +239,32 @@ async function renderWork(id) {
       const [label, tone] = ITEM[item.status]
       const score = item.full_score !== null && item.score !== null ? `${item.score} / ${item.full_score} 分` : ''
       nodes.push(el('article', { class: `card item ${tone}` },
-        el('div', { class: 'row' }, el('strong', { text: `第 ${item.number} 题` }),
-          el('span', { class: `chip ${tone}`, text: [label, score].filter(Boolean).join(' · ') })),
+        el('div', { class: 'row' },
+          el('strong', { text: `第 ${item.number} 题` }),
+          el('span', { class: 'chips' },
+            item.teacher_edited ? el('span', { class: 'chip', text: '老师已修改' }) : null,
+            el('span', { class: `chip ${tone}`, text: [label, score].filter(Boolean).join(' · ') }))),
         section('题目', item.stem),
         section('你的答案', item.answer || '（未识别到作答）'),
         section('参考答案', item.reference),
         section(item.status === 'correct' ? '点评' : '问题在哪', item.diagnosis),
         section('怎么改', item.advice, 'advice'),
         item.knowledge.length ? el('div', { class: 'tags' }, ...item.knowledge.map(name => el('span', { text: name }))) : null,
+        item.page ? el('button', { type: 'button', class: 'link', text: `查看第 ${item.page} 张照片`,
+          onclick: () => openViewer(work.id, work.page_count, item.page) }) : null,
       ))
     }
-    nodes.push(el('p', { class: 'muted small center', text: 'AI 批改仅供参考，以老师复核为准。' }))
+    nodes.push(el('p', { class: 'muted small center', text: '结果由老师审核后发布，有疑问请问老师。' }))
+  }
+  if (work.status !== 'done') {
+    nodes.push(el('button', { type: 'button', class: 'ghost block danger', text: '删除这次上传',
+      onclick: () => removeWork(work.id) }))
   }
   view.replaceChildren(...nodes)
+  if (work.status === 'waiting') poll = setTimeout(() => renderWork(id).catch(fail), 30000)
 }
+
+/* ---------- 上传 ---------- */
 
 function loadImage(file) {
   return new Promise((resolve, reject) => {
@@ -190,20 +276,23 @@ function loadImage(file) {
   })
 }
 
-// 在手机上压缩为长边不超过 2048 的 JPEG，再以 base64 上传；浏览器绘制时已按拍摄方向旋正。
-async function compress(file) {
+// 在手机上旋转并压缩为长边不超过 1800 的 JPEG；浏览器绘制时已按拍摄方向旋正。
+async function compress(file, rotation) {
   const image = await loadImage(file)
   const scale = Math.min(1, MAX_SIDE / Math.max(image.naturalWidth, image.naturalHeight))
+  const width = Math.round(image.naturalWidth * scale)
+  const height = Math.round(image.naturalHeight * scale)
+  const turned = rotation % 180 !== 0
   const canvas = el('canvas')
-  canvas.width = Math.round(image.naturalWidth * scale)
-  canvas.height = Math.round(image.naturalHeight * scale)
-  canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height)
-  const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85))
+  canvas.width = turned ? height : width
+  canvas.height = turned ? width : height
+  const context = canvas.getContext('2d')
+  context.translate(canvas.width / 2, canvas.height / 2)
+  context.rotate((rotation * Math.PI) / 180)
+  context.drawImage(image, -width / 2, -height / 2, width, height)
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', QUALITY))
   if (!blob) throw new Error('照片压缩失败，请重试')
-  const bytes = new Uint8Array(await blob.arrayBuffer())
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  return btoa(binary)
+  return blob
 }
 
 function renderUpload() {
@@ -212,58 +301,127 @@ function renderUpload() {
   const picker = document.getElementById('photos')
   const thumbs = document.getElementById('thumbs')
   const error = form.querySelector('.error')
+  const submit = form.querySelector('button[type=submit]')
   form.elements.work_date.value = today()
-  let files = []
-  // 同一次提交重试时沿用编号，服务端据此去重；换照片后重新生成。
+  const lastKind = localStorage.getItem('student-portal-kind')
+  if (lastKind in KIND) form.elements.kind.value = lastKind
+  // 每张照片：原文件、旋转角度、压缩结果、上传状态与进度。
+  let photos = []
+  let draft = null
+  // 草稿创建请求的响应丢失后重试，用同一提交编号取回原草稿而不是新建。
   let requestId = crypto.randomUUID()
+  let busy = false
 
-  function drawThumbs() {
+  // 照片或表单变化后放弃旧草稿，避免提交编号与内容不符；旧草稿尽力删除。
+  function resetDraft() {
+    if (draft) call(`/works/${draft.id}`, { method: 'DELETE' }).catch(() => {})
+    draft = null
+    requestId = crypto.randomUUID()
+    for (const photo of photos) Object.assign(photo, { state: 'idle', progress: 0 })
+  }
+
+  function stateText(photo) {
+    if (photo.state === 'uploading') return `${Math.round(photo.progress * 100)}%`
+    return { done: '✓', failed: '失败', idle: '' }[photo.state]
+  }
+
+  function draw() {
     for (const img of thumbs.querySelectorAll('img')) URL.revokeObjectURL(img.src)
-    thumbs.replaceChildren(...files.map((file, index) => {
-      const remove = el('button', { type: 'button', class: 'remove', 'aria-label': `移除第 ${index + 1} 张`, text: '×' })
-      remove.addEventListener('click', () => {
-        files.splice(index, 1)
-        requestId = crypto.randomUUID()
-        drawThumbs()
+    thumbs.replaceChildren(...photos.map((photo, index) => {
+      const tool = (text, label, action, disabled = false) => el('button', {
+        type: 'button', class: 'tool', text, 'aria-label': label, onclick: () => { if (!busy) action() },
+        ...(disabled || busy ? { disabled: '' } : {}),
       })
-      return el('figure', {}, el('img', { src: URL.createObjectURL(file), alt: `第 ${index + 1} 张` }),
-        el('figcaption', { text: String(index + 1) }), remove)
+      const move = delta => {
+        const [item] = photos.splice(index, 1)
+        photos.splice(index + delta, 0, item)
+        resetDraft()
+        draw()
+      }
+      return el('figure', { class: `photo ${photo.state}` },
+        el('img', { src: URL.createObjectURL(photo.file), alt: `第 ${index + 1} 张`, style: `transform: rotate(${photo.rotation}deg)` }),
+        el('figcaption', { text: String(index + 1) }),
+        photo.state !== 'idle' ? el('span', { class: 'state', text: stateText(photo) }) : null,
+        photo.state === 'uploading' ? el('span', { class: 'bar', style: `width: ${photo.progress * 100}%` }) : null,
+        el('div', { class: 'tools' },
+          tool('←', `第 ${index + 1} 张前移`, () => move(-1), index === 0),
+          tool('⟳', `旋转第 ${index + 1} 张`, () => { photo.rotation = (photo.rotation + 90) % 360; photo.blob = null; resetDraft(); draw() }),
+          tool('→', `第 ${index + 1} 张后移`, () => move(1), index === photos.length - 1),
+          tool('×', `移除第 ${index + 1} 张`, () => { photos.splice(index, 1); resetDraft(); draw() })))
     }))
+    submit.textContent = photos.some(photo => photo.state === 'failed') ? '重试失败的照片' : '提交给老师'
   }
 
   picker.addEventListener('change', () => {
     const chosen = [...picker.files]
     picker.value = ''
-    error.textContent = files.length + chosen.length > MAX_PHOTOS ? `最多 ${MAX_PHOTOS} 张，多出的照片未加入` : ''
-    files = files.concat(chosen).slice(0, MAX_PHOTOS)
-    requestId = crypto.randomUUID()
-    drawThumbs()
+    error.textContent = photos.length + chosen.length > MAX_PHOTOS ? `最多 ${MAX_PHOTOS} 张，多出的照片未加入` : ''
+    photos = photos.concat(chosen.map(file => ({ file, rotation: 0, blob: null, state: 'idle', progress: 0 })))
+      .slice(0, MAX_PHOTOS)
+    resetDraft()
+    draw()
   })
+  form.addEventListener('change', event => { if (event.target !== picker) resetDraft() })
+
+  function lock(locked) {
+    busy = locked
+    for (const input of form.querySelectorAll('input, button')) input.disabled = locked
+  }
+
+  async function uploadPhoto(photo, page) {
+    photo.blob ||= await compress(photo.file, photo.rotation)
+    for (let attempt = 0; ; attempt += 1) {
+      photo.state = 'uploading'
+      photo.progress = 0
+      draw()
+      try {
+        await call(`/works/${draft.id}/pages/${page}`, {
+          method: 'PUT', blob: photo.blob, onProgress: value => { photo.progress = value; draw() },
+        })
+        photo.state = 'done'
+        draw()
+        return
+      } catch (failure) {
+        if (failure instanceof SignedOut || attempt >= PAGE_RETRIES) {
+          photo.state = 'failed'
+          draw()
+          throw failure
+        }
+        await new Promise(resolve => setTimeout(resolve, 1500 * (attempt + 1)))
+      }
+    }
+  }
 
   form.addEventListener('submit', async event => {
     event.preventDefault()
+    if (busy) return
     error.textContent = ''
-    if (!files.length) {
+    if (!photos.length) {
       error.textContent = '请至少选择一张照片'
       return
     }
-    const button = form.querySelector('button[type=submit]')
-    button.disabled = true
+    lock(true)
+    draw()
     try {
-      button.textContent = '正在压缩照片…'
-      const images = []
-      for (const file of files) images.push(await compress(file))
-      button.textContent = '正在上传…'
-      const work = await call('/works', { method: 'POST', body: {
-        request_id: requestId, kind: form.elements.kind.value, work_date: form.elements.work_date.value,
-        title: form.elements.title.value.trim() || null, images,
+      const kind = form.elements.kind.value
+      localStorage.setItem('student-portal-kind', kind)
+      draft ||= await call('/works', { method: 'POST', json: {
+        request_id: requestId, kind, work_date: form.elements.work_date.value,
+        title: form.elements.title.value.trim() || null, page_count: photos.length,
       } })
+      // 逐张上传，已成功的不再重传。
+      for (const [index, photo] of photos.entries()) {
+        if (photo.state !== 'done') await uploadPhoto(photo, index + 1)
+      }
+      const work = await call(`/works/${draft.id}/submit`, { method: 'POST' })
+      draft = null
       location.hash = `#/work/${work.id}`
     } catch (failure) {
       if (failure instanceof SignedOut) return renderLogin()
-      error.textContent = failure.message
-      button.disabled = false
-      button.textContent = '提交批改'
+      error.textContent = `${failure.message}。已上传的照片不用重传，网络恢复后点“重试失败的照片”。`
+    } finally {
+      lock(false)
+      if (document.body.contains(form)) draw()
     }
   })
 }
