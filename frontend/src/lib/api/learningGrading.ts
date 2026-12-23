@@ -142,3 +142,25 @@ export async function storedPages(studentId: string, id: string, signal: AbortSi
 export async function pendingWorks(signal?: AbortSignal) {
   return (await api.get<{ student_id: string, count: number }[]>('/learning/pending-works', { signal })).data
 }
+
+export type SummaryRange = '30d' | '90d' | 'all'
+
+export interface LearningSummary {
+  range: SummaryRange
+  works: number
+  judged: number
+  correct: number
+  partial: number
+  incorrect: number
+  blank: number
+  /** 五类错因与 unclassified 对应的错题数，只统计判为错或部分对的题。 */
+  causes: Partial<Record<ErrorCause | 'unclassified', number>>
+  weak: { id: string, name: string, chapter: { id: string, name: string }, wrong: number, total: number }[]
+}
+
+/** 与学生端“我的分析”同一份统计，只计已发布给学生的上传。 */
+export async function studentSummary(studentId: string, range: SummaryRange, signal: AbortSignal) {
+  return (await api.get<LearningSummary>(`/learning/students/${encodeURIComponent(studentId)}/summary`, {
+    params: { range }, signal,
+  })).data
+}

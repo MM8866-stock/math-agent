@@ -19,6 +19,7 @@ import { GradingWorkspace } from './GradingWorkspace'
 import { LearningEditor, type EditorState } from './LearningEditor'
 import styles from './LearningPage.module.css'
 import { StudentAccessButton } from './StudentAccessButton'
+import { StudentWorkSummary } from './StudentWorkSummary'
 
 interface Workspace {
   students: Student[]
@@ -306,7 +307,9 @@ function LearningPageInner() {
                 onDirtyChange={setGradingDirty}
                 onBusyChange={setGradingBusy}
               />
-            : <Dashboard
+            : <>
+              {!demo && <StudentWorkSummary key={student.id} studentId={student.id} />}
+              <Dashboard
                 key={`${student.id}:${dashboardTarget.nonce}`}
                 profile={profile}
                 demo={demo}
@@ -319,7 +322,8 @@ function LearningPageInner() {
                 onAddTask={() => open({ kind: 'task' })}
                 onEditTask={value => open({ kind: 'task', value })}
                 onToggleTask={toggleTask}
-              />}
+              />
+            </>}
       </div>
       {editor && <LearningEditor editor={editor} busy={busy} error={saveError}
         onClose={() => open(null)} onDelete={remove} onSave={submit} />}
