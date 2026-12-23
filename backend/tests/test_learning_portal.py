@@ -16,19 +16,19 @@ from app.utils.errors import BusinessError
 from tests.conftest import TestSessionLocal, _make_session_override
 from tests.test_learning_api import ROOT, STUDENT, create
 from tests.test_learning_grading import ITEM
-from tests.test_learning_grading_api import upload as teacher_upload
+from tests.test_learning_grading_api import seed_catalog, upload as teacher_upload
 
 pytestmark = [pytest.mark.db, pytest.mark.usefixtures("clean_business_tables")]
 API = "/api/v1/student"
 WRITE = {"X-Student-Portal": "1"}
 
 
-@pytest.fixture
-def portal_env(monkeypatch, tmp_path):
+@pytest_asyncio.fixture
+async def portal_env(monkeypatch, tmp_path):
     """照片写入临时目录，模型与任务投递替换为记录调用。"""
     calls = {"recognize": [], "dispatch": []}
 
-    async def recognize(pages, questions):
+    async def recognize(pages, questions, catalog):
         calls["recognize"].append(len(pages))
         return [ITEM]
 
@@ -36,6 +36,7 @@ def portal_env(monkeypatch, tmp_path):
     monkeypatch.setattr(learning_grading, "AsyncSessionLocal", TestSessionLocal)
     monkeypatch.setattr(learning_vision, "analyze_sheet", recognize)
     monkeypatch.setattr(learning_grading, "dispatch", calls["dispatch"].append)
+    await seed_catalog()
     return calls
 
 

@@ -139,6 +139,8 @@ class LearningGrading(_Record, Base):
     # 老师审核后发布给学生端的时间，未发布时学生看不到逐题结果。
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     return_note: Mapped[str | None] = mapped_column(String(300))
+    # 识别时附给模型的知识目录版本，统计与历史展示按此解释知识点编号。
+    taxonomy_version_id: Mapped[UUID | None] = mapped_column(ForeignKey("metadata_taxonomy_versions.id"))
 
 
 class GradingReceipt(Base):

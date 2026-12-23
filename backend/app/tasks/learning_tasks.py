@@ -14,7 +14,7 @@ from sqlalchemy import delete, exists, select
 from sqlalchemy.orm import aliased
 
 from app.models.learning import LearningGrading, LearningStudent
-from app.services import learning, learning_grading, learning_sheet_store as sheet_store, learning_vision
+from app.services import learning, learning_catalog, learning_grading, learning_sheet_store as sheet_store, learning_vision
 from app.tasks.celery_app import celery_app
 from app.tasks.question_metadata_tasks import _session_factory
 from app.utils.errors import BusinessError
@@ -64,24 +64,27 @@ async def _grade(run_id: uuid.UUID) -> str:
         run = await _claim(factory, run_id)
         if run is None:
             return "skipped"
-        owner_id = await _owner(factory, run.student_id)
-        try:
-            pages = await asyncio.to_thread(_load_pages, run.student_id, run.id, run.page_count)
-        except (FileNotFoundError, BusinessError):
-            items, error = [], _MISSING_PHOTOS
-        else:
-            items, error = await learning_grading.recognize(run.id, pages, [], stored=True)
-        await learning_grading.finish(factory, run.id, run.student_id, owner_id, items, error)
+        async with factory() as db:
+            owner_id = await db.scalar(select(LearningStudent.owner_id).where(LearningStudent.id == run.student_id))
+            try:
+                catalog = await learning_catalog.load(db)
+            except BusinessError as exc:
+                catalog, error = None, exc.message
+        items = []
+        if catalog is not None:
+            try:
+                pages = await asyncio.to_thread(_load_pages, run.student_id, run.id, run.page_count)
+            except (FileNotFoundError, BusinessError):
+                error = _MISSING_PHOTOS
+            else:
+                items, error = await learning_grading.recognize(run.id, pages, [], catalog, stored=True)
+        await learning_grading.finish(factory, run.id, run.student_id, owner_id, items, error,
+                                      catalog.version_id if catalog else None)
         if (following := await _next_queued(factory, run.student_id)) is not None:
             learning_grading.dispatch(following)
         return "failed" if error else "ready"
     finally:
         await engine.dispose()
-
-
-async def _owner(factory, student_id: uuid.UUID) -> uuid.UUID:
-    async with factory() as db:
-        return await db.scalar(select(LearningStudent.owner_id).where(LearningStudent.id == student_id))
 
 
 @celery_app.task(name=learning_grading.GRADE_TASK, acks_late=False)

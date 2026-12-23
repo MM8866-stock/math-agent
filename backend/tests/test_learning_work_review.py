@@ -28,7 +28,7 @@ class _Engine:
 
 
 @pytest.fixture(autouse=True)
-def worker_sessions(monkeypatch, portal_env):
+def worker_sessions(monkeypatch, clean_business_tables, portal_env):
     monkeypatch.setattr(learning_tasks, "_session_factory", lambda: (_Engine(), TestSessionLocal))
     return portal_env
 
@@ -64,7 +64,7 @@ async def test_teacher_grades_in_order_then_publishes(client, portal_env):
                              .values(status="queued", started_at=None))
 
         portal_env["dispatch"].clear()
-        assert await learning_tasks._grade(UUID(first["id"])) == "ready"
+        assert await learning_tasks._grade(UUID(first["id"])) == "ready", (await _status(first["id"])).error
         assert portal_env["recognize"] == [2]
         assert portal_env["dispatch"] == [UUID(second["id"])]
         assert await learning_tasks._grade(UUID(first["id"])) == "skipped"
@@ -77,11 +77,15 @@ async def test_teacher_grades_in_order_then_publishes(client, portal_env):
         detail = (await phone.get(f"{API}/works/{first['id']}")).json()
         assert detail["status"] == "done" and detail["items"][0]["teacher_edited"] is False
         run = (await client.get(f"{path}/gradings/{first['id']}")).json()
-        edit = {"index": 0, "answer": "0.5", "full_score": 4, "manual_score": 3, "note": "步骤略"}
+        edit = {"index": 0, "answer": "0.5", "full_score": 4, "manual_score": 3, "note": "步骤略",
+                "error_cause": "incomplete"}
         revised = await client.patch(f"{path}/gradings/{first['id']}", json={"version": run["version"], "edits": [edit]})
         assert revised.status_code == 200
         item, = (await phone.get(f"{API}/works/{first['id']}")).json()["items"]
-        assert item["teacher_edited"] is True and item["score"] == 3
+        assert (item["teacher_edited"], item["score"], item["error_cause"]) == (True, 3, "incomplete")
+        assert item["knowledge"] == ["分数加法"]
+        stored = await _status(first["id"])
+        assert stored.taxonomy_version_id is not None
 
         # 已发布不能重新批改；撤回后学生端回到等待，可再次批改。
         assert (await _teacher(client, path, first["id"], "grade")).status_code == 400
@@ -100,7 +104,7 @@ async def test_failure_retry_return_and_teacher_delete(client, portal_env, monke
     path, code = await student_with_code(client)
     calls = []
 
-    async def unavailable(pages, questions):
+    async def unavailable(pages, questions, catalog):
         calls.append(len(pages))
         if len(calls) == 1:
             raise BusinessError(ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, "no model")

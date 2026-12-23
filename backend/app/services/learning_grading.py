@@ -24,8 +24,9 @@ from app.schemas.learning import ExamInput, Score
 from app.schemas.learning_grading import (
     Confirmation, GradeEdit, GradingRun, GradingSummary, PendingWorks, ReturnWork, Revision,
 )
-from app.schemas.learning_grading_items import GradeItem
-from app.services import learning, learning_sheet_store as sheet_store, learning_vision
+from app.schemas.learning_grading_items import CAUSE_STATUSES, GradeItem
+from app.services import learning, learning_catalog, learning_sheet_store as sheet_store, learning_vision
+from app.services.learning_catalog import Catalog
 from app.services.learning_grading_rules import grade_items, paper_questions, regrade_item
 from app.services.learning_vision_pages import MAX_SHEET_BYTES
 from app.services.settings.usage_accounting import model_task
@@ -193,6 +194,8 @@ async def create_run(
         await db.flush()
 
     title, questions = await _paper(db, paper_id) if paper_id else (None, [])
+    # 识别前确认目录可用，缺目录时不调用模型。
+    catalog = await learning_catalog.load(db) if pages else None
     items = [] if pages else [item.model_dump() for item in grade_items(questions, [], 0)]
     run = LearningGrading(
         student_id=student_id, request_id=request_id, request_hash=digest, paper_id=paper_id,
@@ -207,24 +210,26 @@ async def create_run(
     await db.flush()
     if pages:
         # 路由使用 scope=function，只有事务提交且响应发出后才执行一次识别。
-        background.add_task(_analyze, run.id, student_id, owner_id, pages, questions)
+        background.add_task(_analyze, run.id, student_id, owner_id, pages, questions, catalog)
     return _view(run)
 
 
-async def _analyze(run_id: UUID, student_id: UUID, owner_id: UUID, pages: list[str], questions: list[dict]) -> None:
-    items, error = await recognize(run_id, pages, questions, stored=False)
-    await finish(AsyncSessionLocal, run_id, student_id, owner_id, items, error)
+async def _analyze(
+    run_id: UUID, student_id: UUID, owner_id: UUID, pages: list[str], questions: list[dict], catalog: Catalog,
+) -> None:
+    items, error = await recognize(run_id, pages, questions, catalog, stored=False)
+    await finish(AsyncSessionLocal, run_id, student_id, owner_id, items, error, catalog.version_id)
 
 
 async def recognize(
-    run_id: UUID, pages: list[str], questions: list[dict], *, stored: bool,
+    run_id: UUID, pages: list[str], questions: list[dict], catalog: Catalog, *, stored: bool,
 ) -> tuple[list[dict], str | None]:
     """调用一次主视觉模型，返回逐题结果或可展示的失败原因，不重试。"""
     try:
         with model_task(run_id):
             async with asyncio.timeout(learning.GRADING_MAX_AGE.total_seconds()):
-                recognized = await learning_vision.analyze_sheet(pages, questions)
-        return [item.model_dump() for item in grade_items(questions, recognized, len(pages))], None
+                recognized = await learning_vision.analyze_sheet(pages, questions, catalog)
+        return [item.model_dump() for item in grade_items(questions, recognized, len(pages), catalog)], None
     except BusinessError as exc:
         # 不转发供应商报文、模型输出或凭据。
         return [], _failure_message(exc, stored=stored)
@@ -237,6 +242,7 @@ async def recognize(
 
 async def finish(
     session_factory, run_id: UUID, student_id: UUID, owner_id: UUID, items: list[dict], error: str | None,
+    taxonomy_version_id: UUID | None,
 ) -> bool:
     """只覆盖仍在批改且未超时的记录；记录已被删除、超时判失败或重新排队时丢弃本次结果。"""
     async with session_factory.begin() as db:
@@ -250,6 +256,7 @@ async def finish(
             LearningGrading.status == "processing",
             LearningGrading.started_at > datetime.now(timezone.utc) - learning.GRADING_MAX_AGE,
         ).values(status="failed" if error else "ready", items=items, error=error,
+                 taxonomy_version_id=None if error else taxonomy_version_id,
                  version=LearningGrading.version + 1).returning(LearningGrading.id))
         if changed:
             student.version += 1
@@ -279,23 +286,34 @@ async def _locked(db, owner_id, student_id, run_id, version):
     return student, run
 
 
+def _cause_fields(status: str, cause: str | None) -> dict:
+    """错因由老师在编辑时给出；判对或空白时连同易错点一起清除。"""
+    if status in CAUSE_STATUSES:
+        return {"error_cause": cause}
+    return {"error_cause": None, "pitfall_ids": [], "pitfalls": []}
+
+
 def _apply_edit(item: GradeItem, edit: GradeEdit) -> GradeItem:
     result = regrade_item(item, edit.answer, edit.full_score)
     score = edit.manual_score
     if score is None:
         if edit.note and not (item.source == "manual" and edit.note == item.diagnosis):
             result.diagnosis = edit.note
-        return result
+        return GradeItem.model_validate({
+            **result.model_dump(), **_cause_fields(result.status, edit.error_cause),
+        })
     if not result.answer and score > 0:
         raise _invalid("判为得分前请先补录学生作答")
     status = ("correct" if score == edit.full_score else "partial" if score else
               "incorrect" if result.answer else "blank")
-    result = GradeItem.model_validate({
+    if status in ("incorrect", "partial") and edit.error_cause is None:
+        raise _invalid(f"请为第 {item.number} 题选择错因")
+    return GradeItem.model_validate({
         **result.model_dump(), "source": "manual", "score": score, "status": status,
         "diagnosis": edit.note or f"教师核对后给分 {score:g} / {edit.full_score:g}。",
         "advice": "已核对通过。" if status == "correct" else "请对照本题评分依据订正，再独立完成一次。",
+        **_cause_fields(status, edit.error_cause),
     })
-    return result
 
 
 async def revise(db, owner_id, student_id, run_id, body: Revision) -> GradingRun:

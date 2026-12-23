@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.learning import Day, Label
-from app.schemas.learning_grading_items import GradeStatus, QuestionKind
+from app.schemas.learning_grading_items import ErrorCause, GradeStatus, QuestionKind
 from app.services.learning_vision_pages import MAX_PAGES
 
 WorkKind = Literal["homework", "test"]
@@ -63,6 +63,8 @@ class WorkItem(BaseModel):
     diagnosis: str
     advice: str
     knowledge: list[str]
+    error_cause: ErrorCause | None
+    pitfalls: list[str]
     page: int | None
     teacher_edited: bool
 

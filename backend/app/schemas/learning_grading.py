@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.schemas.learning import Amount, Day, Label, Subject, Version
-from app.schemas.learning_grading_items import MAX_ITEMS, GradeItem
+from app.schemas.learning_grading_items import MAX_ITEMS, ErrorCause, GradeItem
 
 
 class GradingSummary(BaseModel):
@@ -42,6 +42,8 @@ class GradeEdit(BaseModel):
     full_score: Annotated[Amount, Field(gt=0)] | None
     manual_score: Amount | None
     note: Annotated[Label, Field(max_length=4000)] | None
+    # 判为错或部分对时必须给出；判对或空白时忽略并清除。
+    error_cause: ErrorCause | None = None
 
     @model_validator(mode="after")
     def validate_score(self) -> Self:

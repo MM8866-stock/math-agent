@@ -16,6 +16,7 @@ from app.models.import_job import ImportJobStatus
 from app.models.question import QuestionQuality
 from app.models.question_candidate import CandidateStatus
 from app.schemas.learning_grading_items import MAX_ITEMS, GradeItem, RecognizedItem
+from app.services.learning_catalog import Catalog
 from app.services.imports.query_contracts import SUPERSEDED_SOURCE_ORDER_BASE, active_candidate_clause
 from app.services.paper_composer.repository import reference_knowledge_basis
 from app.services.questions.figure_duplicates import effective_figures, explicit_figure_tokens
@@ -29,19 +30,19 @@ def _invalid(message: str) -> BusinessError:
     return BusinessError(ErrorCode.VALIDATION_ERROR, message)
 
 
-async def _knowledge(db: AsyncSession, question: Question) -> list[str]:
-    # 与组卷使用同一份已确认、未过期且题面摘要仍匹配的知识证据。
+async def _knowledge(db: AsyncSession, question: Question) -> tuple[list[str], list[str]]:
+    """返回知识点名称与目录编号。与组卷使用同一份已确认、未过期且题面摘要仍匹配的知识证据。"""
     basis = await reference_knowledge_basis(db, question=question, course_scope="hs_required_plus_selective")
     if not basis:
-        return []
+        return [], []
     ids = {entry["stable_id"] for entry in basis["matched_knowledge"]}
-    names = await db.scalars(
-        select(MetadataTaxonomyEntry.name).where(
+    rows = (await db.execute(
+        select(MetadataTaxonomyEntry.stable_id, MetadataTaxonomyEntry.name).where(
             MetadataTaxonomyEntry.taxonomy_version_id == basis["taxonomy_version_id"],
             MetadataTaxonomyEntry.stable_id.in_(ids),
         ).order_by(MetadataTaxonomyEntry.stable_id)
-    )
-    return list(dict.fromkeys(names))
+    )).all()
+    return list(dict.fromkeys(name for _, name in rows)), [stable_id for stable_id, _ in rows]
 
 
 async def _lock_paper_questions(db: AsyncSession, paper_id: UUID) -> None:
@@ -168,6 +169,7 @@ async def paper_questions(db: AsyncSession, paper_id: UUID) -> list[dict]:
         if not stem.strip():
             raise _invalid("原卷题面不完整，请先核对题库中的原题")
         revision = json.dumps([stem, raw_options, figures], ensure_ascii=False, sort_keys=True)
+        knowledge, knowledge_ids = await _knowledge(db, question)
         questions.append({
             "_revision": hashlib.sha256(revision.encode()).hexdigest(),
             "key": str(occurrence.id),
@@ -176,7 +178,8 @@ async def paper_questions(db: AsyncSession, paper_id: UUID) -> list[dict]:
             "stem": strip_original_question_no(stem, occurrence.question_no).strip(),
             "reference": reference,
             "options": options,
-            "knowledge": await _knowledge(db, question),
+            "knowledge": knowledge,
+            "knowledge_ids": knowledge_ids,
             "requires_figure": requires_figure,
         })
     return questions
@@ -247,6 +250,7 @@ def _review(row: GradeItem, reason: str) -> GradeItem:
 
 
 def _rule(row: GradeItem, correct: bool) -> GradeItem:
+    """判对时清除错因；判错时保留模型给出的错因，缺失则显示未分类。"""
     choice = row.kind == "choice"
     field = "所选选项" if choice else "填写的数值"
     advice = "可复述所选选项成立的理由。" if choice else "可将结果代入原条件验算。"
@@ -256,6 +260,7 @@ def _rule(row: GradeItem, correct: bool) -> GradeItem:
         **row.model_dump(), "source": "rule", "status": "correct" if correct else "incorrect",
         "score": (row.full_score if correct else 0) if row.full_score is not None else None,
         "diagnosis": f"{field}与标准答案{'一致' if correct else '不一致'}。", "advice": advice,
+        **({"error_cause": None, "pitfall_ids": [], "pitfalls": []} if correct else {}),
     })
 
 
@@ -310,6 +315,8 @@ def _grade(row: GradeItem) -> GradeItem:
         or (row.status in ("incorrect", "blank") and row.score != 0)
     ):
         return _review(row, "识别建议与分值不符。")
+    if row.status in ("incorrect", "partial") and row.error_cause is None:
+        return _review(row, "模型未给出错因，请核对后选择错因。")
     if row.reference_source == "model":
         # 自行推导的参考答案即使可按字面比较，也只能作为待教师确认的建议。
         if row.answer:
@@ -334,26 +341,31 @@ def _display_stem(question: dict) -> str:
     return "\n".join(lines)
 
 
-def _suggestion(item: RecognizedItem, paper: dict | None = None) -> GradeItem:
+def _suggestion(item: RecognizedItem, catalog: Catalog, paper: dict | None = None) -> GradeItem:
     values = item.model_dump()
     if paper:
         values.update(paper)
     # 标准答案、确认过的知识点分别优先，不将模型建议伪装成题库元数据。
     reference = values["reference"] or item.reference
-    knowledge = values["knowledge"] or item.knowledge
+    from_paper = bool(paper and paper["knowledge"])
+    knowledge_ids = paper["knowledge_ids"] if from_paper else list(dict.fromkeys(item.knowledge_ids))
+    knowledge = paper["knowledge"] if from_paper else [catalog.knowledge[key] for key in knowledge_ids]
+    pitfall_ids = list(dict.fromkeys(item.pitfall_ids))
     return GradeItem.model_validate({
-        **values, "source": "model", "reference": reference, "knowledge": knowledge,
+        **values, "source": "model", "reference": reference, "knowledge": knowledge, "knowledge_ids": knowledge_ids,
+        "pitfall_ids": pitfall_ids, "pitfalls": [catalog.pitfalls[key] for key in pitfall_ids],
         "reference_source": "paper" if paper and paper["reference"] else "model" if reference else "none",
-        "knowledge_source": "paper" if paper and paper["knowledge"] else "model" if knowledge else "none",
+        "knowledge_source": "paper" if from_paper else "model" if knowledge else "none",
     })
 
 
-def _from_paper(question: dict, recognized: RecognizedItem | None, *, uploaded: bool) -> GradeItem:
-    fixed = {name: question[name] for name in ("key", "number", "stem", "kind", "reference", "knowledge")}
+def _from_paper(question: dict, recognized: RecognizedItem | None, catalog: Catalog | None, *, uploaded: bool) -> GradeItem:
+    fixed = {name: question[name] for name in ("key", "number", "stem", "kind", "reference", "knowledge", "knowledge_ids")}
     fixed["stem"] = _display_stem(question)
     if recognized is None:
         return GradeItem(
             **fixed, answer=None, full_score=None, score=None, status="uncertain", source="review", page=None,
+            error_cause=None, pitfall_ids=[], pitfalls=[],
             reference_source="paper" if fixed["reference"] else "none",
             knowledge_source="paper" if fixed["knowledge"] else "none",
             diagnosis="答卷未能匹配此题，未计为零分。" if uploaded else "等待录入学生作答及本题满分。",
@@ -361,8 +373,8 @@ def _from_paper(question: dict, recognized: RecognizedItem | None, *, uploaded: 
         )
     if recognized.kind != fixed["kind"] or recognized.number != fixed["number"]:
         # 无法对应的作答、知识点、分数、参考解都不能挂到另一道题上。
-        return _review(_from_paper(question, None, uploaded=True), "识别的题号或题型与标准卷不符，请核对是否选错试卷。")
-    row = _suggestion(recognized, fixed)
+        return _review(_from_paper(question, None, catalog, uploaded=True), "识别的题号或题型与标准卷不符，请核对是否选错试卷。")
+    row = _suggestion(recognized, catalog, fixed)
     if (fixed["reference"] and recognized.reference and fixed["reference"] != recognized.reference
             and _compare(row.kind, fixed["reference"], recognized.reference) is not True):
         return _review(row, "模型引用的答案与标准卷不符。")
@@ -376,8 +388,15 @@ def _from_paper(question: dict, recognized: RecognizedItem | None, *, uploaded: 
     return _grade(row)
 
 
-def grade_items(questions: list[dict], recognized: list[dict], page_count: int) -> list[GradeItem]:
-    """按 occurrence 而非数组位置对齐。缺项保留待核对行，多余项显式返回失败。"""
+def grade_items(
+    questions: list[dict], recognized: list[dict], page_count: int, catalog: Catalog | None = None,
+) -> list[GradeItem]:
+    """按 occurrence 而非数组位置对齐。缺项保留待核对行，多余项显式返回失败。
+
+    catalog 是识别时附给模型的知识目录，有识别结果时必须提供，用于把编号换成名称。
+    """
+    if recognized and catalog is None:
+        raise ValueError("识别结果必须连同所用知识目录一起判分")
     if (type(page_count) is not int or page_count < 0 or (not page_count and recognized)
             or not (questions or recognized) or max(len(questions), len(recognized)) > MAX_ITEMS):
         raise _invalid("请提供有效的标准卷或可识别的学生答卷，并核对题目数量")
@@ -388,13 +407,13 @@ def grade_items(questions: list[dict], recognized: list[dict], page_count: int) 
         if not questions:
             if any(row.key is not None for row in rows) or len({row.number for row in rows}) != len(rows):
                 raise _invalid("答卷题号重复或关联来源不明，请核对原卷")
-            items = [_grade(_suggestion(row)) for row in rows]
+            items = [_grade(_suggestion(row, catalog)) for row in rows]
         else:
             keys = {question["key"] for question in questions}
             by_key = {row.key: row for row in rows}
             if len(keys) != len(questions) or len(by_key) != len(rows) or not by_key.keys() <= keys:
                 raise _invalid("答卷包含重复题目或不属于标准卷的题目，请核对所选试卷")
-            items = [_from_paper(q, by_key.get(q["key"]), uploaded=page_count > 0) for q in questions]
+            items = [_from_paper(q, by_key.get(q["key"]), catalog, uploaded=page_count > 0) for q in questions]
         if rows and all(row.status == "blank" for row in rows):
             return [
                 _review(item, "整份答卷未识别到作答，请核对是否上传了空卷或选错了试卷。")

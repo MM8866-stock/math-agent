@@ -6,11 +6,13 @@ from uuid import UUID, uuid4
 
 import pymupdf
 import pytest
+import pytest_asyncio
 from sqlalchemy import update
 
 from app.api.dependencies import Identity, UserRole, get_current_identity
 from app.database import get_async_session
 from app.main import app
+from app.models import MetadataTaxonomyEntry, MetadataTaxonomyVersion
 from app.models.learning import LearningGrading
 from app.models.question import QuestionType
 from app.services import learning_grading, learning_vision
@@ -23,11 +25,33 @@ pytestmark = [pytest.mark.db, pytest.mark.usefixtures("clean_business_tables", "
 EXAM = {"name": "小测", "subject": "数学", "category": "单元测试", "exam_date": "2026-12-18"}
 
 
-@pytest.fixture
-def offline(monkeypatch):
-    calls = []
+async def seed_catalog() -> None:
+    """测试库每例清空，写入一份最小的已发布目录：一个知识点叶子与一个易错点叶子。"""
+    async with TestSessionLocal.begin() as db:
+        version = MetadataTaxonomyVersion(
+            version_key=f"hs_math_{uuid4().hex[:12]}", subject="math", title="高中数学目录-测试",
+            status="published", course_scopes=["hs_required"], source_manifest={"title": "测试目录"},
+            content_hash=uuid4().hex * 2, published_at=datetime.now(timezone.utc),
+        )
+        db.add(version)
+        await db.flush()
+        for stable_id, name, category, parent in (
+            ("hs.fraction", "分数", "knowledge", None), ("hs.fraction.add", "分数加法", "knowledge", "hs.fraction"),
+            ("hs.pitfalls", "常见易错点", "pitfall", None), ("hs.pitfalls.sign", "符号错误", "pitfall", "hs.pitfalls"),
+        ):
+            db.add(MetadataTaxonomyEntry(
+                taxonomy_version_id=version.id, stable_id=stable_id, name=name, description=name,
+                category=category, parent_stable_id=parent, course_scope="hs_required",
+                aliases=[], source_refs=[], sort_order=0,
+            ))
 
-    async def recognize(pages, questions):
+
+@pytest_asyncio.fixture
+async def offline(monkeypatch):
+    calls = []
+    await seed_catalog()
+
+    async def recognize(pages, questions, catalog):
         calls.append(len(pages))
         return [ITEM]
 
@@ -80,7 +104,7 @@ async def test_upload_retries_one_exam_private_and_no_charge_after_deletion(clie
 async def test_concurrent_upload_and_student_deletion(client, monkeypatch, offline):
     entered, resume = asyncio.Event(), asyncio.Event()
 
-    async def recognize(pages, questions):
+    async def recognize(pages, questions, catalog):
         entered.set()
         await asyncio.wait_for(resume.wait(), 10)
         offline.append(len(pages))
@@ -125,7 +149,7 @@ async def test_only_published_paper_manual_correction_and_stale_question(client,
     assert ready.status_code == 202, ready.text
     url = f"{path}/{ready.json()['id']}"
     assert (await client.post(url + "/confirm", json={**EXAM, "version": 1})).status_code == 400
-    edit = {"index": 0, "answer": "0.5", "full_score": 5.25, "manual_score": 0, "note": "零分"}
+    edit = {"index": 0, "answer": "0.5", "full_score": 5.25, "manual_score": 0, "note": "零分", "error_cause": "concept"}
     marked = await client.patch(url, json={"version": 1, "edits": [edit]})
     assert marked.json()["items"][0]["score"] == 0
     edit["manual_score"] = None
@@ -175,7 +199,7 @@ async def test_uploaded_sheet_uses_published_answer_and_conflicting_key_needs_re
     await db_session.commit()
     paper_id = str(paper.id)
 
-    async def with_paper(pages, questions):
+    async def with_paper(pages, questions, catalog):
         question, = questions
         assert len(pages) == 1 and question["reference"] == "1/2"
         return [{**ITEM, "key": question["key"], "number": question["number"], "reference": "2/3"}]
