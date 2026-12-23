@@ -228,14 +228,14 @@ def read_journal(path):
 
 
 class Trial:
-    def __init__(self, engine, call, gateway, prompt):
+    def __init__(self, engine, call, gateway, prompt, *, directory=None):
         self.engine, self.call, self.gateway, self.prompt = (
             engine,
             call,
             gateway,
             prompt,
         )
-        self.journal = DIR / "调用.jsonl"
+        self.journal = (directory or DIR) / "调用.jsonl"
         self.rows = read_journal(self.journal)
         self.history = defaultdict(list)
         for row in self.rows:
