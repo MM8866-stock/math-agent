@@ -100,6 +100,12 @@ async function route() {
     const me = await call('/me')
     document.getElementById('who').textContent = me.name
     document.getElementById('logout').hidden = false
+    const tab = hash.startsWith('#/mistakes') ? 'mistakes' : hash.startsWith('#/summary') ? 'summary' : 'works'
+    const tabs = document.getElementById('tabs')
+    tabs.hidden = false
+    for (const link of tabs.querySelectorAll('a')) link.classList.toggle('active', link.dataset.tab === tab)
+    if (tab === 'mistakes') return await renderMistakes(new URLSearchParams(hash.split('?')[1] || ''))
+    if (tab === 'summary') return await renderSummary(new URLSearchParams(hash.split('?')[1] || '').get('range') || '30d')
     if (hash === '#/upload') return renderUpload()
     const work = hash.match(/^#\/work\/([0-9a-f-]{36})$/)?.[1]
     return work ? await renderWork(work) : await renderList()
@@ -109,6 +115,7 @@ async function route() {
 }
 
 function renderLogin(prefill = '') {
+  document.getElementById('tabs').hidden = true
   document.getElementById('who').textContent = ''
   document.getElementById('logout').hidden = true
   show('tpl-login')
@@ -268,6 +275,133 @@ async function renderWork(id) {
   }
   view.replaceChildren(...nodes)
   if (work.status === 'waiting') poll = setTimeout(() => renderWork(id).catch(fail), 30000)
+}
+
+/* ---------- 错题本 ---------- */
+
+const ITEM_LABEL = { incorrect: '错', partial: '部分对', blank: '未作答' }
+
+// 错因筛选：五类错因、未作答与未分类（历史结果）。
+function causeOf(item) {
+  return item.status === 'blank' ? 'blank' : item.error_cause || 'none'
+}
+
+async function renderMistakes(params) {
+  const items = await call('/mistakes')
+  const filters = { ch: params.get('ch') || '', c: params.get('c') || '', s: params.get('s') || 'todo', k: params.get('k') || '' }
+  const chapters = new Map()
+  for (const item of items) for (const chapter of item.chapters) chapters.set(chapter.id, chapter.name)
+  const topicName = items.flatMap(item => item.topics).find(topic => topic.id === filters.k)?.name
+
+  const select = (name, label, options) => {
+    const node = el('select', { 'aria-label': label },
+      ...options.map(([value, text]) => el('option', { value, text })))
+    node.value = filters[name]
+    node.addEventListener('change', () => { filters[name] = node.value; sync() })
+    return node
+  }
+  const list = el('div', { class: 'mistakes' })
+  const count = el('p', { class: 'muted small' })
+  const bar = el('div', { class: 'filters' },
+    select('ch', '章节', [['', '全部章节'], ...chapters]),
+    select('c', '错因', [['', '全部错因'], ...Object.entries(CAUSE), ['blank', '未作答'], ['none', '未分类']]),
+    select('s', '订正状态', [['todo', '未订正'], ['done', '已订正'], ['all', '全部']]))
+  const topicChip = filters.k ? el('button', { type: 'button', class: 'chip warn', text: `知识点：${topicName || filters.k} ×`,
+    onclick: () => { filters.k = ''; topicChip.remove(); sync() } }) : null
+
+  function sync() {
+    const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value)).toString()
+    history.replaceState(null, '', `#/mistakes${query ? `?${query}` : ''}`)
+    const shown = items.filter(item => (!filters.ch || item.chapters.some(chapter => chapter.id === filters.ch))
+      && (!filters.k || item.topics.some(topic => topic.id === filters.k))
+      && (!filters.c || causeOf(item) === filters.c)
+      && (filters.s === 'all' || item.corrected === (filters.s === 'done')))
+    count.textContent = `共 ${shown.length} 道（全部错题 ${items.length} 道，已订正 ${items.filter(item => item.corrected).length} 道）`
+    list.replaceChildren(...(shown.length ? shown.map(mistakeCard) : [el('p', { class: 'muted center', text:
+      items.length ? '没有符合条件的错题。' : '还没有错题。老师发布批改结果后，错题会出现在这里。' })]))
+  }
+
+  function mistakeCard(item) {
+    const toggle = el('button', { type: 'button', class: item.corrected ? 'ghost' : 'primary' })
+    const paint = () => {
+      toggle.textContent = item.corrected ? '已订正 · 撤销' : '我已订正'
+      toggle.className = item.corrected ? 'ghost' : 'primary'
+    }
+    paint()
+    toggle.addEventListener('click', async () => {
+      toggle.disabled = true
+      try {
+        await call(`/mistakes/${item.work_id}/${item.index}`, { method: item.corrected ? 'DELETE' : 'PUT' })
+        item.corrected = !item.corrected
+        if (filters.s === 'all') paint()
+        else sync()
+      } catch (failure) {
+        if (failure instanceof SignedOut) return renderLogin()
+        alert(failure.message)
+      } finally {
+        toggle.disabled = false
+      }
+    })
+    const tone = item.status === 'partial' ? 'warn' : 'bad'
+    return el('article', { class: `card item ${tone}` },
+      el('div', { class: 'row' },
+        el('a', { class: 'source', href: `#/work/${item.work_id}`,
+          text: `${item.work_date} · ${item.work_title || KIND[item.work_kind]} · 第 ${item.number} 题` }),
+        el('span', { class: `chip ${tone}`, text: ITEM_LABEL[item.status] })),
+      el('div', { class: 'causes' },
+        item.status !== 'blank' ? el('span', { class: `chip ${item.error_cause ? 'bad' : ''}`,
+          text: `错因：${item.error_cause ? CAUSE[item.error_cause] : '未分类'}` }) : null,
+        ...item.pitfalls.map(name => el('span', { class: 'chip warn', text: `易错点：${name}` })),
+        ...item.topics.map(topic => el('span', { class: 'chip', text: topic.name }))),
+      section('题目', item.stem),
+      section('你的答案', item.answer || '（未作答）'),
+      section('参考答案', item.reference),
+      section('问题在哪', item.diagnosis),
+      section('怎么改', item.advice, 'advice'),
+      el('div', { class: 'row actions' },
+        item.page ? el('button', { type: 'button', class: 'link', text: `看第 ${item.page} 张照片`,
+          onclick: () => openViewer(item.work_id, item.page_count, item.page) }) : el('span'),
+        toggle))
+  }
+
+  view.replaceChildren(el('section', { class: 'card' }, el('h1', { text: '错题本' }), bar, topicChip, count), list)
+  sync()
+}
+
+/* ---------- 分析 ---------- */
+
+const RANGES = { '30d': '近 30 天', '90d': '近 90 天', all: '全部' }
+
+async function renderSummary(range) {
+  if (!(range in RANGES)) range = '30d'
+  const data = await call(`/summary?range=${range}`)
+  const ranges = el('div', { class: 'segmented compact' }, ...Object.entries(RANGES).map(([key, label]) =>
+    el('a', { href: `#/summary?range=${key}`, class: key === range ? 'active' : '', text: label })))
+  const nodes = [el('section', { class: 'card' }, el('h1', { text: '我的分析' }), ranges)]
+  if (!data.judged) {
+    nodes.push(el('p', { class: 'muted center', text: '这段时间还没有老师发布的批改结果。' }))
+    return view.replaceChildren(...nodes)
+  }
+  const rate = Math.round((data.correct / data.judged) * 100)
+  nodes.push(el('section', { class: 'card stats' },
+    ...[[`${data.works}`, '份作业'], [`${data.judged}`, '道题'], [`${rate}%`, '全对率']].map(([value, label]) =>
+      el('div', {}, el('strong', { text: value }), el('span', { class: 'muted small', text: label }))),
+    el('p', { class: 'muted small full', text: `全对 ${data.correct} · 部分对 ${data.partial} · 错 ${data.incorrect} · 未作答 ${data.blank}` })))
+
+  const rows = [...Object.entries(CAUSE).map(([key, label]) => [label, data.causes[key] || 0, key]),
+    ['未作答', data.blank, 'blank'], ['未分类', data.causes.unclassified || 0, 'none']].filter(([, value]) => value)
+  const most = Math.max(1, ...rows.map(([, value]) => value))
+  nodes.push(el('section', { class: 'card' }, el('h2', { text: '错因分布' }),
+    ...(rows.length ? rows.map(([label, value, key]) => el('a', { class: 'bar-row', href: `#/mistakes?c=${key}&s=all` },
+      el('span', { text: label }), el('span', { class: 'bar-track' }, el('span', { class: 'bar-fill', style: `width: ${(value / most) * 100}%` })),
+      el('span', { class: 'muted small', text: `${value} 道` }))) : [el('p', { class: 'muted', text: '没有错题，继续保持。' })])))
+
+  nodes.push(el('section', { class: 'card' }, el('h2', { text: '薄弱知识点' }),
+    ...(data.weak.length ? data.weak.map(point => el('a', { class: 'weak', href: `#/mistakes?k=${encodeURIComponent(point.id)}&s=all` },
+      el('div', {}, el('strong', { text: point.name }), el('div', { class: 'muted small', text: point.chapter.name })),
+      el('span', { class: 'chip bad', text: `错 ${point.wrong} / 共 ${point.total}` }))) :
+      [el('p', { class: 'muted', text: '暂无可统计的知识点。' })])))
+  view.replaceChildren(...nodes)
 }
 
 /* ---------- 上传 ---------- */
