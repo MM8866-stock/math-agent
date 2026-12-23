@@ -2,6 +2,7 @@
 import asyncio
 import threading
 import uuid
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -307,9 +308,11 @@ def _setup_extract_harness(monkeypatch, *, num_questions: int, concurrency: int,
         }
         for q in questions
     }
-    monkeypatch.setenv("ZJW_EXTRACT_MAX_CONCURRENCY", str(concurrency))
+    monkeypatch.setattr(pipeline, "_extract_max_concurrency", lambda _db: concurrency)
     monkeypatch.delenv("ZJW_QUESTION_PAUSE_ENABLED", raising=False)
-    monkeypatch.setattr(pipeline, "_load_cached_paper_html", lambda *_: "<html><div class='tk-quest-item'></div></html>")
+    monkeypatch.setattr(pipeline, "_load_cached_paper_html", lambda *_: (
+        "<html><div class='tk-quest-item'></div></html>", datetime.now(UTC),
+    ))
     monkeypatch.setattr(pipeline, "_questions", lambda *_: questions)
     monkeypatch.setattr(pipeline, "_sync_paper_title_from_html", lambda *_: None)
     monkeypatch.setattr(pipeline, "_check_saved_materials", lambda *_: None)
@@ -421,8 +424,7 @@ def test_concurrent_other_question_failure_during_backoff_does_not_reissue_and_p
 ):
     from app.models import ImportJobStatus
 
-    # 第二题已到回执重发上限，验证终态失败会终止第一题的退避队列。
-    monkeypatch.setattr(pipeline, "_MAX_UNCERTAIN_RETRIES", 0)
+    # 第二题按实际回执上限重试，验证终态失败会终止第一题的退避队列。
     q1_settled = threading.Event()
     orig_settle = pipeline._settle_question_call
 

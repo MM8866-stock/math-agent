@@ -3,7 +3,45 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 import re
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.services.subjects import extract_explicit_grades
+
+logger = logging.getLogger(__name__)
+
+
+class ZjwRawClassification(BaseModel):
+    """详情页与离线抓取共用的原值边界。拒绝超长和 NUL，不转换原文。"""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, frozen=True)
+
+    grade: str | None = Field(default=None, max_length=64, pattern=r"^[^\x00]*$")
+    exam_type: str | None = Field(default=None, max_length=128, pattern=r"^[^\x00]*$")
+    province: str | None = Field(default=None, max_length=128, pattern=r"^[^\x00]*$")
+    info_date: str | None = Field(default=None, max_length=32, pattern=r"^[^\x00]*$")
+
+
+ZJW_EXAM_TYPE_MAP = {
+    "期中": "期中",
+    "期末": "期末",
+    "一模": "一模",
+    "二模": "二模",
+    "三模": "三模",
+    "模拟预测": "模拟预测",
+    "高考真题": "高考真题",
+    "阶段检测": "阶段检测",
+    "专题练习": "专题练习",
+    "开学考试": "开学考试",
+    "一轮复习": "一轮复习",
+    "二轮复习": "二轮复习",
+    "学业考试": "学业水平考试",
+    "学业考试模拟": "模拟预测",
+    "学业水平考试": "学业水平考试",
+    "强基计划": "强基计划",
+}
 
 SHANGHAI_DISTRICTS: tuple[str, ...] = (
     "上海黄浦区",
@@ -656,15 +694,16 @@ def infer_paper_region(title: str | None, *, province: str | None = None) -> str
 
 
 def infer_paper_grade(title: str | None, *, raw_grade: str | None = None) -> str | None:
-    """规范化试卷适用年级（高一/高二/高三）。"""
-    for candidate in (raw_grade, title):
-        text = (candidate or "").strip()
-        if not text:
-            continue
-        for grade in ("高三", "高二", "高一"):
-            if grade in text:
-                return grade
+    """明确的来源年级优先，缺失或无法唯一确定时沿用卷名推断。"""
+    if raw_grade and raw_grade.strip():
+        grades = extract_explicit_grades(raw_grade)
+        if len(grades) == 1:
+            return grades[0]
+        logger.warning("zjw_unknown_raw_grade: 组卷网年级无法唯一映射，按卷名推断")
     text = (title or "").strip()
+    for grade in ("高三", "高二", "高一"):
+        if grade in text:
+            return grade
     if any(k in text for k in ("一模", "二模", "三模", "高考", "普通高等学校")):
         return "高三"
     return None
@@ -681,10 +720,13 @@ def infer_paper_semester(title: str | None) -> str | None:
 
 
 def infer_paper_exam_type(title: str | None, *, raw_exam_type: str | None = None) -> str | None:
-    """规范化组卷网与本地试卷考试类型。"""
+    """来源类型精确映射；未知原值仅存原始列，按卷名兜底。"""
     raw = (raw_exam_type or "").strip()
+    if raw:
+        if raw in ZJW_EXAM_TYPE_MAP:
+            return ZJW_EXAM_TYPE_MAP[raw]
+        logger.warning("zjw_unknown_raw_exam_type: 组卷网考试类型未映射，按卷名推断")
     text = (title or "").strip()
-    combined = f"{raw} {text}"
     for canonical, keywords in (
         ("高考真题", ("高考真题", "全国普通高等学校", "普通高等学校招生", "春季高考")),
         ("三模", ("三模", "第三次模拟", "第三次调研", "第三次质量")),
@@ -701,9 +743,9 @@ def infer_paper_exam_type(title: str | None, *, raw_exam_type: str | None = None
         ("阶段检测", ("阶段检测", "阶段测试", "阶段练习", "阶段性", "月考", "学情调研", "质量监控", "周练", "单元")),
         ("模拟预测", ("模拟预测", "模拟", "热身")),
     ):
-        if any(k in combined for k in keywords):
+        if any(k in text for k in keywords):
             return canonical
-    return raw or None
+    return None
 
 
 def resolve_school_search_terms(school: str | None) -> tuple[str, ...]:

@@ -48,6 +48,7 @@ from app.services.zjw import source_gate
 from app.services.zjw.collector import (
     DEFAULT_MAX_RESPONSE_BYTES,
     FetchedHtml,
+    ParsedDetailPage,
     SafeHtmlFetcher,
     parse_detail_page,
 )
@@ -188,7 +189,8 @@ class _OpenStagedAsset:
 class _PreparedZjw:
     source_html: _OpenStagedAsset | None
     source_html_inspection: _FileInspection | None
-    source_title: str | None
+    detail: ParsedDetailPage
+    captured_at: datetime
     pdf: _OpenStagedAsset
     pdf_inspection: _FileInspection
     original_filename: str
@@ -528,7 +530,7 @@ def _validate_zjw_html_fd(
     file_fd: int,
     snapshot: _AttemptSnapshot,
     source_url: str,
-) -> tuple[str, str | None]:
+) -> tuple[str, ParsedDetailPage]:
     try:
         file_stat = validate_regular_fd(file_fd)
         content = read_fd_bytes(file_fd, max_bytes=DEFAULT_MAX_RESPONSE_BYTES)
@@ -567,22 +569,28 @@ def _validate_zjw_html_fd(
             "组卷网页面来源身份不一致",
             retryable=False,
         )
-    return html, parsed.source_title
+    return html, parsed
 
 
 def _apply_source_title_snapshot(
     db: Session,
     paper: Paper,
     snapshot: _AttemptSnapshot,
-    source_title: str | None,
+    detail: ParsedDetailPage,
+    captured_at: datetime,
 ) -> None:
     from app.services.imports.submission import apply_zjw_source_title
 
     apply_zjw_source_title(
         db,
         paper,
-        source_title,
+        detail.source_title,
         fallback_url=snapshot.canonical_url or snapshot.source_url,
+        province=detail.province,
+        raw_grade=detail.grade,
+        raw_exam_type=detail.exam_type,
+        info_date=detail.info_date,
+        captured_at=captured_at,
     )
 
 
@@ -617,6 +625,7 @@ def _prepare_zjw_external(
         # 仅在即将首次抓取来源 HTML 前按 job 快照等待；复用缓存 HTML 时不等待不联网。
         _wait_before_source_fetch(db, snapshot, sleeper=sleeper, random_wait=random_wait)
         fetched = _run_zjw_source_fetch(db, snapshot, fetcher, source_url)
+        captured_at = datetime.now(timezone.utc)
         html_bytes = fetched.html.encode("utf-8")
         if not html_bytes or len(html_bytes) > DEFAULT_MAX_RESPONSE_BYTES:
             raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面内容无效")
@@ -636,12 +645,13 @@ def _prepare_zjw_external(
             or source_file.mime_type != SOURCE_HTML_MIME_TYPE
         ):
             raise ImportStageError("INVALID_SOURCE_HTML", "来源页面文件用途无效")
+        captured_at = source_file.created_at
         source_fd = _open_file_record(source_file)
     render_html_asset: _OpenStagedAsset | None = None
     marker_metadata: dict | None = None
     render_asset_metadata: dict | None = None
     try:
-        html, source_title = _validate_zjw_html_fd(
+        html, detail = _validate_zjw_html_fd(
             db, source_fd, snapshot, source_url
         )
         if snapshot.source_html_file_id is not None and (
@@ -734,7 +744,8 @@ def _prepare_zjw_external(
     return _PreparedZjw(
         source_html=source_asset,
         source_html_inspection=source_inspection,
-        source_title=source_title,
+        detail=detail,
+        captured_at=captured_at,
         pdf=pdf_asset,
         pdf_inspection=inspection,
         original_filename=snapshot.original_filename or _zjw_filename_from_snapshot(snapshot),
@@ -763,6 +774,8 @@ def _publish_zjw_attempt(
         _discard_prepared_zjw(prepared)
         return existing
     try:
+        # 在提升暂存文件前拒绝无效分类或收卷范围冲突。
+        _apply_source_title_snapshot(db, paper, snapshot, prepared.detail, prepared.captured_at)
         if prepared.source_html is not None:
             source_inspection = prepared.source_html_inspection
             if source_inspection is None:
@@ -777,6 +790,7 @@ def _publish_zjw_attempt(
                 original_filename=f"{snapshot.source_external_id or snapshot.paper_id}.html",
                 mime_type=SOURCE_HTML_MIME_TYPE,
                 file_type="source_html",
+                created_at=prepared.captured_at,
                 inspection=source_inspection,
                 artifact_metadata={
                     "mime_type": SOURCE_HTML_MIME_TYPE,
@@ -809,7 +823,6 @@ def _publish_zjw_attempt(
         paper.content_hash = artifact.checksum
         if paper.original_filename is None:
             paper.original_filename = prepared.original_filename
-        _apply_source_title_snapshot(db, paper, snapshot, prepared.source_title)
         _mark_succeeded(db, job, artifact)
     except ImportStageError:
         db.rollback()
@@ -1014,6 +1027,7 @@ def _persist_open_staged_artifact(
     file_type: str,
     inspection: _FileInspection,
     artifact_metadata: dict,
+    created_at: datetime | None = None,
 ) -> ProcessingArtifact:
     _promote_open_asset(open_asset)
     asset = open_asset.asset
@@ -1026,6 +1040,8 @@ def _persist_open_staged_artifact(
         sha256=inspection.sha256,
         file_type=file_type,
     )
+    if created_at is not None:
+        file_rec.created_at = created_at
     db.add(file_rec)
     db.flush()
     artifact = get_or_create_artifact(

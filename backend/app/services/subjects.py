@@ -321,7 +321,7 @@ def find_source_grade_conflict(
     raw_grade: str | None = None,
     existing_grade: str | None = None,
 ) -> str | None:
-    """当批次或试卷已明确指定年级时，检查已有记录、来源信息栏和标题是否存在明确冲突。"""
+    """核对已有年级与批次范围；信息栏有明确年级时不再用标题否决。"""
     expected = (expected_grade or "").strip()
     if not expected:
         return None
@@ -331,6 +331,8 @@ def find_source_grade_conflict(
     raw_matches = extract_explicit_grades(raw_grade)
     if raw_matches and expected not in raw_matches:
         return raw_matches[0]
+    if len(raw_matches) == 1:
+        return None
     title_matches = extract_explicit_grades(title)
     if title_matches and expected not in title_matches:
         return title_matches[0]

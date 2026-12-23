@@ -216,6 +216,7 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
         conflict_grade = find_source_grade_conflict(
             batch_grade,
             title=item.paper_title or paper.source_title or paper.paper_title,
+            raw_grade=paper.source_raw_grade,
             existing_grade=paper.grade,
         )
         if conflict_grade is not None:
@@ -639,13 +640,8 @@ async def _restore_item_paper(db, batch, item, payload) -> tuple[Paper, bool]:
     source = DiscoveredPaper(url, url, item.source_external_id, item.paper_title, None)
     batch_subject = zjw_batch_subject(payload)
     batch_grade = zjw_batch_grade(payload)
-    if batch_grade is not None:
-        pre_grade_conflict = find_source_grade_conflict(batch_grade, title=item.paper_title)
-        if pre_grade_conflict is not None:
-            raise BusinessError(
-                ErrorCode.TASK_NOT_RETRYABLE,
-                f"来源年级（{pre_grade_conflict}）与批次指定年级（{batch_grade}）冲突，不能补建试卷",
-            )
+    # 标题冲突时只可复用已有详情页年级证据的试卷，不允许凭标题新建。
+    pre_grade_conflict = find_source_grade_conflict(batch_grade, title=item.paper_title)
     if is_shanghai_rollout_subject(batch_subject):
         pre_region_conflict = find_shanghai_region_conflict(title=item.paper_title)
         if pre_region_conflict is not None:
@@ -654,8 +650,13 @@ async def _restore_item_paper(db, batch, item, payload) -> tuple[Paper, bool]:
                 f"来源地区（{pre_region_conflict}）不在{shanghai_rollout_label(batch_subject)}收卷范围内，不能补建试卷",
             )
     paper, created = await acquire_zjw_paper(
-        db, source, subject=batch_subject, grade=batch_grade, allow_create=True,
+        db, source, subject=batch_subject, grade=batch_grade, allow_create=pre_grade_conflict is None,
     )
+    if paper is None and pre_grade_conflict is not None:
+        raise BusinessError(
+            ErrorCode.TASK_NOT_RETRYABLE,
+            f"来源年级（{pre_grade_conflict}）与批次指定年级（{batch_grade}）冲突，不能补建试卷",
+        )
     if paper is None or paper.canonical_url != url or paper.source_external_id != item.source_external_id:
         _conflict("已存在来源标识不一致的试卷，不能补建")
     if not same_subject(paper.subject, batch_subject):
@@ -668,11 +669,13 @@ async def _restore_item_paper(db, batch, item, payload) -> tuple[Paper, bool]:
             find_source_grade_conflict(
                 batch_grade,
                 title=item.paper_title,
+                raw_grade=paper.source_raw_grade,
                 existing_grade=paper.grade if not created else None,
             )
             or find_source_grade_conflict(
                 batch_grade,
                 title=paper.source_title or paper.paper_title,
+                raw_grade=paper.source_raw_grade,
             )
         )
         if conflict_grade is not None:
@@ -808,11 +811,13 @@ async def retry_batch_item(
                 find_source_grade_conflict(
                     batch_grade,
                     title=item.paper_title,
+                    raw_grade=paper.source_raw_grade,
                     existing_grade=paper.grade,
                 )
                 or find_source_grade_conflict(
                     batch_grade,
                     title=paper.source_title or paper.paper_title,
+                    raw_grade=paper.source_raw_grade,
                 )
             )
             if conflict_grade is not None:

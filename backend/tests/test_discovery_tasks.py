@@ -148,11 +148,13 @@ class FakeFetcher:
         self.calls: list[str] = []
 
     async def __call__(self, url: str) -> FetchedHtml:
-        self.calls.append(url)
-        value = self.pages[url]
-        if isinstance(value, Exception):
-            raise value
-        return FetchedHtml(url=url, html=value, status_code=200, headers={})
+        # 真实抓取器在发送 HTTP 时才申请名额，worker 只设置页面策略。
+        async with source_gate.request_slot("page"):
+            self.calls.append(url)
+            value = self.pages[url]
+            if isinstance(value, Exception):
+                raise value
+            return FetchedHtml(url=url, html=value, status_code=200, headers={})
 
 
 async def _create_batch(
@@ -193,7 +195,7 @@ async def _create_batch(
 
 @pytest.mark.asyncio
 async def test_worker_persists_page_progress_then_observes_cancel_before_next_fetch(
-    setup_database,
+    setup_database, monkeypatch,
 ):
     """校验 worker 逐页持久化进度，并在下次抓取前响应取消。"""
     batch_id = await _create_batch([LIST_1])
@@ -202,6 +204,7 @@ async def test_worker_persists_page_progress_then_observes_cancel_before_next_fe
     )
     sleeping = asyncio.Event()
     release = asyncio.Event()
+    monkeypatch.setattr(source_gate, "monotonic", lambda: 1003 if release.is_set() else 1000)
 
     async def sleeper(_: float) -> None:
         sleeping.set()
@@ -309,6 +312,7 @@ async def test_worker_sleeps_before_second_independent_list_entry(setup_database
     batch_id = await _create_batch([LIST_1, LIST_2])
     fetcher = FakeFetcher({LIST_1: _page(DETAIL_1), LIST_2: _page(DETAIL_2)})
     sleeps: list[float] = []
+    monkeypatch.setattr(source_gate, "_POLL", 1)
     monkeypatch.setattr(source_gate, "_now", lambda: 1000 + sum(sleeps))
 
     await run_zjw_discovery_worker(
@@ -334,6 +338,7 @@ async def test_worker_default_wait_uses_frozen_batch_policy(
     batch_id = await _create_batch([LIST_1, LIST_2])
     fetcher = FakeFetcher({LIST_1: _page(DETAIL_1), LIST_2: _page(DETAIL_2)})
     sleeps: list[float] = []
+    monkeypatch.setattr(source_gate, "_POLL", 1)
     monkeypatch.setattr(source_gate, "_now", lambda: 1000 + sum(sleeps))
     bounds: list[tuple[float, float]] = []
 
@@ -349,7 +354,7 @@ async def test_worker_default_wait_uses_frozen_batch_policy(
         sleeper=lambda seconds: sleeps.append(seconds),
     )
 
-    assert bounds == [(10.0, 20.0)]
+    assert bounds == [(10.0, 20.0), (10.0, 20.0)]
     assert sum(sleeps) == 13.0
 
 

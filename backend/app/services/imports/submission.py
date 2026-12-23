@@ -3,10 +3,12 @@
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import UploadFile
+from pydantic import ValidationError
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,6 +51,11 @@ from app.services.imports.recognition import (
 
 from app.services.imports.metadata_analysis import NAMESPACE as METADATA_NAMESPACE, freeze_metadata_analysis
 from app.services.imports.zjw_discovery import DiscoveredPaper
+from app.services.papers.metadata_inference import (
+    ZjwRawClassification,
+    apply_inferred_paper_metadata,
+    infer_paper_metadata,
+)
 from app.services.subjects import (
     HIGH_SCHOOL_STAGE,
     SHANGHAI_REGION,
@@ -1027,7 +1034,7 @@ async def _persist_zjw_paper(
             grade_conflict = find_source_grade_conflict(
                 grade,
                 title=paper.source_title or existing.source_title or existing.paper_title,
-                raw_grade=paper.source_grade,
+                raw_grade=existing.source_raw_grade or paper.source_grade,
                 existing_grade=existing.grade,
             )
             if grade_conflict is not None:
@@ -1129,8 +1136,6 @@ async def acquire_zjw_paper(
         return None, False
     fallback_title = _safe_zjw_title(paper)
     title_for_infer = paper.source_title or fallback_title
-    from app.services.papers.metadata_inference import infer_paper_metadata
-
     inferred = infer_paper_metadata(
         title_for_infer,
         province=paper.source_province,
@@ -1380,11 +1385,10 @@ def _apply_paper_source_title(
     fallback_url: str | None = None,
     province: str | None = None,
     raw_grade: str | None = None,
-    raw_exam_type: str | None = None,
-    info_date: str | None = None,
+    detail: ZjwRawClassification | None = None,
+    expected_grade: str | None = None,
+    captured_at: datetime | None = None,
 ) -> tuple[bool, str | None, str] | None:
-    from app.services.papers.metadata_inference import apply_inferred_paper_metadata, infer_paper_metadata
-
     fallback_title = zjw_fallback_title(
         paper.source_external_id,
         paper.canonical_url or paper.source_url or fallback_url,
@@ -1392,38 +1396,42 @@ def _apply_paper_source_title(
     normalized = source_title.strip()[:512] if isinstance(source_title, str) else ""
     # These exact values are historical badge artifacts, not source titles.
     # A missing heading/fallback must never downgrade a known title.
-    if not normalized or normalized in _HISTORICAL_BADGE_TITLES or normalized == fallback_title:
-        inferred = infer_paper_metadata(
-            paper.paper_title,
-            province=province,
-            raw_grade=raw_grade,
-            raw_exam_type=raw_exam_type,
-            info_date=info_date,
-        )
-        if apply_inferred_paper_metadata(paper, inferred):
-            return True, paper.source_title, fallback_title
-        return None
+    valid_title = bool(normalized and normalized not in _HISTORICAL_BADGE_TITLES and normalized != fallback_title)
     previous_source_title = paper.source_title
     follows_source = not (paper.paper_title or "").strip() or paper.paper_title in (
         previous_source_title,
         fallback_title,
     )
     changed = False
-    if follows_source and paper.paper_title != normalized:
+    if valid_title and follows_source and paper.paper_title != normalized:
         paper.paper_title = normalized
         changed = True
-    if paper.source_title != normalized:
+    if valid_title and paper.source_title != normalized:
         paper.source_title = normalized
         changed = True
+    # 详情信息栏是一份完整快照；列表、单独标题刷新均不能覆盖或拼接它。
+    if detail is not None:
+        paper.source_raw_grade = detail.grade
+        paper.source_raw_exam_type = detail.exam_type
+        paper.source_raw_province = detail.province
+        paper.source_info_date = detail.info_date
+        paper.source_raw_captured_at = captured_at or datetime.now(timezone.utc)
+        changed = True
     inferred = infer_paper_metadata(
-        paper.paper_title or normalized,
-        province=province,
-        raw_grade=raw_grade,
-        raw_exam_type=raw_exam_type,
-        info_date=info_date,
+        paper.source_title or paper.paper_title,
+        province=paper.source_raw_province or province,
+        raw_grade=paper.source_raw_grade or raw_grade,
+        raw_exam_type=paper.source_raw_exam_type,
+        info_date=paper.source_info_date,
     )
+    if detail is not None:
+        # 发现阶段可能已按卷名赋值。批次显式年级已在写入前与来源核验。
+        paper.grade = expected_grade or inferred.grade
+        paper.exam_type = inferred.exam_type
     if apply_inferred_paper_metadata(paper, inferred):
         changed = True
+    if not changed and not valid_title:
+        return None
     return changed, previous_source_title, fallback_title
 
 
@@ -1474,25 +1482,38 @@ def apply_zjw_source_title(
     raw_grade: str | None = None,
     raw_exam_type: str | None = None,
     info_date: str | None = None,
+    captured_at: datetime | None = None,
 ) -> bool:
     """回写组卷网真实来源标题与结构化元数据，并同步关联批次项名称。"""
+    from app.services.imports.stages.prepare_pdf import ImportStageError
+
+    detail = None
+    if any(value is not None for value in (province, raw_grade, raw_exam_type, info_date)):
+        try:
+            detail = ZjwRawClassification(
+                province=province, grade=raw_grade, exam_type=raw_exam_type, info_date=info_date,
+            )
+        except ValidationError:
+            raise ImportStageError(
+                "ZJW_SOURCE_INFO_INVALID", "组卷网详情页分类字段无效", retryable=False,
+            ) from None
     expected_grade = _expected_zjw_paper_grade(session, paper)
     if expected_grade is not None:
+        source_grade = raw_grade if detail is not None else paper.source_raw_grade
         conflict_grade = (
             find_source_grade_conflict(
                 expected_grade,
                 title=source_title,
-                raw_grade=raw_grade,
+                raw_grade=source_grade,
             )
             or find_source_grade_conflict(
                 expected_grade,
                 title=paper.source_title or paper.paper_title,
+                raw_grade=source_grade,
                 existing_grade=paper.grade,
             )
         )
         if conflict_grade is not None:
-            from app.services.imports.stages.prepare_pdf import ImportStageError
-
             raise ImportStageError(
                 "ZJW_SOURCE_GRADE_CONFLICT",
                 f"组卷网来源年级（{conflict_grade}）与批次指定年级（{expected_grade}）冲突，已阻止错标",
@@ -1511,21 +1532,22 @@ def apply_zjw_source_title(
             )
         )
         if conflict_region is not None:
-            from app.services.imports.stages.prepare_pdf import ImportStageError
-
             raise ImportStageError(
                 "ZJW_SOURCE_REGION_CONFLICT",
                 f"组卷网来源地区（{conflict_region}）不在{shanghai_rollout_label(rollout_subject)}收卷范围内，已阻止入库",
                 retryable=False,
             )
+    # 调用方已锁定试卷。重试和重新处理可能复用同一 HTML 文件，不能倒退快照或伪造新抓取。
+    if (captured_at is not None and paper.source_raw_captured_at is not None
+            and captured_at <= paper.source_raw_captured_at):
+        return False
     applied = _apply_paper_source_title(
         paper,
         source_title,
         fallback_url=fallback_url,
-        province=province,
-        raw_grade=raw_grade,
-        raw_exam_type=raw_exam_type,
-        info_date=info_date,
+        detail=detail,
+        expected_grade=expected_grade,
+        captured_at=captured_at,
     )
     if applied is None:
         return False

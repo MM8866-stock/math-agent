@@ -125,3 +125,49 @@ def test_infer_school_handles_aliases_branches_preserves_university_and_rejects_
     assert infer_paper_school("上海市闵行交大实验学校、交大附中嘉定分校、松江三校2025-2026学年高一上学期12月学情调研数学试题") is None
     assert infer_paper_school("2026年上海市崇明区高考数学一模试卷") is None
     assert "复旦大学附属中学" in resolve_school_search_terms("复旦附中")
+
+
+def test_zjw_exam_type_mapping_beats_conflicting_title_keywords():
+    for raw in (
+        "期中", "期末", "一模", "二模", "三模", "模拟预测", "高考真题",
+        "阶段检测", "专题练习", "开学考试", "一轮复习", "二轮复习",
+    ):
+        title = "高三期末模拟质量调研" if raw == "高考真题" else "春季高考真题"
+        assert infer_paper_exam_type(title, raw_exam_type=raw) == raw
+    for title, raw, expected in (
+        ("【基础卷】期中测试 单元测试C", "期中", "期中"),
+        ("【基础卷】期中测试 单元测试", "阶段检测", "阶段检测"),
+        ("高二下学期期末模拟质量调研数学试题", "期末", "期末"),
+        ("高三第二学期模拟质量调研数学试卷", "二模", "二模"),
+        ("春季高考仿真模拟卷", "模拟预测", "模拟预测"),
+        ("高一期末考试", "学业考试", "学业水平考试"),
+        ("学业水平考试", "学业考试模拟", "模拟预测"),
+    ):
+        assert infer_paper_exam_type(title, raw_exam_type=raw) == expected
+    assert infer_paper_grade("高三一模", raw_grade="高一") == "高一"
+
+
+def test_unknown_raw_classification_warns_and_uses_title_only(caplog):
+    inferred = infer_paper_metadata("高二月考", raw_grade="未分级", raw_exam_type="新分类含高考真题")
+    assert (inferred.grade, inferred.exam_type) == ("高二", "阶段检测")
+    assert "zjw_unknown_raw_grade" in caplog.text
+    assert "zjw_unknown_raw_exam_type" in caplog.text
+    assert "新分类含高考真题" not in caplog.text
+    assert infer_paper_exam_type(None, raw_exam_type="新增类型") is None
+    caplog.clear()
+    assert infer_paper_exam_type("模拟质量调研", raw_exam_type="") == "一模"
+    assert not caplog.records
+
+
+def test_detail_info_empty_items_keep_their_positions():
+    for items, expected in (
+        (["", "高一", "期末"], (None, "高一", "期末")),
+        (["上海", "", "期中"], ("上海", None, "期中")),
+        (["高三", "期末"], (None, "高三", "期末")),
+        (["上海", "高二", ""], ("上海", "高二", None)),
+        (["全国", "高二", "新分类"], ("全国", "高二", "新分类")),
+    ):
+        spans = "".join(f'<span class="item">{item}</span>' for item in [*items, "2026/2/3"])
+        parsed = parse_detail_page(f'<div class="info-list">{spans}</div>', "https://zujuan.xkw.com/11p1234567.html")
+        assert (parsed.province, parsed.grade, parsed.exam_type) == expected
+        assert parsed.info_date == "2026/2/3"

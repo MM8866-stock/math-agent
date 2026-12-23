@@ -17,6 +17,8 @@ from bs4 import BeautifulSoup
 from bs4.element import Tag
 import httpx
 
+from app.services.papers.metadata_inference import ZJW_EXAM_TYPE_MAP
+from app.services.subjects import extract_explicit_grades
 from app.services.zjw import source_gate
 
 from app.services.safe_http import (
@@ -388,18 +390,22 @@ def _parse_detail_info_list(soup: BeautifulSoup) -> tuple[str | None, str | None
     container = soup.select_one(".info-list")
     if container is None:
         return None, None, None, None
-    values: list[str] = []
-    for item in container.select(".item"):
-        text = item.get_text(" ", strip=True)
-        if text:
-            values.append(text)
-        if len(values) >= 4:
-            break
-    province = values[0] if len(values) >= 1 and len(values[0]) <= 16 and "：" not in values[0] else None
-    grade = values[1] if len(values) >= 2 and any(g in values[1] for g in ("高", "初", "小")) else None
-    exam_type = values[2] if len(values) >= 3 and len(values[2]) <= 24 and not re.match(r"^\d{4}[/-]", values[2]) else None
-    info_date = next((v for v in values if re.match(r"^\d{4}[/-]\d{1,2}[/-]\d{1,2}$", v)), None)
-    return province, grade, exam_type, info_date
+    # 空的 .item 仍占一个字段。省份节点整个缺省时，首项为明确年级。
+    values = [item.get_text(" ", strip=True) for item in container.select(".item", limit=4)]
+    if values and extract_explicit_grades(values[0]):
+        values.insert(0, "")
+    date_index = next(
+        (i for i, v in enumerate(values) if re.fullmatch(r"\d{4}[/-]\d{1,2}[/-]\d{1,2}", v)),
+        None,
+    )
+    info_date = values[date_index] if date_index is not None else None
+    fields = values[:date_index]
+    if len(fields) == 2 and fields[1] in ZJW_EXAM_TYPE_MAP:
+        fields.insert(1, "")
+    elif len(fields) == 1 and fields[0] in ZJW_EXAM_TYPE_MAP:
+        fields = ["", "", fields[0]]
+    province, grade, exam_type = (fields + ["", "", ""])[:3]
+    return province or None, grade or None, exam_type or None, info_date
 
 
 def parse_detail_page(html: str, source_url: str) -> ParsedDetailPage:

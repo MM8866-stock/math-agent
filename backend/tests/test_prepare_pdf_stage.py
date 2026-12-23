@@ -222,7 +222,10 @@ def test_prepare_pdf_reuses_same_version_artifact(
     source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p10001.html"
     html = """<!doctype html><html><head>
     <link rel="canonical" href="https://zujuan.xkw.com/gzsx/shijuan/11p10001.html">
-    <title>完整页面试卷</title></head><body><h1>完整页面试卷</h1><div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"""
+    <title>完整页面试卷</title></head><body><h1>完整页面试卷</h1>
+    <div class="info-list"><span class="item">上海</span><span class="item">高二</span>
+    <span class="item">学业考试</span><span class="item">2026-04-05</span></div>
+    <div class='tk-quest-item'><div class='exam-item__cnt'>完整页面试卷</div></div></body></html>"""
     fetcher = FakeFetcher(html)
     renderer = FakeRenderer()
 
@@ -254,6 +257,10 @@ def test_prepare_pdf_reuses_same_version_artifact(
         session.refresh(paper)
         session.refresh(job)
         assert paper.source_title == "完整页面试卷"
+        assert (paper.source_raw_province, paper.source_raw_grade) == ("上海", "高二")
+        assert (paper.source_raw_exam_type, paper.source_info_date) == ("学业考试", "2026-04-05")
+        assert paper.source_raw_captured_at is not None
+        assert (paper.grade, paper.exam_type) == ("高二", "学业水平考试")
         assert paper.paper_title == "完整页面试卷"
         assert paper.original_filename == "10001.pdf"
         assert paper.standard_file_id == first.file_id

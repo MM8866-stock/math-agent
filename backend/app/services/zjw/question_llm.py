@@ -118,7 +118,7 @@ from app.services.zjw.question_options import (
 )
 from app.services.zjw.question_figures import FIGURE_CONTRACT, source_image_kind, validate_asset_decisions, vision_content
 from app.services.zjw.restrictions import page_restriction
-from app.services.zjw.url_rules import UnsupportedSourceUrl
+from app.services.zjw.url_rules import UnsupportedSourceUrl, extract_source_external_id
 from app.services.zjw.solution_figure_detection import (
     SOLUTION_FIGURE_FIELD,
     SOLUTION_FIGURE_PROMPT,
@@ -312,8 +312,8 @@ def _artifact_html_matches(db, artifact, content_sha: str) -> bool:
     return _read_verified_html_bytes(db, artifact, content_sha) is not None
 
 
-def _load_cached_paper_html(db, job, source_url: str, edition: str) -> str | None:
-    """读取指针指向的、URL/版本/内容摘要全部匹配的试卷 HTML；断点恢复时避免再次请求主站。"""
+def _load_cached_paper_html(db, job, source_url: str, edition: str) -> tuple[str, datetime] | None:
+    """校验缓存并保留原文件时间；重新处理可新建产物引用，但不能刷新抓取时间。"""
     from app.models import ProcessingArtifact
 
     artifact_id = _source_html_pointer(job)
@@ -351,13 +351,18 @@ def _load_cached_paper_html(db, job, source_url: str, edition: str) -> str | Non
         or artifact.artifact_version != expected_version
     ):
         return None
+    file_rec = db.get(File, artifact.file_id)
+    if file_rec is None:
+        return None
     raw = _read_verified_html_bytes(db, artifact, content_sha)
     if raw is None:
         return None
-    return raw.decode("utf-8", errors="replace")
+    return raw.decode("utf-8", errors="replace"), file_rec.created_at
 
 
-def _persist_paper_html(db, job_id, token, source_url: str, html: str, frozen_inputs: dict) -> None:
+def _persist_paper_html(
+    db, job_id, token, source_url: str, html: str, frozen_inputs: dict, captured_at: datetime,
+) -> None:
     """仅在试卷 HTML 通过受限校验与分题解析后持久化为任务产物，绝不缓存 WAF/登录/空页面。"""
     raw = html.encode("utf-8")
     if not raw or len(raw) > DEFAULT_MAX_RESPONSE_BYTES:
@@ -409,6 +414,7 @@ def _persist_paper_html(db, job_id, token, source_url: str, html: str, frozen_in
         size_bytes=stored.size_bytes,
         sha256=stored.sha256,
         file_type="source_html",
+        created_at=captured_at,
     )
     db.add(file_rec)
     db.flush()
@@ -442,8 +448,10 @@ def _sync_paper_title_from_html(
     job_id: uuid.UUID,
     source_url: str,
     html: str,
+    attempt_token: str | None = None,
+    captured_at: datetime | None = None,
 ) -> None:
-    """从组卷网详情页 HTML 提取真实标题并回写关联试卷与批次项。"""
+    """在当前尝试持有任务和试卷锁时回写详情页标题与原始分类。"""
     from app.services.imports.submission import apply_zjw_source_title
 
     try:
@@ -452,14 +460,19 @@ def _sync_paper_title_from_html(
         return
     if not (parsed.source_title or parsed.province or parsed.grade or parsed.exam_type or parsed.info_date):
         return
-    job = db.get(ImportJob, job_id)
+    job = _locked(db, job_id, attempt_token) if attempt_token is not None else db.get(ImportJob, job_id)
     if job is None:
         db.rollback()
         return
-    paper = db.scalar(select(Paper).where(Paper.id == job.paper_id).with_for_update())
+    paper = db.get(Paper, job.paper_id, with_for_update=True, populate_existing=True)
     if paper is None:
         db.rollback()
         return
+    expected_id = paper.source_external_id or extract_source_external_id(paper.canonical_url or paper.source_url or "")
+    if paper.source_provider != "zjw" or (expected_id and parsed.source_external_id != expected_id):
+        raise ImportStageError(
+            "ZJW_SOURCE_IDENTITY_CONFLICT", "组卷网页面来源身份不一致", retryable=False,
+        )
     if apply_zjw_source_title(
         db,
         paper,
@@ -469,6 +482,7 @@ def _sync_paper_title_from_html(
         raw_grade=parsed.grade,
         raw_exam_type=parsed.exam_type,
         info_date=parsed.info_date,
+        captured_at=captured_at,
     ):
         db.commit()
     else:
@@ -637,10 +651,10 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
     # 续登可能耗时一分钟，先释放任务行锁。
     db.rollback()
     asyncio.run(refresh_cookie_for_import(owner))
-    cached_html = _load_cached_paper_html(db, job, source_url, edition)
+    cached_page = _load_cached_paper_html(db, job, source_url, edition)
     # 只剩远端定位的任务消费封存材料，不依赖原站登录仍然有效。
     if edition == "annotated":
-        jar = _cookie_for(db, job) if (not use_mineru or cached_html is None) else None
+        jar = _cookie_for(db, job) if (not use_mineru or cached_page is None) else None
     else:
         if isinstance(fetcher, QuestionFetcher):
             # 主站每次实际发送前读取已确认的凭据，失效时直接失败，不改为匿名访问。
@@ -648,11 +662,12 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
             jar = None
         else:
             jar = _student_cookie_for(owner)
-    if cached_html is None:
+    if cached_page is None:
         _set_substage(db, job, token, "collecting")
         db.commit()
         try:
             paper_html = _fetch_page(fetcher, source_url, jar)
+            captured_at = datetime.now(timezone.utc)
         except source_gate.SourcePaused:
             # 排队期间其他批次触发暂停，未发出页面请求。归还尝试，保留题目、预算和重试代数。
             job = _locked(db, job_id, token)
@@ -669,9 +684,10 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
             else {}
         )
         questions = _questions(paper_html, source_url, **question_kwargs)
-        _persist_paper_html(db, job_id, token, source_url, paper_html, frozen_inputs)
+        _persist_paper_html(db, job_id, token, source_url, paper_html, frozen_inputs, captured_at)
         page_html = paper_html
     else:
+        cached_html, captured_at = cached_page
         db.rollback()
         _ensure_not_restricted(cached_html)
         question_kwargs = (
@@ -681,7 +697,7 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
         )
         questions = _questions(cached_html, source_url, **question_kwargs)
         page_html = cached_html
-    _sync_paper_title_from_html(db, job_id, source_url, page_html)
+    _sync_paper_title_from_html(db, job_id, source_url, page_html, token, captured_at)
 
     # 仅对未缓存题目按主机长连接预取去重图片（含跨卷公式磁盘缓存命中），避免 150+ 次重复建连。
     job = _locked(db, job_id, token)
@@ -696,7 +712,7 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
     ))
     logger.info(
         "ZJW question cache job=%s hits=%d total=%d page_cached=%s",
-        job_id, state["finished_count"], len(questions), cached_html is not None,
+        job_id, state["finished_count"], len(questions), cached_page is not None,
     )
     states["extracting_questions"] = state
     job.stage_states = states
