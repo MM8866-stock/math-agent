@@ -8,7 +8,7 @@ import hashlib
 from typing import Literal
 import uuid
 
-from sqlalchemy import case, delete, desc, event, func, or_, select
+from sqlalchemy import and_, case, delete, desc, event, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction
@@ -32,6 +32,7 @@ from app.services.questions.english_vocabulary import (
     is_english_vocabulary_eligible,
 )
 
+_VERB_HEADED_CATEGORIES = ("verb_prep", "phrasal_verb", "verb_noun", "verb_nonfinite", "verb_adj")
 _PENDING_VOCAB_DISPATCH_KEY = "pending_english_vocabulary_dispatches"
 
 RefreshStatus = Literal["analyzed", "skipped", "cleared", "not_found"]
@@ -552,9 +553,16 @@ def query_top_english_collocations(
     filter_clauses.append(~current.exists() if include == "ungraded"
                           else current.where(grade.verdict == include).exists())
     # 先聚合出现次数，再连接试卷，避免一题多卷放大词频。
+    # 动词类搭配统一显示原形键（depend on，而不是词典里作介词的 depending on）；
+    # 含占位的句型和词典原词本身就是规范展示；只有非动词类且展示仍是原形拼接
+    # （thousand of、year ago）时，才改用库内最常见的原文写法。
     display = case(
-        (or_(occ.display != occ.collocation_key,
-             occ.display.op("~")(r"\m(sb|sth|oneself|one's|doing|do)\M")),
+        (occ.category.in_(_VERB_HEADED_CATEGORIES), occ.collocation_key),
+        # be likely to 这类系表结构的原形键即规范写法，不显示 are more likely to。
+        (and_(occ.display == occ.collocation_key, occ.collocation_key.startswith("be ")),
+         occ.collocation_key),
+        (and_(occ.display == occ.collocation_key,
+              ~occ.display.op("~")(r"\m(sb|sth|oneself|one's|doing|do)\M")),
          func.lower(occ.matched_text)),
         else_=occ.display,
     )

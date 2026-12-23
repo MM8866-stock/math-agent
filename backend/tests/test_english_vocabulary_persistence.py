@@ -861,3 +861,37 @@ def test_incremental_grading_context_counts_and_stale_cache(
         assert {(r["category"], r["display"], r["paper_count"], r["total_count"]) for r in rows} == {
             ("prep_phrase", "depending on", 1, 1), ("verb_prep", "depend on", 1, 2),
         }
+
+
+def test_top_collocations_keep_canonical_display_for_patterns_and_verbs(
+    clean_business_tables, sync_session_factory, monkeypatch
+):
+    """句型占位和动词类搭配显示规范写法，只有名词类原形拼接才改用原文写法。"""
+    from app.models import EnglishCollocationGrade
+    from app.services.questions.english_grading import ENGLISH_GRADING_VERSION
+
+    monkeypatch.setattr(task_module, "SyncSessionLocal", sync_session_factory)
+    monkeypatch.setattr(task_module.dispatch_english_grading, "apply_async",
+                        lambda *, args, retry: None)
+    with sync_session_factory() as db:
+        q = _create_english_question(
+            db,
+            stem_text="Teachers help us find answers. She depends on him. Thousands of birds came. They are more likely to win.",
+            english_question_kind="summary_writing",
+        )
+        qid = str(q.id)
+        db.commit()
+    task_module.dispatch_question_english_vocabulary_refresh.run(qid)
+    with sync_session_factory() as db:
+        keys = {r[0] for r in db.execute(
+            select(EnglishCollocationOccurrence.collocation_key)).all()}
+        for key in keys:
+            db.add(EnglishCollocationGrade(collocation_key=key, verdict="gaokao",
+                                           model="fixture", prompt_version=ENGLISH_GRADING_VERSION))
+        db.commit()
+        displays = {r["collocation_key"]: r["display"]
+                    for r in query_top_english_collocations(db)["items"]}
+    assert displays["help sb do"] == "help sb do"
+    assert displays["depend on"] == "depend on"
+    assert displays["thousand of"] == "thousands of"
+    assert displays["be likely to"] == "be likely to"
