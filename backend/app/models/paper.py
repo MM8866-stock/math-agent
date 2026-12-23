@@ -75,6 +75,11 @@ class Paper(Base):
     source_url: Mapped[str | None] = mapped_column(String(2048))
     canonical_url: Mapped[str | None] = mapped_column(String(2048))
     source_title: Mapped[str | None] = mapped_column(String(512))
+    source_raw_grade: Mapped[str | None] = mapped_column(String(64))
+    source_raw_exam_type: Mapped[str | None] = mapped_column(String(128))
+    source_raw_province: Mapped[str | None] = mapped_column(String(128))
+    source_info_date: Mapped[str | None] = mapped_column(String(32))
+    source_raw_captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     original_filename: Mapped[str | None] = mapped_column(String(512))
     standard_file_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("files.id", ondelete="RESTRICT")
