@@ -10,7 +10,7 @@ from app.models import (ModelBinding, ModelBindingStatus, ModelProvider,
                         ModelProviderModel, ModelProviderRevision)
 from app.models.question_metadata import MetadataTaxonomyVersion, MetadataTaxonomyEntry, QuestionMetadataRun
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult, QuestionProcessingIdempotencyKey
-from app.clients.split_constants import (QUESTION_ENRICHMENT_PURPOSE, QUESTION_ENRICHMENT_VERSION,
+from app.clients.split_constants import (ENGLISH_GRADING_PURPOSE, QUESTION_ENRICHMENT_PURPOSE, QUESTION_ENRICHMENT_VERSION,
                                          QUESTION_RETRIEVAL_EMBEDDING_PURPOSE, SOLUTION_GENERATION_PURPOSE)
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.config import settings
@@ -54,7 +54,8 @@ def snapshot_sync(db, question):
 
 
 def model_role(purpose):
-    return {QUESTION_ENRICHMENT_PURPOSE: SOLUTION_GENERATION_PURPOSE,
+    return {ENGLISH_GRADING_PURPOSE: ENGLISH_GRADING_PURPOSE,
+            QUESTION_ENRICHMENT_PURPOSE: SOLUTION_GENERATION_PURPOSE,
             QUESTION_RETRIEVAL_EMBEDDING_PURPOSE: QUESTION_EMBEDDING_PURPOSE}[purpose]
 
 

@@ -79,6 +79,12 @@ def dispatch_question_english_vocabulary_refresh(
             force=force,
         )
         session.commit()
+        if result.collocation_count:
+            from app.services.questions.english_grading import pending_statement
+
+            pending = session.scalar(pending_statement(parsed_id).limit(1))
+            if pending is not None:
+                dispatch_english_grading.apply_async(args=[str(parsed_id)], retry=False)
         return {
             "status": result.status,
             "question_id": str(result.question_id),
@@ -86,3 +92,11 @@ def dispatch_question_english_vocabulary_refresh(
             "total_occurrences": result.total_occurrences,
             "analyzer_version": result.analyzer_version,
         }
+
+
+@celery_app.task(name="app.tasks.grade_english_collocations", acks_late=False, ignore_result=True)
+def dispatch_english_grading(question_id: str):
+    from app.services.questions.english_grading import grade_collocations
+
+    with SyncSessionLocal() as session:
+        return grade_collocations(session, question_id=uuid.UUID(question_id))

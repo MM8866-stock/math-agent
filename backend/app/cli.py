@@ -170,6 +170,7 @@ def _run_top_english_vocabulary(
 
 def _run_top_english_collocations(
     *,
+    include: str,
     limit: int,
     category: str | None,
     sort_by: str,
@@ -196,6 +197,7 @@ def _run_top_english_collocations(
             session,
             limit=limit,
             category=category,
+            include=include,
             sort_by=resolved_sort,
         )
         session.rollback()
@@ -208,6 +210,7 @@ def _run_top_english_collocations(
         f"analyzer_version={report['analyzer_version']} "
         f"analyzed_questions={report['analyzed_questions']} "
         f"category={report['category'] or 'all'} "
+        f"include={report['include']} ungraded_count={report['ungraded_count']} "
         f"distinct_collocations={report['distinct_collocations']} "
         f"sort_by={report['sort_by']} "
         f"limit={report['limit']}"
@@ -349,10 +352,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     from app.models.english_vocabulary import ENGLISH_COLLOCATION_CATEGORIES
 
+    grade = subparsers.add_parser("grade-english-collocations", help="批量调用独立模型分级，可能产生费用。")
+    grade.add_argument("--dry-run", action="store_true", help="仅统计待分级条目和预计调用次数")
     colloc_top = subparsers.add_parser(
         "top-english-collocations",
         help="只读打印英语正式题高频固定搭配前 N（支持按类别过滤及按卷数、题数或总次数排序）。",
     )
+    colloc_top.add_argument("--include", choices=("gaokao", "rare", "ungraded"), default="gaokao")
     colloc_top.add_argument(
         "--limit",
         type=int,
@@ -451,8 +457,16 @@ def main(argv: list[str] | None = None) -> int:
                 sort_by=args.sort_by,
                 as_json=args.as_json,
             )
+        if args.command == "grade-english-collocations":
+            from app.services.questions.english_grading import grade_collocations
+
+            with SyncSessionLocal() as session:
+                result = grade_collocations(session, dry_run=args.dry_run)
+            print(json.dumps(result, ensure_ascii=False))
+            return 2 if result.get("invalid") else 0
         if args.command == "top-english-collocations":
             return _run_top_english_collocations(
+                include=args.include,
                 limit=args.limit,
                 category=args.category,
                 sort_by=args.sort_by,
@@ -463,6 +477,8 @@ def main(argv: list[str] | None = None) -> int:
                 _run_configure(replace_temporary_key=args.replace_temporary_key)
             )
     except BusinessError as exc:
+        if args.command == "grade-english-collocations" and exc.code == ErrorCode.MODEL_NOT_CONFIGURED:
+            print("请在模型服务中心配置并启用英语固定搭配分级 english_collocation_grading", file=sys.stderr)
         # 只输出稳定错误码，绝不泄露密钥或底层 provider 异常。
         print(f"error={exc.code.value}", file=sys.stderr)
         return 2

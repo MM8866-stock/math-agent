@@ -105,6 +105,7 @@ const roleTitles: Record<string, string> = {
   question_extract_vision: '视觉识别模型',
   question_review: '一次审核模型',
   question_secondary_review: '二次审核模型',
+  english_collocation_grading: '英语固定搭配分级',
   question_solution_generation: '答案与解析生成模型',
   question_embedding: '向量模型',
 }

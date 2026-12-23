@@ -334,3 +334,23 @@ def test_context_categories_round_trip():
             constraint = next(c for c in checks if c["name"].endswith("_category"))
             for label in ("quantity_time", "comparison"):
                 assert (label in constraint["sqltext"]) is expanded
+
+
+def test_grade_cache_round_trip():
+    with temporary_migration_database(
+        "english_grades", target_revision="0088_english_categories",
+        unavailable_message="PostgreSQL 不可连接",
+    ) as (config, engine):
+        command.upgrade(config, "0089_english_grades")
+        table = "english_collocation_grades"
+        assert inspect(engine).get_pk_constraint(table)["constrained_columns"] == ["collocation_key"]
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT count(*) FROM process_policies "
+                                    "WHERE purpose='english_collocation_grading'")) == 1
+            with pytest.raises(IntegrityError):
+                conn.execute(text("INSERT INTO english_collocation_grades "
+                                  "(collocation_key, verdict, model, prompt_version) "
+                                  "VALUES ('x', 'invalid', 'test', 'v')"))
+        command.downgrade(config, "0088_english_categories")
+        assert table not in inspect(engine).get_table_names()
+        command.upgrade(config, "0089_english_grades")

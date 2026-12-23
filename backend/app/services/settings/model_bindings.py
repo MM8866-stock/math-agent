@@ -18,6 +18,7 @@ from app.clients.split_constants import (
     REVIEW_PURPOSE,
     SECONDARY_REVIEW_PURPOSE,
     SOLUTION_GENERATION_PURPOSE,
+    ENGLISH_GRADING_PURPOSE,
     VISION_PURPOSE,
 )
 from app.models.embedding_rebuild_job import EmbeddingRebuildJob, EmbeddingRebuildStatus
@@ -62,8 +63,9 @@ _CHAT_VERSION_LOCKS = {
     REVIEW_PURPOSE: 6_210_024_011,
     SECONDARY_REVIEW_PURPOSE: 6_210_024_012,
     SOLUTION_GENERATION_PURPOSE: 6_210_024_013,
+    ENGLISH_GRADING_PURPOSE: 6_210_024_014,
 }
-# 所有对话角色都接收图片，绑定测试发送 32x32 白色 PNG 验证多模态链路。
+# 需要图片的角色在绑定测试发送 32x32 白色 PNG 验证多模态链路。
 _VISION_PROBE_INPUT = '请观察图片并返回 JSON，不要解释。格式：{"ok":true}。'
 _VISION_PROBE_PNG_DATA_URL = (
     "data:image/png;base64,"
@@ -426,7 +428,7 @@ async def create_chat_binding_draft(
         model_name=body.model_name,
         capability="chat",
     )
-    if model.supports_images is not True:
+    if purpose != ENGLISH_GRADING_PURPOSE and model.supports_images is not True:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
             {
@@ -1098,12 +1100,16 @@ async def _probe_binding(
                 ],
             }
         ]
+        prompt = _VISION_PROBE_INPUT
+        if snapshot.purpose == ENGLISH_GRADING_PURPOSE:
+            prompt = '请只返回 JSON {"ok":true}'
+            probe_messages = [{"role": "user", "content": prompt}]
         return await gateway.probe_chat(
             context=context, operation="binding_test",
             api_url=snapshot.api_base_url,
             api_key=snapshot.api_key,
             model=snapshot.model_name,
-            prompt=_VISION_PROBE_INPUT,
+            prompt=prompt,
             messages=probe_messages,
             temperature=float(snapshot.parameters.get("temperature", 0.0)),
             top_p=float(snapshot.parameters.get("top_p", 1.0)),
@@ -1247,6 +1253,8 @@ async def upsert_model_binding_fallback(
     actor: Identity,
 ) -> ModelBindingFallbackResponse:
     binding, existing = await _lock_fallback(db, binding_id, body.version, body.expected_approved_at)
+    if binding.purpose == ENGLISH_GRADING_PURPOSE:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "英语固定搭配分级只使用独立主模型")
     if binding.provider_id == body.provider_id and binding.model_name == body.model_name:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,

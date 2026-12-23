@@ -277,6 +277,7 @@ async def test_list_model_bindings_reports_required_roles_and_optional_secondary
         "question_review",
         "question_secondary_review",
         "question_solution_generation",
+        "english_collocation_grading",
     }
     assert all(item["versions"] == [] for item in response.json())
     await db_session.refresh(legacy)
@@ -1482,3 +1483,45 @@ async def test_delete_binding_rejects_stale_expected_status_after_concurrent_act
         headers=_headers(),
     )
     assert exact_delete.status_code == 204
+
+
+@_uses_committed_db
+async def test_english_grading_text_only_binding(db_session, http_client, sync_session_factory, monkeypatch):
+    import asyncio
+    from app.services.questions.english_grading import _request
+    from app.services.settings import model_providers
+
+    purpose = "english_collocation_grading"
+    provider = await _seed_provider(db_session, images=False)
+    model = await db_session.scalar(select(ModelProviderModel).where(
+        ModelProviderModel.provider_id == provider.id, ModelProviderModel.model_id == CHAT_MODEL))
+    model.max_output_tokens = 8192
+    await db_session.commit()
+    response = await http_client.post(DRAFT_URL.format(purpose=purpose), headers=_headers(),
+                                      json={"provider_id": str(provider.id), "model_name": CHAT_MODEL})
+    assert response.status_code == 201, response.text
+    binding_id = uuid.UUID(response.json()["id"])
+    gateway = _RecordingGateway()
+    result = await model_bindings.test_model_binding(
+        db_session, binding_id=binding_id, expected_version=1, actor=ADMIN, gateway=gateway,
+    )
+    assert result.status == "ready"
+    assert isinstance(gateway.chat_kwargs[0]["messages"][0]["content"], str)
+    await model_bindings.activate_chat_binding(db_session, binding_id=binding_id, expected_version=1, actor=ADMIN)
+    await db_session.commit()
+
+    class FakeGateway:
+        async def chat(self, **kwargs):
+            assert kwargs["context"].purpose == purpose
+            assert kwargs["context"].allow_fallback is False
+            assert kwargs["model"] == CHAT_MODEL
+            assert kwargs["max_output_tokens"] == 8192
+            return {"content": '{"items":[]}'}
+
+    monkeypatch.setattr(model_providers, "get_model_http_gateway", FakeGateway)
+
+    def send():
+        with sync_session_factory() as db:
+            return _request(db, [{"key": "pick up"}])
+
+    assert await asyncio.to_thread(send) == (CHAT_MODEL, '{"items":[]}')

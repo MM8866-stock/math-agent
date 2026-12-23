@@ -234,6 +234,7 @@ def build_beat_schedule(
 
 celery_app.conf.update(
     task_routes={
+        "app.tasks.grade_english_collocations": {"queue": "english_nlp"},
         "app.tasks.refresh_question_english_vocabulary": {"queue": "english_nlp"},
     },
     task_serializer="json",

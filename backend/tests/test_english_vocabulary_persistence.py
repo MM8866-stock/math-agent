@@ -427,6 +427,7 @@ async def test_publish_and_edit_dispatch_only_after_root_commit(
     assert dispatched == [str(published_qid)]
 
     monkeypatch.setattr(task_module, "SyncSessionLocal", sync_session_factory)
+    monkeypatch.setattr(task_module.dispatch_english_grading, "apply_async", lambda **kw: None)
     worker_res = task_module.dispatch_question_english_vocabulary_refresh.run(
         str(published_qid)
     )
@@ -715,6 +716,34 @@ def test_collocations_persisted_with_vocabulary_and_top_collocations_cli(
         assert ("make", "VERB") in q1_words
         assert ("decision", "NOUN") in q1_words
 
+    from app.services.questions import english_grading
+
+    assert cli_module.main(["grade-english-collocations", "--dry-run"]) == 0
+    dry = json.loads(capsys.readouterr().out)
+    assert dry["pending"] >= 5 and dry["estimated_calls"] == 1
+    with sync_session_factory() as session:
+        before = query_top_english_collocations(session)
+        assert before["items"] == [] and before["ungraded_count"] == dry["pending"]
+        assert query_top_english_collocations(session, include="ungraded")["items"]
+    assert cli_module.main(["grade-english-collocations"]) == 2
+    assert "english_collocation_grading" in capsys.readouterr().err
+
+    def fake_request(db, entries):
+        assert all(set(e) == {"key", "display", "zh", "categories"} for e in entries)
+        return "fixture", json.dumps({"items": [
+            {"key": e["key"], "verdict": "rare" if e["key"] == "focus on" else "gaokao"} for e in entries
+        ]})
+
+    monkeypatch.setattr(english_grading, "_request", fake_request)
+    assert cli_module.main(["grade-english-collocations"]) == 0
+    assert json.loads(capsys.readouterr().out)["written"] == dry["pending"]
+    with sync_session_factory() as session:
+        assert english_grading.grade_collocations(session)["calls"] == 0
+        assert query_top_english_collocations(session)["ungraded_count"] == 0
+        rare = query_top_english_collocations(session, include="rare")
+        assert [r["collocation_key"] for r in rare["items"]] == ["focus on"]
+        assert "focus on" not in {r["collocation_key"] for r in query_top_english_collocations(session)["items"]}
+
     # CLI: top-english-collocations 支持 --category 与 --sort-by papers|questions|occurrences
     assert (
         cli_module.main(
@@ -789,3 +818,46 @@ def test_collocations_persisted_with_vocabulary_and_top_collocations_cli(
             )
         ).all()
         assert remaining_collocs == []
+
+
+def test_incremental_grading_context_counts_and_stale_cache(
+    clean_business_tables, sync_session_factory, monkeypatch
+):
+    from app.models import EnglishCollocationGrade
+    from app.services.questions import english_grading
+
+    monkeypatch.setattr(task_module, "SyncSessionLocal", sync_session_factory)
+    queued = []
+    monkeypatch.setattr(task_module.dispatch_english_grading, "apply_async",
+                        lambda *, args, retry: queued.extend(args))
+    with sync_session_factory() as db:
+        q = _create_english_question(
+            db, stem_text="They depend on you. Depending on demand, prices vary. They depend on us.",
+            english_question_kind="summary_writing",
+        )
+        _create_paper_link(db, title="分级", question=q)
+        qid = str(q.id)
+        db.add(EnglishCollocationGrade(collocation_key="depend on", verdict="rare",
+                                       model="old", prompt_version="old"))
+        db.commit()
+    task_module.dispatch_question_english_vocabulary_refresh.run(qid)
+    assert queued == [qid]
+    with sync_session_factory() as db:
+        assert not query_top_english_collocations(db, include="rare")["items"]
+
+    def fake(db, entries):
+        entry = next(e for e in entries if e["key"] == "depend on")
+        assert entry["categories"] == ["prep_phrase", "verb_prep"]
+        assert entry["zh"]
+        return "fixture", json.dumps({"items": [{"key": e["key"], "verdict": "gaokao"} for e in entries]})
+
+    monkeypatch.setattr(english_grading, "_request", fake)
+    assert task_module.dispatch_english_grading.run(qid)["calls"] == 1
+    assert task_module.dispatch_english_grading.run(qid)["calls"] == 0
+    task_module.dispatch_question_english_vocabulary_refresh.run(qid, force=True)
+    assert queued == [qid]
+    with sync_session_factory() as db:
+        rows = [r for r in query_top_english_collocations(db)["items"] if r["collocation_key"] == "depend on"]
+        assert {(r["category"], r["display"], r["paper_count"], r["total_count"]) for r in rows} == {
+            ("prep_phrase", "depending on", 1, 1), ("verb_prep", "depend on", 1, 2),
+        }

@@ -254,7 +254,7 @@ export function AssignmentPanel({ purposes, providers, onRefresh, navigation, st
                 {active ? '更换模型' : '配置模型'}
               </button>
               <div className="flex flex-wrap gap-1 lg:justify-end">
-                {!isEmbedding && active && <button type="button" className={cropSecondaryClass} disabled={blocked} onClick={() => openDrawer({ kind: 'fallback', spec, binding: active })}>备用模型</button>}
+                {!isEmbedding && spec.purpose !== 'english_collocation_grading' && active && <button type="button" className={cropSecondaryClass} disabled={blocked} onClick={() => openDrawer({ kind: 'fallback', spec, binding: active })}>备用模型</button>}
                 {!isEmbedding && <button type="button" className={cropSecondaryClass} onClick={() => openDrawer({ kind: 'policy', spec })}>思考强度</button>}
                 {active && <button type="button" className={cropSecondaryClass} disabled={slotBlocked || (!active.enabled && Boolean(bindingIssue(active, spec, providers)))} onClick={() => queue(active.enabled ? 'deactivate' : 'reactivate', spec, active)}>
                   {active.enabled ? '停用' : '恢复启用'}

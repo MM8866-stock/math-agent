@@ -251,6 +251,7 @@ class _CompiledEntry:
     key: str
     display: str
     pattern: tuple[str, ...]
+    gloss: str
     category: CollocationCategory
     sources: tuple[str, ...]
 
@@ -313,6 +314,7 @@ def _get_collocation_index() -> dict[str, tuple[tuple[_CompiledEntry, tuple[str,
                         key=interned_key,
                         display=interned_key if display == key else display,
                         pattern=pat,
+                        gloss=str(raw.get("z") or ""),
                         category=sys.intern(str(raw["c"])),  # type: ignore[arg-type]
                         sources=src_tuple,
                     )
@@ -326,6 +328,12 @@ def _get_collocation_index() -> dict[str, tuple[tuple[_CompiledEntry, tuple[str,
                         buckets[pat[1]].append((entry, pat[1:], True))
                 _DICT_INDEX = {k: tuple(v) for k, v in buckets.items()}
     return _DICT_INDEX
+
+
+def dictionary_gloss(key: str) -> str:
+    """仅返回词典自带释义。纯句法模式与部分 Wiktionary 词条没有中文释义。"""
+    return next((e.gloss for e, _, _ in _get_collocation_index().get(key.split()[0], ())
+                 if e.key == key), "")
 
 
 def _match_at(

@@ -24,6 +24,7 @@ from app.models.embedding_rebuild_job import (
 )
 from app.models.embedding_refresh_failure import EmbeddingRefreshFailure
 from app.models.english_vocabulary import (
+    EnglishCollocationGrade,
     EnglishCollocationOccurrence,
     EnglishQuestionSentence,
     EnglishQuestionVocabularyState,
@@ -97,6 +98,7 @@ __all__ = [
     "EmbeddingRebuildJob",
     "EmbeddingRebuildStatus",
     "EmbeddingRefreshFailure",
+    "EnglishCollocationGrade",
     "EnglishCollocationOccurrence",
     "EnglishQuestionSentence",
     "EnglishQuestionVocabularyState",

@@ -132,8 +132,9 @@ def _peak_rss_mb() -> float:
     return round(raw / 1024, 1)
 
 
-def evaluate_gold_questions() -> dict[str, Any]:
+def evaluate_gold_questions(*, graded: bool = False) -> dict[str, Any]:
     question_numbers = tuple(sorted(GOLD_COLLOCATIONS))
+    verdicts: dict[str, str] = {}
     with SyncSessionLocal() as session:
         session.connection(execution_options={"postgresql_readonly": True})
         rows = (
@@ -149,6 +150,17 @@ def evaluate_gold_questions() -> dict[str, Any]:
             .mappings()
             .all()
         )
+        if graded:
+            from app.clients.split_constants import ENGLISH_GRADING_VERSION
+
+            verdicts = dict(session.execute(text("""
+                SELECT g.collocation_key, g.verdict
+                FROM english_collocation_grades g
+                WHERE g.prompt_version=:version AND EXISTS (
+                    SELECT 1 FROM english_collocation_occurrences o
+                    WHERE o.collocation_key = g.collocation_key
+                )
+            """), {"version": ENGLISH_GRADING_VERSION}).all())
         session.rollback()
 
     by_qno = {int(row["question_number"]): row for row in rows}
@@ -175,19 +187,33 @@ def evaluate_gold_questions() -> dict[str, Any]:
             english_question_kind=row["english_question_kind"],
         )
 
+    if graded:
+        variants["gaokao"] = variants["combined"]
+    false_rare = []
     variant_reports: dict[str, Any] = {}
     for variant_name, pred_fn in variants.items():
         hit_total = 0
         gold_total = 0
         match_count = 0
+        correct_predictions = predicted = 0
         misses: list[dict[str, Any]] = []
         for qno, gold_map in GOLD_COLLOCATIONS.items():
             collocs = [
                 c
                 for c in analyzed_by_qno[qno].collocation_occurrences
                 if pred_fn(c.sources)
+                and (variant_name != "gaokao" or verdicts.get(c.collocation_key) == "gaokao")
             ]
             match_count += len(collocs)
+            accepted = {word for labels in gold_map.values() for word in labels}
+            predicted += len({c.collocation_key for c in collocs})
+            correct_predictions += len({c.collocation_key for c in collocs
+                                        if {c.collocation_key, c.display} & accepted})
+            if graded and variant_name == "combined":
+                false_rare.extend({"question_number": qno, "key": key} for key in sorted({
+                    c.collocation_key for c in collocs
+                    if verdicts.get(c.collocation_key) == "rare" and {c.collocation_key, c.display} & accepted
+                }))
             recognized = {c.collocation_key for c in collocs} | {
                 c.display for c in collocs
             }
@@ -199,6 +225,9 @@ def evaluate_gold_questions() -> dict[str, Any]:
                     misses.append({"question_number": qno, "gold_label": label})
         variant_reports[variant_name] = {
             "gold_total": gold_total,
+            "predicted_question_keys": predicted,
+            "correct_question_keys": correct_predictions,
+            "precision": round(correct_predictions / predicted, 4) if predicted else None,
             "hits": hit_total,
             "recall": round(hit_total / gold_total, 4),
             "total_matches_in_4_questions": match_count,
@@ -223,6 +252,13 @@ def evaluate_gold_questions() -> dict[str, Any]:
         "analyzer_version": ANALYZER_VERSION,
         "peak_rss_mb": _peak_rss_mb(),
         "variants": variant_reports,
+        "grading": {
+            "counts": dict(Counter(verdicts.values())),
+            "rare_examples": sorted(k for k, v in verdicts.items() if v == "rare")[:50],
+            "gold_rejected_as_rare": false_rare,
+            "ungraded_in_sample": sorted({c.collocation_key for res in analyzed_by_qno.values()
+                                          for c in res.collocation_occurrences if c.collocation_key not in verdicts}),
+        } if graded else None,
         "per_question_matches": per_question_matches,
     }
 
@@ -376,10 +412,11 @@ def main(argv: list[str] | None = None) -> int:
         default=30,
         help="全库统计输出的高频固定搭配前 N 条（默认 30）。",
     )
+    parser.add_argument("--graded", action="store_true", help="读取当前版本分级缓存，对照四篇金标并列出 rare 样例")
     args = parser.parse_args(argv)
 
     payload: dict[str, Any] = {
-        "gold_evaluation": evaluate_gold_questions(),
+        "gold_evaluation": evaluate_gold_questions(graded=args.graded),
     }
     if args.full_corpus_stats:
         payload["full_corpus_benchmark"] = run_full_corpus_readonly_benchmark(

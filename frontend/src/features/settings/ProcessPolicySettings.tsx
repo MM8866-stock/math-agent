@@ -153,7 +153,7 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
           : `最高支持 ${THINKING_LEVEL_LABELS[ceiling as ThinkingLevel]}（向下兼容：${supportedLevels?.join(' / ')}）`}
       </p>
     ) : model === null ? (
-      <p className={`rounded-lg px-3 py-2 text-xs ${(purpose === 'question_secondary_review' || purpose === 'question_solution_generation') && !modelName
+      <p className={`rounded-lg px-3 py-2 text-xs ${(purpose === 'question_secondary_review' || purpose === 'question_solution_generation' || purpose === 'english_collocation_grading') && !modelName
         ? 'bg-slate-100 text-slate-700' : 'bg-amber-50 text-amber-900'}`}>
         {modelName ? `当前绑定的模型「${modelName}」未在服务商配置中，` : '当前尚未绑定生效模型，'}暂按全部思考强度展示。
       </p>

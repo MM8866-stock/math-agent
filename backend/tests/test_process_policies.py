@@ -30,7 +30,7 @@ VISION = "question_extract_vision"
 REVIEW = "question_review"
 SECONDARY = "question_secondary_review"
 SOLUTION = "question_solution_generation"
-ROLES = {VISION, REVIEW, SECONDARY, SOLUTION}
+ROLES = {VISION, REVIEW, SECONDARY, SOLUTION, "english_collocation_grading"}
 
 _uses_business_tables = pytest.mark.usefixtures("committed_case")
 

@@ -881,6 +881,7 @@ async def test_admin_lists_empty_model_binding_purposes(http_client):
             "question_embedding",
             "question_secondary_review",
             "question_solution_generation",
+            "english_collocation_grading",
         )
     ]
 

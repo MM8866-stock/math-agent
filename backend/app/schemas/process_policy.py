@@ -21,6 +21,8 @@ from app.clients.split_constants import (
     SECONDARY_REVIEW_PROMPT_VERSION,
     SECONDARY_REVIEW_PURPOSE,
     SOLUTION_GENERATION_PURPOSE,
+    ENGLISH_GRADING_PURPOSE,
+    ENGLISH_GRADING_VERSION,
     QUESTION_ENRICHMENT_PURPOSE,
     QUESTION_ENRICHMENT_VERSION,
 )
@@ -55,7 +57,9 @@ class ProcessPolicyPatch(BaseModel):
 def fixed_parameters(purpose: str) -> dict:
     # Region transport is always single-attempt; stage budgets remain independent.
     prompt = (
-        "question-ai-review-v1"
+        ENGLISH_GRADING_VERSION
+        if purpose == ENGLISH_GRADING_PURPOSE
+        else "question-ai-review-v1"
         if purpose == REVIEW_PURPOSE
         else SECONDARY_REVIEW_PROMPT_VERSION
         if purpose == SECONDARY_REVIEW_PURPOSE
@@ -68,11 +72,11 @@ def fixed_parameters(purpose: str) -> dict:
         else "split-v3"
     )
     result = {"response_format": "json_object", "prompt_version": prompt}
-    if purpose in (*REGION_PURPOSES, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE):
+    if purpose in (*REGION_PURPOSES, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE, ENGLISH_GRADING_PURPOSE):
         result.update(temperature=0.0, top_p=1.0)
-    if purpose in (*REGION_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE):
+    if purpose in (*REGION_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE, ENGLISH_GRADING_PURPOSE):
         result["max_attempts"] = 1
-    if purpose in (SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE):
+    if purpose in (SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE, ENGLISH_GRADING_PURPOSE):
         result["timeout_seconds"] = 180
     return result
 
@@ -84,7 +88,7 @@ def parameter_defaults(purpose: str) -> dict:
         QuestionReviewParameters
         if purpose == REVIEW_PURPOSE
         else MetadataChatParameters
-        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE)
+        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE, ENGLISH_GRADING_PURPOSE)
         else QuestionLayoutParameters
         if purpose == LAYOUT_PURPOSE
         else QuestionSplitParameters
@@ -113,7 +117,7 @@ def validate_parameters(purpose: str, values: dict) -> dict:
         QuestionReviewParameters
         if purpose == REVIEW_PURPOSE
         else MetadataChatParameters
-        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE)
+        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE, ENGLISH_GRADING_PURPOSE)
         else QuestionSplitParameters
     )
     try:

@@ -277,3 +277,17 @@ class EnglishQuestionVocabularyState(Base):
         nullable=False,
         server_default=func.now(),
     )
+
+
+class EnglishCollocationGrade(Base):
+    """按词典键缓存当前提示词版本的分级。"""
+
+    __tablename__ = "english_collocation_grades"
+    __table_args__ = (
+        CheckConstraint("verdict IN ('gaokao', 'rare')", name="ck_english_grade_verdict"),
+    )
+    collocation_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    verdict: Mapped[str] = mapped_column(String(16), nullable=False)
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    prompt_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    graded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

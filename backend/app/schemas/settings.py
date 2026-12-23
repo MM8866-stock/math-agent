@@ -788,6 +788,7 @@ class ModelBindingResponse(_StrictSettingsModel):
         "question_embedding",
         "question_secondary_review",
         "question_solution_generation",
+        "english_collocation_grading",
     ]
     provider_id: uuid.UUID
     model_name: str

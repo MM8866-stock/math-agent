@@ -51,6 +51,14 @@ export const ASSIGNMENTS: readonly AssignmentSpec[] = [
     deleteImpact: '删除此配置后，题库单题和批量 AI 生成答案与解析须重新配置模型；基础导入、审核与向量检索不受影响。',
   },
   {
+    purpose: 'english_collocation_grading', title: toPurposeLabel('english_collocation_grading'),
+    optional: true,
+    description: '只对正式题命中的英语搭配词条分级，不发送题目原文。',
+    activateImpact: '启用后，新增搭配会自动调用此模型分级，可能产生费用。已有分级按提示词版本复用。',
+    deactivateImpact: '停用后新词条将保持未分级，已分级的统计仍可查询。',
+    deleteImpact: '删除后须重新绑定才能继续分级。',
+  },
+  {
     purpose: 'question_embedding', title: toPurposeLabel('question_embedding'),
     description: '用于原题查重和派生特征语义检索，两类向量各自存储和查询。',
     activateImpact: '题库已有题目时，须确认后启动查重向量重建。重建完成后切换配置。',

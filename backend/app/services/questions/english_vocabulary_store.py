@@ -13,7 +13,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction
 
+from app.clients.split_constants import ENGLISH_GRADING_VERSION
 from app.models.english_vocabulary import (
+    EnglishCollocationGrade,
     ENGLISH_COLLOCATION_CATEGORIES,
     EnglishCollocationOccurrence,
     EnglishQuestionSentence,
@@ -511,6 +513,7 @@ def query_top_english_collocations(
     db: Session,
     *,
     limit: int = 50,
+    include: str = "gaokao",
     category: str | None = None,
     sort_by: TopWordsSortBy = "questions",
 ) -> dict[str, object]:
@@ -533,7 +536,21 @@ def query_top_english_collocations(
     if category is not None:
         filter_clauses.append(EnglishCollocationOccurrence.category == category)
 
+    if include not in {"gaokao", "rare", "ungraded"}:
+        raise ValueError(f"unsupported verdict: {include}")
     occ = EnglishCollocationOccurrence
+    grade = EnglishCollocationGrade
+    current = select(grade.verdict).where(
+        grade.collocation_key == occ.collocation_key,
+        grade.prompt_version == ENGLISH_GRADING_VERSION,
+    )
+    ungraded = db.scalar(
+        select(func.count(func.distinct(occ.collocation_key)))
+        .join(Question, Question.id == occ.question_id)
+        .where(*filter_clauses, ~current.exists())
+    )
+    filter_clauses.append(~current.exists() if include == "ungraded"
+                          else current.where(grade.verdict == include).exists())
     # 先聚合出现次数，再连接试卷，避免一题多卷放大词频。
     display = case(
         (or_(occ.display != occ.collocation_key,
@@ -626,6 +643,8 @@ def query_top_english_collocations(
         "analyzer_version": ANALYZER_VERSION,
         "analyzed_questions": analyzed_questions,
         "category": category,
+        "include": include,
+        "ungraded_count": ungraded,
         "distinct_collocations": distinct_collocations,
         "sort_by": sort_by,
         "limit": safe_limit,

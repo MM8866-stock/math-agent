@@ -5,6 +5,7 @@ export const MODEL_ROLES = [
   'question_review',
   'question_secondary_review',
   'question_solution_generation',
+  'english_collocation_grading',
   'question_embedding',
 ] as const
 
