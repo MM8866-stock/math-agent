@@ -87,7 +87,8 @@ class Settings(BaseSettings):
     ZJW_COOKIE_AUTO_RENEW_ENABLED: bool = False
     ZJW_CREDENTIALS_FILE: str = Field(default="", repr=False)
     ZJW_BROWSER_PROFILE_DIR: str = Field(default="", repr=False)
-    ZJW_COOKIE_RENEW_LEAD_MINUTES: int = Field(default=60, ge=0, le=720)
+    # 须大于定时巡检间隔（2 小时），否则两次巡检之间可能直接过期。
+    ZJW_COOKIE_RENEW_LEAD_MINUTES: int = Field(default=180, ge=0, le=720)
     # 仅在新建组卷网解析版时冻结，默认关闭供隔离对照。
     ZJW_ENABLE_AUDIT_CONTRACT: bool = False
     ZJW_ENABLE_READY_PIPELINE: bool = False

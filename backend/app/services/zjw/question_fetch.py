@@ -5,7 +5,7 @@ Only normal website permission checks are used. Signed image URLs are ephemeral.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 import fcntl
@@ -43,7 +43,6 @@ from app.services.zjw.javascript_challenge import (
     ZjwOfflineJavaScriptChallengeRunner,
     resolve_javascript_challenge,
 )
-from app.services.zjw.cookie_session import ZjwCookiePending
 from app.services.zjw.question_cookie import ANSWER_IMAGE_HOST, PAGE_HOST, ZjwCookieJar
 from app.services.zjw.question_figures import source_image_kind
 from app.services.zjw.asset_diagnostics import network_cause
@@ -458,25 +457,6 @@ async def _await_challenge_resolution(
         raise
 
 
-@dataclass(frozen=True)
-class _StudentCookieHeader:
-    read: Callable[[], str]
-    check: Callable[[], Awaitable[None]]
-
-    def __call__(self) -> str:
-        return self.read()
-
-    def read_or_recheck(self, *, rechecked: bool) -> str | None:
-        """空字符串允许公开访问。仅新版本待检时返回 None，要求释放槽后重检。"""
-        try:
-            return self.read()
-        except RuntimeError as exc:
-            # 导入阶段会包装凭据错误，并保留原始异常。
-            if not rechecked and isinstance(exc.__cause__ or exc, ZjwCookiePending):
-                return None
-            raise
-
-
 class _AuthorizedHtmlFetcher(SafeHtmlFetcher):
     def __init__(self, *, request_cookie, **kwargs):
         super().__init__(**kwargs)
@@ -509,7 +489,6 @@ class QuestionFetcher:
         self.resolver = resolver or SystemPublicResolver()
         self.challenge_runner = challenge_runner
         self.student_cookie_reader: Callable[[], ZjwCookieJar | None] | None = None
-        self.student_cookie_check: Callable[[], Awaitable[None]] | None = None
         self.page_cookie = None
         self.answer_base = None
         self._challenge_epoch = 0
@@ -687,8 +666,6 @@ class QuestionFetcher:
             current = self._page_session if session is None else session
             return current.header(path, authorization=authorization)
 
-        if reader is not None and self.student_cookie_check is not None:
-            return _StudentCookieHeader(read, self.student_cookie_check)
         return read
 
     def _image_cookie(self, url: str, header: str | None) -> Callable[[], str]:
@@ -1641,37 +1618,12 @@ async def _stream_on_client_with_cookies(client, url, *, target, cookie_header: 
 
     try:
         header = cookie_header if target.hostname == PAGE_HOST else None
-        student = isinstance(header, _StudentCookieHeader)
-        rechecked = False
-        while True:
-            remaining = _remaining_seconds(deadline)
-            if remaining is not None and remaining <= 0:
-                raise _TransientFetchError("deadline_exceeded")
-            if student:
-                # 核验本身也要申请来源槽，必须在业务请求排队前完成。
-                paused = source_gate.paused if kind == "page" else source_gate.restricted
-                if paused():
-                    raise source_gate.SourcePaused
-                async with asyncio.timeout(remaining):
-                    await header.check()
-                if paused():
-                    raise source_gate.SourcePaused
-                # 补检完成至首次读取、页面排队两处都可能轮换，共用一次重检机会。
-                if header.read_or_recheck(rechecked=rechecked) is None:
-                    rechecked = True
-                    continue
-                remaining = _remaining_seconds(deadline)
-            async with source_gate.request_slot(kind), asyncio.timeout(remaining):
-                if student:
-                    if cancel_requested is not None and cancel_requested():
-                        raise ZjwQuestionFetchError("cancelled")
-                    current_header = header.read_or_recheck(rechecked=rechecked)
-                    if current_header is None:
-                        rechecked = True
-                        continue
-                else:
-                    current_header = header() if callable(header) else header
-                return await _consume(current_header)
+        remaining = _remaining_seconds(deadline)
+        if remaining is not None and remaining <= 0:
+            raise _TransientFetchError("deadline_exceeded")
+        async with source_gate.request_slot(kind), asyncio.timeout(remaining):
+            # 排队后才读取登录凭据，等待期间定时续登写入的新文件会被直接使用。
+            return await _consume(header() if callable(header) else header)
     except source_gate.SourcePaused:
         if kind == "page":
             raise

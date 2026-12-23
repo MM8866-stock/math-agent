@@ -171,16 +171,25 @@ def test_student_retry_cache_candidates_and_image_review(db, monkeypatch):
                 "figure_refs": [{"figure_id": bundle["figure_assets"][0]["figure_id"], "source_part_id": "stem", "role": "stem"}],
                 "asset_decisions": [{"figure_id": bundle["figure_assets"][0]["figure_id"], "kind": "figure"}],
                 "solution": "", "source_refs": {"stem_markdown": ["stem"], "answer": [], "solution": []}}
+    refreshed = []
+
+    async def refresh(owner):
+        refreshed.append(owner)
+
+    # 每次抓取尝试（含失败重试）开始前都确认一次登录态。
+    monkeypatch.setattr(pipeline, "refresh_cookie_for_import", refresh)
     kwargs = dict(extractor=extractor, fetcher=Fetcher(), renderer=lambda *_args, **_kw: png(), sleeper=lambda _: None)
     pipeline.run_zjw_question_extract(db, job.id, **kwargs)
     db.refresh(job)
     assert job.status == ImportJobStatus.failed, job.error_detail
+    assert refreshed == [USER_ID]
     assert list(job.stage_outputs["zjw_questions"]["questions"]) == ["q0001"]
     assert not list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)))
     _requeue_failed(db, job)
     pipeline.run_zjw_question_extract(db, job.id, **kwargs)
     db.refresh(job)
     assert job.current_stage == ImportJobStage.embedding, job.error_detail
+    assert refreshed == [USER_ID, USER_ID]
     assert calls == ["q0001", "q0002", "q0002"]
     rows = list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id).order_by(QuestionCandidate.source_order)))
     assert len(rows) == 2 and paper.current_result_job_id is None

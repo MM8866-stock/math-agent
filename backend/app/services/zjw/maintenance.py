@@ -9,11 +9,10 @@ from pydantic import AwareDatetime, BaseModel, Field, field_validator
 CHECK_INTERVAL_HOURS = 2
 CHECK_MINUTE = 17
 HISTORY_LIMIT = 30
-DUPLICATE_WINDOW = timedelta(minutes=2)
 _OVERDUE = timedelta(hours=CHECK_INTERVAL_HOURS, minutes=10)
 
-BackgroundSource = Literal["scheduled", "startup", "wake", "update"]
-Source = Literal[BackgroundSource, "manual", "login", "renew"]
+# startup/wake/update 入口已删除，仅为读取历史记录保留。
+Source = Literal["scheduled", "import", "manual", "login", "renew", "startup", "wake", "update"]
 Action = Literal["check", "renew", "login"]
 Outcome = Literal[
     "valid", "expired", "pending", "restricted", "failed", "cancelled", "timeout", "skipped",
@@ -51,7 +50,7 @@ class Journal(BaseModel):
 
     def append(self, event: Event) -> None:
         self.history = [event, *self.history[:HISTORY_LIMIT - 1]]
-        if event.action == "check" and event.source in ("scheduled", "startup", "wake", "update"):
+        if event.action == "check" and event.source == "scheduled":
             self.last_background_at = event.at
             self.background_error = event.outcome == "failed"
 
@@ -81,7 +80,7 @@ class Journal(BaseModel):
         # 跳过仍记录触发时间用于去重，但不能让一直没实际检测的任务看似正常。
         checks = [
             item for item in self.history
-            if item.action == "check" and item.source in ("scheduled", "startup", "wake", "update")
+            if item.action == "check" and item.source == "scheduled"
         ]
         return bool(checks) and not any(
             item.outcome != "skipped" and now - item.at <= _OVERDUE for item in checks
@@ -120,6 +119,7 @@ LOGIN_REASONS: dict[str, str] = {
 }
 MISSING = "尚未保存登录态。"
 SKIPPED = "根据上次结果暂停检测，未发起在线请求。"
+# 已不再产生，仅为读取历史记录保留。
 SOURCE_BLOCKED = "组卷网采集受限，本次未检测登录态。确认来源可用后可单独检测，采集仍会保持暂停。"
 SOURCE_COOLDOWN = "组卷网要求等待，本次未访问组卷网。请在等待结束后检测登录态。"
 UNAVAILABLE = "登录态文件不可用，未能完成操作。"

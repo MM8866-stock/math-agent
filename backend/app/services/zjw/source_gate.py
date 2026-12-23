@@ -182,14 +182,12 @@ def _try_lock(root: Path, index: int):
     return lock
 
 
-def _admit(kind, ticket, interval, probe_revision: str | None = None):
+def _admit(kind, ticket, interval):
     # 仅在准入时串行更新。网络期间只持独立槽锁，进程退出后由内核释放。
     with _state_lock() as root:
-        if probe_revision is not None:
-            # 只有登录态核验可按原暂停版本排队。排队期间再次受限或人工恢复均使许可失效。
-            gate = _status(root)
-            if (kind != "probe" or gate.reason != "restricted" or gate.retry_after_seconds
-                    or gate.revision != probe_revision):
+        if kind == "probe":
+            # 登录态检测不抓试卷内容，采集暂停时仍可进行，只遵守组卷网要求的等待时间。
+            if _status(root).retry_after_seconds:
                 raise SourcePaused
         elif restricted() or (kind == "page" and paused()):
             raise SourcePaused
@@ -271,8 +269,7 @@ def page_deadline(default):
 
 
 @asynccontextmanager
-async def request_slot(kind: RequestKind, *, interval=None, sleep=asyncio.sleep, check=None,
-                       probe_revision: str | None = None):
+async def request_slot(kind: RequestKind, *, interval=None, sleep=asyncio.sleep, check=None):
     """每次真实 HTTP 发起前排队，响应流关闭后释放。"""
     if kind not in _CAPS:
         raise ValueError("invalid ZJW request kind")
@@ -289,7 +286,7 @@ async def request_slot(kind: RequestKind, *, interval=None, sleep=asyncio.sleep,
         if check is not None and monotonic() >= next_check:
             await check()
             next_check = monotonic() + 2
-        lock, in_flight, delay = _admit(kind, ticket, interval, probe_revision)
+        lock, in_flight, delay = _admit(kind, ticket, interval)
         if lock is not None:
             break
         budget = _budget.get()

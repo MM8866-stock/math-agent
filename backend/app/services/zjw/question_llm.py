@@ -100,7 +100,7 @@ from app.services.settings.model_providers import get_model_http_gateway
 from app.services.zjw.html_sanitizer import sanitize_html_fragment
 from app.services.settings.usage_accounting import BeforeModelSendTimeout, ModelCallContext
 from app.services.zjw.collector import DEFAULT_MAX_RESPONSE_BYTES, parse_detail_page
-from app.services.zjw.cookie_session import ensure_current_cookie_checked, required_student_cookie_jar
+from app.services.zjw.cookie_session import refresh_cookie_for_import, required_student_cookie_jar
 from app.services.zjw.parser import parse_zjw_html
 from app.services.zjw.question_cookie import ANSWER_IMAGE_HOST, PAGE_HOST, ZjwCookieError, ZjwCookieJar, load_cookie_jar
 from app.services.zjw.asset_diagnostics import describe, network_cause, safe_diagnostic
@@ -632,16 +632,19 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
     fetcher = fetcher or QuestionFetcher(
         page_interval=lambda: _interval(policy), check_page=check_page,
     )
+    owner = getattr(db.get(ImportBatch, job.batch_id), "created_by", None)
+    # 每次抓取尝试（首次、暂停恢复、失败重试）开始前确认登录态，失效或临期时自动续登。
+    # 续登可能耗时一分钟，先释放任务行锁。
+    db.rollback()
+    asyncio.run(refresh_cookie_for_import(owner))
     cached_html = _load_cached_paper_html(db, job, source_url, edition)
     # 只剩远端定位的任务消费封存材料，不依赖原站登录仍然有效。
     if edition == "annotated":
         jar = _cookie_for(db, job) if (not use_mineru or cached_html is None) else None
     else:
-        owner = getattr(db.get(ImportBatch, job.batch_id), "created_by", None)
         if isinstance(fetcher, QuestionFetcher):
-            # 主站每次实际发送前再验当前凭据，避免排队期间失效后匿名重试，也不阻塞缓存命中。
+            # 主站每次实际发送前读取已确认的凭据，失效时直接失败，不改为匿名访问。
             fetcher.student_cookie_reader = lambda: _student_cookie_for(owner)
-            fetcher.student_cookie_check = lambda: ensure_current_cookie_checked(owner)
             jar = None
         else:
             jar = _student_cookie_for(owner)

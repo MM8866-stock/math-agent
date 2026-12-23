@@ -1,7 +1,6 @@
 """离线覆盖组卷网后台巡检维护记录、健康度与只读投影。"""
 
 from datetime import UTC, datetime, timedelta
-import asyncio
 import fcntl
 import json
 import os
@@ -102,7 +101,7 @@ async def test_background_check_projects_expiry_and_records_health_history(
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
     network.reply()
 
-    assert await cookie_session.run_background_check(OWNER, source="startup") is None
+    assert await cookie_session.run_background_check(OWNER) is None
     assert len(network.requests) == 1
 
     view = cookie_session.get_cookie_session(OWNER)
@@ -118,7 +117,7 @@ async def test_background_check_projects_expiry_and_records_health_history(
     assert maintenance.next_scheduled_at.hour % 2 == 0
     assert len(maintenance.history) == 1
     event = maintenance.history[0]
-    assert (event.action, event.source, event.outcome) == ("check", "startup", "valid")
+    assert (event.action, event.source, event.outcome) == ("check", "scheduled", "valid")
     assert event.reason is None
     assert event.at == maintenance.last_background_at
 
@@ -161,43 +160,31 @@ async def test_auth_expiry_is_projected_only_for_matching_cookie_version(
     assert refreshed.auth_expires_at == datetime.fromtimestamp(expiry, UTC)
 
 
-async def test_background_check_dedupes_within_two_minutes_across_sources(
+async def test_background_check_is_single_flight_and_never_skips_by_history(
     cookie_file, network, monkeypatch,
 ):
+    """定时巡检只用后台锁防止并发重入；刚检测过或未确认的结果不会让下一次跳过。"""
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
-    network.reply()
-    assert await cookie_session.run_background_check(OWNER, source="startup") is None
-    first = _journal(cookie_file)
-    assert len(network.requests) == 1
-    assert len(first["history"]) == 1
+    lock_path = cookie_file.with_name(cookie_file.name + ".background.lock")
+    with open(lock_path, "wb") as handle:
+        lock_path.chmod(0o600)
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert await cookie_session.run_background_check(OWNER) is None
+    assert not network.requests
+    assert not _maintenance(cookie_file).exists()
 
-    for source in ("scheduled", "wake"):
-        assert await cookie_session.run_background_check(OWNER, source=source) is None
-    assert len(network.requests) == 1
-    assert _journal(cookie_file) == first
-
-    journal = _journal(cookie_file)
-    journal["last_background_at"] = (datetime.now(UTC) - timedelta(seconds=119)).isoformat()
-    _maintenance(cookie_file).write_text(json.dumps(journal), encoding="utf-8")
-    assert await cookie_session.run_background_check(OWNER, source="wake") is None
-    assert len(network.requests) == 1
-
-    journal["last_background_at"] = (datetime.now(UTC) - timedelta(seconds=121)).isoformat()
-    _maintenance(cookie_file).write_text(json.dumps(journal), encoding="utf-8")
-    network.reply()
-    assert await cookie_session.run_background_check(OWNER, source="wake") is None
+    network.reply(status=503)
+    await cookie_session.run_background_check(OWNER)
+    network.reply(status=503)
+    await cookie_session.run_background_check(OWNER)
     assert len(network.requests) == 2
-    latest = _journal(cookie_file)
-    assert len(latest["history"]) == 2
-    assert latest["history"][0]["source"] == "wake"
-    times = [datetime.fromisoformat(item["at"]) for item in latest["history"]]
-    assert times == sorted(times, reverse=True)
+    assert [item["outcome"] for item in _journal(cookie_file)["history"]] == ["pending", "pending"]
 
 
 async def test_background_dedupe_is_scoped_to_cookie_path(cookie_file, network, monkeypatch):
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
     network.reply()
-    await cookie_session.run_background_check(OWNER, source="startup")
+    await cookie_session.run_background_check(OWNER)
     assert len(network.requests) == 1
 
     other = cookie_file.with_name("other-session.json")
@@ -205,7 +192,7 @@ async def test_background_dedupe_is_scoped_to_cookie_path(cookie_file, network, 
     other.chmod(0o600)
     monkeypatch.setattr(settings, "ZJW_COOKIE_FILE", str(other))
     network.reply()
-    await cookie_session.run_background_check(OWNER, source="scheduled")
+    await cookie_session.run_background_check(OWNER)
     assert len(network.requests) == 2
     assert _maintenance(other).exists()
     assert len(_journal(cookie_file)["history"]) == 1
@@ -215,26 +202,17 @@ async def test_background_check_skips_while_interactive_login_lock_is_held(
     cookie_file, network, monkeypatch,
 ):
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
-    network.reply()
-    await cookie_session.run_background_check(OWNER, source="startup")
-    journal = _journal(cookie_file)
-    journal["last_background_at"] = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
-    path = _maintenance(cookie_file)
-    path.write_text(json.dumps(journal), encoding="utf-8")
-    path.chmod(0o600)
-    before = path.read_bytes()
-
     lock_path = cookie_file.with_name(cookie_file.name + ".login.lock")
     with open(lock_path, "wb") as handle:
         lock_path.chmod(0o600)
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        assert await cookie_session.run_background_check(OWNER, source="scheduled") is None
-        assert len(network.requests) == 1
-        assert path.read_bytes() == before
+        assert await cookie_session.run_background_check(OWNER) is None
+        assert not network.requests
+        assert not _maintenance(cookie_file).exists()
 
     network.reply()
-    await cookie_session.run_background_check(OWNER, source="scheduled")
-    assert len(network.requests) == 2
+    await cookie_session.run_background_check(OWNER)
+    assert len(network.requests) == 1
     assert _journal(cookie_file)["history"][0]["source"] == "scheduled"
 
 
@@ -293,7 +271,7 @@ async def test_manual_check_history_does_not_change_background_health(
     assert manual.reason is None
 
     network.reply()
-    await cookie_session.run_background_check(OWNER, source="scheduled")
+    await cookie_session.run_background_check(OWNER)
     after = cookie_session.get_cookie_session(OWNER)
     assert after.maintenance.health == "healthy"
     assert len(after.maintenance.history) == 2
@@ -331,7 +309,7 @@ async def test_history_retains_latest_thirty_newest_first(cookie_file, network, 
 async def test_maintenance_file_permissions_are_private(cookie_file, network, monkeypatch):
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
     network.reply()
-    await cookie_session.run_background_check(OWNER, source="startup")
+    await cookie_session.run_background_check(OWNER)
     assert stat.S_IMODE(_maintenance(cookie_file).stat().st_mode) == 0o600
     assert not list(cookie_file.parent.glob(".zjw-*.tmp"))
 
@@ -346,188 +324,34 @@ async def test_maintenance_file_permissions_are_private(cookie_file, network, mo
     assert stat.S_IMODE(_maintenance(cookie_file).stat().st_mode) == 0o600
 
 
-def _send_zjw_worker_ready(sender, monkeypatch):
-    from celery.signals import worker_ready
-    import app.tasks.zjw_cookie_tasks as tasks
-
-    receivers = [
-        (key, receiver)
-        for key, receiver in worker_ready.receivers
-        if getattr(receiver, "__module__", "") == tasks.__name__
-    ]
-    assert len(receivers) == 1
-    monkeypatch.setattr(worker_ready, "receivers", receivers)
-    monkeypatch.setattr(worker_ready, "sender_receivers_cache", {})
-    responses = worker_ready.send(sender=sender)
-    assert all(not isinstance(response, BaseException) for _, response in responses)
-
-
-class _FakeTimer:
-    def __init__(self):
-        self.calls = []
-
-    def call_repeatedly(self, interval, callback):
-        self.calls.append((interval, callback))
-
-
-class _WorkerSender:
-    def __init__(self, app, timer):
-        self.app = app
-        self.timer = timer
-
-
-def test_worker_ready_dispatches_startup_and_wake_heartbeat(monkeypatch, cookie_file):
-    from app.tasks.celery_app import celery_app
-    import app.tasks.zjw_cookie_tasks as tasks
-
-    dispatched = []
-    monkeypatch.setattr(
-        tasks.check_zjw_cookie_session_task,
-        "delay",
-        lambda *args, **kwargs: dispatched.append(
-            kwargs["source"] if "source" in kwargs else args[0]
-        ),
-    )
-    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
-    clock = {"now": 1000.0}
-    monkeypatch.setattr(tasks, "time", lambda: clock["now"])
-
-    timer = _FakeTimer()
-    _send_zjw_worker_ready(
-        _WorkerSender(app=celery_app, timer=timer), monkeypatch,
-    )
-    assert dispatched == ["startup"]
-    assert len(timer.calls) == 1
-    interval, heartbeat = timer.calls[0]
-    assert interval == 30
-
-    clock["now"] += 119
-    heartbeat()
-    assert dispatched == ["startup"]
-    clock["now"] += 1
-    heartbeat()
-    # 模拟启动任务未产出结果；派发两分钟后允许对同一待检文件再调度。
-    assert dispatched == ["startup", "update"]
-    clock["now"] += 120
-    heartbeat()
-    assert dispatched == ["startup", "update", "wake"]
-    clock["now"] += 30
-    heartbeat()
-    assert dispatched == ["startup", "update", "wake"]
-
-
-async def test_heartbeat_detects_each_new_cookie_once_and_after_source_recovery(cookie_file, network, monkeypatch):
-    from app.services.zjw import source_gate
-    from app.tasks.celery_app import celery_app
-    import app.tasks.zjw_cookie_tasks as tasks
-
-    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
-    dispatched = []
-    monkeypatch.setattr(tasks.check_zjw_cookie_session_task, "delay", lambda *, source: dispatched.append(source))
-    timer = _FakeTimer()
-    source_gate.pause()
-    _send_zjw_worker_ready(_WorkerSender(celery_app, timer), monkeypatch)
-    _, heartbeat = timer.calls[0]
-    heartbeat()
-    assert dispatched == ["startup"]
-    assert source_gate.resume()
-    heartbeat()
-    heartbeat()
-    assert dispatched == ["startup", "update"]
-    network.reply()
-    await cookie_session.run_background_check(OWNER, source="update")
-    heartbeat()
-    assert cookie_session.get_cookie_session(OWNER).maintenance.health == "healthy"
-    assert dispatched == ["startup", "update"]
-    newer = cookie_file.stat().st_mtime_ns + 1_000_000_000
-    os.utime(cookie_file, ns=(newer, newer))
-    heartbeat()
-    heartbeat()
-    assert dispatched == ["startup", "update", "update"]
-    assert len(network.requests) == 1
-    network.reply()
-    await cookie_session.run_background_check(OWNER, source="update")
-    await cookie_session.run_background_check(OWNER, source="update")
-    assert len(network.requests) == 2
-    assert [h["source"] for h in _journal(cookie_file)["history"]] == ["update", "update"]
-
-
-def test_worker_ready_skips_startup_and_timer_when_disabled_unconfigured_or_foreign(
-    monkeypatch, cookie_file,
-):
-    from app.tasks.celery_app import celery_app
-    import app.tasks.zjw_cookie_tasks as tasks
-
-    dispatched = []
-    monkeypatch.setattr(
-        tasks.check_zjw_cookie_session_task,
-        "delay",
-        lambda *args, **kwargs: dispatched.append(kwargs.get("source", args[0] if args else None)),
-    )
-    timer = _FakeTimer()
-    worker = _WorkerSender(app=celery_app, timer=timer)
-
-    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", False)
-    _send_zjw_worker_ready(worker, monkeypatch)
-    assert dispatched == []
-    assert timer.calls == []
-
-    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
-    monkeypatch.setattr(settings, "ZJW_COOKIE_OWNER_ID", "not-a-uuid")
-    _send_zjw_worker_ready(worker, monkeypatch)
-    assert dispatched == []
-    assert timer.calls == []
-
-    monkeypatch.setattr(settings, "ZJW_COOKIE_OWNER_ID", str(OWNER))
-    _send_zjw_worker_ready(_WorkerSender(app=object(), timer=timer), monkeypatch)
-    assert dispatched == []
-    assert timer.calls == []
-
-
-def test_cookie_task_forwards_its_source_to_background_check(monkeypatch, cookie_file):
+def test_cookie_task_runs_scheduled_check_only_when_enabled(monkeypatch, cookie_file):
     import app.tasks.zjw_cookie_tasks as tasks
 
     calls = []
 
-    async def fake_background_check(owner, *, source):
-        calls.append((owner, source))
+    async def fake_background_check(owner):
+        calls.append(owner)
 
     monkeypatch.setattr(tasks, "run_background_check", fake_background_check)
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
-
-    tasks.check_zjw_cookie_session_task.run(source="startup")
-    tasks.check_zjw_cookie_session_task.run(source="wake")
     tasks.check_zjw_cookie_session_task.run()
-    tasks.check_zjw_cookie_session_task.run(source="update")
-    assert calls == [(OWNER, "startup"), (OWNER, "wake"), (OWNER, "scheduled"), (OWNER, "update")]
+    assert calls == [OWNER]
 
     calls.clear()
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", False)
-    tasks.check_zjw_cookie_session_task.run(source="wake")
+    tasks.check_zjw_cookie_session_task.run()
     assert calls == []
 
 
-async def test_background_policy_skip_is_recorded_as_a_skipped_run(
-    cookie_file, network, monkeypatch,
-):
-    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
-    network.reply(status=401)
-    await cookie_session.run_background_check(OWNER, source="scheduled")
-    assert _journal(cookie_file)["history"][0]["outcome"] == "expired"
+def test_worker_startup_no_longer_dispatches_cookie_checks():
+    """启动、唤醒与文件变化入口已删除：定时任务与导入前检测已覆盖。"""
+    from celery.signals import worker_ready
+    import app.tasks.zjw_cookie_tasks as tasks
 
-    journal = _journal(cookie_file)
-    journal["last_background_at"] = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
-    _maintenance(cookie_file).write_text(json.dumps(journal), encoding="utf-8")
-    before = datetime.now(UTC)
-
-    await cookie_session.run_background_check(OWNER, source="scheduled")
-    view = cookie_session.get_cookie_session(OWNER)
-    assert len(network.requests) == 1
-    assert view.maintenance.health == "healthy"
-    assert view.maintenance.last_background_at >= before
-    latest = view.maintenance.history[0]
-    assert (latest.action, latest.source, latest.outcome) == ("check", "scheduled", "skipped")
-    assert latest.reason == "根据上次结果暂停检测，未发起在线请求。"
+    assert not [
+        receiver for _, receiver in worker_ready.receivers
+        if getattr(receiver, "__module__", "") == tasks.__name__
+    ]
 
 
 def test_repeated_skips_do_not_keep_old_background_check_healthy(cookie_file, monkeypatch):
@@ -550,12 +374,12 @@ async def test_background_failure_marks_error_health_and_hides_details(
 ):
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
     cookie_file.chmod(0o644)
-    await cookie_session.run_background_check(OWNER, source="startup")
+    await cookie_session.run_background_check(OWNER)
     assert not network.requests
     view = cookie_session.get_cookie_session(OWNER)
     assert view.maintenance.health == "error"
     latest = view.maintenance.history[0]
-    assert (latest.action, latest.source, latest.outcome) == ("check", "startup", "failed")
+    assert (latest.action, latest.source, latest.outcome) == ("check", "scheduled", "failed")
     assert latest.reason == "登录态文件不可用，未能完成操作。"
     journal = _journal(cookie_file)
     assert journal["background_error"] is True
@@ -565,9 +389,10 @@ async def test_background_failure_marks_error_health_and_hides_details(
     assert ORIGINAL not in _maintenance(cookie_file).read_text(encoding="utf-8")
 
 
-async def test_background_renewal_only_happens_for_scheduled_source(
+async def test_expiring_cookie_renews_from_scheduled_check_and_import_refresh(
     cookie_file, network, monkeypatch,
 ):
+    """临期登录态由定时巡检或导入前检测触发续登，两者共用同一续登判定。"""
     cookie_file.write_text(json.dumps({"cookies": [{
         "domain": "zujuan.xkw.com",
         "path": "/",
@@ -587,35 +412,30 @@ async def test_background_renewal_only_happens_for_scheduled_source(
 
     monkeypatch.setattr(cookie_session, "renew_cookie_session", fake_renew)
 
-    for source in ("startup", "wake"):
-        if source == "wake":
-            journal = _journal(cookie_file)
-            journal["last_background_at"] = (
-                datetime.now(UTC) - timedelta(minutes=5)
-            ).isoformat()
-            _maintenance(cookie_file).write_text(json.dumps(journal), encoding="utf-8")
-        network.reply()
-        await cookie_session.run_background_check(OWNER, source=source)
-        assert calls == []
-        assert cookie_session.get_cookie_session(OWNER).maintenance.history[0].source == source
-
-    journal = _journal(cookie_file)
-    journal["last_background_at"] = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
-    _maintenance(cookie_file).write_text(json.dumps(journal), encoding="utf-8")
     network.reply()
-    await cookie_session.run_background_check(OWNER, source="scheduled")
+    await cookie_session.run_background_check(OWNER)
     assert calls == [(OWNER, False, "scheduled")]
+
+    # 导入前检测复用 10 分钟内的结果，不再访问组卷网，但临期仍会续登。
+    await cookie_session.refresh_cookie_for_import(OWNER)
+    assert len(network.requests) == 1
+    assert calls == [(OWNER, False, "scheduled"), (OWNER, False, "import")]
+
+    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", False)
+    await cookie_session.refresh_cookie_for_import(OWNER)
+    await cookie_session.refresh_cookie_for_import(OTHER_ADMIN)
+    assert len(calls) == 2
 
 
 async def test_background_check_is_inert_when_disabled_or_not_owner(
     cookie_file, network, monkeypatch,
 ):
-    await cookie_session.run_background_check(OWNER, source="startup")
+    await cookie_session.run_background_check(OWNER)
     assert not network.requests
     assert not _maintenance(cookie_file).exists()
 
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
-    await cookie_session.run_background_check(OTHER_ADMIN, source="startup")
+    await cookie_session.run_background_check(OTHER_ADMIN)
     assert not network.requests
     assert not _maintenance(cookie_file).exists()
 
@@ -645,7 +465,7 @@ async def test_settings_projection_exposes_maintenance_read_only_to_owner_admin(
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
 
     network.reply()
-    await cookie_session.run_background_check(OWNER, source="startup")
+    await cookie_session.run_background_check(OWNER)
     before = _maintenance(cookie_file).read_bytes()
 
     def bearer(user_id, role):
@@ -669,78 +489,13 @@ async def test_settings_projection_exposes_maintenance_read_only_to_owner_admin(
         assert body["maintenance"]["health"] == "healthy"
         assert body["maintenance"]["last_background_at"] is not None
         assert body["maintenance"]["history"][0]["action"] == "check"
-        assert body["maintenance"]["history"][0]["source"] == "startup"
+        assert body["maintenance"]["history"][0]["source"] == "scheduled"
         assert body["maintenance"]["history"][0]["outcome"] == "valid"
         for path in (base, base + "/maintenance"):
             for method in ("post", "put", "patch", "delete"):
                 response = await client.request(method, path, headers=bearer(OWNER, "admin"))
                 assert response.status_code in (404, 405)
     assert _maintenance(cookie_file).read_bytes() == before
-
-
-async def test_scheduled_entry_still_runs_when_background_sources_are_adjacent_or_overlapping(
-    cookie_file, network, monkeypatch,
-):
-    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
-    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_RENEW_ENABLED", True)
-    scheduled_calls = []
-
-    async def fake_scheduled(owner, *, force=False, source="manual"):
-        scheduled_calls.append((owner, force, source))
-        return cookie_session.get_cookie_session(owner)
-
-    monkeypatch.setattr(
-        cookie_session, "check_and_maybe_renew_cookie_session", fake_scheduled,
-    )
-
-    def age_background_timestamp():
-        journal = _journal(cookie_file)
-        journal["last_background_at"] = (
-            datetime.now(UTC) - timedelta(minutes=5)
-        ).isoformat()
-        path = _maintenance(cookie_file)
-        path.write_text(json.dumps(journal), encoding="utf-8")
-        path.chmod(0o600)
-
-    # 相邻：启动或唤醒刚结束，scheduled 仍进入原定时入口，不按 last_background_at 去重。
-    for index, source in enumerate(("startup", "wake"), start=1):
-        if index > 1:
-            age_background_timestamp()
-        network.reply()
-        await cookie_session.run_background_check(OWNER, source=source)
-        await cookie_session.run_background_check(OWNER, source="scheduled")
-        assert scheduled_calls == [(OWNER, False, "scheduled")] * index
-        assert len(network.requests) == index
-
-    # 重叠：启动或唤醒正在检测时 scheduled 到达，等其完成后仍进入原定时入口。
-    original_send = network.send
-    for source in ("startup", "wake"):
-        age_background_timestamp()
-        started = asyncio.Event()
-        release = asyncio.Event()
-
-        async def blocked_send(request, started=started, release=release):
-            started.set()
-            await release.wait()
-            return await original_send(request)
-
-        monkeypatch.setattr(network, "send", blocked_send)
-        network.reply()
-        running = asyncio.create_task(
-            cookie_session.run_background_check(OWNER, source=source),
-        )
-        await asyncio.wait_for(started.wait(), 2)
-        waiting = asyncio.create_task(
-            cookie_session.run_background_check(OWNER, source="scheduled"),
-        )
-        await asyncio.sleep(0)
-        assert not waiting.done()
-        release.set()
-        await asyncio.wait_for(asyncio.gather(running, waiting), 2)
-        assert scheduled_calls[-1] == (OWNER, False, "scheduled")
-
-    assert scheduled_calls == [(OWNER, False, "scheduled")] * 4
-    assert len(network.requests) == 4
 
 
 async def test_maintenance_event_is_recorded_after_brief_lock_contention(
@@ -763,7 +518,7 @@ async def test_maintenance_event_is_recorded_after_brief_lock_contention(
         with monkeypatch.context() as patch:
             patch.setattr(cookie_session.time, "sleep", release_lock)
             network.reply()
-            await cookie_session.run_background_check(OWNER, source="startup")
+            await cookie_session.run_background_check(OWNER)
         assert released
     finally:
         handle.close()
@@ -774,7 +529,7 @@ async def test_maintenance_event_is_recorded_after_brief_lock_contention(
     assert view.maintenance.health == "healthy"
     assert view.maintenance.last_background_at is not None
     latest = view.maintenance.history[0]
-    assert (latest.action, latest.source, latest.outcome) == ("check", "startup", "valid")
+    assert (latest.action, latest.source, latest.outcome) == ("check", "scheduled", "valid")
     assert _journal(cookie_file)["history"][0]["outcome"] == "valid"
     assert not list(cookie_file.parent.glob(".zjw-*.tmp"))
 

@@ -144,12 +144,10 @@ async def test_valid_check_rotates_legacy_cookie_and_publishes_only_safe_state(c
     state = json.loads(state_text)
     assert set(state) == {
         "status", "checked_at", "authenticated_at", "refreshed_at", "cookie_mtime", "reason",
-        "consecutive_failures", "auth_expires_at", "cookie_version",
-        "renew_attempted_at", "renew_consecutive_failures", "credentials_mtime",
+        "auth_expires_at", "cookie_version", "renew_attempted_at", "credentials_mtime",
     }
     assert state["cookie_mtime"] == cookie_file.stat().st_mtime_ns
     assert state["cookie_version"] == list(cookie_session.file_version(cookie_file.stat()))
-    assert state["consecutive_failures"] == 0
     assert state["auth_expires_at"] is None
     for sentinel in (ORIGINAL, RENEWED, "private-profile-sentinel", str(cookie_file)):
         assert sentinel not in state_text
@@ -246,48 +244,34 @@ def test_probe_html_only_recognizes_standalone_prompts(body, expected):
 
 
 @pytest.mark.parametrize("failed_status", [401, 403])
-async def test_beat_pauses_failed_version_manual_runs_and_changed_mtime_resumes(
+async def test_failed_check_is_retried_and_source_pause_does_not_block_probe(
     cookie_file, network, failed_status,
 ):
+    """已失效的同一文件不重复探测；受限结果下次照常检测。采集暂停不挡检测，检测也不恢复采集。"""
     network.reply(status=failed_status)
     failed = await cookie_session.check_cookie_session(OWNER, force=False)
-    paused = await cookie_session.check_cookie_session(OWNER, force=False)
-    assert paused.model_dump(exclude={"maintenance"}) == failed.model_dump(exclude={"maintenance"})
-    assert paused.maintenance.history[0].action == "check"
-    assert paused.maintenance.history[0].source == "manual"
-    assert paused.maintenance.history[0].outcome == "skipped"
-    assert paused.maintenance.history[1:] == failed.maintenance.history
-    assert len(network.requests) == 1
     # 只有 403 这类来源受限答复才全局暂停来源；401 判为登录过期，不暂停。
     restricted_source = failed_status == 403
     assert source_gate.status().reason == ("restricted" if restricted_source else None)
 
     if restricted_source:
-        # 受限已全局停止来源：强制巡检同样被准入挡下，记 skipped 且不推进计数、不发 HTTP。
-        blocked = await _blocked_check_is_skipped_without_http(cookie_file, network, force=True)
-        assert blocked.status == failed.status
-        assert blocked.model_dump(exclude={"maintenance"}) == failed.model_dump(exclude={"maintenance"})
-        assert json.loads(_state(cookie_file).read_text())["consecutive_failures"] == 1
-        # 人工确认来源恢复后原序列继续：强制巡检累计第 2 次失败。
-        assert source_gate.resume()
+        network.reply(status=failed_status)
+    again = await cookie_session.check_cookie_session(OWNER, force=False)
+    assert again.status == failed.status
+    assert again.maintenance.history[0].outcome == ("restricted" if restricted_source else "skipped")
+    assert len(network.requests) == (2 if restricted_source else 1)
 
     network.reply(status=failed_status)
     forced = await cookie_session.check_cookie_session(OWNER, force=True)
     assert forced.status == failed.status
-    assert json.loads(_state(cookie_file).read_text())["consecutive_failures"] == 2
-    assert len(network.requests) == 2
-    assert source_gate.status().reason == ("restricted" if restricted_source else None)
+    assert len(network.requests) == (3 if restricted_source else 2)
 
     changed = cookie_file.stat().st_mtime_ns + 2_000_000_000
     os.utime(cookie_file, ns=(changed, changed))
-    assert cookie_session.get_cookie_session(OWNER).status == "pending"
-    if restricted_source:
-        assert source_gate.resume()
     network.reply()
     resumed = await cookie_session.check_cookie_session(OWNER, force=False)
     assert resumed.status == "valid"
-    assert json.loads(_state(cookie_file).read_text())["consecutive_failures"] == 0
-    assert len(network.requests) == 3
+    assert source_gate.status().reason == ("restricted" if restricted_source else None)
 
 
 async def test_probe_rejects_non_public_dns_before_opening_transport(cookie_file, network):
@@ -497,77 +481,11 @@ def test_registered_beat_task_obeys_owner_and_disabled_configuration(monkeypatch
     monkeypatch.setattr(settings, "ZJW_COOKIE_OWNER_ID", str(OWNER))
     network.reply(status=403)
     check_zjw_cookie_session_task.run()
-    check_zjw_cookie_session_task.run()
     assert len(network.requests) == 1
     assert json.loads(_state(cookie_file).read_text())["status"] == "restricted"
 
 
-async def test_transient_restricted_retries_after_cooldown_and_caps_at_three_attempts(
-    cookie_file, network,
-):
-    network.reply(status=403)
-    first = await cookie_session.check_cookie_session(OWNER, force=False)
-    assert first.status == "restricted"
-    assert len(network.requests) == 1
-
-    # 冷却期内重复定时触发不重复请求组卷网。
-    paused = await cookie_session.check_cookie_session(OWNER, force=False)
-    assert paused.model_dump(exclude={"maintenance"}) == first.model_dump(exclude={"maintenance"})
-    assert paused.maintenance.history[0].outcome == "skipped"
-    assert paused.maintenance.history[1:] == first.maintenance.history
-    assert len(network.requests) == 1
-
-    # 冷却期结束后自动重探；仍受限时累计到第 3 次后熔断。
-    # 来源受限已全局停止：冷却到期的定时巡检也先被挡成 skipped 不消耗请求，人工恢复后才真正重探。
-    for attempt in (2, 3):
-        state = json.loads(_state(cookie_file).read_text())
-        state["checked_at"] = (datetime.now(UTC) - timedelta(minutes=95)).isoformat()
-        _state(cookie_file).write_text(json.dumps(state))
-        blocked = await _blocked_check_is_skipped_without_http(cookie_file, network, force=False)
-        assert blocked.status == "restricted"
-        assert source_gate.resume()
-        network.reply(status=429)
-        retried = await cookie_session.check_cookie_session(OWNER, force=False)
-        assert retried.status == "restricted"
-        assert len(network.requests) == attempt
-
-    state = json.loads(_state(cookie_file).read_text())
-    assert state["consecutive_failures"] == 3
-    state["checked_at"] = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
-    _state(cookie_file).write_text(json.dumps(state))
-    paused = await cookie_session.check_cookie_session(OWNER, force=False)
-    assert paused.status == "restricted"
-    assert len(network.requests) == 3
-
-    # 人工验证码需本机操作，第 1 次即暂停定时重试；而瞬时受限在冷却后通过定时巡检即可自愈。
-    assert source_gate.resume()
-    network.reply("<html><body>请输入验证码</body></html>".encode(), status=200)
-    captcha = await cookie_session.check_cookie_session(OWNER, force=True)
-    assert captcha.status == "restricted"
-    assert len(network.requests) == 4
-    state = json.loads(_state(cookie_file).read_text())
-    state["checked_at"] = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
-    state["consecutive_failures"] = 1
-    _state(cookie_file).write_text(json.dumps(state))
-    assert source_gate.resume()
-    assert (await cookie_session.check_cookie_session(OWNER, force=False)).status == "restricted"
-    assert len(network.requests) == 4
-
-    network.reply(status=429)
-    await cookie_session.check_cookie_session(OWNER, force=True)
-    state = json.loads(_state(cookie_file).read_text())
-    state["checked_at"] = (datetime.now(UTC) - timedelta(minutes=95)).isoformat()
-    state["consecutive_failures"] = 1
-    _state(cookie_file).write_text(json.dumps(state))
-    network.reply()
-    assert source_gate.resume()
-    recovered = await cookie_session.check_cookie_session(OWNER, force=False)
-    assert recovered.status == "valid"
-    assert json.loads(_state(cookie_file).read_text())["consecutive_failures"] == 0
-    assert len(network.requests) == 6
-
-
-@pytest.mark.parametrize("source", ["manual", "login", "renew", "scheduled", "startup", "wake"])
+@pytest.mark.parametrize("source", ["manual", "login", "renew", "scheduled", "import"])
 async def test_retry_after_skips_probe_before_dns_http_and_state_write(cookie_file, network, source):
     source_gate.pause("300")
     network.reply()
@@ -639,7 +557,8 @@ async def test_pause_while_probe_waits_for_a_slot_is_skipped_without_http_or_sta
         assert network.dns == [("zujuan.xkw.com", 443)]
         assert not network.requests
 
-        source_gate.pause()
+        # 只有组卷网要求的等待时间会挡住排队中的检测。
+        source_gate.pause("300")
         blocked = await asyncio.wait_for(check, timeout=10)
         assert blocked.maintenance.history[0].outcome == "skipped"
         assert not network.requests
@@ -1050,35 +969,34 @@ async def test_captcha_or_invalid_credentials_fence_scheduled_retries(
     assert bad_cred_res.maintenance.history[0].outcome == "failed"
     assert "账号或密码" in (bad_cred_res.maintenance.history[0].reason or "")
 
-    # 凭据未修改前，再次定时触发被拦截不调用脚本。
+    # 凭据未修改前，再次定时触发被拦截不调用脚本；同一已失效文件不重复探测。
     await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
     assert calls == 2
 
-    # 更新凭据 mtime 后，重新允许自动续登；若连续普通失败 renew_failed 则遵守 6 小时冷却和 2 次熔断。
+    # 更新凭据 mtime 后重新允许自动续登；普通失败 renew_failed 后 1 小时内不再自动重试。
     new_cred_mtime = cred_file.stat().st_mtime_ns + 2_000_000_000
     os.utime(cred_file, ns=(new_cred_mtime, new_cred_mtime))
     outcomes.append(RenewalResult(outcome="failed", reason="renew_failed"))
     await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
     assert calls == 3
 
-    # 冷却期内不重试。
     await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
     assert calls == 3
 
-    # 越过 6 小时冷却后可第 2 次重试，第 2 次失败后达到上限 2 次熔断。
-    state = json.loads(_state(cookie_file).read_text())
-    state["renew_attempted_at"] = (datetime.now(UTC) - timedelta(hours=7)).isoformat()
-    _state(cookie_file).write_text(json.dumps(state))
-    outcomes.append(RenewalResult(outcome="failed", reason="renew_failed"))
-    await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
-    assert calls == 4
+    # 冷却结束后再次自动续登，没有失败次数上限。
+    assert len(network.requests) == 1
+    for attempt in (4, 5):
+        state = json.loads(_state(cookie_file).read_text())
+        state["renew_attempted_at"] = (datetime.now(UTC) - timedelta(minutes=61)).isoformat()
+        _state(cookie_file).write_text(json.dumps(state))
+        outcomes.append(RenewalResult(outcome="failed", reason="renew_failed"))
+        await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
+        assert calls == attempt
 
-    state = json.loads(_state(cookie_file).read_text())
-    assert state["renew_consecutive_failures"] == 2
-    state["renew_attempted_at"] = (datetime.now(UTC) - timedelta(hours=8)).isoformat()
-    _state(cookie_file).write_text(json.dumps(state))
-    await cookie_session.check_and_maybe_renew_cookie_session(OWNER, force=False)
-    assert calls == 4
+    # 手动续登不受冷却限制。
+    outcomes.append(RenewalResult(outcome="failed", reason="renew_failed"))
+    await cookie_session.renew_cookie_session(OWNER, force=True)
+    assert calls == 6
 
 
 async def test_renew_lock_blocks_overlapping_renewal_without_waiting(cookie_file, monkeypatch):
@@ -1316,9 +1234,7 @@ async def test_interactive_login_lifecycle_auth_and_single_flight(
             assert snapshot["reason"] is None
             assert load_cookie_jar(OWNER).header_for("zujuan.xkw.com") == f"user_token={RENEWED}"
             state = json.loads(_state(cookie_file).read_text())
-            assert state["consecutive_failures"] == 0
             assert state["reason"] is None
-            assert state["renew_consecutive_failures"] == 0
             history = snapshot["maintenance"]["history"]
             assert [(entry["action"], entry["source"], entry["outcome"])
                     for entry in history[:3]] == [
@@ -2104,20 +2020,13 @@ async def test_restricted_source_verifies_new_cookie_without_resuming_imports(co
     assert network.requests[-1].headers["cookie"] == f"user_token={RENEWED}"
     assert source_gate.status() == paused
     assert cookie_session.required_student_cookie_jar(OWNER).header_for("zujuan.xkw.com") == f"user_token={RENEWED}"
-    for kind in ("page", "image", "json", "probe"):
+    for kind in ("page", "image", "json"):
         with pytest.raises(source_gate.SourcePaused):
             async with source_gate.request_slot(kind, interval=0):
                 pytest.fail("验证登录态不得顺便解锁采集")
-    await cookie_session.check_cookie_session(OWNER, force=False, source="scheduled")
+    # 导入前检测复用刚完成的结果，不再访问组卷网。
+    await cookie_session.check_cookie_session(OWNER, force=False, source="import")
     assert len(network.requests) == 2
-
-
-@pytest.mark.parametrize("source", ["startup", "wake"])
-async def test_restricted_source_does_not_probe_on_worker_restart(cookie_file, network, source):
-    source_gate.pause()
-    checked = await cookie_session.check_cookie_session(OWNER, force=False, source=source)
-    assert checked.maintenance.history[0].outcome == "skipped"
-    assert not network.dns and not network.requests
 
 
 async def test_recovery_probe_respects_new_retry_after(cookie_file, network):
@@ -2232,13 +2141,9 @@ def _publish_new_cookie(path, value=RENEWED):
     os.utime(path, ns=(newer, newer))
 
 
-async def test_import_and_background_share_one_check_for_new_version(cookie_file, network, monkeypatch):
+async def test_concurrent_import_refreshes_share_one_check(cookie_file, network, monkeypatch):
+    """同批多个任务同时开始时只发一次探测，其余在锁冲突时直接返回，随后各自严格读取。"""
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
-    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_RENEW_ENABLED", True)
-    network.reply()
-    await cookie_session.run_background_check(OWNER, source="startup")
-    _publish_new_cookie(cookie_file)
-    assert cookie_session.pending_cookie_update() is not None
     entered, release = asyncio.Event(), asyncio.Event()
     original = network.send
 
@@ -2249,90 +2154,139 @@ async def test_import_and_background_share_one_check_for_new_version(cookie_file
 
     monkeypatch.setattr(network, "send", slow_probe)
     network.reply(headers=[("Set-Cookie", "user_token=rotated; Path=/; Secure")])
-    first = asyncio.create_task(cookie_session.ensure_current_cookie_checked(OWNER))
+    first = asyncio.create_task(cookie_session.refresh_cookie_for_import(OWNER))
     try:
         await asyncio.wait_for(entered.wait(), 5)
-        others = [asyncio.create_task(cookie_session.ensure_current_cookie_checked(OWNER)) for _ in range(5)]
-        others.append(asyncio.create_task(cookie_session.run_background_check(OWNER, source="update")))
-        await asyncio.sleep(0)
-        assert not any(task.done() for task in others)
+        others = [asyncio.create_task(cookie_session.refresh_cookie_for_import(OWNER)) for _ in range(5)]
+        await asyncio.wait_for(asyncio.gather(*others), 5)
     finally:
         release.set()
-    await asyncio.wait_for(asyncio.gather(first, *others), 5)
-    await cookie_session.run_background_check(OWNER, source="scheduled")
-    assert len(network.requests) == 2
-    assert network.requests[-1].headers["cookie"] == f"user_token={RENEWED}"
-    assert cookie_session.required_student_cookie_jar(OWNER).header_for("zujuan.xkw.com") == "user_token=rotated"
-    assert cookie_session.pending_cookie_update() is None
-    checks = [h for h in cookie_session.get_cookie_session(OWNER).maintenance.history if h.source == "update"]
-    assert [(h.action, h.outcome) for h in checks] == [("check", "valid")]
+    await asyncio.wait_for(first, 5)
+    await cookie_session.refresh_cookie_for_import(OWNER)
+    assert len(network.requests) == 1
+    assert cookie_session.required_student_cookie_jar(OWNER).header_for("zujuan.xkw.com") == (
+        "user_token=rotated; stale=old"
+    )
+
+
+async def test_import_refresh_waits_for_renewal_started_by_another_job(cookie_file, network, monkeypatch):
+    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
+    network.reply()
+    await cookie_session.check_cookie_session(OWNER, force=True)
+    lock_file = cookie_file.with_name(cookie_file.name + ".renew.lock")
+    lock_file.touch(mode=0o600)
+    handle = lock_file.open("rb+")
+    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    async def finish_renewal():
+        await asyncio.sleep(0.3)
+        handle.close()
+
+    releaser = asyncio.create_task(finish_renewal())
+    started = time.monotonic()
+    await asyncio.wait_for(cookie_session.refresh_cookie_for_import(OWNER), 5)
+    await releaser
+    assert time.monotonic() - started >= 0.3
+    assert len(network.requests) == 1
 
 
 @pytest.mark.parametrize(("status", "expected"), [(401, "expired"), (503, "pending"), (429, "restricted")])
-async def test_import_checks_each_failed_version_once_without_renewal(cookie_file, network, monkeypatch, status, expected):
+async def test_import_refresh_reuses_recent_result_and_never_downgrades(cookie_file, network, monkeypatch, status, expected):
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
-    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_RENEW_ENABLED", True)
-    monkeypatch.setattr(cookie_session, "run_zjw_cookie_renewal", lambda **kw: pytest.fail("不应触发密码续登"))
     network.reply(status=status)
     for _ in range(3):
-        await cookie_session.ensure_current_cookie_checked(OWNER)
+        await cookie_session.refresh_cookie_for_import(OWNER)
         with pytest.raises(ZjwCookieError):
             cookie_session.required_student_cookie_jar(OWNER)
     assert len(network.requests) == 1
     assert cookie_session.get_cookie_session(OWNER).status == expected
-    assert cookie_session.pending_cookie_update() is None
     assert source_gate.restricted() == (status == 429)
 
+    # 超过 10 分钟后再次检测；已失效的同一文件不会自行恢复，不再访问。
+    state = json.loads(_state(cookie_file).read_text())
+    state["checked_at"] = (datetime.now(UTC) - timedelta(minutes=11)).isoformat()
+    _state(cookie_file).write_text(json.dumps(state))
+    if status != 401:
+        network.reply()
+    await cookie_session.refresh_cookie_for_import(OWNER)
+    assert len(network.requests) == (1 if status == 401 else 2)
+    assert cookie_session.get_cookie_session(OWNER).status == ("expired" if status == 401 else "valid")
 
-async def test_update_check_respects_scope_switch_and_restriction(cookie_file, network, monkeypatch):
-    await cookie_session.ensure_current_cookie_checked(OWNER)
-    assert cookie_session.pending_cookie_update() is None
+
+async def test_import_refresh_respects_scope_switch_and_only_waits_for_retry_after(cookie_file, network, monkeypatch):
+    await cookie_session.refresh_cookie_for_import(OWNER)
     reason = cookie_session.get_cookie_session(OWNER).reason
     assert "自动检测已关闭" in reason and "立即检测" in reason
+    assert not network.requests
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
     reason = cookie_session.get_cookie_session(OWNER).reason
-    assert "将自动核验" in reason and "导入前也会检查" in reason
-    await cookie_session.ensure_current_cookie_checked(OTHER_ADMIN)
-    await cookie_session.ensure_current_cookie_checked(None)
+    assert "定时任务和每次导入前都会自动检测" in reason
+    await cookie_session.refresh_cookie_for_import(OTHER_ADMIN)
+    await cookie_session.refresh_cookie_for_import(None)
+    assert not network.requests
+
     source_gate.pause("120")
     paused = source_gate.status()
-    await cookie_session.ensure_current_cookie_checked(OWNER)
-    assert cookie_session.pending_cookie_update() is None
-    reason = cookie_session.get_cookie_session(OWNER).reason
-    assert "自动补检暂缓" in reason and "等待期结束" in reason
-    assert source_gate.status().revision == paused.revision
+    await cookie_session.refresh_cookie_for_import(OWNER)
+    assert "等待" in cookie_session.get_cookie_session(OWNER).maintenance.history[0].reason
     assert not network.dns and not network.requests and not _state(cookie_file).exists()
+
+    # 等待期结束后即使采集仍暂停，也照常检测；检测不会恢复采集。
     monkeypatch.setattr(source_gate, "_now", lambda: time.time() + 130)
-    await cookie_session.ensure_current_cookie_checked(OWNER)
-    reason = cookie_session.get_cookie_session(OWNER).reason
-    assert "检测登录态不会恢复采集" in reason and "等待期结束" not in reason
-    assert not network.dns and source_gate.restricted()
-    assert source_gate.resume()
     network.reply()
-    await cookie_session.ensure_current_cookie_checked(OWNER)
+    await cookie_session.refresh_cookie_for_import(OWNER)
     assert len(network.requests) == 1
     assert cookie_session.required_student_cookie_jar(OWNER) is not None
+    assert source_gate.restricted()
+    assert source_gate.status().revision == paused.revision
 
 
-async def test_new_cookie_after_captcha_still_needs_human_confirmation(cookie_file, network, monkeypatch):
+async def test_paused_source_without_retry_after_still_auto_renews(cookie_file, network, monkeypatch):
+    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
+    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_RENEW_ENABLED", True)
+    calls = []
+
+    def fake_renew(*, cookie_path, credentials_path, profile_dir):
+        calls.append(cookie_path)
+        _publish_new_cookie(cookie_path)
+        cookie_path.chmod(0o600)
+        return RenewalResult(outcome="renewed_from_profile")
+
+    monkeypatch.setattr(cookie_session, "run_zjw_cookie_renewal", fake_renew)
+    source_gate.pause()
+    network.reply(status=401)
+    network.reply()
+    await cookie_session.refresh_cookie_for_import(OWNER)
+    assert calls == [cookie_file]
+    assert cookie_session.required_student_cookie_jar(OWNER).header_for("zujuan.xkw.com") == f"user_token={RENEWED}"
+    assert source_gate.restricted()
+
+
+async def test_new_cookie_after_captcha_is_checked_but_same_file_waits_for_human(cookie_file, network, monkeypatch):
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
     network.reply("<html><body>请输入验证码</body></html>".encode())
-    await cookie_session.ensure_current_cookie_checked(OWNER)
+    await cookie_session.refresh_cookie_for_import(OWNER)
     assert source_gate.restricted()
-    _publish_new_cookie(cookie_file)
-    assert source_gate.resume()
-    await cookie_session.ensure_current_cookie_checked(OWNER)
+    state = json.loads(_state(cookie_file).read_text())
+    state["checked_at"] = (datetime.now(UTC) - timedelta(minutes=11)).isoformat()
+    _state(cookie_file).write_text(json.dumps(state))
+    await cookie_session.refresh_cookie_for_import(OWNER)
     assert "人工完成验证" in cookie_session.get_cookie_session(OWNER).reason
-    assert cookie_session.pending_cookie_update() is None
     assert cookie_session.student_cookie_jar(OWNER) is None
     assert len(network.requests) == 1
+
+    _publish_new_cookie(cookie_file)
+    network.reply()
+    await cookie_session.refresh_cookie_for_import(OWNER)
+    assert len(network.requests) == 2
+    assert cookie_session.student_cookie_jar(OWNER) is not None
 
 
 @pytest.mark.parametrize("legacy", [False, True])
 async def test_replaced_cookie_cannot_inherit_old_validity_even_at_same_mtime(cookie_file, network, monkeypatch, legacy):
     monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
     network.reply()
-    await cookie_session.ensure_current_cookie_checked(OWNER)
+    await cookie_session.refresh_cookie_for_import(OWNER)
     if legacy:
         old = json.loads(_state(cookie_file).read_text())
         del old["cookie_version"]
@@ -2344,113 +2298,76 @@ async def test_replaced_cookie_cannot_inherit_old_validity_even_at_same_mtime(co
     os.utime(replacement, ns=(stamp, stamp))
     replacement.replace(cookie_file)
     assert cookie_session.student_cookie_jar(OWNER) is None
-    assert cookie_session.pending_cookie_update() is not None
     network.reply()
-    await cookie_session.ensure_current_cookie_checked(OWNER)
+    await cookie_session.refresh_cookie_for_import(OWNER)
     assert len(network.requests) == 2
     assert network.requests[-1].headers["cookie"] == f"user_token={RENEWED}"
-    assert cookie_session.pending_cookie_update() is None
+    assert cookie_session.student_cookie_jar(OWNER) is not None
 
 
-@pytest.mark.parametrize("rotate_at", ["before_check", "probe_slot", "after_check", "page_slot", "twice"])
-async def test_student_page_only_sends_verified_version_outside_probe_slot(
-    cookie_file, network, monkeypatch, rotate_at,
-):
+@pytest.mark.parametrize("verified", [True, False])
+async def test_student_page_reads_cookie_after_page_slot_admission(cookie_file, network, monkeypatch, verified):
+    """排队期间写入的新文件：已核验则直接使用，未核验则失败，绝不发送旧凭据或匿名访问。"""
     from app.services.zjw import question_fetch, question_llm
     from tests.test_zjw_fetch_resilience import _FakeResolver
 
-    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
+    network.reply()
+    await cookie_session.check_cookie_session(OWNER, force=True)
     slot = source_gate.request_slot
-    pages = 0
-    inside = []
     seen = []
-    checks = 0
-    if rotate_at != "probe_slot":
-        network.reply()
-        await cookie_session.ensure_current_cookie_checked(OWNER)
-        network.requests.clear()
-    if rotate_at == "before_check":
-        _publish_new_cookie(cookie_file)
 
     @asynccontextmanager
-    async def rotate_in_slot(kind, **kwargs):
-        nonlocal pages
-        async with slot(kind, **kwargs):
-            assert not inside
-            inside.append(kind)
-            try:
-                if kind == "page":
-                    pages += 1
-                    if rotate_at == "twice" or (rotate_at == "page_slot" and pages == 1):
-                        _publish_new_cookie(cookie_file, RENEWED if pages == 1 else "third")
-                if kind == "probe" and rotate_at == "probe_slot" and cookie_file.read_text().startswith(f"user_token={ORIGINAL}"):
-                    _publish_new_cookie(cookie_file)
-                yield
-            finally:
-                inside.pop()
-
-    async def check():
-        nonlocal checks
-        checks += 1
-        assert not inside
-        await cookie_session.ensure_current_cookie_checked(OWNER)
-        if rotate_at == "after_check" and checks == 1:
+    async def rotate_before_admission(kind, **kwargs):
+        if kind == "page":
             _publish_new_cookie(cookie_file)
+            if verified:
+                network.reply()
+                await cookie_session.check_cookie_session(OWNER, force=True)
+        async with slot(kind, **kwargs):
+            yield
 
     def page(request):
         seen.append(request.headers.get("cookie"))
         return httpx.Response(200, text='<div class="tk-quest-item">1. 题目</div>', headers={"content-type": "text/html"})
 
-    monkeypatch.setattr(source_gate, "request_slot", rotate_in_slot)
-    network.reply()
+    monkeypatch.setattr(source_gate, "request_slot", rotate_before_admission)
     fetcher = question_fetch.QuestionFetcher(
         resolver=_FakeResolver(), transport=httpx.MockTransport(page),
         page_interval=lambda: 0, share_challenge_cookies=False,
     )
-    fetcher.student_cookie_check = check
     fetcher.student_cookie_reader = lambda: question_llm._student_cookie_for(OWNER)
     request = fetcher._html("https://zujuan.xkw.com/11p12345.html", None, paper=True)
-    if rotate_at == "twice":
+    if verified:
+        await request
+        assert seen == [f"user_token={RENEWED}"]
+    else:
         with pytest.raises(question_llm.ImportStageError) as exc:
             await request
         assert exc.value.code == "ZJW_COOKIE_UNAVAILABLE"
-        assert not seen and pages == 2
-    else:
-        await request
-        assert seen == [f"user_token={RENEWED}"]
-    assert len(network.requests) == 1
-    assert network.requests[0].headers["cookie"] == f"user_token={RENEWED}"
-    assert not inside and not source_gate.paused()
+        assert not seen
 
 
-def test_student_image_check_scoped_to_real_main_host_requests(cookie_file, network, monkeypatch):
+def test_student_cookie_is_sent_only_to_main_host(cookie_file, network):
     from app.services.zjw import question_fetch, question_llm
     from tests.test_zjw_fetch_resilience import _FakeResolver, _PNG_1X1
 
-    monkeypatch.setattr(settings, "ZJW_COOKIE_AUTO_CHECK_ENABLED", True)
     seen = []
-    checks = []
 
     def image(request):
         seen.append((request.url.host, request.headers.get("cookie")))
         return httpx.Response(200, content=_PNG_1X1, headers={"content-type": "image/png"})
 
-    async def check():
-        checks.append(True)
-        await cookie_session.ensure_current_cookie_checked(OWNER)
-
+    network.reply()
+    asyncio.run(cookie_session.check_cookie_session(OWNER, force=True))
     fetcher = question_fetch.QuestionFetcher(resolver=_FakeResolver(), transport=httpx.MockTransport(image))
-    fetcher.student_cookie_check = check
     fetcher.student_cookie_reader = lambda: question_llm._student_cookie_for(OWNER)
     cdn = "https://staticzujuan.xkw.com/quesimg/Upload/formula/cached.png"
     assert fetcher.fetch_image(cdn, None) == _PNG_1X1
     assert fetcher.fetch_image(cdn, None) == _PNG_1X1
-    assert not checks and not network.requests
     assert seen == [("staticzujuan.xkw.com", None)]
-    network.reply()
     assert fetcher.fetch_image("https://zujuan.xkw.com/a.png", None) == _PNG_1X1
-    assert len(network.requests) == len(checks) == 1
     assert seen[-1] == ("zujuan.xkw.com", f"user_token={ORIGINAL}; stale=old")
+    assert len(network.requests) == 1
 
 
 @pytest.mark.parametrize("expire_at", ["admission", "retry"])
