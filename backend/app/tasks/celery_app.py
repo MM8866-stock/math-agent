@@ -160,6 +160,7 @@ celery_app = Celery(
         "app.tasks.textbook_tasks",
         "app.tasks.question_processing_tasks",
         "app.tasks.paper_composer_tasks",
+        "app.tasks.learning_tasks",
         "app.tasks.zjw_cookie_tasks",
         "app.tasks.zjw_solution_backfill_tasks",
     ],
@@ -218,6 +219,10 @@ def build_beat_schedule(
         "cleanup-expired-composer-previews": {
             "task": "app.tasks.paper_composer_tasks.cleanup_expired_previews",
             "schedule": 3600.0,
+        },
+        "reconcile-learning-runs": {
+            "task": "app.tasks.reconcile_learning_runs",
+            "schedule": 60.0,
         },
         "tick-zjw-solution-backfill": {
             "task": "app.tasks.tick_zjw_solution_backfill",

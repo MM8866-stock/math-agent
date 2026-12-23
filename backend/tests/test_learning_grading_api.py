@@ -156,7 +156,7 @@ async def test_invalid_upload_failure_and_timeout_do_not_create_an_exam(client, 
     run = (await client.get(url)).json()
     assert run["status"] == "failed" and "private-output" not in run["error"]
     await db_session.execute(update(LearningGrading).where(LearningGrading.id == UUID(run["id"])).values(
-        created_at=datetime.now(timezone.utc) - timedelta(hours=1), error=None, status="processing",
+        started_at=datetime.now(timezone.utc) - timedelta(hours=1), error=None, status="processing",
     ))
     await db_session.commit()
     expired = (await client.get(url)).json()

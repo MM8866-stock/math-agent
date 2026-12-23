@@ -83,14 +83,29 @@ class LearningTask(_Record, Base):
     review_total: Mapped[int | None]
 
 
+GRADING_STATUSES = ("uploading", "submitted", "queued", "processing", "ready", "failed", "returned", "confirmed")
+# 只用于学生端上传：上传中、待老师处理、排队、被退回。
+STUDENT_ONLY_STATUSES = ("uploading", "submitted", "queued", "returned")
+
+
+def _in(values: tuple[str, ...]) -> str:
+    return "(" + ",".join(f"'{value}'" for value in values) + ")"
+
+
 class LearningGrading(_Record, Base):
-    """私有批改快照。只保存结构化题目，不保存学生原件或图像。"""
+    """私有批改快照。教师上传不保存原件；学生端照片存放在磁盘照片目录，数据库只存结构化结果。"""
 
     __tablename__ = "learning_gradings"
     __table_args__ = (
         UniqueConstraint("student_id", "request_id", name="uq_learning_grading_request"),
         UniqueConstraint("exam_id", name="uq_learning_grading_exam"),
-        CheckConstraint("status IN ('processing','ready','failed','confirmed')", name="ck_learning_grading_status"),
+        CheckConstraint(f"status IN {_in(GRADING_STATUSES)}", name="ck_learning_grading_status"),
+        CheckConstraint(f"status NOT IN {_in(STUDENT_ONLY_STATUSES)} OR work_kind IS NOT NULL",
+                        name="ck_learning_grading_student_state"),
+        CheckConstraint("status <> 'processing' OR started_at IS NOT NULL", name="ck_learning_grading_started"),
+        CheckConstraint("published_at IS NULL OR (work_kind IS NOT NULL AND status IN ('ready','confirmed'))",
+                        name="ck_learning_grading_published"),
+        CheckConstraint("(status = 'returned') = (return_note IS NOT NULL)", name="ck_learning_grading_returned"),
         CheckConstraint("(status = 'confirmed') = (exam_id IS NOT NULL)", name="ck_learning_grading_exam"),
         CheckConstraint("(status = 'failed') = (error IS NOT NULL)", name="ck_learning_grading_error"),
         CheckConstraint("jsonb_typeof(items) = 'array' AND (jsonb_array_length(items) > 0) = "
@@ -98,6 +113,7 @@ class LearningGrading(_Record, Base):
         Index("idx_learning_grading_student", "student_id", "created_at"),
         Index("uq_learning_grading_active", "student_id", unique=True, postgresql_where=text("status = 'processing'")),
         Index("idx_learning_grading_paper", "paper_id"),
+        Index("idx_learning_grading_queue", "student_id", "created_at", postgresql_where=text("status = 'queued'")),
         CheckConstraint("(work_kind IS NULL AND work_date IS NULL AND work_title IS NULL) OR "
                         "(work_kind IN ('homework', 'test') AND work_date IS NOT NULL AND paper_id IS NULL)",
                         name="ck_learning_grading_work"),
@@ -118,6 +134,11 @@ class LearningGrading(_Record, Base):
     work_kind: Mapped[str | None] = mapped_column(String(12))
     work_date: Mapped[date | None]
     work_title: Mapped[str | None] = mapped_column(String(120))
+    # 开始调用模型的时间，超时从此起算；排队等待不计入。
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 老师审核后发布给学生端的时间，未发布时学生看不到逐题结果。
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    return_note: Mapped[str | None] = mapped_column(String(300))
 
 
 class GradingReceipt(Base):

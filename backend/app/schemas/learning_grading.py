@@ -15,7 +15,7 @@ class GradingSummary(BaseModel):
 
     id: UUID
     version: int
-    status: Literal["processing", "ready", "failed", "confirmed"]
+    status: Literal["uploading", "submitted", "queued", "processing", "ready", "failed", "returned", "confirmed"]
     paper_id: UUID | None
     paper_title: str | None
     exam_id: UUID | None
@@ -26,6 +26,8 @@ class GradingSummary(BaseModel):
     work_kind: Literal["homework", "test"] | None
     work_date: date | None
     work_title: str | None
+    published_at: datetime | None
+    return_note: str | None
 
 
 class GradingRun(GradingSummary):
@@ -63,3 +65,21 @@ class Confirmation(BaseModel):
     subject: Subject
     category: Label = Field(max_length=40)
     exam_date: Day
+
+
+class ReturnWork(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: Version
+    note: Label = Field(max_length=300)
+
+
+class VersionOnly(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: Version
+
+
+class PendingWorks(BaseModel):
+    student_id: UUID
+    count: int

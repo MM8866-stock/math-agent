@@ -122,7 +122,7 @@ async def delete_student(db: AsyncSession, owner_id: UUID, student_id: UUID, ver
     _check_version(student, version)
     if await db.scalar(select(LearningGrading.id).where(
         LearningGrading.student_id == student_id, LearningGrading.status == "processing",
-        LearningGrading.created_at > datetime.now(timezone.utc) - GRADING_MAX_AGE,
+        LearningGrading.started_at > datetime.now(timezone.utc) - GRADING_MAX_AGE,
     )):
         raise BusinessError(ErrorCode.RESOURCE_IN_USE, "答卷正在识别，请在识别结束后再删除学生")
     await db.delete(student)

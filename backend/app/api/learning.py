@@ -13,9 +13,11 @@ from app.schemas.learning import (
     Exam, ExamInput, ExamUpdate, Student, StudentDetail, StudentInput, StudentUpdate,
     Task, TaskInput, TaskUpdate,
 )
-from app.schemas.learning_grading import Confirmation, GradingRun, GradingSummary, Revision
+from app.schemas.learning_grading import (
+    Confirmation, GradingRun, GradingSummary, PendingWorks, ReturnWork, Revision, VersionOnly,
+)
 from app.schemas.learning_portal import AccessCode
-from app.services import learning, learning_grading, learning_portal
+from app.services import learning, learning_grading, learning_portal, learning_sheet_store
 
 
 def _private(response: Response) -> None:
@@ -50,8 +52,12 @@ async def replace_student(student_id: UUID, body: StudentUpdate, actor: Actor, d
 
 
 @router.delete("/students/{student_id}", status_code=204)
-async def remove_student(student_id: UUID, version: DeleteVersion, actor: Actor, db: Db) -> None:
+async def remove_student(
+    student_id: UUID, version: DeleteVersion, actor: Actor, db: Db, background: BackgroundTasks,
+) -> None:
     await learning.delete_student(db, actor.user_id, student_id, version)
+    # 事务提交后再删照片目录；失败留下的目录由对账清理。
+    background.add_task(learning_sheet_store.remove_student, student_id)
 
 
 @router.post("/students/{student_id}/access-code", status_code=201)
@@ -151,5 +157,42 @@ async def confirm_grading(student_id: UUID, run_id: UUID, body: Confirmation, ac
 
 
 @router.delete("/students/{student_id}/gradings/{run_id}", status_code=204)
-async def discard_grading(student_id: UUID, run_id: UUID, version: DeleteVersion, actor: Actor, db: Db) -> None:
-    await learning_grading.discard(db, actor.user_id, student_id, run_id, version)
+async def discard_grading(
+    student_id: UUID, run_id: UUID, version: DeleteVersion, actor: Actor, db: Db, background: BackgroundTasks,
+) -> None:
+    await learning_grading.discard(db, actor.user_id, student_id, run_id, version, background)
+
+
+@router.get("/pending-works")
+async def pending_works(actor: Actor, db: Db) -> list[PendingWorks]:
+    """各学生已提交、等待老师批改的上传份数。"""
+    return await learning_grading.pending_counts(db, actor.user_id)
+
+
+@router.post("/students/{student_id}/gradings/{run_id}/grade", status_code=202)
+async def grade_work(
+    student_id: UUID, run_id: UUID, body: VersionOnly, actor: Actor, db: Db, background: BackgroundTasks,
+) -> GradingRun:
+    """学生上传进入排队批改，事务提交后才投递任务。可重复触发，每次调用一次模型。"""
+    return await learning_grading.grade(db, actor.user_id, student_id, run_id, body.version, background)
+
+
+@router.post("/students/{student_id}/gradings/{run_id}/publish")
+async def publish_work(student_id: UUID, run_id: UUID, body: VersionOnly, actor: Actor, db: Db) -> GradingRun:
+    return await learning_grading.publish(db, actor.user_id, student_id, run_id, body.version)
+
+
+@router.delete("/students/{student_id}/gradings/{run_id}/publish")
+async def withdraw_work(student_id: UUID, run_id: UUID, version: DeleteVersion, actor: Actor, db: Db) -> GradingRun:
+    return await learning_grading.withdraw(db, actor.user_id, student_id, run_id, version)
+
+
+@router.post("/students/{student_id}/gradings/{run_id}/return")
+async def return_work(student_id: UUID, run_id: UUID, body: ReturnWork, actor: Actor, db: Db) -> GradingRun:
+    return await learning_grading.return_work(db, actor.user_id, student_id, run_id, body)
+
+
+@router.get("/students/{student_id}/gradings/{run_id}/pages")
+async def work_pages(student_id: UUID, run_id: UUID, actor: Actor, db: Db) -> list[str]:
+    """学生端留存的照片，按页序返回 JPEG data URL。"""
+    return await learning_grading.stored_pages(db, actor.user_id, student_id, run_id)

@@ -1,14 +1,19 @@
-"""答卷草稿与成绩确认。文件仅在本次请求和进程内任务中使用，不进入共享题库。"""
+"""答卷草稿与成绩确认，不进入共享题库。
+
+教师上传的文件只在本次请求和进程内任务中使用。学生端照片留存在磁盘，由老师触发
+Celery 批改任务，审核后发布给学生或退回。
+"""
 
 import asyncio
-from datetime import date, datetime, timezone
+import base64
+from datetime import datetime, timezone
 import hashlib
 import json
 import logging
 from uuid import UUID
 
 from fastapi import BackgroundTasks, Request
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -16,18 +21,28 @@ from app.database import AsyncSessionLocal
 from app.models.learning import GradingReceipt, LearningExam, LearningGrading, LearningStudent
 from app.models.paper import Paper
 from app.schemas.learning import ExamInput, Score
-from app.schemas.learning_grading import Confirmation, GradeEdit, GradingRun, GradingSummary, Revision
+from app.schemas.learning_grading import (
+    Confirmation, GradeEdit, GradingRun, GradingSummary, PendingWorks, ReturnWork, Revision,
+)
 from app.schemas.learning_grading_items import GradeItem
-from app.services import learning, learning_vision
+from app.services import learning, learning_sheet_store as sheet_store, learning_vision
 from app.services.learning_grading_rules import grade_items, paper_questions, regrade_item
 from app.services.learning_vision_pages import MAX_SHEET_BYTES
 from app.services.settings.usage_accounting import model_task
+from app.tasks.celery_app import celery_app
 from app.utils.errors import BusinessError, ErrorCode
 
 logger = logging.getLogger(__name__)
+GRADE_TASK = "app.tasks.grade_learning_run"
 SHEET_MEDIA = {"pdf": "application/pdf", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg"}
 # 尚未返回模型结果时进程意外退出，原图不可恢复。到期明确提示重新上传，不自动再次计费。
 _INTERRUPTED = "识别已中断或超时。原件未保留，未自动重试，请核对调用记录后重新上传。"
+# 学生端照片留存在磁盘，超时后由老师决定是否再次批改。
+_INTERRUPTED_STORED = "识别已中断或超时，未自动重试。照片已保留，可核对调用记录后再次开始批改。"
+
+
+def interrupted_message(run: LearningGrading) -> str:
+    return _INTERRUPTED_STORED if run.work_kind else _INTERRUPTED
 
 
 def _invalid(message: str) -> BusinessError:
@@ -35,14 +50,14 @@ def _invalid(message: str) -> BusinessError:
 
 
 def _expired(run: LearningGrading) -> bool:
-    return run.status == "processing" and run.created_at + learning.GRADING_MAX_AGE <= datetime.now(timezone.utc)
+    return run.status == "processing" and run.started_at + learning.GRADING_MAX_AGE <= datetime.now(timezone.utc)
 
 
 def _view(run: LearningGrading, exam_name: str | None = None, *, summary: bool = False):
     result = (GradingSummary if summary else GradingRun).model_validate(run)
     result.exam_name = exam_name
     if _expired(run):
-        result.status, result.error = "failed", _INTERRUPTED
+        result.status, result.error = "failed", interrupted_message(run)
     return result
 
 
@@ -156,13 +171,9 @@ async def start(
 
 async def create_run(
     db: AsyncSession, owner_id: UUID, student_id: UUID, request_id: UUID, paper_id: UUID | None,
-    digest: str, pages: list[str], background: BackgroundTasks, *,
-    work_kind: str | None = None, work_date: date | None = None, work_title: str | None = None,
+    digest: str, pages: list[str], background: BackgroundTasks,
 ) -> GradingRun:
-    """教师上传与学生端共用：锁档案后做幂等、单学生单任务和计费回执判断，提交后再识别。
-
-    作业种类、日期和标题只由学生端填写，学生端不关联标准卷，数据库约束保证两者互斥。
-    """
+    """教师上传：锁档案后做幂等、单学生单任务和计费回执判断，提交后在本进程内识别一次。"""
     student = await learning._owned_student(db, owner_id, student_id)
     existing = (await db.execute(_query(student_id).where(LearningGrading.request_id == request_id))).one_or_none()
     if existing:
@@ -177,7 +188,7 @@ async def create_run(
     if active:
         if not _expired(active):
             raise BusinessError(ErrorCode.RESOURCE_IN_USE, "该学生已有答卷正在识别，请稍后查看")
-        active.status, active.error = "failed", _INTERRUPTED
+        active.status, active.error = "failed", interrupted_message(active)
         active.version += 1
         await db.flush()
 
@@ -187,7 +198,7 @@ async def create_run(
         student_id=student_id, request_id=request_id, request_hash=digest, paper_id=paper_id,
         paper_title=title, paper_fingerprint=_fingerprint(questions) if paper_id else None,
         status="processing" if pages else "ready", page_count=len(pages), items=items,
-        work_kind=work_kind, work_date=work_date, work_title=work_title,
+        started_at=datetime.now(timezone.utc) if pages else None,
     )
     student.version += 1
     if pages:
@@ -201,40 +212,53 @@ async def create_run(
 
 
 async def _analyze(run_id: UUID, student_id: UUID, owner_id: UUID, pages: list[str], questions: list[dict]) -> None:
-    error = None
-    items = []
+    items, error = await recognize(run_id, pages, questions, stored=False)
+    await finish(AsyncSessionLocal, run_id, student_id, owner_id, items, error)
+
+
+async def recognize(
+    run_id: UUID, pages: list[str], questions: list[dict], *, stored: bool,
+) -> tuple[list[dict], str | None]:
+    """调用一次主视觉模型，返回逐题结果或可展示的失败原因，不重试。"""
     try:
         with model_task(run_id):
             async with asyncio.timeout(learning.GRADING_MAX_AGE.total_seconds()):
                 recognized = await learning_vision.analyze_sheet(pages, questions)
-        items = [item.model_dump() for item in grade_items(questions, recognized, len(pages))]
+        return [item.model_dump() for item in grade_items(questions, recognized, len(pages))], None
     except BusinessError as exc:
         # 不转发供应商报文、模型输出或凭据。
-        error = _failure_message(exc)
+        return [], _failure_message(exc, stored=stored)
     except TimeoutError:
-        error = _INTERRUPTED
+        return [], _INTERRUPTED_STORED if stored else _INTERRUPTED
     except Exception as exc:
         logger.warning("Answer sheet failed run=%s error_type=%s", run_id, type(exc).__name__)
-        error = "识别未完成。没有写入成绩，请检查模型服务和答卷格式。"
-    async with AsyncSessionLocal.begin() as db:
+        return [], "识别未完成。没有写入成绩，请检查模型服务和答卷格式。"
+
+
+async def finish(
+    session_factory, run_id: UUID, student_id: UUID, owner_id: UUID, items: list[dict], error: str | None,
+) -> bool:
+    """只覆盖仍在批改且未超时的记录；记录已被删除、超时判失败或重新排队时丢弃本次结果。"""
+    async with session_factory.begin() as db:
         student = await db.scalar(select(LearningStudent).where(
             LearningStudent.id == student_id, LearningStudent.owner_id == owner_id,
         ).with_for_update())
         if student is None:
-            return
+            return False
         changed = await db.scalar(update(LearningGrading).where(
             LearningGrading.id == run_id, LearningGrading.student_id == student_id,
             LearningGrading.status == "processing",
-            LearningGrading.created_at > datetime.now(timezone.utc) - learning.GRADING_MAX_AGE,
+            LearningGrading.started_at > datetime.now(timezone.utc) - learning.GRADING_MAX_AGE,
         ).values(status="failed" if error else "ready", items=items, error=error,
                  version=LearningGrading.version + 1).returning(LearningGrading.id))
         if changed:
             student.version += 1
+        return changed is not None
 
 
-def _failure_message(exc: BusinessError) -> str:
+def _failure_message(exc: BusinessError, *, stored: bool) -> str:
     if exc.code in (ErrorCode.UPSTREAM_TIMEOUT, ErrorCode.PARSE_TIMEOUT):
-        return _INTERRUPTED
+        return _INTERRUPTED_STORED if stored else _INTERRUPTED
     if exc.code in (ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, ErrorCode.MODEL_NOT_CONFIGURED,
                      ErrorCode.CONFIG_DISABLED, ErrorCode.CONFIG_UNAVAILABLE, ErrorCode.VERSION_CONFLICT):
         return "主视觉模型不可用或配置已变更，请在模型服务中心检查后再上传。"
@@ -318,10 +342,115 @@ async def confirm(db, owner_id, student_id, run_id, body: Confirmation) -> Gradi
     return _view(run, exam.name)
 
 
-async def discard(db, owner_id, student_id, run_id, version) -> None:
+# 老师可删除的状态。批改中的记录要等结束或超时，已确认的随考试成绩一起删除。
+_DISCARDABLE = ("uploading", "submitted", "queued", "ready", "failed", "returned")
+
+
+async def discard(db, owner_id, student_id, run_id, version, background: BackgroundTasks) -> None:
     student, run = await _locked(db, owner_id, student_id, run_id, version)
-    if run.status not in ("ready", "failed") and not _expired(run):
-        raise _invalid("只能删除未确认的草稿或失败记录")
+    if run.status not in _DISCARDABLE and not _expired(run):
+        raise _invalid("批改中或已确认入档的记录不能删除")
     await db.delete(run)
     student.version += 1
     await db.flush()
+    if run.work_kind:
+        # 事务提交后再删照片；删除失败留下的目录由对账清理。
+        background.add_task(sheet_store.remove_run, student_id, run_id)
+
+
+def _student_work(run: LearningGrading) -> None:
+    if run.work_kind is None:
+        raise _invalid("只有学生端上传的记录支持此操作")
+
+
+def dispatch(run_id: UUID) -> None:
+    """尽力投递批改任务。投递失败时记录保持排队，由每分钟对账补派。"""
+    try:
+        celery_app.send_task(GRADE_TASK, args=[str(run_id)])
+    except Exception:
+        logger.warning("Learning grading dispatch pending run=%s", run_id)
+
+
+async def grade(db, owner_id, student_id, run_id, version, background: BackgroundTasks) -> GradingRun:
+    """老师开始批改或重新批改学生上传，次数不限；已发布的需先撤回，避免学生看到未审核结果。"""
+    student, run = await _locked(db, owner_id, student_id, run_id, version)
+    _student_work(run)
+    if run.status not in ("submitted", "failed", "ready") or run.published_at is not None:
+        raise _invalid("只能批改已提交、失败或未发布的记录，已发布的请先撤回发布")
+    if missing := await asyncio.to_thread(sheet_store.missing_pages, student_id, run_id, run.page_count):
+        raise _invalid(f"照片缺失（第 {'、'.join(map(str, missing))} 张），请退回让学生重新上传")
+    run.status, run.items, run.error, run.started_at = "queued", [], None, None
+    run.version += 1
+    student.version += 1
+    await db.flush()
+    background.add_task(dispatch, run.id)
+    return _view(run)
+
+
+async def publish(db, owner_id, student_id, run_id, version) -> GradingRun:
+    _, run = await _locked(db, owner_id, student_id, run_id, version)
+    _student_work(run)
+    if run.status not in ("ready", "confirmed"):
+        raise _invalid("批改完成后才能发布给学生")
+    if run.status == "ready" and any(GradeItem.model_validate(row).source == "review" for row in run.items):
+        raise _invalid("还有需要人工复核的题，请先核对后再发布")
+    run.published_at = run.published_at or datetime.now(timezone.utc)
+    run.version += 1
+    await db.flush()
+    return _view(run)
+
+
+async def withdraw(db, owner_id, student_id, run_id, version) -> GradingRun:
+    _, run = await _locked(db, owner_id, student_id, run_id, version)
+    _student_work(run)
+    if run.status != "ready" or run.published_at is None:
+        raise _invalid("只有已发布且未入档的记录可以撤回")
+    run.published_at = None
+    run.version += 1
+    await db.flush()
+    return _view(run)
+
+
+async def return_work(db, owner_id, student_id, run_id, body: ReturnWork) -> GradingRun:
+    student, run = await _locked(db, owner_id, student_id, run_id, body.version)
+    _student_work(run)
+    if run.status not in ("submitted", "failed", "ready") or run.published_at is not None:
+        raise _invalid("只能退回已提交、失败或未发布的记录")
+    run.status, run.items, run.error, run.return_note = "returned", [], None, body.note
+    run.version += 1
+    student.version += 1
+    await db.flush()
+    return _view(run)
+
+
+def _data_urls(student_id: UUID, run_id: UUID, page_count: int) -> list[str]:
+    try:
+        return ["data:image/jpeg;base64," + base64.b64encode(sheet_store.read_page(student_id, run_id, page)).decode()
+                for page in range(1, page_count + 1)]
+    except FileNotFoundError:
+        raise _invalid("照片缺失，请退回让学生重新上传") from None
+
+
+async def stored_pages(db, owner_id, student_id, run_id) -> list[str]:
+    await learning._owned_student(db, owner_id, student_id, read=True)
+    run = await db.scalar(select(LearningGrading).where(
+        LearningGrading.id == run_id, LearningGrading.student_id == student_id,
+    ))
+    if run is None:
+        raise learning._missing()
+    _student_work(run)
+    if run.status == "uploading":
+        raise _invalid("学生尚未上传完成")
+    page_count = run.page_count
+    await db.commit()
+    return await asyncio.to_thread(_data_urls, student_id, run_id, page_count)
+
+
+async def pending_counts(db: AsyncSession, owner_id: UUID) -> list[PendingWorks]:
+    rows = await db.execute(
+        select(LearningGrading.student_id, func.count())
+        .join(LearningStudent, LearningStudent.id == LearningGrading.student_id)
+        .where(LearningStudent.owner_id == owner_id, LearningGrading.status == "submitted")
+        .group_by(LearningGrading.student_id)
+    )
+    return [PendingWorks(student_id=student_id, count=count) for student_id, count in rows]

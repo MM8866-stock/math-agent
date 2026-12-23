@@ -4,16 +4,15 @@ from datetime import date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.learning import Day, Label
 from app.schemas.learning_grading_items import GradeStatus, QuestionKind
 from app.services.learning_vision_pages import MAX_PAGES
 
 WorkKind = Literal["homework", "test"]
-WorkStatus = Literal["processing", "ready", "failed", "confirmed"]
-# 浏览器压缩后的单张 JPEG 远小于此值，上限只用于在解码前拒绝异常输入。
-_Image = Annotated[str, StringConstraints(min_length=1, max_length=12 * 1024 * 1024, pattern=r"^[A-Za-z0-9+/]+={0,2}$")]
+# uploading 上传未完成；waiting 等待老师批改；returned 老师退回；done 老师已发布结果。
+WorkStatus = Literal["uploading", "waiting", "returned", "done"]
 
 
 class _Input(BaseModel):
@@ -32,12 +31,12 @@ class Me(BaseModel):
     name: str
 
 
-class WorkInput(_Input):
+class DraftInput(_Input):
     request_id: UUID
     kind: WorkKind
     work_date: Day
     title: Annotated[Label, Field(max_length=120)] | None = None
-    images: list[_Image] = Field(min_length=1, max_length=MAX_PAGES)
+    page_count: int = Field(strict=True, ge=1, le=MAX_PAGES)
 
 
 class WorkSummary(BaseModel):
@@ -48,12 +47,11 @@ class WorkSummary(BaseModel):
     title: str | None
     created_at: datetime
     page_count: int
-    error: str | None
+    return_note: str | None
+    confirmed: bool
 
 
 class WorkItem(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     number: str
     stem: str
     kind: QuestionKind
@@ -65,6 +63,8 @@ class WorkItem(BaseModel):
     diagnosis: str
     advice: str
     knowledge: list[str]
+    page: int | None
+    teacher_edited: bool
 
 
 class WorkDetail(WorkSummary):

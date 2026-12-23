@@ -9,10 +9,9 @@ from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Path as PathParam, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
-from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -20,9 +19,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.auth.browser_security import cookie_value
 from app.database import get_async_session
 from app.models.learning import LearningStudent
-from app.schemas.learning_portal import Login, Me, WorkDetail, WorkInput, WorkSummary
+from app.schemas.learning_portal import DraftInput, Login, Me, WorkDetail, WorkSummary
 from app.services import learning_portal
-from app.services.learning_vision_pages import MAX_SHEET_BYTES
+from app.services.learning_vision_pages import MAX_PAGES
 from app.utils.errors import BusinessError, ErrorCode, error_response
 from app.utils.tracing_middleware import TraceMiddleware
 
@@ -30,8 +29,6 @@ logger = logging.getLogger(__name__)
 _STATIC = Path(__file__).resolve().parent / "static"
 _KATEX = Path(__file__).resolve().parents[3] / "frontend" / "node_modules" / "katex" / "dist"
 _API = "/api/v1/student"
-# base64 膨胀约三分之一，再留出 JSON 字段余量。
-_MAX_BODY = MAX_SHEET_BYTES * 4 // 3 + 64 * 1024
 _CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; "
         "font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
         "form-action 'none'")
@@ -116,24 +113,45 @@ async def work(work_id: UUID, student: Student, db: Db) -> WorkDetail:
     return await learning_portal.get_work(db, student, work_id)
 
 
-async def _read_body(request: Request) -> bytes:
+Page = Annotated[int, PathParam(ge=1, le=MAX_PAGES)]
+
+
+async def _read_body(request: Request, limit: int) -> bytes:
     data = bytearray()
     async for chunk in request.stream():
-        if len(data) + len(chunk) > _MAX_BODY:
-            raise BusinessError(ErrorCode.FILE_TOO_LARGE, "照片总大小不能超过 15 MiB，请减少张数")
+        if len(data) + len(chunk) > limit:
+            raise BusinessError(ErrorCode.FILE_TOO_LARGE, "单张照片不能超过 4 MiB，请刷新页面后重试")
         data.extend(chunk)
     return bytes(data)
 
 
-@router.post("/works", status_code=202)
-async def upload(request: Request, student: Student, db: Db, background: BackgroundTasks) -> WorkSummary:
-    # 先完成会话校验并结束事务，上传和渲染期间不占用数据库连接。
+@router.post("/works", status_code=201)
+async def create_work(body: DraftInput, student: Student, db: Db) -> WorkSummary:
+    return await learning_portal.create_draft(db, student, body)
+
+
+@router.put("/works/{work_id}/pages/{page}", status_code=204)
+async def put_page(work_id: UUID, page: Page, request: Request, student: Student, db: Db) -> None:
+    # 会话已在依赖中校验；读正文、解码和写盘期间不占用数据库连接。
     await db.commit()
-    try:
-        body = WorkInput.model_validate_json(await _read_body(request))
-    except ValidationError:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "请选择作业类型、日期并至少上传一张照片") from None
-    return await learning_portal.upload_work(db, student, body, background)
+    data = await _read_body(request, learning_portal.MAX_PAGE_BYTES)
+    await learning_portal.put_page(db, student, work_id, page, data)
+
+
+@router.post("/works/{work_id}/submit")
+async def submit_work(work_id: UUID, student: Student, db: Db) -> WorkSummary:
+    return await learning_portal.submit(db, student, work_id)
+
+
+@router.delete("/works/{work_id}", status_code=204)
+async def delete_work(work_id: UUID, student: Student, db: Db, background: BackgroundTasks) -> None:
+    await learning_portal.delete_work(db, student, work_id, background)
+
+
+@router.get("/works/{work_id}/pages/{page}")
+async def get_page(work_id: UUID, page: Page, student: Student, db: Db) -> Response:
+    data = await learning_portal.read_page(db, student, work_id, page)
+    return Response(data, media_type="image/jpeg")
 
 
 app.include_router(router)
