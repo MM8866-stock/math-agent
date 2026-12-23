@@ -9,7 +9,7 @@ import { renderWithAuth, testAdministrator, testRegularUser } from '../helpers/a
 
 
 describe('AppShell', () => {
-  it('shows five console entries to administrators', () => {
+  it('shows console entries to administrators', () => {
     renderWithAuth(
       <AppShell>
         <div>控制台内容</div>
@@ -21,6 +21,7 @@ describe('AppShell', () => {
     expect(screen.getByRole('link', { name: '审核中心' })).toBeVisible()
     expect(screen.getByRole('link', { name: '试卷库' })).toBeVisible()
     expect(screen.getByRole('link', { name: '题目库' })).toBeVisible()
+    expect(screen.getByRole('link', { name: '英语词汇' })).toHaveAttribute('href', '/english-vocabulary')
     expect(screen.getByRole('link', { name: '智能组卷' })).toBeVisible()
     expect(screen.getByRole('link', { name: '系统设置' })).toBeVisible()
     expect(screen.queryByRole('link', { name: '难度校准' })).not.toBeInTheDocument()

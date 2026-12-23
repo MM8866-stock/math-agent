@@ -7,6 +7,7 @@
 
 import {
   BookOpenCheck,
+  BookOpenText,
   ClipboardCheck,
   FileStack,
   GraduationCap,
@@ -53,6 +54,7 @@ const navigationGroups: ReadonlyArray<NavigationGroup> = [
     items: [
       { href: '/papers', label: '试卷库', icon: FileStack },
       { href: '/questions', label: '题目库', icon: BookOpenCheck },
+      { href: '/english-vocabulary', label: '英语词汇', icon: BookOpenText },
     ],
   },
   {
