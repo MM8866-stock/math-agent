@@ -21,6 +21,7 @@ const wrong: GradeItem = {
 const run: GradingRun = {
   id: 'sheet', version: 1, status: 'ready', paper_id: null, paper_title: null, exam_id: null,
   exam_name: null, created_at: '2026-12-10T00:00:00Z', error: null, page_count: 2,
+  work_kind: null, work_date: null, work_title: null,
   items: [correct, wrong, { ...wrong, number: '3', score: null, source: 'review', status: 'uncertain' }],
 }
 const button = (name: string | RegExp) => screen.getByRole('button', { name })

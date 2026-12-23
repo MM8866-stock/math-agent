@@ -40,6 +40,7 @@ import {
   formatFileSize,
   gradingErrorMessage,
   validateGradingFile,
+  gradingTitle,
 } from './GradingTypes'
 import styles from './SheetPreview.module.css'
 
@@ -247,7 +248,7 @@ export function SheetPreviewProvider({
     [openPreview, run.page_count],
   )
 
-  const runTitle = run.exam_name || run.paper_title || '本次答卷'
+  const runTitle = gradingTitle(run, '本次答卷')
 
   return (
     <SheetPreviewContext.Provider value={contextValue}>

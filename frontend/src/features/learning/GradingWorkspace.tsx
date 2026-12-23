@@ -36,6 +36,8 @@ import {
   formatGradingTime,
   gradingErrorMessage,
   toGradingSummary,
+  gradingTitle,
+  WORK_KIND_LABEL,
 } from './GradingTypes'
 import { SheetPreviewProvider } from './SheetPreview'
 
@@ -606,7 +608,7 @@ export function GradingWorkspace({
               {history.map((item) => {
                 const isSelected = selectedId === item.id
                 const meta = RUN_STATUS_META[item.status]
-                const title = item.exam_name || item.paper_title || '答卷批改记录'
+                const title = gradingTitle(item)
                 return (
                   <li key={item.id}>
                     <button
@@ -630,6 +632,9 @@ export function GradingWorkspace({
                       <span className={styles.historyItemTitle}>{title}</span>
                       <span className={styles.historyItemMeta}>
                         <span>{formatGradingTime(item.created_at)}</span>
+                        {item.work_kind && (
+                          <span>· 学生上传{WORK_KIND_LABEL[item.work_kind]} {item.work_date}</span>
+                        )}
                         {item.exam_name && item.paper_title && item.exam_name !== item.paper_title && (
                           <span>· {item.paper_title}</span>
                         )}
@@ -814,7 +819,7 @@ export function GradingWorkspace({
         title={discardTarget?.status === 'failed' ? '确认删除这条失败记录？' : '确认删除这份未确认草稿？'}
         description={
           discardTarget
-            ? `即将永久删除「${discardTarget.exam_name || discardTarget.paper_title || '答卷批改记录'}」（创建于 ${formatGradingTime(discardTarget.created_at)}），删除后无法恢复。`
+            ? `即将永久删除「${gradingTitle(discardTarget)}」（创建于 ${formatGradingTime(discardTarget.created_at)}），删除后无法恢复。`
             : ''
         }
         confirmLabel="确认删除"

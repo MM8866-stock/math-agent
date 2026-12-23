@@ -13,7 +13,7 @@ export interface StudentInput {
   target_rate: number
 }
 
-export type Student = StudentInput & Versioned
+export type Student = StudentInput & Versioned & { access_enabled: boolean }
 
 interface Ranks {
   class_rank: number | null
@@ -85,4 +85,13 @@ export async function removeRecord(studentId: string, kind: 'student' | 'exam' |
   const path = studentPath(studentId)
   const suffix = kind === 'student' ? '' : `/${kind}s/${encodeURIComponent(record.id)}`
   await api.delete(path + suffix, { params: { version: record.version } })
+}
+
+/** 生成学生端登录码，只在本次响应中返回明文。旧登录码与已登录设备随即失效。 */
+export async function issueAccessCode(id: string) {
+  return (await api.post<{ code: string }>(`${studentPath(id)}/access-code`)).data.code
+}
+
+export async function revokeAccessCode(id: string) {
+  await api.delete(`${studentPath(id)}/access-code`)
 }

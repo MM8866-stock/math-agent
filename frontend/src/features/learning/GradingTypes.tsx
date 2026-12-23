@@ -81,6 +81,17 @@ export function gradingErrorMessage(error: unknown, fallback: string): string {
   return fallback
 }
 
+export const WORK_KIND_LABEL: Record<NonNullable<GradingSummary['work_kind']>, string> = {
+  homework: '作业',
+  test: '阶段测试',
+}
+
+/** 批改记录的显示标题。学生上传优先用其填写的标题，否则用种类加日期。 */
+export function gradingTitle(run: GradingSummary, fallback = '答卷批改记录'): string {
+  if (run.work_kind) return run.work_title || `${run.work_date} ${WORK_KIND_LABEL[run.work_kind]}`
+  return run.exam_name || run.paper_title || fallback
+}
+
 /** 格式化 ISO 创建时间为紧凑本地时间文本。 */
 export function formatGradingTime(iso: string): string {
   const date = new Date(iso)
@@ -403,5 +414,8 @@ export function toGradingSummary(run: GradingRun): GradingSummary {
     created_at: run.created_at,
     error: run.error,
     page_count: run.page_count,
+    work_kind: run.work_kind,
+    work_date: run.work_date,
+    work_title: run.work_title,
   }
 }

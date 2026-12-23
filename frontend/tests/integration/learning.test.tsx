@@ -10,7 +10,7 @@ import { server } from '../msw/server'
 const collection = 'http://localhost:3000/api/v1/learning/students'
 const student: Student = {
   id: 'a', name: '林同学', version: 3, class_name: '高一三班', term: '第二学期',
-  school: null, target_rate: 90,
+  school: null, target_rate: 90, access_enabled: false,
 }
 const profile: Profile = { ...exampleProfile(), student }
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
@@ -123,6 +123,37 @@ describe('学情分析工作台', () => {
     fireEvent.click(dialog.getByRole('button', { name: /删除/ }))
     expect(await screen.findByRole('button', { name: '确认永久删除' })).toBeVisible()
     expect(removed).toBe(false)
+  })
+
+  it('生成学生登录码只展示一次，已开通时可停用', async () => {
+    const enabled = { ...student, access_enabled: true }
+    const calls: string[] = []
+    server.use(
+      http.get(collection, () => HttpResponse.json([enabled])),
+      http.get(collection + '/a', () => HttpResponse.json({ ...profile, student: enabled })),
+      http.post(collection + '/a/access-code', () => {
+        calls.push('issue')
+        return HttpResponse.json({ code: 'K7QM-2HVD-9P' }, { status: 201 })
+      }),
+      http.delete(collection + '/a/access-code', () => {
+        calls.push('revoke')
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+    render(<LearningPage />)
+    const entry = await screen.findByRole('button', { name: '学生登录码（已开通）' })
+    fireEvent.click(entry)
+    expect(screen.getByText(/旧登录码和已登录的手机会立即失效/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '生成登录码' }))
+    expect(await screen.findByLabelText('登录码')).toHaveTextContent('K7QM-2HVD-9P')
+    fireEvent.click(screen.getByRole('button', { name: '返回' }))
+    expect(screen.queryByLabelText('登录码')).toBeNull()
+
+    await waitFor(() => expect(entry).toBeEnabled())
+    fireEvent.click(entry)
+    fireEvent.click(screen.getByRole('button', { name: '不再使用，停用登录码' }))
+    fireEvent.click(screen.getByRole('button', { name: '停用' }))
+    await waitFor(() => expect(calls).toEqual(['issue', 'revoke']))
   })
 
   it('完成任务只提交任务字段，不将完成自动记作复查通过', async () => {

@@ -63,6 +63,8 @@ import {
   summarizeGradingItems,
   type ItemDraft,
   type ItemDraftErrors,
+  gradingTitle,
+  WORK_KIND_LABEL,
 } from './GradingTypes'
 import { SheetPageButton } from './SheetPreview'
 
@@ -151,9 +153,9 @@ interface ConfirmFormErrors {
 
 function defaultConfirmForm(run: GradingRun): ConfirmFormDraft {
   return {
-    name: run.exam_name || run.paper_title || '',
-    exam_date: todayIsoDate(),
-    category: '单元测试',
+    name: run.work_kind ? gradingTitle(run) : run.exam_name || run.paper_title || '',
+    exam_date: run.work_date ?? todayIsoDate(),
+    category: run.work_kind ? WORK_KIND_LABEL[run.work_kind] : '单元测试',
     subject: '数学',
   }
 }
@@ -703,7 +705,7 @@ function GradingReviewInner({
                 aria-hidden="true"
               />
               <h2 className={styles.cardTitle}>
-                {run.exam_name || run.paper_title || '答卷批改记录'}
+                {gradingTitle(run)}
               </h2>
               <span className={`${styles.badge} ${statusMeta.badgeClass}`}>{statusMeta.label}</span>
               <span className={`${styles.badge} ${styles.badgeNeutral}`}>

@@ -18,6 +18,7 @@ import { GradingExamEditor } from './GradingExamEditor'
 import { GradingWorkspace } from './GradingWorkspace'
 import { LearningEditor, type EditorState } from './LearningEditor'
 import styles from './LearningPage.module.css'
+import { StudentAccessButton } from './StudentAccessButton'
 
 interface Workspace {
   students: Student[]
@@ -265,6 +266,7 @@ function LearningPageInner() {
             <button type="button" disabled={busy} onClick={() => open({ kind: 'student', value: student })}>
               <Pencil size={14} aria-hidden />编辑档案
             </button>
+            <StudentAccessButton student={student} disabled={busy} onChanged={() => refresh(student.id)} />
           </>}
           <button type="button" className={demo ? styles.primary : undefined}
             disabled={busy} onClick={() => open({ kind: 'student' })}>

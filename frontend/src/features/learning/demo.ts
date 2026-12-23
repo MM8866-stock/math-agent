@@ -26,7 +26,7 @@ export function exampleProfile(now = new Date()): Profile {
   return {
     student: {
       id: 'demo', name: '演示学生A', class_name: '初二二班', school: '演示中学',
-      term: '第一学期', target_rate: 90, version: 1,
+      term: '第一学期', target_rate: 90, version: 1, access_enabled: false,
     },
     exams: [
       exam('期中考试', -5, [102, 102, 108, 86, 90], 9, 78),

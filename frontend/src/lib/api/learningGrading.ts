@@ -30,6 +30,10 @@ export interface GradingSummary {
   created_at: string
   error: string | null
   page_count: number
+  /** 仅学生端上传填写。 */
+  work_kind: 'homework' | 'test' | null
+  work_date: string | null
+  work_title: string | null
 }
 
 export type GradingRun = GradingSummary & { items: GradeItem[] }

@@ -32,6 +32,7 @@ import {
   formatGradingTime,
   gradingErrorMessage,
   validateGradingFile,
+  gradingTitle,
 } from './GradingTypes'
 
 export interface GradingStartPanelProps {
@@ -248,7 +249,7 @@ export function GradingStartPanel({
           <div className={styles.calloutBody}>
             <p className={styles.calloutTitle}>有待核对的答卷批改草稿尚未写入成绩</p>
             <span>
-              「{latestReadyDraft.exam_name || latestReadyDraft.paper_title || '答卷批改记录'}」创建于{' '}
+              「{gradingTitle(latestReadyDraft)}」创建于{' '}
               {formatGradingTime(latestReadyDraft.created_at)}，可直接继续逐题核对或下方另起新批改。
             </span>
           </div>
