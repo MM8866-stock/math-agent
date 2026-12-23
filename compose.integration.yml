@@ -73,7 +73,7 @@ services:
       start_period: 10s
     restart: unless-stopped
 
-  celery:
+  celery: &celery-service
     image: math-agent-backend:local
     pull_policy: missing
     build: *backend-build
@@ -82,6 +82,7 @@ services:
       - -A
       - app.tasks.celery_app
       - worker
+      - --queues=celery
       - --beat
       - --pool=solo
       - --loglevel=info
@@ -106,6 +107,10 @@ services:
       retries: 8
       start_period: 15s
     restart: unless-stopped
+
+  english-worker:
+    <<: *celery-service
+    command: [celery, -A, app.tasks.celery_app, worker, --queues=english_nlp, --concurrency=1, --loglevel=info]
 
   frontend:
     image: math-agent-frontend:local

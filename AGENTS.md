@@ -6,15 +6,15 @@
 
 ## 部署与重启服务（先看这里）
 
-宿主五进程（api、worker、beat、web、portal）由 `scripts/app-services.sh` 后台管理，`restart` 只重启应用进程、不跑数据库迁移。portal 是学生手机端，唯一允许经隧道对公网暴露的进程。
+宿主六进程（api、worker、english-worker、beat、web、portal）由 `scripts/app-services.sh` 后台管理，`restart` 只重启应用进程、不跑数据库迁移。portal 是学生手机端，唯一允许经隧道对公网暴露的进程。
 
-**所有修改完成后，交付前必须在主工作树执行 `./scripts/app-services.sh restart` 重启 api、worker、beat、web、portal 五个服务，并用 `status`、后端健康接口和前端页面确认启动成功；不能以热更新、仅重启单个服务或静态检查通过代替，启动失败须排查修复后再交付。**
+**所有修改完成后，交付前必须在主工作树执行 `./scripts/app-services.sh restart` 重启 api、worker、english-worker、beat、web、portal 六个服务，并用 `status`、后端健康接口和前端页面确认启动成功；不能以热更新、仅重启单个服务或静态检查通过代替，启动失败须排查修复后再交付。**
 
 ```bash
 export PATH="$(brew --prefix node@24)/bin:$PATH"   # 前端 engines 与 doctor 的硬性下界是 Node 24
 ./scripts/dev-services.sh start                    # PostgreSQL/Redis，幂等
 cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移时必须
-./scripts/app-services.sh restart                  # 应用五进程
+./scripts/app-services.sh restart                  # 应用六进程
 ./scripts/app-services.sh status                   # 部署后确认
 ```
 

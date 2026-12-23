@@ -28,7 +28,7 @@ PORTAL_PORT="${MATH_AGENT_PORTAL_PORT:-8100}"
 DB_PORT="${MATH_AGENT_DB_PORT:-5432}"
 REDIS_PORT="${MATH_AGENT_REDIS_PORT:-6379}"
 
-ALL_SERVICES="api worker beat web portal"
+ALL_SERVICES="api worker english-worker beat web portal"
 STOP_TIMEOUT_SECONDS="${MATH_AGENT_STOP_TIMEOUT_SECONDS:-15}"
 READY_TIMEOUT_SECONDS="${MATH_AGENT_READY_TIMEOUT_SECONDS:-60}"
 LOG_MAX_BYTES="${MATH_AGENT_LOG_MAX_BYTES:-52428800}"
@@ -45,7 +45,7 @@ usage() {
   status    显示进程、端口与当前代码版本
   logs      跟踪日志（默认全部）
 
-服务: api worker beat web portal
+服务: api worker english-worker beat web portal
 
 环境变量: MATH_AGENT_API_PORT(8000) MATH_AGENT_WEB_PORT(3000) MATH_AGENT_PORTAL_PORT(8100)
 EOF
@@ -58,7 +58,7 @@ port_listener() {
 service_pattern() {
   case "$1" in
     api) printf 'uvicorn' ;;
-    worker) printf 'celery' ;;
+    worker|english-worker) printf 'celery' ;;
     beat) printf 'celery' ;;
     web) printf 'next\|npm' ;;
     portal) printf 'uvicorn' ;;
@@ -199,7 +199,12 @@ start_service() {
       ;;
     worker)
       spawn_service worker "${BACKEND_DIR}" \
-        "${VENV_PYTHON}" -m celery -A app.tasks.celery_app worker --loglevel=info
+        "${VENV_PYTHON}" -m celery -A app.tasks.celery_app worker -Q celery --loglevel=info
+      ;;
+    english-worker)
+      spawn_service english-worker "${BACKEND_DIR}" \
+        "${VENV_PYTHON}" -m celery -A app.tasks.celery_app worker -Q english_nlp \
+        --concurrency=1 --hostname=english@%h --loglevel=info
       ;;
     beat)
       spawn_service beat "${BACKEND_DIR}" \
@@ -269,7 +274,7 @@ stop_service() {
     echo "${name}: 未运行"
     return 0
   fi
-  if [[ "${name}" == "worker" ]]; then
+  if [[ "${name}" == *worker ]]; then
     worker_owner="$(cd "${BACKEND_DIR}" && "${VENV_PYTHON}" -m app.services.imports.worker_leases --identify-pid "${pid}")" || return 1
   fi
   terminate_tree "${pid}" TERM
@@ -294,7 +299,7 @@ stop_service() {
   done
   # Worker lifetime flock is inherited by its execution children. The helper only
   # releases leases after every holder has exited; a surviving child stays fenced.
-  if [[ "${name}" == "worker" && -n "${worker_owner}" ]]; then
+  if [[ "${name}" == *worker && -n "${worker_owner}" ]]; then
     (cd "${BACKEND_DIR}" && "${VENV_PYTHON}" -m app.services.imports.worker_leases --owner "${worker_owner}" --wait "${STOP_TIMEOUT_SECONDS}") || return 1
   fi
   # 端口仍被占用说明还有没被进程树覆盖的残留，直接回收，避免下次启动被拦下。

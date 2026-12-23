@@ -31,7 +31,7 @@ services:
         - action: rebuild
           path: ./scripts/zjw/package-lock.json
 
-  celery:
+  celery: &celery-service
     develop:
       watch:
         - action: sync+restart
@@ -52,6 +52,9 @@ services:
           path: ./scripts/zjw/package.json
         - action: rebuild
           path: ./scripts/zjw/package-lock.json
+
+  english-worker:
+    <<: *celery-service
 
   frontend:
     image: math-agent-frontend-dev:local
