@@ -151,7 +151,8 @@ async def get_work(db: AsyncSession, student: LearningStudent, work_id: UUID) ->
     run = await _work(db, student, work_id)
     summary = _summary(run)
     items = [_item(row) for row in run.items] if summary["status"] == "done" else []
-    return WorkDetail(**summary, items=items)
+    missing = await asyncio.to_thread(sheet_store.missing_pages, student.id, work_id, run.page_count)
+    return WorkDetail(**summary, items=items, photos=not missing)
 
 
 def _draft_digest(body: DraftInput) -> str:

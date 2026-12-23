@@ -71,3 +71,5 @@ class WorkItem(BaseModel):
 
 class WorkDetail(WorkSummary):
     items: list[WorkItem]
+    # 照片留存上线前提交的记录没有照片，页面据此隐藏缩略图与查看入口。
+    photos: bool

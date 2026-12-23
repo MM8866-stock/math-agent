@@ -232,7 +232,7 @@ async function renderWork(id) {
     el('p', { class: 'muted small', text: `${work.work_date} · ${KIND[work.kind]} · ${work.page_count} 张照片` }),
   )
   const nodes = [el('a', { class: 'back', href: '#/', text: '‹ 返回列表' }), head]
-  if (work.status !== 'uploading') head.append(photoStrip(work))
+  if (work.status !== 'uploading' && work.photos) head.append(photoStrip(work))
   if (work.status === 'uploading') {
     head.append(el('p', { text: '这次上传没有完成。请删除后重新上传，24 小时后也会自动清除。' }))
   } else if (work.status === 'waiting') {
@@ -263,7 +263,7 @@ async function renderWork(id) {
         section(item.status === 'correct' ? '点评' : '问题在哪', item.diagnosis),
         section('怎么改', item.advice, 'advice'),
         item.knowledge.length ? el('div', { class: 'tags' }, ...item.knowledge.map(name => el('span', { text: name }))) : null,
-        item.page ? el('button', { type: 'button', class: 'link', text: `查看第 ${item.page} 张照片`,
+        item.page && work.photos ? el('button', { type: 'button', class: 'link', text: `查看第 ${item.page} 张照片`,
           onclick: () => openViewer(work.id, work.page_count, item.page) }) : null,
       ))
     }
@@ -359,7 +359,7 @@ async function renderMistakes(params) {
       section('问题在哪', item.diagnosis),
       section('怎么改', item.advice, 'advice'),
       el('div', { class: 'row actions' },
-        item.page ? el('button', { type: 'button', class: 'link', text: `看第 ${item.page} 张照片`,
+        item.page && item.photos ? el('button', { type: 'button', class: 'link', text: `看第 ${item.page} 张照片`,
           onclick: () => openViewer(item.work_id, item.page_count, item.page) }) : el('span'),
         toggle))
   }

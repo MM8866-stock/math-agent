@@ -77,7 +77,7 @@ async def test_summary_and_mistakes_count_only_published_judged_items(client, sh
             (recent, "2", "incorrect"), (recent, "3", "blank"), (older, "1", "partial")]
         wrong = book[0]
         assert wrong["chapters"] == [{"id": "hs.fraction", "name": "分数"}] and wrong["pitfalls"] == ["符号错误"]
-        assert wrong["error_cause"] == "calculation" and wrong["corrected"] is False
+        assert wrong["error_cause"] == "calculation" and wrong["corrected"] is False and wrong["photos"] is True
 
         # 只能标记本人已发布记录里的错题，重复标记幂等。
         target = f"{API}/mistakes/{recent}/{wrong['index']}"

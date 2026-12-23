@@ -130,7 +130,10 @@ async def test_staged_upload_waits_for_teacher(client, portal_session, portal_en
 
         listed, = (await phone.get(f"{API}/works")).json()
         assert (listed["status"], listed["kind"], listed["title"]) == ("waiting", "homework", "函数作业")
-        assert (await phone.get(f"{API}/works/{work_id}")).json()["items"] == []
+        detail = (await phone.get(f"{API}/works/{work_id}")).json()
+        assert detail["items"] == [] and detail["photos"] is True
+        learning_sheet_store.page_path(student["id"], work_id, 2).unlink()
+        assert (await phone.get(f"{API}/works/{work_id}")).json()["photos"] is False
 
     run, = (await client.get(f"{path}/gradings")).json()
     assert (run["status"], run["work_kind"], run["work_date"]) == ("submitted", "homework", "2026-12-22")

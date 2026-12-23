@@ -4,6 +4,7 @@
 章节是知识点在记录所用目录版本中的最上级条目。历史结果没有知识点编号，只计入总数与错因。
 """
 
+import asyncio
 from collections import Counter
 from datetime import date, timedelta
 from typing import Literal
@@ -17,6 +18,7 @@ from app.models import MetadataTaxonomyEntry
 from app.models.learning import LearningGrading, MistakeMark
 from app.schemas.learning_grading_items import GradeItem
 from app.schemas.learning_insights import Mistake, Summary, Topic, WeakPoint
+from app.services import learning_sheet_store as sheet_store
 from app.utils.errors import BusinessError, ErrorCode
 
 Range = Literal["30d", "90d", "all"]
@@ -71,6 +73,7 @@ async def mistakes(db: AsyncSession, student_id: UUID) -> list[Mistake]:
     ))).all()) if runs else set()
     result = []
     for run in runs:
+        photos = not await asyncio.to_thread(sheet_store.missing_pages, student_id, run.id, run.page_count)
         for index, row in enumerate(run.items):
             item = GradeItem.model_validate(row)
             if item.status not in MISTAKE_STATUSES:
@@ -78,7 +81,7 @@ async def mistakes(db: AsyncSession, student_id: UUID) -> list[Mistake]:
             version = run.taxonomy_version_id
             result.append(Mistake(
                 work_id=run.id, work_title=run.work_title, work_kind=run.work_kind, work_date=run.work_date,
-                index=index, page_count=run.page_count, corrected=(run.id, index) in marks,
+                index=index, page_count=run.page_count, corrected=(run.id, index) in marks, photos=photos,
                 topics=[Topic(id=key, name=taxonomy.name(version, key)) for key in item.knowledge_ids],
                 chapters=list({chapter.id: chapter for chapter in
                                (taxonomy.chapter(version, key) for key in item.knowledge_ids)}.values()),

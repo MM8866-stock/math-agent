@@ -37,6 +37,8 @@ class Mistake(BaseModel):
     advice: str
     page: int | None
     corrected: bool
+    # 照片留存上线前的记录没有照片。
+    photos: bool
 
 
 class WeakPoint(BaseModel):
