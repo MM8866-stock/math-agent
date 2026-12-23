@@ -1,10 +1,16 @@
-import { Pause, Play, RefreshCw } from 'lucide-react'
+import { Pause, Play, RefreshCw, ShieldCheck } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { checkZjwSession } from '@/lib/api/settings'
+import type { ZjwSessionDto } from '@/lib/api/types'
 import { getZjwSourceGate, updateZjwSourceGate, type ZjwSourceGateDto } from '@/lib/api/zjw-source-gate'
 import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
+
+const SESSION_LABEL: Record<ZjwSessionDto['status'], string> = {
+  valid: '有效', expired: '已失效', restricted: '受限', pending: '待确认', unconfigured: '未配置',
+}
 
 const button = 'inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors enabled:active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none'
 
@@ -16,6 +22,8 @@ export function ZjwSourceGate({ isAdmin }: { isAdmin: boolean }) {
   const [notice, setNotice] = useState('')
   const [refreshing, setRefreshing] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [session, setSession] = useState<{ ok: boolean, text: string } | null>(null)
   const latest = useLatestRequest()
   const pending = useRef<'read' | 'write' | null>(null)
 
@@ -100,6 +108,24 @@ export function ZjwSourceGate({ isAdmin }: { isAdmin: boolean }) {
     }
   }
 
+  async function checkLogin() {
+    if (checking) return
+    setChecking(true)
+    setSession(null)
+    try {
+      const result = await checkZjwSession()
+      const text = `组卷网登录状态：${SESSION_LABEL[result.status]}。${result.reason ?? ''}`
+      setSession({ ok: result.status === 'valid' && !result.reason, text })
+    } catch (cause) {
+      setSession({ ok: false, text: `检测组卷网登录状态失败。${toErrorView(cause).message}` })
+    } finally {
+      setChecking(false)
+      // 检测遇到限流或校验页会自动暂停采集，立即读回开关状态。
+      setRefreshing(true)
+      void refresh()
+    }
+  }
+
   const label = !gate ? (error ? '状态未知' : '正在读取…')
     : !gate.paused ? '已开启' : restricted ? '来源受限，已自动暂停' : '已手动暂停'
   const ActionIcon = gate?.paused ? Play : Pause
@@ -137,21 +163,37 @@ export function ZjwSourceGate({ isAdmin }: { isAdmin: boolean }) {
           </label>
         ) : null}
         {notice || error ? <p role="alert" className="text-sm text-rose-700">{notice}{error}</p> : null}
+        {session ? (
+          <p role="status" className={`text-sm ${session.ok ? 'text-emerald-800' : 'text-rose-700'}`}>{session.text}</p>
+        ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          className={`${button} border border-slate-300 bg-white text-slate-700 enabled:hover:bg-slate-50`}
-          disabled={refreshing || saving}
-          onClick={() => {
-            setRefreshing(true)
-            setNotice('')
-            void refresh()
-          }}
-        >
-          <RefreshCw aria-hidden="true" className={`size-3.5 ${refreshing ? 'motion-safe:animate-spin' : ''}`} />
-          {error ? '重试读取' : '刷新状态'}
-        </button>
+        {error ? (
+          <button
+            type="button"
+            className={`${button} border border-slate-300 bg-white text-slate-700 enabled:hover:bg-slate-50`}
+            disabled={refreshing || saving}
+            onClick={() => {
+              setRefreshing(true)
+              setNotice('')
+              void refresh()
+            }}
+          >
+            <RefreshCw aria-hidden="true" className={`size-3.5 ${refreshing ? 'motion-safe:animate-spin' : ''}`} />
+            重试读取
+          </button>
+        ) : null}
+        {isAdmin ? (
+          <button
+            type="button"
+            className={`${button} border border-slate-300 bg-white text-slate-700 enabled:hover:bg-slate-50`}
+            disabled={checking}
+            onClick={() => void checkLogin()}
+          >
+            <ShieldCheck aria-hidden="true" className={`size-3.5 ${checking ? 'motion-safe:animate-pulse' : ''}`} />
+            {checking ? '检测中…' : '立即检测登录状态'}
+          </button>
+        ) : null}
         {isAdmin && gate ? (
           <button
             type="button"

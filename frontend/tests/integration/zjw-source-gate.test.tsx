@@ -46,7 +46,7 @@ describe('ZjwSourceGate', () => {
     expect(screen.getByText('如需暂停或恢复采集，请联系管理员。')).toBeVisible()
     expect(screen.queryByRole('checkbox')).toBeNull()
     expect(screen.queryByRole('button', { name: /暂停采集|恢复采集/ })).toBeNull()
-    expect(screen.getByRole('button', { name: '刷新状态' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: '立即检测登录状态' })).toBeNull()
     expect(writes).toBe(0)
   })
 
@@ -260,16 +260,30 @@ describe('ZjwSourceGate', () => {
     expect(reads).toBe(2)
   })
 
-  it('刷新状态按钮会重新读取最新状态', async () => {
+  it('立即检测登录状态会实际巡检、显示结果并读回采集开关', async () => {
+    let checks = 0
     let current: ZjwSourceGateDto = openGate
-    server.use(http.get(GATE_URL, () => HttpResponse.json(current)))
+    server.use(
+      http.get(GATE_URL, () => HttpResponse.json(current)),
+      http.post(`${BASE}/settings/zjw-session/check`, () => {
+        checks += 1
+        current = restrictedGate
+        return HttpResponse.json({
+          configured: true, owner_matches: true, status: 'restricted', reason: '组卷网限制了访问频率。',
+          checked_at: null, refreshed_at: null, cookie_updated_at: null, login_command: '',
+          auto_check_enabled: true, auto_renew_enabled: true, credentials_configured: true, renew_attempted_at: null,
+        })
+      }),
+    )
     const user = userEvent.setup()
     render(<ZjwSourceGate isAdmin />)
     expect(await screen.findByText('已开启')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '刷新状态' })).toBeNull()
 
-    current = manualGate
-    await user.click(screen.getByRole('button', { name: '刷新状态' }))
-    expect(await screen.findByText('已手动暂停')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '立即检测登录状态' }))
+    expect(await screen.findByText('组卷网登录状态：受限。组卷网限制了访问频率。')).toBeVisible()
+    expect(await screen.findByText('来源受限，已自动暂停')).toBeVisible()
+    expect(checks).toBe(1)
   })
 })
 
