@@ -254,7 +254,7 @@ def test_segment_roles_for_reading_and_cloze_reuse_parse_english_group_and_fallb
     # 完形填空：题号与正文中 ___41___ 严格对齐时分为 passage + option；不对齐返回 None 时标为 unclassified
     valid_cloze = (
         "Volunteers ___41___ coastal wetlands.\n\n"
-        "41.A. restore  B. ignore  C. prevent  D. destroy\n"
+        "41.A. restore  B. ignore  C. abandon  D. destroy\n"
     )
     cloze_res = analyze_english_question_content(
         valid_cloze, english_question_kind="cloze"
@@ -264,7 +264,7 @@ def test_segment_roles_for_reading_and_cloze_reuse_parse_english_group_and_fallb
     for occ in cloze_res.word_occurrences:
         cloze_roles[occ.segment_role].add(occ.lemma)
     assert {"volunteer", "coastal", "wetland"} <= cloze_roles["passage"]
-    assert {"restore", "ignore", "prevent", "destroy"} <= cloze_roles["option"]
+    assert {"restore", "ignore", "abandon", "destroy"} <= cloze_roles["option"]
 
     broken_cloze = (
         "Volunteers ___99___ coastal wetlands.\n\n"
@@ -432,6 +432,95 @@ def test_text_hash_ignores_directions_and_tracks_stem_option_gloss_or_kind_chang
     assert base_hash == different_directions_hash
     assert base_hash != changed_gloss_hash
     assert base_hash != changed_kind_hash
+
+
+def test_isolated_lexical_items_recover_from_propn_and_ner_without_leaking_proper_names():
+    # 1. 选词填空全小写单 token 词框（spaCy 无上下文时将 essential/climatic/unmet/finer/habitat/wasteful 误标为 PROPN）
+    vb_stem = (
+        "| A. essential | B. climatic | C. unmet | D. finer | E. habitat |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| F. wasteful | G. global | H.diet | I. widen | J. theirs |\n\n"
+        "Professor van der Waals studied coastal ecosystems."
+    ).replace("H.diet", "H. diet")
+    vb_res = analyze_english_question_content(
+        vb_stem, english_question_kind="vocabulary_bank"
+    )
+    _assert_offsets_exact(vb_res)
+    vb_by_lemma_pos = {
+        (o.lemma, o.pos): o.surface
+        for o in vb_res.word_occurrences
+        if o.segment_role == "word_bank"
+    }
+    assert vb_by_lemma_pos[("essential", "ADJ")] == "essential"
+    assert vb_by_lemma_pos[("climatic", "ADJ")] == "climatic"
+    assert vb_by_lemma_pos[("unmet", "ADJ")] == "unmet"
+    assert vb_by_lemma_pos[("fine", "ADJ")] == "finer"
+    assert vb_by_lemma_pos[("habitat", "NOUN")] == "habitat"
+    assert vb_by_lemma_pos[("wasteful", "ADJ")] == "wasteful"
+    assert vb_by_lemma_pos[("global", "ADJ")] == "global"
+    assert vb_by_lemma_pos[("diet", "NOUN")] == "diet"
+    assert vb_by_lemma_pos[("widen", "VERB")] == "widen"
+    # 反例：封闭类代词 theirs 与多词句中外文姓氏小品词 van / der 绝不混入
+    all_lemmas = {o.lemma for o in vb_res.word_occurrences}
+    for excluded in ("theirs", "van", "der", "waals"):
+        assert excluded not in all_lemmas
+
+    # 2. 语法填空括号内全小写提示词 (equip) / (mount) 恢复为 VERB
+    gf_res = analyze_english_question_content(
+        "The machine ___1___ (equip) with sensors while portraits ___2___ (mount) on walls.",
+        english_question_kind="grammar_fill",
+    )
+    _assert_offsets_exact(gf_res)
+    gw = {(o.lemma, o.pos) for o in gf_res.word_occurrences if o.segment_role == "given_word"}
+    assert gw == {("equip", "VERB"), ("mount", "VERB")}
+
+    # 3. 孤立选项：全小写 NER 误报词 + 首字母大写普通实词选项恢复；真实人名/地名/语种/外来品牌/全大写缩写继续排除
+    sc_res = analyze_english_question_content(
+        "Which word best describes the author's attitude?",
+        options_json={
+            "options": [
+                {"label": "A", "text": "Imaginary"},
+                {"label": "B", "text": "Regretful"},
+                {"label": "C", "text": "Popularizing"},
+                {"label": "D", "text": "Misinformation"},
+                {"label": "E", "text": "outperformed"},
+                {"label": "F", "text": "democratic"},
+                {"label": "G", "text": "Bob"},
+                {"label": "H", "text": "London"},
+                {"label": "I", "text": "French"},
+                {"label": "J", "text": "Zimride"},
+                {"label": "K", "text": "Prainha"},
+                {"label": "L", "text": "Machico"},
+                {"label": "M", "text": "UK"},
+            ]
+        },
+        english_question_kind="single_choice",
+    )
+    _assert_offsets_exact(sc_res)
+    opt_items = {
+        (o.lemma, o.pos)
+        for o in sc_res.word_occurrences
+        if o.segment_role == "option"
+    }
+    assert {
+        ("imaginary", "ADJ"),
+        ("regretful", "ADJ"),
+        ("popularize", "VERB"),
+        ("misinformation", "NOUN"),
+        ("outperform", "VERB"),
+        ("democratic", "ADJ"),
+    } <= opt_items
+    opt_lemmas = {lemma for lemma, _pos in opt_items}
+    for proper_or_acronym in (
+        "bob",
+        "london",
+        "french",
+        "zimride",
+        "prainha",
+        "machico",
+        "uk",
+    ):
+        assert proper_or_acronym not in opt_lemmas
 
 
 def test_explicit_lemma_overrides_fix_known_spacy_defects():

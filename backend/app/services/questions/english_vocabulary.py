@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from spacy.language import Language
 
 # 清洗规则、题面角色划分、词性过滤或显式修正表变化时必须递增，驱动幂等重算。
-ANALYZER_VERSION = 2
+ANALYZER_VERSION = 3
 
 SegmentRole = Literal[
     "passage",
@@ -204,6 +204,42 @@ _ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
 _NLP_LOCK = threading.Lock()
 _NLP_INSTANCE: Language | None = None
 
+_PTB_TO_UPOS: dict[str, str] = {
+    "NN": "NOUN",
+    "NNS": "NOUN",
+    "VB": "VERB",
+    "VBD": "VERB",
+    "VBG": "VERB",
+    "VBN": "VERB",
+    "VBP": "VERB",
+    "VBZ": "VERB",
+    "JJ": "ADJ",
+    "JJR": "ADJ",
+    "JJS": "ADJ",
+    "RB": "ADV",
+    "RBR": "ADV",
+    "RBS": "ADV",
+    "PRP": "PRON",
+    "PRP$": "PRON",
+    "WP": "PRON",
+    "WP$": "PRON",
+    "DT": "DET",
+    "PDT": "DET",
+    "WDT": "DET",
+    "CC": "CCONJ",
+    "MD": "AUX",
+    "TO": "PART",
+    "UH": "INTJ",
+}
+_UPOS_TO_WN_KEY: dict[str, str] = {
+    "NOUN": "noun",
+    "VERB": "verb",
+    "ADJ": "adj",
+    "ADV": "adv",
+}
+_ISOLATED_LOWER_PROPN_CACHE: dict[str, tuple[str, str, str] | None] = {}
+_ISOLATED_TITLE_OPTION_CACHE: dict[str, tuple[str, str, str] | None] = {}
+
 
 def _get_nlp() -> Language:
     """进程内懒加载并缓存一次 en_core_web_sm（保留 parser 以保证句界与 AUX/VERB 依存区分）。"""
@@ -215,6 +251,116 @@ def _get_nlp() -> Language:
 
                 _NLP_INSTANCE = spacy.load("en_core_web_sm")
     return _NLP_INSTANCE
+
+
+def _is_wordnet_attested(nlp: Language, surface: str, upos: str) -> bool:
+    """利用 spaCy 内置 WordNet 词形还原表校验小写词形是否具备指定实词词性的词典依据。"""
+    wn_pos = _UPOS_TO_WN_KEY.get(upos)
+    if wn_pos is None:
+        return False
+    lemmatizer = nlp.get_pipe("lemmatizer")
+    lemma_index = lemmatizer.lookups.get_table("lemma_index")
+    lemma_exc = lemmatizer.lookups.get_table("lemma_exc")
+    lemma_rules = lemmatizer.lookups.get_table("lemma_rules")
+    str_key = nlp.vocab.strings[wn_pos]
+    idx_tbl = lemma_index.get(str_key, lemma_index.get(wn_pos, {}))
+    exc_tbl = lemma_exc.get(str_key, lemma_exc.get(wn_pos, {}))
+    rules_tbl = lemma_rules.get(str_key, lemma_rules.get(wn_pos, []))
+
+    if surface in exc_tbl or surface in idx_tbl:
+        return True
+    for old_suffix, new_suffix in rules_tbl:
+        if surface.endswith(old_suffix):
+            candidate = surface[: len(surface) - len(old_suffix)] + new_suffix
+            if candidate in idx_tbl:
+                return True
+    if upos == "ADJ" and surface.startswith("un") and len(surface) >= 5:
+        stem = surface[2:]
+        if _is_wordnet_attested(nlp, stem, "ADJ") or _is_wordnet_attested(
+            nlp, stem, "VERB"
+        ):
+            return True
+    return False
+
+
+def _recover_isolated_lowercase_propn(
+    nlp: Language,
+    surface: str,
+) -> tuple[str, str, str] | None:
+    """为缺失句法上下文而被误标为 PROPN 的全小写孤立词项恢复 (pos, tag, raw_lemma)。"""
+    if surface in _ISOLATED_LOWER_PROPN_CACHE:
+        return _ISOLATED_LOWER_PROPN_CACHE[surface]
+
+    doc = nlp.make_doc(surface)
+    nlp.get_pipe("tok2vec")(doc)
+    tagger = nlp.get_pipe("tagger")
+    scores = tagger.model.predict([doc])[0][0]
+    ranked = sorted(enumerate(scores), key=lambda item: -float(item[1]))
+    tag_labels = list(tagger.labels)
+
+    attested_pos = {
+        upos
+        for upos in ("NOUN", "VERB", "ADJ", "ADV")
+        if _is_wordnet_attested(nlp, surface, upos)
+    }
+    chosen_ptb: str | None = None
+    for label_idx, _score in ranked:
+        ptb = tag_labels[label_idx]
+        if ptb in ("NNP", "NNPS"):
+            continue
+        upos = _PTB_TO_UPOS.get(ptb)
+        if upos is None:
+            continue
+        if upos not in CONTENT_POS_TAGS:
+            # 封闭类代词/功能词（如 theirs -> PRP）无实词词典依据时维持过滤。
+            if not attested_pos:
+                _ISOLATED_LOWER_PROPN_CACHE[surface] = None
+                return None
+            continue
+        if attested_pos and upos not in attested_pos:
+            continue
+        chosen_ptb = ptb
+        break
+
+    if chosen_ptb is None:
+        _ISOLATED_LOWER_PROPN_CACHE[surface] = None
+        return None
+
+    doc[0].tag_ = chosen_ptb
+    nlp.get_pipe("attribute_ruler")(doc)
+    nlp.get_pipe("lemmatizer")(doc)
+    recovered = (doc[0].pos_, chosen_ptb, doc[0].lemma_)
+    _ISOLATED_LOWER_PROPN_CACHE[surface] = recovered
+    return recovered
+
+
+def _recover_titlecase_single_option(
+    nlp: Language,
+    raw_word: str,
+) -> tuple[str, str, str] | None:
+    """对仅因选项首字母大写而被标为专名/实体的孤立单词选项做小写重标与词表核验。"""
+    if raw_word in _ISOLATED_TITLE_OPTION_CACHE:
+        return _ISOLATED_TITLE_OPTION_CACHE[raw_word]
+
+    lower_word = raw_word.lower()
+    lower_doc = nlp(lower_word)
+    if len(lower_doc) != 1:
+        _ISOLATED_TITLE_OPTION_CACHE[raw_word] = None
+        return None
+    tok = lower_doc[0]
+    # 小写后仍为 PROPN（如 Bob/Ada/Calheta/London）或命中专名实体（含 ORG，如 French/Japanese/Machico）的一律排除；
+    # 未在 WordNet 实词表出现的外来专名/品牌名（如 Zimride/Prainha）同样排除。
+    if (
+        tok.pos_ not in CONTENT_POS_TAGS
+        or tok.ent_type_ in (EXCLUDED_ENTITY_TYPES | {"ORG"})
+        or not _is_wordnet_attested(nlp, lower_word, tok.pos_)
+    ):
+        _ISOLATED_TITLE_OPTION_CACHE[raw_word] = None
+        return None
+
+    recovered = (tok.pos_, tok.tag_, tok.lemma_)
+    _ISOLATED_TITLE_OPTION_CACHE[raw_word] = recovered
+    return recovered
 
 
 def is_english_vocabulary_eligible(
@@ -997,29 +1143,73 @@ def analyze_english_question_content(
                 )
             )
 
-            for token in raw_sent:
-                if token.is_space or token.is_punct or token.like_num:
+            non_punct_tokens = [
+                tok
+                for tok in raw_sent
+                if not tok.is_space
+                and not tok.is_punct
+                and tok.idx >= sent_doc_start
+                and tok.idx + len(tok.text) <= sent_doc_end
+            ]
+            is_single_token_sent = len(non_punct_tokens) == 1
+
+            for token in non_punct_tokens:
+                if token.like_num:
                     continue
                 tok_doc_start = token.idx
                 tok_doc_end = tok_doc_start + len(token.text)
-                if tok_doc_start < sent_doc_start or tok_doc_end > sent_doc_end:
-                    continue
-                pos = token.pos_
-                if pos not in CONTENT_POS_TAGS:
-                    continue
-                if token.ent_type_ in EXCLUDED_ENTITY_TYPES:
-                    continue
                 surface = token.text.lower()
                 if not _VALID_WORD_RE.fullmatch(surface):
-                    continue
-                lemma = _resolve_token_lemma(pos, token.tag_, surface, token.lemma_)
-                if not _VALID_WORD_RE.fullmatch(lemma):
                     continue
 
                 is_given_word, gloss_text = _spans_overlapping(
                     seg.spans, tok_doc_start, tok_doc_end
                 )
                 tok_role: SegmentRole = "given_word" if is_given_word else seg.role
+                raw_text = token.text
+                orig_is_lower = raw_text.islower()
+                is_title_word = (
+                    len(raw_text) >= 2
+                    and raw_text[0].isupper()
+                    and raw_text[1:].islower()
+                )
+
+                pos = token.pos_
+                tag = token.tag_
+                raw_lemma = token.lemma_
+
+                if (
+                    is_single_token_sent
+                    and tok_role in ("option", "word_bank")
+                    and is_title_word
+                ):
+                    # 孤立单词选项/词框首字母大写无正字法区分度：统一按小写重标并核验 WordNet 实词依据，
+                    # 既挽救 Imaginary/Regretful/Popularizing，又剔除被误标为 NOUN/VERB 的外来专名（如 Prainha/Machico/Zimride）。
+                    if token.pos_ == "PROPN" and token.ent_type_ in (
+                        EXCLUDED_ENTITY_TYPES | {"ORG"}
+                    ):
+                        continue
+                    recovered = _recover_titlecase_single_option(nlp, raw_text)
+                    if recovered is None:
+                        continue
+                    pos, tag, raw_lemma = recovered
+                elif pos == "PROPN":
+                    if orig_is_lower and (is_single_token_sent or is_given_word):
+                        recovered = _recover_isolated_lowercase_propn(nlp, surface)
+                        if recovered is None:
+                            continue
+                        pos, tag, raw_lemma = recovered
+                    else:
+                        continue
+                elif pos not in CONTENT_POS_TAGS:
+                    continue
+                elif not orig_is_lower and token.ent_type_ in EXCLUDED_ENTITY_TYPES:
+                    continue
+
+                lemma = _resolve_token_lemma(pos, tag, surface, raw_lemma)
+                if not _VALID_WORD_RE.fullmatch(lemma):
+                    continue
+
                 char_start = tok_doc_start - sent_doc_start
                 char_end = tok_doc_end - sent_doc_start
 
