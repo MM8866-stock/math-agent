@@ -14,6 +14,9 @@ const ITEM = {
   correct: ['对', 'ok'], partial: ['部分对', 'warn'], incorrect: ['错', 'bad'],
   blank: ['未作答', 'bad'], uncertain: ['待老师复核', 'muted'],
 }
+const CAUSE = {
+  concept: '概念不清', method: '思路方法', calculation: '计算失误', reading: '审题抄写', incomplete: '步骤不全',
+}
 const view = document.getElementById('view')
 let poll = null
 
@@ -247,6 +250,9 @@ async function renderWork(id) {
         section('题目', item.stem),
         section('你的答案', item.answer || '（未识别到作答）'),
         section('参考答案', item.reference),
+        item.error_cause || item.pitfalls.length ? el('div', { class: 'causes' },
+          item.error_cause ? el('span', { class: 'chip bad', text: `错因：${CAUSE[item.error_cause]}` }) : null,
+          ...item.pitfalls.map(name => el('span', { class: 'chip warn', text: `易错点：${name}` }))) : null,
         section(item.status === 'correct' ? '点评' : '问题在哪', item.diagnosis),
         section('怎么改', item.advice, 'advice'),
         item.knowledge.length ? el('div', { class: 'tags' }, ...item.knowledge.map(name => el('span', { text: name }))) : null,
