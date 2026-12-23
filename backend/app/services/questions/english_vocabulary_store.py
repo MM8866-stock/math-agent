@@ -1,4 +1,4 @@
-"""英语正式题分词与词形还原结果的幂等持久化、回填查询与事务提交后触发。"""
+"""英语正式题句子与逐次分词还原结果的幂等持久化、回填查询与事务提交后触发。"""
 
 from __future__ import annotations
 
@@ -14,14 +14,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction
 
 from app.models.english_vocabulary import (
+    EnglishQuestionSentence,
     EnglishQuestionVocabularyState,
     EnglishWordOccurrence,
 )
+from app.models.paper_question import PaperQuestion
 from app.models.question import Question
 from app.services.questions.english_vocabulary import (
     ANALYZER_VERSION,
     EXCLUDED_ENGLISH_VOCABULARY_KINDS,
-    analyze_english_text,
+    analyze_english_question_content,
     compute_vocabulary_text_hash,
     is_english_vocabulary_eligible,
 )
@@ -29,7 +31,7 @@ from app.services.questions.english_vocabulary import (
 _PENDING_VOCAB_DISPATCH_KEY = "pending_english_vocabulary_dispatches"
 
 RefreshStatus = Literal["analyzed", "skipped", "cleared", "not_found"]
-TopWordsSortBy = Literal["questions", "occurrences"]
+TopWordsSortBy = Literal["papers", "questions", "occurrences"]
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,7 @@ class VocabularyRefreshResult:
 
     question_id: uuid.UUID
     status: RefreshStatus
+    sentence_count: int = 0
     word_count: int = 0
     total_occurrences: int = 0
     text_hash: str | None = None
@@ -73,6 +76,14 @@ def _clear_question_vocabulary(db: Session, question_id: uuid.UUID) -> int:
         ).rowcount
         or 0
     )
+    deleted_sentences = (
+        db.execute(
+            delete(EnglishQuestionSentence).where(
+                EnglishQuestionSentence.question_id == question_id
+            )
+        ).rowcount
+        or 0
+    )
     deleted_state = (
         db.execute(
             delete(EnglishQuestionVocabularyState).where(
@@ -82,7 +93,7 @@ def _clear_question_vocabulary(db: Session, question_id: uuid.UUID) -> int:
         or 0
     )
     db.flush()
-    return deleted_words + deleted_state
+    return deleted_words + deleted_sentences + deleted_state
 
 
 def refresh_question_english_vocabulary(
@@ -91,7 +102,7 @@ def refresh_question_english_vocabulary(
     *,
     force: bool = False,
 ) -> VocabularyRefreshResult:
-    """在单题事务级咨询锁保护下幂等重算或清空英语词汇统计。"""
+    """在单题事务级咨询锁保护下幂等重算或清空英语句子与逐次词汇统计。"""
     db.execute(
         select(func.pg_advisory_xact_lock(_question_vocabulary_lock_key(question_id)))
     )
@@ -111,7 +122,11 @@ def refresh_question_english_vocabulary(
         _clear_question_vocabulary(db, question.id)
         return VocabularyRefreshResult(question_id=question.id, status="cleared")
 
-    text_hash = compute_vocabulary_text_hash(question.stem_text, question.options_json)
+    text_hash = compute_vocabulary_text_hash(
+        question.stem_text,
+        question.options_json,
+        english_question_kind=question.english_question_kind,
+    )
     state = db.get(
         EnglishQuestionVocabularyState,
         question.id,
@@ -130,27 +145,53 @@ def refresh_question_english_vocabulary(
             analyzer_version=state.analyzer_version,
         )
 
-    occurrences = analyze_english_text(
+    analysis = analyze_english_question_content(
         question.stem_text,
         options_json=question.options_json,
+        english_question_kind=question.english_question_kind,
     )
     db.execute(
         delete(EnglishWordOccurrence).where(
             EnglishWordOccurrence.question_id == question.id
         )
     )
-    if occurrences:
+    db.execute(
+        delete(EnglishQuestionSentence).where(
+            EnglishQuestionSentence.question_id == question.id
+        )
+    )
+
+    if analysis.sentences:
+        db.execute(
+            pg_insert(EnglishQuestionSentence).values(
+                [
+                    {
+                        "question_id": question.id,
+                        "sentence_index": sent.sentence_index,
+                        "segment_role": sent.segment_role,
+                        "text": sent.text,
+                    }
+                    for sent in analysis.sentences
+                ]
+            )
+        )
+    if analysis.word_occurrences:
         db.execute(
             pg_insert(EnglishWordOccurrence).values(
                 [
                     {
                         "question_id": question.id,
-                        "lemma": lemma,
-                        "pos": pos,
-                        "count": count,
-                        "surface_forms": surface_forms,
+                        "sentence_index": occ.sentence_index,
+                        "char_start": occ.char_start,
+                        "char_end": occ.char_end,
+                        "lemma": occ.lemma,
+                        "pos": occ.pos,
+                        "surface": occ.surface,
+                        "segment_role": occ.segment_role,
+                        "glossed": occ.glossed,
+                        "gloss_text": occ.gloss_text,
                     }
-                    for lemma, pos, surface_forms, count in occurrences
+                    for occ in analysis.word_occurrences
                 ]
             )
         )
@@ -174,11 +215,15 @@ def refresh_question_english_vocabulary(
         )
     )
     db.flush()
+    distinct_words = len(
+        {(occ.lemma, occ.pos) for occ in analysis.word_occurrences}
+    )
     return VocabularyRefreshResult(
         question_id=question.id,
         status="analyzed",
-        word_count=len(occurrences),
-        total_occurrences=sum(item[3] for item in occurrences),
+        sentence_count=len(analysis.sentences),
+        word_count=distinct_words,
+        total_occurrences=len(analysis.word_occurrences),
         text_hash=text_hash,
         analyzer_version=ANALYZER_VERSION,
     )
@@ -204,6 +249,15 @@ def backfill_english_vocabulary(
             .execution_options(include_merged_questions=True)
         ).all()
     )
+    stale_sent_ids = set(
+        db.scalars(
+            select(EnglishQuestionSentence.question_id)
+            .distinct()
+            .join(Question, Question.id == EnglishQuestionSentence.question_id)
+            .where(ineligible_clause)
+            .execution_options(include_merged_questions=True)
+        ).all()
+    )
     stale_occ_ids = set(
         db.scalars(
             select(EnglishWordOccurrence.question_id)
@@ -215,7 +269,7 @@ def backfill_english_vocabulary(
     )
     cleared = 0
     pending_in_batch = 0
-    for stale_id in sorted(stale_state_ids | stale_occ_ids):
+    for stale_id in sorted(stale_state_ids | stale_sent_ids | stale_occ_ids):
         res = refresh_question_english_vocabulary(db, stale_id, force=force)
         if res.status == "cleared":
             cleared += 1
@@ -281,7 +335,7 @@ def query_top_english_words(
     limit: int = 50,
     sort_by: TopWordsSortBy = "questions",
 ) -> dict[str, object]:
-    """只读聚合当前有效英语正式题的高频词前 N。"""
+    """只读聚合当前有效英语正式题的高频词前 N（含关联出现卷数）。"""
     safe_limit = max(1, int(limit))
     analyzed_questions = int(
         db.scalar(
@@ -311,41 +365,93 @@ def query_top_english_words(
         or 0
     )
 
-    question_count_col = func.count(EnglishWordOccurrence.question_id).label(
-        "question_count"
-    )
-    total_count_col = func.sum(EnglishWordOccurrence.count).label("total_count")
-    surfaces_agg_col = func.jsonb_agg(EnglishWordOccurrence.surface_forms).label(
-        "raw_surfaces"
-    )
-
-    order_cols = (
-        (
-            desc(total_count_col),
-            desc(question_count_col),
-            EnglishWordOccurrence.lemma.asc(),
-            EnglishWordOccurrence.pos.asc(),
-        )
-        if sort_by == "occurrences"
-        else (
-            desc(question_count_col),
-            desc(total_count_col),
-            EnglishWordOccurrence.lemma.asc(),
-            EnglishWordOccurrence.pos.asc(),
-        )
-    )
-
-    rows = db.execute(
+    word_stats = (
         select(
-            EnglishWordOccurrence.lemma,
-            EnglishWordOccurrence.pos,
-            question_count_col,
-            total_count_col,
-            surfaces_agg_col,
+            EnglishWordOccurrence.lemma.label("lemma"),
+            EnglishWordOccurrence.pos.label("pos"),
+            func.count(func.distinct(EnglishWordOccurrence.question_id)).label(
+                "question_count"
+            ),
+            func.count().label("total_count"),
+            func.array_agg(func.distinct(EnglishWordOccurrence.surface)).label(
+                "surface_forms"
+            ),
         )
         .join(Question, Question.id == EnglishWordOccurrence.question_id)
         .where(*_eligible_question_clause())
         .group_by(EnglishWordOccurrence.lemma, EnglishWordOccurrence.pos)
+        .subquery("word_stats")
+    )
+
+    distinct_q_words = (
+        select(
+            EnglishWordOccurrence.question_id.label("question_id"),
+            EnglishWordOccurrence.lemma.label("lemma"),
+            EnglishWordOccurrence.pos.label("pos"),
+        )
+        .join(Question, Question.id == EnglishWordOccurrence.question_id)
+        .where(*_eligible_question_clause())
+        .distinct()
+        .subquery("distinct_q_words")
+    )
+    paper_stats = (
+        select(
+            distinct_q_words.c.lemma.label("lemma"),
+            distinct_q_words.c.pos.label("pos"),
+            func.count(func.distinct(PaperQuestion.paper_id)).label("paper_count"),
+        )
+        .select_from(distinct_q_words)
+        .outerjoin(
+            PaperQuestion,
+            PaperQuestion.question_id == distinct_q_words.c.question_id,
+        )
+        .group_by(distinct_q_words.c.lemma, distinct_q_words.c.pos)
+        .subquery("paper_stats")
+    )
+
+    paper_count_col = func.coalesce(paper_stats.c.paper_count, 0).label(
+        "paper_count"
+    )
+    if sort_by == "papers":
+        order_cols = (
+            desc(paper_count_col),
+            desc(word_stats.c.question_count),
+            desc(word_stats.c.total_count),
+            word_stats.c.lemma.asc(),
+            word_stats.c.pos.asc(),
+        )
+    elif sort_by == "occurrences":
+        order_cols = (
+            desc(word_stats.c.total_count),
+            desc(word_stats.c.question_count),
+            desc(paper_count_col),
+            word_stats.c.lemma.asc(),
+            word_stats.c.pos.asc(),
+        )
+    else:
+        order_cols = (
+            desc(word_stats.c.question_count),
+            desc(paper_count_col),
+            desc(word_stats.c.total_count),
+            word_stats.c.lemma.asc(),
+            word_stats.c.pos.asc(),
+        )
+
+    rows = db.execute(
+        select(
+            word_stats.c.lemma,
+            word_stats.c.pos,
+            paper_count_col,
+            word_stats.c.question_count,
+            word_stats.c.total_count,
+            word_stats.c.surface_forms,
+        )
+        .select_from(word_stats)
+        .outerjoin(
+            paper_stats,
+            (paper_stats.c.lemma == word_stats.c.lemma)
+            & (paper_stats.c.pos == word_stats.c.pos),
+        )
         .order_by(*order_cols)
         .limit(safe_limit)
     ).all()
@@ -354,16 +460,11 @@ def query_top_english_words(
         {
             "lemma": row.lemma,
             "pos": row.pos,
+            "paper_count": int(row.paper_count or 0),
             "question_count": int(row.question_count),
             "total_count": int(row.total_count),
             "surface_forms": sorted(
-                {
-                    form
-                    for arr in (row.raw_surfaces or [])
-                    if isinstance(arr, list)
-                    for form in arr
-                    if isinstance(form, str)
-                }
+                {form for form in (row.surface_forms or []) if isinstance(form, str)}
             ),
         }
         for row in rows

@@ -1,18 +1,27 @@
-"""英语分词与词形还原纯函数模块单元测试。"""
+"""英语题面角色划分、中文注释提取、句子切分与逐次实词还原单元测试。"""
 
 from __future__ import annotations
+
+from collections import defaultdict
+import re
 
 import pytest
 
 from app.services.questions.english_vocabulary import (
     ANALYZER_VERSION,
+    EnglishQuestionAnalysis,
+    analyze_english_question_content,
     analyze_english_text,
     compute_vocabulary_text_hash,
     is_english_vocabulary_eligible,
 )
 
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 
-def _by_key(rows: list[tuple[str, str, list[str], int]]) -> dict[tuple[str, str], tuple[list[str], int]]:
+
+def _by_key(
+    rows: list[tuple[str, str, list[str], int]],
+) -> dict[tuple[str, str], tuple[list[str], int]]:
     return {(lemma, pos): (surfaces, count) for lemma, pos, surfaces, count in rows}
 
 
@@ -20,8 +29,22 @@ def _lemmas(rows: list[tuple[str, str, list[str], int]]) -> set[str]:
     return {lemma for lemma, _pos, _surfaces, _count in rows}
 
 
-def test_analyzer_version_is_positive_int():
-    assert isinstance(ANALYZER_VERSION, int) and ANALYZER_VERSION >= 1
+def _assert_offsets_exact(analysis: EnglishQuestionAnalysis) -> None:
+    sent_map = {s.sentence_index: s for s in analysis.sentences}
+    assert list(sent_map) == list(range(len(analysis.sentences)))
+    for sent in analysis.sentences:
+        assert sent.text == sent.text.strip()
+        assert not _CJK_RE.search(sent.text), f"残留中文字符: {sent.text!r}"
+    for occ in analysis.word_occurrences:
+        sent = sent_map[occ.sentence_index]
+        sliced = sent.text[occ.char_start : occ.char_end]
+        assert sliced.lower() == occ.surface, (
+            f"偏移切片不一致: {sliced!r} != {occ.surface!r} in {sent.text!r}"
+        )
+
+
+def test_analyzer_version_bumped_for_occurrence_level():
+    assert isinstance(ANALYZER_VERSION, int) and ANALYZER_VERSION >= 2
 
 
 @pytest.mark.parametrize(
@@ -63,8 +86,13 @@ def test_lemmatizes_verbs_nouns_and_comparatives_superlatives():
         "They are studying hard to study in a bigger classroom and achieve the best results. "
         "She ran faster and performed best."
     )
-    result = _by_key(analyze_english_text(text))
+    analysis = analyze_english_question_content(
+        text, english_question_kind="summary_writing"
+    )
+    _assert_offsets_exact(analysis)
+    assert len(analysis.sentences) == 3
 
+    result = _by_key(analyze_english_text(text))
     assert result[("child", "NOUN")] == (["children"], 1)
     assert result[("go", "VERB")] == (["went"], 1)
     assert result[("write", "VERB")] == (["written"], 1)
@@ -120,7 +148,6 @@ def test_filters_function_words_auxiliaries_numbers_punctuation_and_named_entiti
     lemmas = _lemmas(rows)
     result = _by_key(rows)
 
-    # 冠词/限定词、介词、连词、代词、小品词、情态动词与助动词 AUX
     for excluded in (
         "in",
         "and",
@@ -139,11 +166,18 @@ def test_filters_function_words_auxiliaries_numbers_punctuation_and_named_entiti
     ):
         assert excluded not in lemmas
 
-    # 人名、地名、国籍（PROPN 及 PERSON/GPE/LOC/FAC/NORP）与数字
-    for entity_or_num in ("sally", "dalton", "british", "london", "united", "states", "2025", "42"):
+    for entity_or_num in (
+        "sally",
+        "dalton",
+        "british",
+        "london",
+        "united",
+        "states",
+        "2025",
+        "42",
+    ):
         assert entity_or_num not in lemmas
 
-    # 实义动词 do（doing measurements）及普通名词/形容词保留
     assert result[("do", "VERB")] == (["doing"], 1)
     assert ("researcher", "NOUN") in result
     assert ("finish", "VERB") in result
@@ -153,53 +187,206 @@ def test_filters_function_words_auxiliaries_numbers_punctuation_and_named_entiti
     assert ("help", "VERB") in result
 
 
-def test_strips_chinese_annotations_blanks_option_labels_and_markdown():
+def test_glossed_words_identified_before_cleaning_and_offsets_reconstruct_surface():
     stem = (
-        "### Future Wildlife\n\n"
-        "| A. banning | B. expanding | I. multiple | K. vary |\n"
-        "| --- | --- | --- |\n\n"
-        "She rescued a **hare**(野兔) and *arable* (可耕种的) land ___41___ "
-        "to <u>attenuate</u> damage (para.5) (para 4).\n\n"
-        "41.A. relieve  B. oppose  C. prevent  D. bother\n"
-        "42. A. unlock B. skip C. interpret D. classify\n"
+        "She rescued a **hare**(野兔) on *arable* (可耕种的) land, "
+        "refused to “scrounge” (讨要) food, and blocked <u>ultraviolet</u> (UV) (紫外线的) rays."
     )
-    options_json = {
-        "options": [
-            {"label": "A", "text": "A. Independent evidence"},
-            {"label": "B", "text": "Sustainable strategy"},
-        ]
+    analysis = analyze_english_question_content(
+        stem, english_question_kind="summary_writing"
+    )
+    _assert_offsets_exact(analysis)
+
+    by_surface = {occ.surface: occ for occ in analysis.word_occurrences}
+    assert by_surface["hare"].glossed is True
+    assert by_surface["hare"].gloss_text == "野兔"
+    assert by_surface["arable"].glossed is True
+    assert by_surface["arable"].gloss_text == "可耕种的"
+    assert by_surface["scrounge"].glossed is True
+    assert by_surface["scrounge"].gloss_text == "讨要"
+    assert by_surface["ultraviolet"].glossed is True
+    assert by_surface["ultraviolet"].gloss_text == "紫外线的"
+
+    for plain in ("rescued", "land", "refused", "food", "blocked", "rays"):
+        assert by_surface[plain].glossed is False
+        assert by_surface[plain].gloss_text is None
+
+
+def test_segment_roles_for_reading_and_cloze_reuse_parse_english_group_and_fallback_unclassified():
+    valid_reading = (
+        "Directions: Read the passage and choose the best answer.\n\n"
+        "(A)\n"
+        " Healthy reefs protect fragile coastlines from severe storms.\n\n"
+        "56. What do healthy reefs protect?\n"
+        "A. Fragile coastlines.\n"
+        "B. Mountain valleys.\n"
+        "C. Desert highways.\n"
+        "D. Frozen glaciers.\n"
+    )
+    reading_res = analyze_english_question_content(
+        valid_reading, english_question_kind="reading_comprehension"
+    )
+    _assert_offsets_exact(reading_res)
+    by_role: dict[str, set[str]] = defaultdict(set)
+    for occ in reading_res.word_occurrences:
+        by_role[occ.segment_role].add(occ.lemma)
+
+    assert {"healthy", "reef", "severe", "storm"} <= by_role["passage"]
+    assert "protect" in by_role["item_stem"]
+    assert {"mountain", "valley", "highway", "glacier"} <= by_role["option"]
+    assert "unclassified" not in by_role
+
+    # 简答式阅读（无 A-D 选项），parse_english_group 返回 None -> 显式标为 unclassified，不做启发式猜测
+    non_abcd_reading = (
+        "Coral reefs protect fragile coastlines.\n\n"
+        "81. Why are coral reefs vital to coastal villages?\n"
+    )
+    fallback_reading = analyze_english_question_content(
+        non_abcd_reading, english_question_kind="reading_comprehension"
+    )
+    _assert_offsets_exact(fallback_reading)
+    assert fallback_reading.word_occurrences
+    assert {s.segment_role for s in fallback_reading.sentences} == {"unclassified"}
+    assert {o.segment_role for o in fallback_reading.word_occurrences} == {
+        "unclassified"
     }
-    rows = analyze_english_text(stem, options_json=options_json)
-    lemmas = _lemmas(rows)
-    result = _by_key(rows)
 
-    # 括号中文、题号、选项字母、段落标记、Markdown 与 HTML 标签均不计入
-    for noise in ("野兔", "可耕种的", "41", "42", "a", "b", "c", "d", "i", "k", "u", "para", "41.a."):
-        assert noise not in lemmas
+    # 完形填空：题号与正文中 ___41___ 严格对齐时分为 passage + option；不对齐返回 None 时标为 unclassified
+    valid_cloze = (
+        "Volunteers ___41___ coastal wetlands.\n\n"
+        "41.A. restore  B. ignore  C. prevent  D. destroy\n"
+    )
+    cloze_res = analyze_english_question_content(
+        valid_cloze, english_question_kind="cloze"
+    )
+    _assert_offsets_exact(cloze_res)
+    cloze_roles = defaultdict(set)
+    for occ in cloze_res.word_occurrences:
+        cloze_roles[occ.segment_role].add(occ.lemma)
+    assert {"volunteer", "coastal", "wetland"} <= cloze_roles["passage"]
+    assert {"restore", "ignore", "prevent", "destroy"} <= cloze_roles["option"]
 
-    # 紧邻中文括号的单词、表格词框、行内选项与 options_json 中的单词均正确计入
-    assert result[("hare", "NOUN")] == (["hare"], 1)
-    assert ("arable", "ADJ") in result
-    assert ("attenuate", "VERB") in result
-    for expected_lemma in (
-        "ban",
+    broken_cloze = (
+        "Volunteers ___99___ coastal wetlands.\n\n"
+        "41.A. restore  B. ignore  C. abandon  D. destroy\n"
+    )
+    broken_cloze_res = analyze_english_question_content(
+        broken_cloze, english_question_kind="cloze"
+    )
+    _assert_offsets_exact(broken_cloze_res)
+    assert {o.segment_role for o in broken_cloze_res.word_occurrences} == {
+        "unclassified"
+    }
+
+
+def test_segment_roles_for_vocabulary_bank_and_counterexample_fallback():
+    valid_vb = (
+        "Directions: Complete the passage using the words in the box.\n\n"
+        "| | | | | |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| A. abundant | B. preserve | C. decline | D. fragile | E. flexible |\n"
+        "| F. gradually | G. expanding | H. launched | I. observe | J. sustainable |\n\n"
+        "Scientists ___31___ wildlife across distant forests."
+    )
+    vb_res = analyze_english_question_content(
+        valid_vb, english_question_kind="vocabulary_bank"
+    )
+    _assert_offsets_exact(vb_res)
+    vb_roles = defaultdict(set)
+    for occ in vb_res.word_occurrences:
+        vb_roles[occ.segment_role].add(occ.lemma)
+
+    assert {
+        "abundant",
+        "preserve",
+        "decline",
+        "fragile",
+        "flexible",
+        "gradually",
         "expand",
-        "multiple",
-        "vary",
-        "relieve",
-        "oppose",
-        "prevent",
-        "bother",
-        "unlock",
-        "skip",
-        "interpret",
-        "classify",
-        "independent",
-        "evidence",
+        "launch",
+        "observe",
         "sustainable",
-        "strategy",
-    ):
-        assert expected_lemma in lemmas, f"Expected {expected_lemma!r} in {lemmas}"
+    } <= vb_roles["word_bank"]
+    assert {"scientist", "wildlife", "distant", "forest"} <= vb_roles["passage"]
+
+    # 反例：OCR 将 I. 误识为 L.，破坏 A..J 连续标签不变量 -> 整题显式标为 unclassified
+    corrupted_vb = valid_vb.replace("I. observe", "L. observe")
+    corrupted_res = analyze_english_question_content(
+        corrupted_vb, english_question_kind="vocabulary_bank"
+    )
+    _assert_offsets_exact(corrupted_res)
+    assert {o.segment_role for o in corrupted_res.word_occurrences} == {
+        "unclassified"
+    }
+
+
+def test_segment_roles_for_grammar_fill_given_word_and_inline_parenthetical_counterexample():
+    gf_stem = (
+        "Directions: Fill in the blanks to make the passage coherent.\n\n"
+        "The injured hare ___2___ (lie) on its stomach while solar wind (wind from the sun) "
+        "___3___ (not affect) its quiet shelter."
+    )
+    gf_res = analyze_english_question_content(
+        gf_stem, english_question_kind="grammar_fill"
+    )
+    _assert_offsets_exact(gf_res)
+
+    assert {s.segment_role for s in gf_res.sentences} == {"passage"}
+    given = [o for o in gf_res.word_occurrences if o.segment_role == "given_word"]
+    passage_words = [
+        o for o in gf_res.word_occurrences if o.segment_role == "passage"
+    ]
+    assert {o.lemma for o in given} == {"lie", "affect"}
+    # 非空格后的普通括号同位语解释 "(wind from the sun)" 保持为 passage，不误标为 given_word
+    assert {"hare", "stomach", "solar", "wind", "sun", "quiet", "shelter"} <= {
+        o.lemma for o in passage_words
+    }
+
+
+def test_segment_roles_for_sentence_restoration_single_choice_and_unclassified_kinds():
+    sr_bottom = (
+        "Directions: Read the passage and choose four sentences.\n\n"
+        "Urban gardens transform empty rooftops. ___67___ Residents harvest fresh vegetables.\n\n"
+        "A. Community members share watering duties.\n"
+        "B. Heavy traffic blocks downtown tunnels.\n"
+        "C. Rooftop soil retains rainwater effectively.\n"
+        "D. Local schools organize botany workshops.\n"
+    )
+    sr_res = analyze_english_question_content(
+        sr_bottom, english_question_kind="sentence_restoration"
+    )
+    _assert_offsets_exact(sr_res)
+    sr_roles = defaultdict(set)
+    for occ in sr_res.word_occurrences:
+        sr_roles[occ.segment_role].add(occ.lemma)
+    assert {"urban", "garden", "rooftop", "vegetable"} <= sr_roles["passage"]
+    assert {"watering", "tunnel", "rainwater", "botany"} <= sr_roles["option"]
+
+    # 单选题：stem 为 item_stem，options_json 为 option
+    sc_res = analyze_english_question_content(
+        "Bill suggested ______ a meeting during the vacation.",
+        options_json={
+            "options": [
+                {"label": "A", "text": "holding"},
+                {"label": "B", "text": "postponed"},
+            ]
+        },
+        english_question_kind="single_choice",
+    )
+    _assert_offsets_exact(sc_res)
+    sc_roles = defaultdict(set)
+    for occ in sc_res.word_occurrences:
+        sc_roles[occ.segment_role].add(occ.lemma)
+    assert {"suggest", "meeting", "vacation"} <= sc_roles["item_stem"]
+    assert {"hold", "postpone"} <= sc_roles["option"]
+
+    # other_subjective 或未指定题型：显式标为 unclassified
+    other_res = analyze_english_question_content(
+        "Health supplements increased rapidly.",
+        english_question_kind="other_subjective",
+    )
+    assert {o.segment_role for o in other_res.word_occurrences} == {"unclassified"}
 
 
 def test_leading_directions_paragraph_is_excluded_but_body_directions_kept():
@@ -220,22 +407,31 @@ def test_leading_directions_paragraph_is_excluded_but_body_directions_kept():
     assert ("station", "NOUN") in result
 
 
-def test_text_hash_ignores_directions_and_tracks_stem_or_option_changes():
+def test_text_hash_ignores_directions_and_tracks_stem_option_gloss_or_kind_changes():
     base_hash = compute_vocabulary_text_hash(
-        "Directions: Read carefully.\n\nStudents read books.",
+        "Directions: Read carefully.\n\nStudents rescued a hare(兔子).",
         {"options": [{"label": "A", "text": "Careful reading"}]},
+        english_question_kind="single_choice",
     )
     different_directions_hash = compute_vocabulary_text_hash(
-        "Directions: Another instruction header.\n\nStudents read books.",
+        "Directions: Another instruction header.\n\nStudents rescued a hare(兔子).",
         {"options": [{"label": "A", "text": "Careful reading"}]},
+        english_question_kind="single_choice",
     )
-    changed_option_hash = compute_vocabulary_text_hash(
-        "Directions: Read carefully.\n\nStudents read books.",
-        {"options": [{"label": "A", "text": "Rapid reading"}]},
+    changed_gloss_hash = compute_vocabulary_text_hash(
+        "Directions: Read carefully.\n\nStudents rescued a hare(野兔).",
+        {"options": [{"label": "A", "text": "Careful reading"}]},
+        english_question_kind="single_choice",
+    )
+    changed_kind_hash = compute_vocabulary_text_hash(
+        "Directions: Read carefully.\n\nStudents rescued a hare(兔子).",
+        {"options": [{"label": "A", "text": "Careful reading"}]},
+        english_question_kind="summary_writing",
     )
 
     assert base_hash == different_directions_hash
-    assert base_hash != changed_option_hash
+    assert base_hash != changed_gloss_hash
+    assert base_hash != changed_kind_hash
 
 
 def test_explicit_lemma_overrides_fix_known_spacy_defects():

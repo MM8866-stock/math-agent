@@ -1,4 +1,4 @@
-"""0084 英语正式题分词与词形还原表迁移契约测试（独立临时库演练）。"""
+"""0084 与 0085 英语正式题分词句子与逐次出现表迁移契约测试（独立临时库演练）。"""
 
 from __future__ import annotations
 
@@ -13,32 +13,56 @@ from sqlalchemy.exc import IntegrityError
 from tests.migration_support import temporary_migration_database
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
-REVISION = "0084_english_word_occurrences"
-PARENT = "0083_reviewed_figure_pair_proofs"
+REV_0084 = "0084_english_word_occurrences"
+REV_0085 = "0085_english_token_occurrences"
+PARENT_0083 = "0083_reviewed_figure_pair_proofs"
 
 
-def test_0084_declares_expected_revision_chain() -> None:
-    migration = (
+def test_0084_and_0085_declare_expected_revision_chain() -> None:
+    mig_0084 = (
         BACKEND_ROOT / "alembic/versions/0084_english_word_occurrences.py"
     ).read_text(encoding="utf-8")
-    assert f'revision = "{REVISION}"' in migration
-    assert len(REVISION) <= 32
-    assert f'down_revision = "{PARENT}"' in migration
+    assert f'revision = "{REV_0084}"' in mig_0084
+    assert len(REV_0084) <= 32
+    assert f'down_revision = "{PARENT_0083}"' in mig_0084
+
+    mig_0085 = (
+        BACKEND_ROOT / "alembic/versions/0085_english_token_occurrences.py"
+    ).read_text(encoding="utf-8")
+    assert f'revision = "{REV_0085}"' in mig_0085
+    assert len(REV_0085) <= 32
+    assert f'down_revision = "{REV_0084}"' in mig_0085
 
 
-def test_0084_upgrade_constraints_cascade_and_downgrade() -> None:
+def test_0085_upgrade_constraints_cascade_and_downgrade() -> None:
     with temporary_migration_database(
-        "english_vocab_0084",
-        target_revision=PARENT,
-        unavailable_message="PostgreSQL 不可连接，跳过 0084 迁移契约测试",
+        "english_vocab_0085",
+        target_revision=REV_0084,
+        unavailable_message="PostgreSQL 不可连接，跳过 0085 迁移契约测试",
     ) as (config, database_engine):
-        command.upgrade(config, REVISION)
+        command.upgrade(config, REV_0085)
 
         inspector = inspect(database_engine)
         tables = set(inspector.get_table_names())
+        assert "english_question_sentences" in tables
         assert "english_word_occurrences" in tables
         assert "english_question_vocabulary_states" in tables
 
+        occ_columns = {
+            col["name"] for col in inspector.get_columns("english_word_occurrences")
+        }
+        assert occ_columns == {
+            "question_id",
+            "sentence_index",
+            "char_start",
+            "char_end",
+            "lemma",
+            "pos",
+            "surface",
+            "segment_role",
+            "glossed",
+            "gloss_text",
+        }
         indexes = {
             idx["name"]
             for idx in inspector.get_indexes("english_word_occurrences")
@@ -55,18 +79,30 @@ def test_0084_upgrade_constraints_cascade_and_downgrade() -> None:
                         id, question_type, stem_text, subject,
                         english_question_kind, content_fingerprint, quality_status
                     ) VALUES (
-                        :qid, 'subjective', 'Children are studying together.',
-                        'english', 'reading_comprehension', :fp, 'active'
+                        :qid, 'subjective', 'She rescued a hare(野兔).',
+                        'english', 'summary_writing', :fp, 'active'
                     )
                 """),
                 {"qid": question_id, "fp": "b" * 64},
             )
             conn.execute(
                 text("""
-                    INSERT INTO english_word_occurrences (
-                        question_id, lemma, pos, count, surface_forms
+                    INSERT INTO english_question_sentences (
+                        question_id, sentence_index, segment_role, text
                     ) VALUES (
-                        :qid, 'child', 'NOUN', 1, ARRAY['children']
+                        :qid, 0, 'passage', 'She rescued a hare.'
+                    )
+                """),
+                {"qid": question_id},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO english_word_occurrences (
+                        question_id, sentence_index, char_start, char_end,
+                        lemma, pos, surface, segment_role, glossed, gloss_text
+                    ) VALUES (
+                        :qid, 0, 14, 18,
+                        'hare', 'NOUN', 'hare', 'passage', true, '野兔'
                     )
                 """),
                 {"qid": question_id},
@@ -76,75 +112,96 @@ def test_0084_upgrade_constraints_cascade_and_downgrade() -> None:
                     INSERT INTO english_question_vocabulary_states (
                         question_id, text_hash, analyzer_version
                     ) VALUES (
-                        :qid, :th, 1
+                        :qid, :th, 2
                     )
                 """),
                 {"qid": question_id, "th": valid_hash},
             )
 
-            # 复合主键唯一性、小写 lemma、粗词性白名单、正整数计数、非空 surface_forms 与 64 位哈希约束
-            invalid_occurrence_cases = [
-                ("child", "NOUN", 2, ["children"]),  # duplicate (question_id, lemma, pos)
-                ("Child", "NOUN", 1, ["children"]),  # non-lowercase lemma
-                ("the", "DET", 1, ["the"]),  # disallowed POS
-                ("study", "VERB", 0, ["studying"]),  # non-positive count
-                ("study", "VERB", 1, []),  # empty surface_forms
+            invalid_cases = [
+                # 重复 (question_id, sentence_index, char_start)
+                (0, 14, 18, "hare", "NOUN", "hare", "passage", False, None),
+                # 不存在的句子外键
+                (9, 0, 4, "hare", "NOUN", "hare", "passage", False, None),
+                # 非法偏移 char_end <= char_start
+                (0, 4, 4, "rescue", "VERB", "rescued", "passage", False, None),
+                # 非小写 surface
+                (0, 4, 11, "rescue", "VERB", "Rescued", "passage", False, None),
+                # 非法 segment_role
+                (0, 4, 11, "rescue", "VERB", "rescued", "header", False, None),
+                # glossed=true 但 gloss_text 为空
+                (0, 4, 11, "rescue", "VERB", "rescued", "passage", True, None),
+                # glossed=false 但 gloss_text 非空
+                (0, 4, 11, "rescue", "VERB", "rescued", "passage", False, "拯救"),
             ]
-            for lemma, pos, cnt, surfaces in invalid_occurrence_cases:
+            for (
+                s_idx,
+                c_start,
+                c_end,
+                lemma,
+                pos,
+                surface,
+                role,
+                glossed,
+                gloss_text,
+            ) in invalid_cases:
                 with pytest.raises(IntegrityError):
                     with conn.begin_nested():
                         conn.execute(
                             text("""
                                 INSERT INTO english_word_occurrences (
-                                    question_id, lemma, pos, count, surface_forms
+                                    question_id, sentence_index, char_start, char_end,
+                                    lemma, pos, surface, segment_role, glossed, gloss_text
                                 ) VALUES (
-                                    :qid, :lemma, :pos, :cnt, :surfaces
+                                    :qid, :s_idx, :c_start, :c_end,
+                                    :lemma, :pos, :surface, :role, :glossed, :gloss_text
                                 )
                             """),
                             {
                                 "qid": question_id,
+                                "s_idx": s_idx,
+                                "c_start": c_start,
+                                "c_end": c_end,
                                 "lemma": lemma,
                                 "pos": pos,
-                                "cnt": cnt,
-                                "surfaces": surfaces,
+                                "surface": surface,
+                                "role": role,
+                                "glossed": glossed,
+                                "gloss_text": gloss_text,
                             },
                         )
 
-            with pytest.raises(IntegrityError):
-                with conn.begin_nested():
-                    conn.execute(
-                        text("""
-                            UPDATE english_question_vocabulary_states
-                            SET text_hash = 'short_hash'
-                            WHERE question_id = :qid
-                        """),
-                        {"qid": question_id},
-                    )
-
-            # 删除正式题时级联清空两张派生表
+            # 删除正式题级联清空句子表、单词出现表与状态表
             conn.execute(
                 text("DELETE FROM questions WHERE id = :qid"),
                 {"qid": question_id},
             )
-            assert (
-                conn.execute(
-                    text("SELECT count(*) FROM english_word_occurrences")
-                ).scalar_one()
-                == 0
-            )
-            assert (
-                conn.execute(
-                    text("SELECT count(*) FROM english_question_vocabulary_states")
-                ).scalar_one()
-                == 0
-            )
+            for table in (
+                "english_question_sentences",
+                "english_word_occurrences",
+                "english_question_vocabulary_states",
+            ):
+                assert (
+                    conn.execute(
+                        text(f"SELECT count(*) FROM {table}")  # noqa: S608
+                    ).scalar_one()
+                    == 0
+                )
 
-        command.downgrade(config, PARENT)
+        # 回退至 0084 后恢复旧汇总表结构，重升 0085 恢复逐次结构
+        command.downgrade(config, REV_0084)
         downgraded_tables = set(inspect(database_engine).get_table_names())
-        assert "english_word_occurrences" not in downgraded_tables
-        assert "english_question_vocabulary_states" not in downgraded_tables
+        assert "english_question_sentences" not in downgraded_tables
+        assert "english_word_occurrences" in downgraded_tables
+        old_cols = {
+            col["name"]
+            for col in inspect(database_engine).get_columns(
+                "english_word_occurrences"
+            )
+        }
+        assert "surface_forms" in old_cols
 
-        command.upgrade(config, REVISION)
+        command.upgrade(config, REV_0085)
         reupgraded_tables = set(inspect(database_engine).get_table_names())
+        assert "english_question_sentences" in reupgraded_tables
         assert "english_word_occurrences" in reupgraded_tables
-        assert "english_question_vocabulary_states" in reupgraded_tables

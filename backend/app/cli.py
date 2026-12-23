@@ -118,16 +118,24 @@ def _run_top_english_vocabulary(
     if limit <= 0:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "limit must be positive")
     from app.services.questions.english_vocabulary_store import (
+        TopWordsSortBy,
         query_top_english_words,
     )
 
+    resolved_sort: TopWordsSortBy = (
+        "papers"
+        if sort_by == "papers"
+        else "occurrences"
+        if sort_by == "occurrences"
+        else "questions"
+    )
     with SyncSessionLocal() as session:
         if session.bind is not None and session.bind.dialect.name == "postgresql":
             session.connection(execution_options={"postgresql_readonly": True})
         report = query_top_english_words(
             session,
             limit=limit,
-            sort_by="occurrences" if sort_by == "occurrences" else "questions",
+            sort_by=resolved_sort,
         )
         session.rollback()
 
@@ -146,12 +154,16 @@ def _run_top_english_vocabulary(
     if not items:
         print("（暂无英语词汇统计记录）")
         return 0
-    print(f"{'#':>4}  {'LEMMA':<20} {'POS':<6} {'QUESTIONS':>9} {'TOTAL':>7}  SURFACE_FORMS")
+    print(
+        f"{'#':>4}  {'LEMMA':<20} {'POS':<6} "
+        f"{'PAPERS':>7} {'QUESTIONS':>9} {'TOTAL':>7}  SURFACE_FORMS"
+    )
     for idx, item in enumerate(items, start=1):
         surfaces = ", ".join(item["surface_forms"])
         print(
             f"{idx:>4}  {item['lemma']:<20} {item['pos']:<6} "
-            f"{item['question_count']:>9} {item['total_count']:>7}  {surfaces}"
+            f"{item['paper_count']:>7} {item['question_count']:>9} "
+            f"{item['total_count']:>7}  {surfaces}"
         )
     return 0
 
@@ -254,7 +266,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     vocab_top = subparsers.add_parser(
         "top-english-vocabulary",
-        help="只读打印英语正式题高频词前 N（按出现题数或总次数排序）。",
+        help="只读打印英语正式题高频词前 N（支持按出现卷数、题数或总次数排序）。",
     )
     vocab_top.add_argument(
         "--limit",
@@ -264,9 +276,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     vocab_top.add_argument(
         "--sort-by",
-        choices=("questions", "occurrences"),
+        choices=("papers", "questions", "occurrences"),
         default="questions",
-        help="排序口径：questions 按出现题数优先（默认），occurrences 按总出现次数优先。",
+        help="排序口径：papers 按出现卷数优先，questions 按出现题数优先（默认），occurrences 按总出现次数优先。",
     )
     vocab_top.add_argument(
         "--json",

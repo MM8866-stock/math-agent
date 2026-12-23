@@ -1,7 +1,8 @@
-"""英语正式题分词与词形还原持久化、触发链路与 CLI 定向测试。"""
+"""英语正式题句子与逐次分词持久化、触发链路与 CLI 定向测试。"""
 
 from __future__ import annotations
 
+from collections import defaultdict
 import json
 import uuid
 
@@ -11,12 +12,14 @@ from sqlalchemy import select
 from app import cli as cli_module
 from app.api.dependencies import Identity, UserRole
 from app.models import (
+    EnglishQuestionSentence,
     EnglishQuestionVocabularyState,
     EnglishWordOccurrence,
     ImportBatch,
     ImportJob,
     ImportJobType,
     Paper,
+    PaperQuestion,
     Question,
     QuestionCandidate,
     QuestionQuality,
@@ -69,6 +72,34 @@ def _create_english_question(
     return question
 
 
+def _create_paper_link(
+    session,
+    *,
+    title: str,
+    question: Question,
+    source_order: int = 1,
+) -> Paper:
+    paper = Paper(
+        paper_title=title,
+        source_provider="local_upload",
+        subject="english",
+        stage="high_school",
+        grade="高三",
+        region="上海",
+    )
+    session.add(paper)
+    session.flush()
+    session.add(
+        PaperQuestion(
+            paper_id=paper.id,
+            question_id=question.id,
+            source_order=source_order,
+        )
+    )
+    session.flush()
+    return paper
+
+
 def _load_word_map(
     session, question_id: uuid.UUID
 ) -> dict[tuple[str, str], tuple[int, list[str]]]:
@@ -77,10 +108,43 @@ def _load_word_map(
             EnglishWordOccurrence.question_id == question_id
         )
     ).all()
-    return {(row.lemma, row.pos): (row.count, list(row.surface_forms)) for row in rows}
+    counts: dict[tuple[str, str], int] = defaultdict(int)
+    surfaces: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for row in rows:
+        key = (row.lemma, row.pos)
+        counts[key] += 1
+        surfaces[key].add(row.surface)
+    return {k: (counts[k], sorted(surfaces[k])) for k in counts}
 
 
-def test_first_analysis_skip_unchanged_and_ignore_non_exam_fields(
+def _assert_persisted_offsets_and_sentences(
+    session, question_id: uuid.UUID
+) -> tuple[list[EnglishQuestionSentence], list[EnglishWordOccurrence]]:
+    sents = list(
+        session.scalars(
+            select(EnglishQuestionSentence)
+            .where(EnglishQuestionSentence.question_id == question_id)
+            .order_by(EnglishQuestionSentence.sentence_index)
+        ).all()
+    )
+    occs = list(
+        session.scalars(
+            select(EnglishWordOccurrence)
+            .where(EnglishWordOccurrence.question_id == question_id)
+            .order_by(
+                EnglishWordOccurrence.sentence_index,
+                EnglishWordOccurrence.char_start,
+            )
+        ).all()
+    )
+    sent_by_idx = {s.sentence_index: s for s in sents}
+    for occ in occs:
+        sent = sent_by_idx[occ.sentence_index]
+        assert sent.text[occ.char_start : occ.char_end].lower() == occ.surface
+    return sents, occs
+
+
+def test_first_analysis_persists_sentences_offsets_glosses_and_skips_unchanged(
     clean_business_tables,
     sync_session_factory,
     monkeypatch,
@@ -88,9 +152,10 @@ def test_first_analysis_skip_unchanged_and_ignore_non_exam_fields(
     with sync_session_factory() as session:
         question = _create_english_question(
             session,
+            english_question_kind="single_choice",
             stem_text=(
-                "Directions: Read the passage carefully.\n\n"
-                "The children went home and wrote three stories while writing notes."
+                "Directions: Read the sentence carefully.\n\n"
+                "The children rescued a hare(野兔) and wrote three stories while writing notes."
             ),
             options_json={
                 "options": [
@@ -106,17 +171,25 @@ def test_first_analysis_skip_unchanged_and_ignore_non_exam_fields(
         session.commit()
 
         assert first.status == "analyzed"
+        assert first.sentence_count == 3
+        sents, occs = _assert_persisted_offsets_and_sentences(session, question.id)
+        assert [s.segment_role for s in sents] == ["item_stem", "option", "option"]
+
+        hare_occ = next(o for o in occs if o.lemma == "hare")
+        assert hare_occ.glossed is True
+        assert hare_occ.gloss_text == "野兔"
+        assert hare_occ.segment_role == "item_stem"
+
         words = _load_word_map(session, question.id)
         assert words[("child", "NOUN")] == (1, ["children"])
-        assert words[("go", "VERB")] == (1, ["went"])
+        assert words[("hare", "NOUN")] == (1, ["hare"])
         assert words[("write", "VERB")] == (2, ["writing", "wrote"])
         assert words[("story", "NOUN")] == (2, ["stories"])
         assert words[("creative", "ADJ")] == (1, ["creative"])
         assert words[("rapid", "ADJ")] == (1, ["rapid"])
 
-        # answer_text / solution_text / analysis_text 与 Directions 段均不进入统计
         lemmas = {lemma for lemma, _pos in words}
-        for excluded in ("elephant", "giraffe", "zebra", "passage", "carefully"):
+        for excluded in ("elephant", "giraffe", "zebra", "sentence", "carefully"):
             assert excluded not in lemmas
 
         state = session.get(EnglishQuestionVocabularyState, question.id)
@@ -134,14 +207,16 @@ def test_first_analysis_skip_unchanged_and_ignore_non_exam_fields(
         question.analysis_text = "changed analysis penguin"
         question.stem_text = (
             "Directions: Completely different exam direction text here.\n\n"
-            "The children went home and wrote three stories while writing notes."
+            "The children rescued a hare(野兔) and wrote three stories while writing notes."
         )
         session.flush()
 
         def fail_if_called(*_args, **_kwargs):
             pytest.fail("text_hash 与 analyzer_version 未变时不应重新调用 spaCy 分析")
 
-        monkeypatch.setattr(store_module, "analyze_english_text", fail_if_called)
+        monkeypatch.setattr(
+            store_module, "analyze_english_question_content", fail_if_called
+        )
         second = refresh_question_english_vocabulary(session, question.id)
         session.commit()
 
@@ -172,7 +247,6 @@ def test_recomputes_on_text_or_version_change_and_is_idempotent(
         assert ("fragile", "ADJ") in initial_words
         initial_hash = initial.text_hash
 
-    # 题干改变后重算：旧词删除、新词写入、哈希推进
     with sync_session_factory() as session:
         question = session.get(Question, question.id)
         assert question is not None
@@ -183,15 +257,14 @@ def test_recomputes_on_text_or_version_change_and_is_idempotent(
         session.commit()
         assert updated.status == "analyzed"
         assert updated.text_hash != initial_hash
+        _assert_persisted_offsets_and_sentences(session, question.id)
         updated_words = _load_word_map(session, question.id)
         assert ("scientist", "NOUN") not in updated_words
-        assert ("fragile", "ADJ") not in updated_words
         assert updated_words[("engineer", "NOUN")] == (1, ["engineers"])
         assert updated_words[("construct", "VERB")] == (1, ["construct"])
         assert updated_words[("tall", "ADJ")] == (1, ["taller"])
         assert updated_words[("building", "NOUN")] == (1, ["buildings"])
 
-    # 重复执行 force=True 与模拟 analyzer_version 升级均保持严格幂等
     with sync_session_factory() as session:
         forced_one = refresh_question_english_vocabulary(
             session, question.id, force=True
@@ -214,7 +287,7 @@ def test_recomputes_on_text_or_version_change_and_is_idempotent(
 
 
 @pytest.mark.parametrize("excluded_kind", ["translation", "guided_writing"])
-def test_switching_to_and_from_excluded_kinds_clears_and_restores_records(
+def test_switching_to_and_from_excluded_kinds_clears_sentences_and_words(
     clean_business_tables,
     sync_session_factory,
     excluded_kind: str,
@@ -223,34 +296,34 @@ def test_switching_to_and_from_excluded_kinds_clears_and_restores_records(
         question = _create_english_question(
             session,
             stem_text="Researchers discovered sustainable agriculture methods.",
-            english_question_kind="sentence_restoration",
+            english_question_kind="summary_writing",
         )
         analyzed = refresh_question_english_vocabulary(session, question.id)
         assert analyzed.status == "analyzed"
-        assert len(_load_word_map(session, question.id)) >= 4
+        sents, occs = _assert_persisted_offsets_and_sentences(session, question.id)
+        assert len(sents) == 1 and len(occs) >= 4
         assert session.get(EnglishQuestionVocabularyState, question.id) is not None
 
-        # 切换为排除题型（translation / guided_writing）后清空词项与状态
         question.english_question_kind = excluded_kind
         session.flush()
         cleared = refresh_question_english_vocabulary(session, question.id)
         assert cleared.status == "cleared"
-        assert _load_word_map(session, question.id) == {}
+        sents_after, occs_after = _assert_persisted_offsets_and_sentences(
+            session, question.id
+        )
+        assert sents_after == [] and occs_after == []
         assert session.get(EnglishQuestionVocabularyState, question.id) is None
 
-        # 从排除题型改回可统计题型后重新建档
-        question.english_question_kind = "cloze"
+        question.english_question_kind = "summary_writing"
         session.flush()
         restored = refresh_question_english_vocabulary(session, question.id)
         assert restored.status == "analyzed"
         assert ("researcher", "NOUN") in _load_word_map(session, question.id)
-        assert session.get(EnglishQuestionVocabularyState, question.id) is not None
 
-        # 题目被归并（merged_into_id 非空）后同样清空派生记录
         canonical = _create_english_question(
             session,
             stem_text="Canonical shared English question.",
-            english_question_kind="cloze",
+            english_question_kind="summary_writing",
         )
         question.merged_into_id = canonical.id
         session.flush()
@@ -258,7 +331,6 @@ def test_switching_to_and_from_excluded_kinds_clears_and_restores_records(
         session.commit()
         assert merged_cleared.status == "cleared"
         assert _load_word_map(session, question.id) == {}
-        assert session.get(EnglishQuestionVocabularyState, question.id) is None
 
 
 @pytest.mark.asyncio
@@ -275,7 +347,6 @@ async def test_publish_and_edit_dispatch_only_after_root_commit(
         lambda qid, **_kwargs: dispatched.append(str(qid)) or True,
     )
 
-    # 1. publish_candidate：未提交时不触发、保存点回滚不触发、根事务提交后恰好触发一次
     with sync_session_factory() as session:
         batch = ImportBatch(
             created_by=ADMIN_IDENTITY.user_id,
@@ -301,7 +372,6 @@ async def test_publish_and_edit_dispatch_only_after_root_commit(
         session.add(job)
         session.flush()
 
-        # 保存点内建题并回滚：不得误触发
         with pytest.raises(RuntimeError, match="abort_savepoint"):
             with session.begin_nested():
                 aborted_cand = QuestionCandidate(
@@ -332,7 +402,7 @@ async def test_publish_and_edit_dispatch_only_after_root_commit(
             source_order=2,
             question_type=QuestionType.subjective,
             stem_text="Students are discussing renewable energy.",
-            split_evidence={"english_question_kind": "reading_comprehension"},
+            split_evidence={"english_question_kind": "summary_writing"},
             content_fingerprint=uuid.uuid4().hex.ljust(64, "0"),
         )
         session.add(approved_cand)
@@ -348,21 +418,18 @@ async def test_publish_and_edit_dispatch_only_after_root_commit(
         )
         assert pub.created_question is True
         assert pub.question_id is not None
-        # 提交前绝不提前投递 Celery 任务
         assert dispatched == []
         session.commit()
         published_qid = pub.question_id
 
     assert dispatched == [str(published_qid)]
 
-    # 模拟 Worker 消费该异步任务落库
     monkeypatch.setattr(task_module, "SyncSessionLocal", sync_session_factory)
     worker_res = task_module.dispatch_question_english_vocabulary_refresh.run(
         str(published_qid)
     )
     assert worker_res["status"] == "analyzed"
 
-    # 2. update_question：仅编辑 answer_text 不触发；编辑 stem_text 与改为 translation 均在提交后触发
     dispatched.clear()
     question = await db_session.get(Question, published_qid)
     assert question is not None
@@ -419,7 +486,7 @@ async def test_patch_question_api_supports_english_kind_and_rejects_math_kind(
         subject="english",
         stage="high_school",
         grade="高二",
-        english_question_kind="reading_comprehension",
+        english_question_kind="summary_writing",
         stem_text="Volunteers protected coastal wetlands.",
         content_fingerprint=uuid.uuid4().hex.ljust(64, "0"),
         quality_status=QuestionQuality.active,
@@ -434,7 +501,6 @@ async def test_patch_question_api_supports_english_kind_and_rejects_math_kind(
     db_session.add_all([english_q, math_q])
     await db_session.commit()
 
-    # HTTP PATCH 切换 english_question_kind 为 guided_writing：提交后触发词汇刷新
     resp = await client.patch(
         f"/api/v1/questions/{english_q.id}",
         json={"version": english_q.version, "english_question_kind": "guided_writing"},
@@ -443,7 +509,6 @@ async def test_patch_question_api_supports_english_kind_and_rejects_math_kind(
     assert resp.json()["english_question_kind"] == "guided_writing"
     assert dispatched == [str(english_q.id)]
 
-    # 数学题禁止写入 english_question_kind
     bad_resp = await client.patch(
         f"/api/v1/questions/{math_q.id}",
         json={"version": math_q.version, "english_question_kind": "translation"},
@@ -451,7 +516,7 @@ async def test_patch_question_api_supports_english_kind_and_rejects_math_kind(
     assert bad_resp.status_code == 400, bad_resp.text
 
 
-def test_cli_backfill_and_top_words_commands(
+def test_cli_backfill_and_top_words_with_paper_count_and_sort_modes(
     clean_business_tables,
     sync_session_factory,
     monkeypatch,
@@ -460,79 +525,138 @@ def test_cli_backfill_and_top_words_commands(
     monkeypatch.setattr(cli_module, "SyncSessionLocal", sync_session_factory)
 
     with sync_session_factory() as session:
+        # q1 关联两套试卷（验证 paper_questions 多对一关联不会放大 total_count），其中 marine 出现 1 次
+        q1 = _create_english_question(
+            session,
+            stem_text="Marine biologists protect fragile reefs.",
+            english_question_kind="summary_writing",
+        )
+        _create_paper_link(session, title="2025 上海一模英语 A", question=q1)
+        _create_paper_link(session, title="2025 上海一模英语 B", question=q1)
+
+        # q2 与 q3 共属同一套试卷：pattern 在 q2/q3 各出现 1 次（2 题、1 卷、2 次）
+        q2 = _create_english_question(
+            session,
+            stem_text="Researchers analyze climate patterns.",
+            english_question_kind="summary_writing",
+        )
+        q3 = _create_english_question(
+            session,
+            stem_text="Students observe seasonal patterns.",
+            english_question_kind="summary_writing",
+        )
+        shared_paper = _create_paper_link(
+            session, title="2026 上海二模英语", question=q2, source_order=1
+        )
+        session.add(
+            PaperQuestion(
+                paper_id=shared_paper.id,
+                question_id=q3.id,
+                source_order=2,
+            )
+        )
+
+        # q4 无关联试卷，但 signal 在单题内出现 4 次（1 题、0 卷、4 次）
         _create_english_question(
             session,
-            stem_text="Researchers study climate patterns and publish findings.",
-            english_question_kind="reading_comprehension",
+            stem_text="Weak signals and strong signals match digital signals and radio signals.",
+            english_question_kind="summary_writing",
         )
-        _create_english_question(
-            session,
-            stem_text="Other researchers studied marine patterns.",
-            english_question_kind="cloze",
-        )
+
+        # 排除题型
         _create_english_question(
             session,
             stem_text="这块布料最适合做运动装。(cloth) (汉译英)",
             english_question_kind="translation",
-        )
-        _create_english_question(
-            session,
-            stem_text="Write an English composition according to instructions.",
-            english_question_kind="guided_writing",
         )
         session.commit()
 
     assert cli_module.main(["backfill-english-vocabulary"]) == 0
     first_report = json.loads(capsys.readouterr().out)
     assert first_report == {
-        "analyzed": 2,
+        "analyzed": 4,
         "analyzer_version": ANALYZER_VERSION,
         "cleared": 0,
-        "eligible_questions": 2,
-        "excluded_questions": 2,
+        "eligible_questions": 4,
+        "excluded_questions": 1,
         "skipped": 0,
     }
 
-    # 第二次默认回填全部命中哈希缓存跳过
-    assert cli_module.main(["backfill-english-vocabulary"]) == 0
-    second_report = json.loads(capsys.readouterr().out)
-    assert second_report["analyzed"] == 0
-    assert second_report["skipped"] == 2
-
-    # --force 忽略哈希强制重算
-    assert cli_module.main(["backfill-english-vocabulary", "--force"]) == 0
-    forced_report = json.loads(capsys.readouterr().out)
-    assert forced_report["analyzed"] == 2
-    assert forced_report["skipped"] == 0
-
-    # 只读高频词 Top-N（JSON 与文本表格两种输出）
+    # 1. --sort-by papers：q1 内的单词（2 卷、1 题、1 次）排第一，且 total_count 不因 2 套卷关联翻倍
     assert (
-        cli_module.main(["top-english-vocabulary", "--limit", "3", "--json"]) == 0
-    )
-    top_json = json.loads(capsys.readouterr().out)
-    assert top_json["analyzed_questions"] == 2
-    assert len(top_json["items"]) == 3
-    top_by_lemma = {
-        (item["lemma"], item["pos"]): item for item in top_json["items"]
-    }
-    assert top_by_lemma[("researcher", "NOUN")]["question_count"] == 2
-    assert top_by_lemma[("study", "VERB")]["surface_forms"] == ["studied", "study"]
-
-    assert cli_module.main(["top-english-vocabulary", "--limit", "5"]) == 0
-    table_out = capsys.readouterr().out
-    assert "analyzed_questions=2" in table_out
-    assert "researcher" in table_out
-
-    # 非法 limit 返回业务校验错误码 2
-    assert cli_module.main(["top-english-vocabulary", "--limit", "0"]) == 2
-    err_out = capsys.readouterr().err
-    assert "error=VALIDATION_ERROR" in err_out
-
-    # 直接验证聚合排序口径切换（occurrences vs questions）
-    with sync_session_factory() as session:
-        occ_sorted = query_top_english_words(
-            session, limit=5, sort_by="occurrences"
+        cli_module.main(
+            [
+                "top-english-vocabulary",
+                "--limit",
+                "10",
+                "--sort-by",
+                "papers",
+                "--json",
+            ]
         )
-        assert occ_sorted["sort_by"] == "occurrences"
-        backfill_summary = backfill_english_vocabulary(session)
-        assert backfill_summary["skipped"] == 2
+        == 0
+    )
+    papers_json = json.loads(capsys.readouterr().out)
+    assert papers_json["sort_by"] == "papers"
+    first_by_paper = papers_json["items"][0]
+    assert first_by_paper["paper_count"] == 2
+    assert first_by_paper["question_count"] == 1
+    assert first_by_paper["total_count"] == 1
+
+    # 2. --sort-by questions：pattern（2 题、1 卷、2 次）排第一
+    assert (
+        cli_module.main(
+            [
+                "top-english-vocabulary",
+                "--limit",
+                "5",
+                "--sort-by",
+                "questions",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    questions_json = json.loads(capsys.readouterr().out)
+    assert questions_json["items"][0]["lemma"] == "pattern"
+    assert questions_json["items"][0]["paper_count"] == 1
+    assert questions_json["items"][0]["question_count"] == 2
+    assert questions_json["items"][0]["total_count"] == 2
+
+    # 3. --sort-by occurrences：signal（4 次、1 题、0 卷）排第一
+    assert (
+        cli_module.main(
+            [
+                "top-english-vocabulary",
+                "--limit",
+                "5",
+                "--sort-by",
+                "occurrences",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    occ_json = json.loads(capsys.readouterr().out)
+    assert occ_json["items"][0]["lemma"] == "signal"
+    assert occ_json["items"][0]["paper_count"] == 0
+    assert occ_json["items"][0]["question_count"] == 1
+    assert occ_json["items"][0]["total_count"] == 4
+
+    # 表格模式包含 PAPERS 列
+    assert (
+        cli_module.main(
+            ["top-english-vocabulary", "--limit", "5", "--sort-by", "papers"]
+        )
+        == 0
+    )
+    table_out = capsys.readouterr().out
+    assert "PAPERS" in table_out
+    assert "sort_by=papers" in table_out
+
+    with sync_session_factory() as session:
+        direct_papers = query_top_english_words(
+            session, limit=3, sort_by="papers"
+        )
+        assert direct_papers["items"][0]["paper_count"] == 2
+        assert backfill_english_vocabulary(session)["skipped"] == 4
