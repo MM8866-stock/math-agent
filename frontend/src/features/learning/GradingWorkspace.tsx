@@ -40,6 +40,13 @@ import {
   WORK_KIND_LABEL,
 } from './GradingTypes'
 import { SheetPreviewProvider } from './SheetPreview'
+import { StudentWorkPanel } from './StudentWorkPanel'
+
+// 学生端上传尚无逐题结果时，用学生上传面板代替核对面板。
+const STUDENT_WAITING: ReadonlyArray<GradingSummary['status']> = ['uploading', 'submitted', 'queued', 'failed', 'returned']
+const DISCARDABLE: ReadonlyArray<GradingSummary['status']> = [
+  'uploading', 'submitted', 'queued', 'ready', 'failed', 'returned',
+]
 
 export interface GradingWorkspaceProps {
   student: Student
@@ -291,7 +298,9 @@ export function GradingWorkspace({
     return history.find((item) => item.status === 'ready') ?? null
   }, [history])
 
-  const pollingId = !demo ? (processingSummary?.id ?? null) : null
+  const pollingId = !demo
+    ? (processingSummary?.id ?? (activeRun?.status === 'queued' ? activeRun.id : null))
+    : null
 
   useEffect(() => {
     return () => {
@@ -431,7 +440,7 @@ export function GradingWorkspace({
 
   const handleConfirmDiscard = async () => {
     if (!discardTarget || workspaceBusy) return
-    if (discardTarget.status !== 'ready' && discardTarget.status !== 'failed') return
+    if (!DISCARDABLE.includes(discardTarget.status)) return
     const target = discardTarget
     const originStudentId = student.id
     setDiscarding(true)
@@ -702,6 +711,18 @@ export function GradingWorkspace({
                 </button>
               </div>
             </div>
+          ) : activeRun?.work_kind && STUDENT_WAITING.includes(activeRun.status) ? (
+            <SheetPreviewProvider key={activeRun.id} studentId={student.id} run={activeRun} file={null}>
+              <StudentWorkPanel
+                studentId={student.id}
+                run={activeRun}
+                dirty={false}
+                busyGlobal={busyGlobal || startSubmitting || discarding}
+                onUpdated={handleRunUpdated}
+                onRequestDiscard={() => setDiscardTarget(toGradingSummary(activeRun))}
+                onBusyChange={setReviewBusy}
+              />
+            </SheetPreviewProvider>
           ) : activeRun?.status === 'processing' ? (
             <div className={styles.statePanel} role="status" aria-live="polite">
               <span className={`${styles.stateIcon} ${styles.stateIconBlue}`} aria-hidden="true">
@@ -709,7 +730,7 @@ export function GradingWorkspace({
               </span>
               <h2 className={styles.stateTitle}>正在识别答卷并自动批改…</h2>
               <p className={styles.stateDesc}>
-                「{activeRun.paper_title || '私有答卷'}」提交于 {formatGradingTime(activeRun.created_at)}
+                「{gradingTitle(activeRun, '私有答卷')}」提交于 {formatGradingTime(activeRun.created_at)}
                 {activeRun.page_count > 0 ? `（共 ${activeRun.page_count} 页）` : ''}
                 。系统正在自动轮询处理进度；即使刷新页面，也可从左侧历史记录继续查看结果。处理完成前不可重复提交新答卷。
               </p>
@@ -778,6 +799,17 @@ export function GradingWorkspace({
               run={activeRun}
               file={sheet?.runId === activeRun.id ? sheet.file : null}
             >
+              {activeRun.work_kind && (
+                <StudentWorkPanel
+                  studentId={student.id}
+                  run={activeRun}
+                  dirty={dirty}
+                  busyGlobal={busyGlobal || startSubmitting || discarding || reviewBusy}
+                  onUpdated={handleRunUpdated}
+                  onRequestDiscard={() => setDiscardTarget(toGradingSummary(activeRun))}
+                  onBusyChange={setReviewBusy}
+                />
+              )}
               <GradingReviewPanel
                 studentId={student.id}
                 run={activeRun}
@@ -816,10 +848,12 @@ export function GradingWorkspace({
       {/* 删除未确认草稿 / 失败记录二次确认 */}
       <ConfirmDialog
         open={discardTarget !== null}
-        title={discardTarget?.status === 'failed' ? '确认删除这条失败记录？' : '确认删除这份未确认草稿？'}
+        title={discardTarget?.work_kind
+          ? '确认删除这份学生上传？'
+          : discardTarget?.status === 'failed' ? '确认删除这条失败记录？' : '确认删除这份未确认草稿？'}
         description={
           discardTarget
-            ? `即将永久删除「${gradingTitle(discardTarget)}」（创建于 ${formatGradingTime(discardTarget.created_at)}），删除后无法恢复。`
+            ? `即将永久删除「${gradingTitle(discardTarget)}」（创建于 ${formatGradingTime(discardTarget.created_at)}）${discardTarget.work_kind ? '及学生上传的照片' : ''}，删除后无法恢复。`
             : ''
         }
         confirmLabel="确认删除"

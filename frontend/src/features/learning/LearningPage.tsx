@@ -1,7 +1,7 @@
 'use client'
 
 import { isAxiosError } from 'axios'
-import { ChevronDown, GraduationCap, Pencil, Plus, RefreshCw } from 'lucide-react'
+import { ChevronDown, GraduationCap, Inbox, Pencil, Plus, RefreshCw } from 'lucide-react'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
@@ -10,7 +10,7 @@ import {
   getProfile, listStudents, removeRecord, saveExam, saveStudent, saveTask,
   type Exam, type ExamInput, type Profile, type Student, type StudentInput, type Task, type TaskInput,
 } from '@/lib/api/learning'
-import type { GradingRun } from '@/lib/api/learningGrading'
+import { pendingWorks, type GradingRun } from '@/lib/api/learningGrading'
 import { AuthContext } from '@/lib/auth/AuthProvider'
 import { Dashboard } from './Dashboard'
 import { exampleProfile } from './demo'
@@ -24,6 +24,8 @@ interface Workspace {
   students: Student[]
   profile: Profile
   demo: boolean
+  /** 各学生已提交、等待老师批改的上传份数。 */
+  pending: Record<string, number>
 }
 
 function message(error: unknown, fallback: string) {
@@ -73,12 +75,13 @@ function LearningPageInner() {
     const signal = controller.signal
     async function load() {
       try {
-        const students = await listStudents(signal)
+        const [students, waiting] = await Promise.all([listStudents(signal), pendingWorks(signal)])
         if (signal.aborted) return
         const student = students.find(item => item.id === selection.id) ?? students[0]
         const demo = !student || selection.id === 'demo'
         const profile = demo ? exampleProfile() : await getProfile(student.id, signal)
-        if (!signal.aborted) setWorkspace({ students, profile, demo })
+        const pending = Object.fromEntries(waiting.map(row => [row.student_id, row.count]))
+        if (!signal.aborted) setWorkspace({ students, profile, demo, pending })
       } catch (error) {
         if (!signal.aborted) {
           setWorkspace(null)
@@ -157,7 +160,8 @@ function LearningPageInner() {
     </main>
   )
 
-  const { students, profile, demo } = workspace
+  const { students, profile, demo, pending } = workspace
+  const waiting = demo ? 0 : pending[profile.student.id] ?? 0
   const { student } = profile
   const pageBusy = saving || refreshing
   const busy = pageBusy || gradingBusy
@@ -250,6 +254,7 @@ function LearningPageInner() {
               onChange={event => requestStudentSwitch(event.target.value)}>
               {students.map(item => <option key={item.id} value={item.id}>
                 {[item.name, item.class_name, item.term].filter(Boolean).join(' · ')}
+                {pending[item.id] ? `（${pending[item.id]} 份待批改）` : ''}
               </option>)}
               <option value="demo">演示学生A · 只读示例</option>
             </select>
@@ -267,6 +272,11 @@ function LearningPageInner() {
               <Pencil size={14} aria-hidden />编辑档案
             </button>
             <StudentAccessButton student={student} disabled={busy} onChanged={() => refresh(student.id)} />
+            {waiting > 0 && mode === 'dashboard' && (
+              <button type="button" className={styles.primary} disabled={busy} onClick={() => setMode('grading')}>
+                <Inbox size={14} aria-hidden />批改学生上传（{waiting}）
+              </button>
+            )}
           </>}
           <button type="button" className={demo ? styles.primary : undefined}
             disabled={busy} onClick={() => open({ kind: 'student' })}>
@@ -287,6 +297,8 @@ function LearningPageInner() {
                   setGradingDirty(false)
                   setGradingBusy(false)
                   setMode('dashboard')
+                  // 回到总览时刷新待批改份数。
+                  refresh(student.id)
                 }}
                 onCreateStudent={() => open({ kind: 'student' })}
                 onConfirmed={handleConfirmedGrading}

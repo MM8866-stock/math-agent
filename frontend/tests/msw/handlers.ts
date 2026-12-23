@@ -74,6 +74,7 @@ const recognitionOptions = {
 }
 
 export const handlers: RequestHandler[] = [
+  http.get('http://localhost:3000/api/v1/learning/pending-works', () => HttpResponse.json([])),
   http.get('http://localhost:3000/api/v1/imports/:jobId/reprocess-config', () => HttpResponse.json({
     original: { schema: 'execution-config-v1', complete: true, source: 'recorded', values: [], warnings: [] },
     current: { schema: 'execution-config-v1', complete: true, source: 'recorded', values: [], warnings: [] },
