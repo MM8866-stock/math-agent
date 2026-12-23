@@ -203,6 +203,7 @@ it('批改报告等逐题明细加载后才可打印，切换考试不保留上�
         id: params.id, status: 'confirmed', items: [{
           number: '1', stem: '求和', kind: 'fill_blank', answer: '13', reference: '12', page: 1,
           knowledge: [], knowledge_source: 'none', reference_source: 'paper', full_score: 4, score: 0,
+          knowledge_ids: [], error_cause: null, pitfall_ids: [], pitfalls: [],
           status: 'incorrect', source: 'rule', diagnosis: params.id === 'next' ? '另一场诊断' : '本次诊断',
           advice: '代入验算',
         }],

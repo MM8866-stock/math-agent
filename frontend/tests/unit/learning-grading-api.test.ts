@@ -51,7 +51,7 @@ it('手填试卷不上传文件，复核与确认分开且确认不接受浏览�
     }),
   )
   await startGrading('student', { requestId: 'once', file: null, paperId: 'paper' })
-  const edits = [{ index: 0, answer: 'C', full_score: 5, manual_score: 0, note: '审题有误' }]
+  const edits = [{ index: 0, answer: 'C', full_score: 5, manual_score: 0, note: '审题有误', error_cause: 'reading' as const }]
   await reviseGrading('student', 'run', 1, edits)
   const exam = { name: '月考', subject: '数学', category: '月考', exam_date: '2026-12-10' }
   await confirmGrading('student', 'run', 2, exam)

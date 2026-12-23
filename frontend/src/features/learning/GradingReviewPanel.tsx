@@ -65,6 +65,8 @@ import {
   type ItemDraftErrors,
   gradingTitle,
   WORK_KIND_LABEL,
+  ERROR_CAUSES,
+  ERROR_CAUSE_LABEL,
 } from './GradingTypes'
 import { SheetPageButton } from './SheetPreview'
 
@@ -573,6 +575,13 @@ function GradingReviewInner({
     setSaveError(null)
   }
 
+  const handleErrorCauseChange = (index: number, nextValue: ItemDraft['errorCause']) => {
+    if (!editable || locked) return
+    setDrafts((prev) => prev.map((row, idx) => (idx === index ? { ...row, errorCause: nextValue } : row)))
+    clearRowError(index, 'errorCause')
+    setSaveError(null)
+  }
+
   const handleResetRow = (index: number) => {
     const base = baselines[index]
     if (!base || locked) return
@@ -1074,6 +1083,7 @@ function GradingReviewInner({
                 onFullScoreChange={(val) => handleFullScoreChange(index, val)}
                 onManualScoreChange={(val) => handleManualScoreChange(index, val)}
                 onNoteChange={(val) => handleNoteChange(index, val)}
+                onErrorCauseChange={(val) => handleErrorCauseChange(index, val)}
                 onReset={() => handleResetRow(index)}
               />
             )
@@ -1344,6 +1354,7 @@ interface GradingItemCardProps {
   onFullScoreChange: (value: string) => void
   onManualScoreChange: (value: string) => void
   onNoteChange: (value: string) => void
+  onErrorCauseChange: (value: ItemDraft['errorCause']) => void
   onReset: () => void
 }
 
@@ -1363,6 +1374,7 @@ function GradingItemCard({
   onFullScoreChange,
   onManualScoreChange,
   onNoteChange,
+  onErrorCauseChange,
   onReset,
 }: GradingItemCardProps) {
   const dirty = editable && isItemDraftDirty(draft, baseline)
@@ -1442,6 +1454,19 @@ function GradingItemCard({
             <span key={tag} className={`${styles.badge} ${styles.badgeBlue}`}>
               {tag}
             </span>
+          ))}
+        </div>
+      )}
+
+      {/* 错因与易错点：历史结果没有错因时显示未分类 */}
+      {(item.status === 'incorrect' || item.status === 'partial' || item.error_cause || item.pitfalls.length > 0) && (
+        <div className={styles.knowledgeRow} aria-label="错因与易错点">
+          <span className={styles.itemSubLabel}>错因：</span>
+          <span className={`${styles.badge} ${item.error_cause ? styles.badgeRed : styles.badgeNeutral}`}>
+            {item.error_cause ? ERROR_CAUSE_LABEL[item.error_cause] : '未分类'}
+          </span>
+          {item.pitfalls.map((tag) => (
+            <span key={tag} className={`${styles.badge} ${styles.badgeAmber}`}>易错点 · {tag}</span>
           ))}
         </div>
       )}
@@ -1598,6 +1623,26 @@ function GradingItemCard({
                 onChange={(event) => onAnswerChange(event.target.value)}
               />
             </div>
+          </div>
+
+          <div className={styles.field}>
+            <label htmlFor={`${idPrefix}-cause`} className={styles.fieldLabel}>
+              错因（判为错或部分对时必选）
+            </label>
+            <select
+              id={`${idPrefix}-cause`}
+              disabled={disabled}
+              value={draft.errorCause}
+              aria-invalid={Boolean(errors?.errorCause)}
+              className={`${styles.select} ${errors?.errorCause ? styles.inputError : ''}`}
+              onChange={(event) => onErrorCauseChange(event.target.value as ItemDraft['errorCause'])}
+            >
+              <option value="">未选择</option>
+              {ERROR_CAUSES.map((cause) => (
+                <option key={cause} value={cause}>{ERROR_CAUSE_LABEL[cause]}</option>
+              ))}
+            </select>
+            {errors?.errorCause && <p className={styles.fieldError}>{errors.errorCause}</p>}
           </div>
 
           <div className={styles.field}>

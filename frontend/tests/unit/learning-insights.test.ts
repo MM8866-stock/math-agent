@@ -6,6 +6,7 @@ const item: GradeItem = {
   key: null, number: '一、1', stem: '求解', kind: 'subjective', answer: 'x=4', reference: 'x=5',
   reference_source: 'paper', knowledge_source: 'model', full_score: 5, score: 3.8, status: 'partial',
   diagnosis: '漏解', advice: '验根', knowledge: ['方程', '方程', '代入'], page: 1, source: 'model',
+  knowledge_ids: [], error_cause: null, pitfall_ids: [], pitfalls: [],
 }
 
 it('分题型统计，单题重复标签去重，多标签不重复增加总失分，知识点显示证据来源', () => {

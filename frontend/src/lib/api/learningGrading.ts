@@ -1,5 +1,8 @@
 import { api } from './client'
 
+/** 五类错因；未作答由 status=blank 表示。 */
+export type ErrorCause = 'concept' | 'method' | 'calculation' | 'reading' | 'incomplete'
+
 export interface GradeItem {
   key: string | null
   number: string
@@ -15,6 +18,12 @@ export interface GradeItem {
   diagnosis: string
   advice: string
   knowledge: string[]
+  /** 知识目录编号，统计用；历史结果和关联标准卷但无目录证据时为空。 */
+  knowledge_ids: string[]
+  /** 只出现在错、部分对与待复核的题上；历史结果为 null，显示未分类。 */
+  error_cause: ErrorCause | null
+  pitfall_ids: string[]
+  pitfalls: string[]
   page: number | null
   source: 'rule' | 'model' | 'review' | 'manual'
 }
@@ -48,6 +57,8 @@ export interface GradeEdit {
   full_score: number | null
   manual_score: number | null
   note: string | null
+  /** 人工判为错或部分对时必填，判对或空白时服务端清除。 */
+  error_cause: ErrorCause | null
 }
 
 export interface GradeExamInput {

@@ -6,6 +6,7 @@ import { isAxiosError } from 'axios'
 
 import { QuestionContent } from '@/components/QuestionContent'
 import type {
+  ErrorCause,
   GradeEdit,
   GradeItem,
   GradingRun,
@@ -213,11 +214,23 @@ export function GradingMathText({
 
 /* ==================== 逐题草稿模型与差异比较 ==================== */
 
+export const ERROR_CAUSE_LABEL: Record<ErrorCause, string> = {
+  concept: '概念不清',
+  method: '思路方法',
+  calculation: '计算失误',
+  reading: '审题抄写',
+  incomplete: '步骤不全',
+}
+
+export const ERROR_CAUSES = Object.keys(ERROR_CAUSE_LABEL) as ErrorCause[]
+
 export interface ItemDraft {
   answer: string
   fullScore: string
   manualScore: string
   note: string
+  /** 空字符串表示未选择错因。 */
+  errorCause: ErrorCause | ''
   /** 标记当前人工给分是否来自服务端已保存记录，修改答案时须清空。 */
   manualFromServer: boolean
   /** 标记当前备注是否仍为服务端原有人工诊断，清空原有人工分时同步清空。 */
@@ -227,6 +240,7 @@ export interface ItemDraft {
 export interface ItemDraftErrors {
   fullScore?: string
   manualScore?: string
+  errorCause?: string
 }
 
 export function normalizeOptionalText(raw: string): string | null {
@@ -246,6 +260,7 @@ export function createItemDraft(item: GradeItem): ItemDraft {
     fullScore: numberToInput(item.full_score),
     manualScore: isManual && item.score !== null ? String(item.score) : '',
     note: isManual ? item.diagnosis : '',
+    errorCause: item.error_cause ?? '',
     manualFromServer: isManual,
     noteFromServer: isManual,
   }
@@ -262,6 +277,7 @@ export function isItemDraftDirty(draft: ItemDraft, baseline: ItemDraft): boolean
     || draft.fullScore.trim() !== baseline.fullScore.trim()
     || draft.manualScore.trim() !== baseline.manualScore.trim()
     || normalizeOptionalText(draft.note) !== normalizeOptionalText(baseline.note)
+    || draft.errorCause !== baseline.errorCause
   )
 }
 
@@ -318,10 +334,16 @@ export function buildGradeEdits(
       }
     }
 
-    if (rowErrors.fullScore || rowErrors.manualScore) {
+    // 人工判为错或部分对时须选择错因；判满分时不提交错因。
+    const losesPoints = parsedManual !== null && parsedFull !== null && parsedManual < parsedFull
+      && normalizedAnswer !== null
+    if (losesPoints && draft.errorCause === '') {
+      rowErrors.errorCause = '判为错或部分对时请选择错因'
+    }
+
+    if (rowErrors.fullScore || rowErrors.manualScore || rowErrors.errorCause) {
       errors[index] = rowErrors
-      if (rowErrors.fullScore) errorCount += 1
-      if (rowErrors.manualScore) errorCount += 1
+      errorCount += [rowErrors.fullScore, rowErrors.manualScore, rowErrors.errorCause].filter(Boolean).length
       continue
     }
 
@@ -338,6 +360,7 @@ export function buildGradeEdits(
       full_score: parsedFull,
       manual_score: parsedManual,
       note: dropStaleManualNote ? null : normalizedNote,
+      error_cause: draft.errorCause === '' ? null : draft.errorCause,
     })
   }
 

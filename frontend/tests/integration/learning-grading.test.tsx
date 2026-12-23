@@ -13,6 +13,7 @@ const correct: GradeItem = {
   key: null, number: '1', stem: '计算一加一', kind: 'fill_blank', answer: '2', reference: '2',
   reference_source: 'paper', knowledge_source: 'paper', full_score: 4, score: 4, status: 'correct',
   diagnosis: '计算正确', advice: '继续练习', knowledge: ['加法'], page: 1, source: 'rule',
+  knowledge_ids: [], error_cause: null, pitfall_ids: [], pitfalls: [],
 }
 const wrong: GradeItem = {
   ...correct, number: '2', stem: '计算七加五', answer: '13', reference: '12',
@@ -122,4 +123,22 @@ it('超过五个失分知识点时保留其余节点供打印，可在屏幕上�
   expect(last.closest('li')).not.toHaveAttribute('hidden')
   fireEvent.click(summary.getByRole('button', { name: /展开全部/ }))
   expect(last).toBeVisible()
+})
+
+it('逐题卡片显示错因与易错点，历史结果显示未分类，可在编辑区改选错因', () => {
+  const caused: GradeItem = { ...wrong, error_cause: 'calculation', pitfall_ids: ['hs.pitfalls.sign'], pitfalls: ['符号错误'] }
+  const history: GradeItem = { ...wrong, number: '3' }
+  render(<GradingReviewPanel studentId="a" run={{ ...run, items: [correct, caused, history] }} busyGlobal={false}
+    onRunUpdated={vi.fn()} onConfirmed={vi.fn()} onRequestDiscard={vi.fn()}
+    onDirtyChange={vi.fn()} onBusyChange={vi.fn()} onViewExamReport={vi.fn()} />)
+  const second = within(card(2))
+  const causes = within(second.getByLabelText('错因与易错点'))
+  expect(causes.getByText('计算失误')).toBeVisible()
+  expect(causes.getByText('易错点 · 符号错误')).toBeVisible()
+  expect(within(card(3)).getByText('未分类')).toBeVisible()
+  expect(within(card(1)).queryByText('未分类')).toBeNull()
+  const select = second.getByLabelText(/错因（判为错或部分对时必选）/)
+  expect(select).toHaveValue('calculation')
+  fireEvent.change(select, { target: { value: 'reading' } })
+  expect(select).toHaveValue('reading')
 })
