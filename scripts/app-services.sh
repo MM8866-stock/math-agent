@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 后台启动本工作树的应用进程：后端 API、Celery worker、Celery beat、前端开发服务器。
+# 后台启动本工作树的应用进程：后端 API、Celery worker、Celery beat、前端开发服务器、学生端。
+# 学生端（portal）是唯一允许经隧道对公网暴露的进程，只含学生路由与静态页面。
 # 代码位置由脚本自身所在目录推导，因此放在哪个工作树就启动哪个工作树的代码。
 # PostgreSQL 与 Redis 由 scripts/dev-services.sh 管理，这里只做可达性检查。
 set -euo pipefail
@@ -23,10 +24,11 @@ VENV_PYTHON="${BACKEND_DIR}/.venv/bin/python"
 API_HOST="${MATH_AGENT_API_HOST-127.0.0.1}"
 API_PORT="${MATH_AGENT_API_PORT:-8000}"
 WEB_PORT="${MATH_AGENT_WEB_PORT:-3000}"
+PORTAL_PORT="${MATH_AGENT_PORTAL_PORT:-8100}"
 DB_PORT="${MATH_AGENT_DB_PORT:-5432}"
 REDIS_PORT="${MATH_AGENT_REDIS_PORT:-6379}"
 
-ALL_SERVICES="api worker beat web"
+ALL_SERVICES="api worker beat web portal"
 STOP_TIMEOUT_SECONDS="${MATH_AGENT_STOP_TIMEOUT_SECONDS:-15}"
 READY_TIMEOUT_SECONDS="${MATH_AGENT_READY_TIMEOUT_SECONDS:-60}"
 LOG_MAX_BYTES="${MATH_AGENT_LOG_MAX_BYTES:-52428800}"
@@ -43,9 +45,9 @@ usage() {
   status    显示进程、端口与当前代码版本
   logs      跟踪日志（默认全部）
 
-服务: api worker beat web
+服务: api worker beat web portal
 
-环境变量: MATH_AGENT_API_PORT(8000) MATH_AGENT_WEB_PORT(3000)
+环境变量: MATH_AGENT_API_PORT(8000) MATH_AGENT_WEB_PORT(3000) MATH_AGENT_PORTAL_PORT(8100)
 EOF
 }
 
@@ -59,6 +61,7 @@ service_pattern() {
     worker) printf 'celery' ;;
     beat) printf 'celery' ;;
     web) printf 'next\|npm' ;;
+    portal) printf 'uvicorn' ;;
   esac
 }
 
@@ -66,6 +69,7 @@ service_port() {
   case "$1" in
     api) printf '%s' "${API_PORT}" ;;
     web) printf '%s' "${WEB_PORT}" ;;
+    portal) printf '%s' "${PORTAL_PORT}" ;;
     *) printf '' ;;
   esac
 }
@@ -207,6 +211,11 @@ start_service() {
       # 确认无前端进程运行后清理 dev 缓存再启动，不影响 .next 生产构建产物。
       rm -rf "${FRONTEND_DIR}/.next/dev"
       spawn_service web "${FRONTEND_DIR}" env PORT="${WEB_PORT}" npm run dev -- --hostname 127.0.0.1
+      ;;
+    portal)
+      spawn_service portal "${BACKEND_DIR}" \
+        "${VENV_PYTHON}" -m uvicorn app.student_portal.main:app \
+        --host 127.0.0.1 --port "${PORTAL_PORT}" --no-proxy-headers --reload --reload-dir app
       ;;
   esac
 
@@ -378,8 +387,8 @@ case "${command_name}" in
     for service in "${services[@]}"; do
       start_service "${service}" || failed=1
     done
-    printf '\n后端 http://%s:%s   前端 http://127.0.0.1:%s\n' \
-      "${API_HOST}" "${API_PORT}" "${WEB_PORT}"
+    printf '\n后端 http://%s:%s   前端 http://127.0.0.1:%s   学生端 http://127.0.0.1:%s\n' \
+      "${API_HOST}" "${API_PORT}" "${WEB_PORT}" "${PORTAL_PORT}"
     exit "${failed}"
     ;;
   stop)
@@ -399,8 +408,8 @@ case "${command_name}" in
     for service in "${services[@]}"; do
       start_service "${service}" || failed=1
     done
-    printf '\n后端 http://%s:%s   前端 http://127.0.0.1:%s\n' \
-      "${API_HOST}" "${API_PORT}" "${WEB_PORT}"
+    printf '\n后端 http://%s:%s   前端 http://127.0.0.1:%s   学生端 http://127.0.0.1:%s\n' \
+      "${API_HOST}" "${API_PORT}" "${WEB_PORT}" "${PORTAL_PORT}"
     exit "${failed}"
     ;;
   status)

@@ -42,10 +42,11 @@ storage 为 `ready` 或 `no_data` 后启动基础设施并复检：
 ## 部署与重启服务
 
 部署只在**仓库主工作树**（分支 `main`）进行，`git worktree list` 的第一行就是它，本机是
-`/Users/mac/Documents/project/MathAgent`。其他分支和工作树只写代码：四个进程、PostgreSQL、
-Redis 与 8000 / 3000 端口全仓库共用一套，两个工作树同时起服务会让 worker 与 beat 重复消费任务。
+`/Users/mac/Documents/project/MathAgent`。其他分支和工作树只写代码：五个进程、PostgreSQL、
+Redis 与 8000 / 3000 / 8100 端口全仓库共用一套，两个工作树同时起服务会让 worker 与 beat 重复消费任务。
 
-宿主四进程（api、worker、beat、web）由 `scripts/app-services.sh` 后台管理。脚本按自身所在目录
+宿主五进程（api、worker、beat、web、portal）由 `scripts/app-services.sh` 后台管理。portal 是学生手机端，
+见 [学生手机端使用指南](学生手机端使用指南.md)。脚本按自身所在目录
 推导代码位置，所以必须在主工作树里执行；`status` 输出的「代码位置」就是它实际部署的那份代码。
 
 重新部署（改完代码后最常用的动作）：
@@ -55,7 +56,7 @@ cd /Users/mac/Documents/project/MathAgent           # 主工作树
 export PATH="$(brew --prefix node@24)/bin:$PATH"    # 切到硬性下界 Node 24
 ./scripts/dev-services.sh start                     # 基础设施 PostgreSQL/Redis，幂等
 cd backend && .venv/bin/python -m alembic upgrade head && cd ..
-./scripts/app-services.sh restart                   # api、worker、beat、web 全部重启
+./scripts/app-services.sh restart                   # api、worker、beat、web、portal 全部重启
 ./scripts/app-services.sh status                    # 确认进程与端口
 ```
 
@@ -68,20 +69,21 @@ git merge dev                                       # 目标分支；有冲突�
 
 合并后按上面的流程重新部署，并用 `app-services.sh status` 确认「当前分支」与提交是预期的那一个。
 
-`restart` 等于 `stop` + `start`：api 与 web 等到端口进入监听，worker 与 beat 等进程活过启动期；
+`restart` 等于 `stop` + `start`：api、web 与 portal 等到端口进入监听，worker 与 beat 等进程活过启动期；
 退出码非 0 表示停止或启动有一步没走完（旧进程没退，或新进程没起来），按日志定位。只重启单个服务用
-`./scripts/app-services.sh restart web`（服务名 `api worker beat web`）。
+`./scripts/app-services.sh restart web`（服务名 `api worker beat web portal`）。
 
 部署后验证：
 
 ```bash
 curl --fail http://127.0.0.1:8000/api/v1/health                     # {"status":"ok"}
 curl --fail -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/imports  # 200
+curl --fail http://127.0.0.1:8100/healthz                            # {"status":"ok"}
 cd backend && .venv/bin/python -m celery -A app.tasks.celery_app inspect ping --timeout 8
 ```
 
 日志写入 `.runtime/logs/<服务>.log`，跟踪用
-`./scripts/app-services.sh logs api worker beat web`。需要前台调试时，把脚本里的四条命令
+`./scripts/app-services.sh logs api worker beat web portal`。需要前台调试时，把脚本里的五条命令
 手工运行，并统一使用 `python -m uvicorn` / `python -m celery`，避免虚拟环境迁移后包装
 脚本的 shebang 指向旧路径。
 

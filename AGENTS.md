@@ -6,19 +6,19 @@
 
 ## 部署与重启服务（先看这里）
 
-宿主四进程（api、worker、beat、web）由 `scripts/app-services.sh` 后台管理，`restart` 只重启应用进程、不跑数据库迁移。
+宿主五进程（api、worker、beat、web、portal）由 `scripts/app-services.sh` 后台管理，`restart` 只重启应用进程、不跑数据库迁移。portal 是学生手机端，唯一允许经隧道对公网暴露的进程。
 
-**所有修改完成后，交付前必须在主工作树执行 `./scripts/app-services.sh restart` 重启 api、worker、beat、web 四个服务，并用 `status`、后端健康接口和前端页面确认启动成功；不能以热更新、仅重启单个服务或静态检查通过代替，启动失败须排查修复后再交付。**
+**所有修改完成后，交付前必须在主工作树执行 `./scripts/app-services.sh restart` 重启 api、worker、beat、web、portal 五个服务，并用 `status`、后端健康接口和前端页面确认启动成功；不能以热更新、仅重启单个服务或静态检查通过代替，启动失败须排查修复后再交付。**
 
 ```bash
 export PATH="$(brew --prefix node@24)/bin:$PATH"   # 前端 engines 与 doctor 的硬性下界是 Node 24
 ./scripts/dev-services.sh start                    # PostgreSQL/Redis，幂等
 cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移时必须
-./scripts/app-services.sh restart                  # 应用四进程
+./scripts/app-services.sh restart                  # 应用五进程
 ./scripts/app-services.sh status                   # 部署后确认
 ```
 
-- 验证：`curl --fail http://127.0.0.1:8000/api/v1/health` 返回 `{"status":"ok"}`，`curl --fail -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/imports` 返回 200。
+- 验证：`curl --fail http://127.0.0.1:8000/api/v1/health` 返回 `{"status":"ok"}`，`curl --fail -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/imports` 返回 200，`curl --fail http://127.0.0.1:8100/healthz` 返回 `{"status":"ok"}`。
 - 日志在 `.runtime/logs/<服务>.log`；排查见 `docs/guides/macOS部署指南.md`。
 
 ## 开发方式
