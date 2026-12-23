@@ -24,6 +24,7 @@ class LearningStudent(_Record, Base):
     __table_args__ = (
         Index("idx_learning_students_owner", "owner_id", "created_at"),
         CheckConstraint("target_rate BETWEEN 0 AND 100", name="ck_learning_student_target"),
+        UniqueConstraint("access_code_hash", name="uq_learning_student_access_code"),
     )
 
     owner_id: Mapped[UUID]
@@ -32,6 +33,13 @@ class LearningStudent(_Record, Base):
     class_name: Mapped[str | None] = mapped_column(String(80))
     term: Mapped[str | None] = mapped_column(String(80))
     target_rate: Mapped[Decimal] = mapped_column(Numeric(5, 2))
+    # 学生端登录码只存摘要。重新生成或停用时递增版本，使已签发的学生会话失效。
+    access_code_hash: Mapped[str | None] = mapped_column(String(64))
+    access_version: Mapped[int] = mapped_column(server_default="0")
+
+    @property
+    def access_enabled(self) -> bool:
+        return self.access_code_hash is not None
 
 
 class LearningExam(_Record, Base):
@@ -90,6 +98,9 @@ class LearningGrading(_Record, Base):
         Index("idx_learning_grading_student", "student_id", "created_at"),
         Index("uq_learning_grading_active", "student_id", unique=True, postgresql_where=text("status = 'processing'")),
         Index("idx_learning_grading_paper", "paper_id"),
+        CheckConstraint("(work_kind IS NULL AND work_date IS NULL AND work_title IS NULL) OR "
+                        "(work_kind IN ('homework', 'test') AND work_date IS NOT NULL AND paper_id IS NULL)",
+                        name="ck_learning_grading_work"),
     )
 
     student_id: Mapped[UUID] = mapped_column(ForeignKey("learning_students.id", ondelete="CASCADE"))
@@ -103,6 +114,10 @@ class LearningGrading(_Record, Base):
     page_count: Mapped[int]
     error: Mapped[str | None] = mapped_column(String(512))
     items: Mapped[list[dict]] = mapped_column(JSONB)
+    # 仅学生端上传填写：作业或阶段测试、日期与可选标题。
+    work_kind: Mapped[str | None] = mapped_column(String(12))
+    work_date: Mapped[date | None]
+    work_title: Mapped[str | None] = mapped_column(String(120))
 
 
 class GradingReceipt(Base):

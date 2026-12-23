@@ -1,6 +1,6 @@
 """学情答卷的私有工作区。编辑只允许作答、分值与教师意见，禁止客户端回传题目或总分。"""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
@@ -23,6 +23,9 @@ class GradingSummary(BaseModel):
     created_at: datetime
     error: str | None
     page_count: int
+    work_kind: Literal["homework", "test"] | None
+    work_date: date | None
+    work_title: str | None
 
 
 class GradingRun(GradingSummary):

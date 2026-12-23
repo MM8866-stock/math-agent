@@ -52,6 +52,7 @@ class StudentUpdate(StudentInput):
 
 class Student(StudentUpdate):
     id: UUID
+    access_enabled: bool
 
 
 class Score(_Fields):

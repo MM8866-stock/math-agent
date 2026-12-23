@@ -14,7 +14,8 @@ from app.schemas.learning import (
     Task, TaskInput, TaskUpdate,
 )
 from app.schemas.learning_grading import Confirmation, GradingRun, GradingSummary, Revision
-from app.services import learning, learning_grading
+from app.schemas.learning_portal import AccessCode
+from app.services import learning, learning_grading, learning_portal
 
 
 def _private(response: Response) -> None:
@@ -51,6 +52,17 @@ async def replace_student(student_id: UUID, body: StudentUpdate, actor: Actor, d
 @router.delete("/students/{student_id}", status_code=204)
 async def remove_student(student_id: UUID, version: DeleteVersion, actor: Actor, db: Db) -> None:
     await learning.delete_student(db, actor.user_id, student_id, version)
+
+
+@router.post("/students/{student_id}/access-code", status_code=201)
+async def issue_access_code(student_id: UUID, actor: Actor, db: Db) -> AccessCode:
+    """生成学生端登录码，只在本次响应中返回。旧登录码与已登录设备随即失效。"""
+    return AccessCode(code=await learning_portal.issue_code(db, actor.user_id, student_id))
+
+
+@router.delete("/students/{student_id}/access-code", status_code=204)
+async def revoke_access_code(student_id: UUID, actor: Actor, db: Db) -> None:
+    await learning_portal.revoke_code(db, actor.user_id, student_id)
 
 
 @router.post("/students/{student_id}/exams", status_code=201)

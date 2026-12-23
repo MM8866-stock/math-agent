@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>作业批改</title>
+  <link rel="stylesheet" href="/katex/katex.min.css">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/katex/katex.min.js"></script>
+  <script defer src="/katex/contrib/auto-render.min.js"></script>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <a class="brand" href="#/">作业批改</a>
+    <span id="who" class="who"></span>
+    <button id="logout" class="ghost" type="button" hidden>退出</button>
+  </header>
+  <main id="view" aria-live="polite"><p class="muted center">正在加载…</p></main>
+
+  <template id="tpl-login">
+    <section class="card narrow">
+      <h1>登录</h1>
+      <p class="muted">输入老师发给你的登录码。</p>
+      <form id="login-form" autocomplete="off">
+        <input id="code" name="code" inputmode="text" autocapitalize="characters" spellcheck="false"
+               maxlength="32" placeholder="例如 K7QM-2HVD-9P" required>
+        <button class="primary" type="submit">登录</button>
+        <p class="error" role="alert"></p>
+      </form>
+    </section>
+  </template>
+
+  <template id="tpl-list">
+    <section>
+      <a class="primary block" href="#/upload">＋ 上传作业或测试</a>
+      <ul id="works" class="works"></ul>
+    </section>
+  </template>
+
+  <template id="tpl-upload">
+    <section class="card">
+      <h1>上传</h1>
+      <form id="upload-form">
+        <fieldset class="segmented">
+          <legend>类型</legend>
+          <label><input type="radio" name="kind" value="homework" checked><span>作业</span></label>
+          <label><input type="radio" name="kind" value="test"><span>阶段测试</span></label>
+        </fieldset>
+        <label class="field">日期<input type="date" name="work_date" required></label>
+        <label class="field">标题（可不填）<input name="title" maxlength="120" placeholder="例如 第三章 函数练习"></label>
+        <div class="field">
+          <span>照片（按页序，最多 12 张）</span>
+          <div id="thumbs" class="thumbs"></div>
+          <label class="ghost block picker">选择或拍摄照片
+            <input id="photos" type="file" accept="image/*" multiple hidden>
+          </label>
+        </div>
+        <p class="muted small">请拍清整页，字迹和题号完整。照片只用于本次批改，不会保存。</p>
+        <button class="primary block" type="submit">提交批改</button>
+        <p class="error" role="alert"></p>
+      </form>
+    </section>
+  </template>
+</body>
+</html>

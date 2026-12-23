@@ -1,7 +1,7 @@
 """答卷草稿与成绩确认。文件仅在本次请求和进程内任务中使用，不进入共享题库。"""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import logging
@@ -149,8 +149,20 @@ async def start(
         raise learning._missing()
     await db.commit()
     raw, mime = await _read_file(request, extension)
-    digest = _sheet_digest(paper_id, raw)
     pages = await asyncio.to_thread(learning_vision.render_pages, raw, mime) if raw else []
+    return await create_run(db, owner_id, student_id, request_id, paper_id, _sheet_digest(paper_id, raw), pages,
+                            background)
+
+
+async def create_run(
+    db: AsyncSession, owner_id: UUID, student_id: UUID, request_id: UUID, paper_id: UUID | None,
+    digest: str, pages: list[str], background: BackgroundTasks, *,
+    work_kind: str | None = None, work_date: date | None = None, work_title: str | None = None,
+) -> GradingRun:
+    """教师上传与学生端共用：锁档案后做幂等、单学生单任务和计费回执判断，提交后再识别。
+
+    作业种类、日期和标题只由学生端填写，学生端不关联标准卷，数据库约束保证两者互斥。
+    """
     student = await learning._owned_student(db, owner_id, student_id)
     existing = (await db.execute(_query(student_id).where(LearningGrading.request_id == request_id))).one_or_none()
     if existing:
@@ -175,6 +187,7 @@ async def start(
         student_id=student_id, request_id=request_id, request_hash=digest, paper_id=paper_id,
         paper_title=title, paper_fingerprint=_fingerprint(questions) if paper_id else None,
         status="processing" if pages else "ready", page_count=len(pages), items=items,
+        work_kind=work_kind, work_date=work_date, work_title=work_title,
     )
     student.version += 1
     if pages:
