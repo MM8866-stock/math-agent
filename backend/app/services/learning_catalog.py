@@ -21,9 +21,10 @@ class Catalog:
     pitfalls: dict[str, str]
 
     def prompt(self) -> dict:
+        # 每项为“编号 名称”，比对象数组短约四成，给关联标准卷的题目留出输入余量。
         return {
-            "knowledge": [{"id": key, "name": name} for key, name in self.knowledge.items()],
-            "pitfalls": [{"id": key, "name": name} for key, name in self.pitfalls.items()],
+            "knowledge": [f"{key} {name}" for key, name in self.knowledge.items()],
+            "pitfalls": [f"{key} {name}" for key, name in self.pitfalls.items()],
         }
 
 
