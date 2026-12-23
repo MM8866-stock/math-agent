@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Path as PathParam, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Path as PathParam, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,8 +19,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.auth.browser_security import cookie_value
 from app.database import get_async_session
 from app.models.learning import LearningStudent
+from app.schemas.learning_insights import Mistake, Summary
 from app.schemas.learning_portal import DraftInput, Login, Me, WorkDetail, WorkSummary
-from app.services import learning_portal
+from app.services import learning_insights, learning_portal
 from app.services.learning_vision_pages import MAX_PAGES
 from app.utils.errors import BusinessError, ErrorCode, error_response
 from app.utils.tracing_middleware import TraceMiddleware
@@ -152,6 +153,29 @@ async def delete_work(work_id: UUID, student: Student, db: Db, background: Backg
 async def get_page(work_id: UUID, page: Page, student: Student, db: Db) -> Response:
     data = await learning_portal.read_page(db, student, work_id, page)
     return Response(data, media_type="image/jpeg")
+
+
+@router.get("/mistakes")
+async def mistakes(student: Student, db: Db) -> list[Mistake]:
+    return await learning_insights.mistakes(db, student.id)
+
+
+Index = Annotated[int, PathParam(ge=0, le=1000)]
+
+
+@router.put("/mistakes/{work_id}/{index}", status_code=204)
+async def mark_corrected(work_id: UUID, index: Index, student: Student, db: Db) -> None:
+    await learning_insights.mark(db, student.id, work_id, index, corrected=True)
+
+
+@router.delete("/mistakes/{work_id}/{index}", status_code=204)
+async def unmark_corrected(work_id: UUID, index: Index, student: Student, db: Db) -> None:
+    await learning_insights.mark(db, student.id, work_id, index, corrected=False)
+
+
+@router.get("/summary")
+async def summary(student: Student, db: Db, period: learning_insights.Range = Query("30d", alias="range")) -> Summary:
+    return await learning_insights.summary(db, student.id, period)
 
 
 app.include_router(router)

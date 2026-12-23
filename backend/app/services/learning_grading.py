@@ -25,7 +25,7 @@ from app.schemas.learning_grading import (
     Confirmation, GradeEdit, GradingRun, GradingSummary, PendingWorks, ReturnWork, Revision,
 )
 from app.schemas.learning_grading_items import CAUSE_STATUSES, GradeItem
-from app.services import learning, learning_catalog, learning_sheet_store as sheet_store, learning_vision
+from app.services import learning, learning_catalog, learning_insights, learning_sheet_store as sheet_store, learning_vision
 from app.services.learning_catalog import Catalog
 from app.services.learning_grading_rules import grade_items, paper_questions, regrade_item
 from app.services.learning_vision_pages import MAX_SHEET_BYTES
@@ -398,6 +398,8 @@ async def grade(db, owner_id, student_id, run_id, version, background: Backgroun
     if missing := await asyncio.to_thread(sheet_store.missing_pages, student_id, run_id, run.page_count):
         raise _invalid(f"照片缺失（第 {'、'.join(map(str, missing))} 张），请退回让学生重新上传")
     run.status, run.items, run.error, run.started_at = "queued", [], None, None
+    # 重新批改后题目序号可能变化，旧的订正标记不再对应。
+    await learning_insights.clear_marks(db, run.id)
     run.version += 1
     student.version += 1
     await db.flush()
@@ -435,6 +437,7 @@ async def return_work(db, owner_id, student_id, run_id, body: ReturnWork) -> Gra
     if run.status not in ("submitted", "failed", "ready") or run.published_at is not None:
         raise _invalid("只能退回已提交、失败或未发布的记录")
     run.status, run.items, run.error, run.return_note = "returned", [], None, body.note
+    await learning_insights.clear_marks(db, run.id)
     run.version += 1
     student.version += 1
     await db.flush()

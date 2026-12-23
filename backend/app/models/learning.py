@@ -150,3 +150,14 @@ class GradingReceipt(Base):
 
     student_id: Mapped[UUID] = mapped_column(ForeignKey("learning_students.id", ondelete="CASCADE"), primary_key=True)
     request_id: Mapped[UUID] = mapped_column(primary_key=True)
+
+
+class MistakeMark(Base):
+    """学生把已发布结果中的某道错题标为已订正。存在即已订正，重新批改时清除。"""
+
+    __tablename__ = "learning_mistake_marks"
+    __table_args__ = (CheckConstraint("item_index >= 0", name="ck_learning_mistake_mark_index"),)
+
+    grading_id: Mapped[UUID] = mapped_column(ForeignKey("learning_gradings.id", ondelete="CASCADE"), primary_key=True)
+    item_index: Mapped[int] = mapped_column(primary_key=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -38,6 +38,7 @@ async def seed_catalog() -> None:
         for stable_id, name, category, parent in (
             ("hs.fraction", "分数", "knowledge", None), ("hs.fraction.add", "分数加法", "knowledge", "hs.fraction"),
             ("hs.pitfalls", "常见易错点", "pitfall", None), ("hs.pitfalls.sign", "符号错误", "pitfall", "hs.pitfalls"),
+            ("hs.func", "函数", "knowledge", None), ("hs.func.mono", "函数单调性", "knowledge", "hs.func"),
         ):
             db.add(MetadataTaxonomyEntry(
                 taxonomy_version_id=version.id, stable_id=stable_id, name=name, description=name,

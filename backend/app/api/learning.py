@@ -17,7 +17,8 @@ from app.schemas.learning_grading import (
     Confirmation, GradingRun, GradingSummary, PendingWorks, ReturnWork, Revision, VersionOnly,
 )
 from app.schemas.learning_portal import AccessCode
-from app.services import learning, learning_grading, learning_portal, learning_sheet_store
+from app.schemas.learning_insights import Summary
+from app.services import learning, learning_grading, learning_insights, learning_portal, learning_sheet_store
 
 
 def _private(response: Response) -> None:
@@ -161,6 +162,15 @@ async def discard_grading(
     student_id: UUID, run_id: UUID, version: DeleteVersion, actor: Actor, db: Db, background: BackgroundTasks,
 ) -> None:
     await learning_grading.discard(db, actor.user_id, student_id, run_id, version, background)
+
+
+@router.get("/students/{student_id}/summary")
+async def student_summary(
+    student_id: UUID, actor: Actor, db: Db, period: learning_insights.Range = Query("30d", alias="range"),
+) -> Summary:
+    """与学生端“我的分析”同一份统计，只计已发布给学生的上传。"""
+    await learning._owned_student(db, actor.user_id, student_id, read=True)
+    return await learning_insights.summary(db, student_id, period)
 
 
 @router.get("/pending-works")
