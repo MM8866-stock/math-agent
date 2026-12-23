@@ -374,3 +374,19 @@ def test_english_syntax_categories_round_trip():
             check = next(c for c in checks if c["name"].endswith("_category"))
             for label in COLLOCATION_CATEGORIES:
                 assert (f"'{label}'" in check["sqltext"]) == (expanded or label not in {"noun_prep", "verb_adj"})
+
+
+def test_0094_lookup_prefix_indexes() -> None:
+    parent = "0093_learning_mistake_marks"
+    with temporary_migration_database(
+        "english_lookup_0094", target_revision=parent,
+        unavailable_message="PostgreSQL 不可连接，跳过 0094 迁移契约测试",
+    ) as (config, engine):
+        def indexes():
+            return {i["name"] for i in inspect(engine).get_indexes("english_word_occurrences")}
+
+        before = indexes()
+        command.upgrade(config, "0094_english_lookup_indexes")
+        assert indexes() - before == {"idx_english_word_lemma_prefix", "idx_english_word_surface_prefix"}
+        command.downgrade(config, parent)
+        assert indexes() == before

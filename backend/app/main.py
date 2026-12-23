@@ -20,6 +20,7 @@ from app.api import papers as papers_api
 from app.api import paper_composer as paper_composer_api
 from app.api import question_metadata as question_metadata_api
 from app.api import question_figures as question_figures_api
+from app.api import english_vocabulary as english_vocabulary_api
 from app.api import questions as questions_api
 from app.api import reviews as reviews_api
 from app.api import settings as settings_api
@@ -75,6 +76,7 @@ app.include_router(papers_api.router, prefix="/api/v1")
 app.include_router(paper_composer_api.router, prefix="/api/v1")
 app.include_router(difficulty_calibration_api.router, prefix="/api/v1")
 app.include_router(question_figures_api.router, prefix="/api/v1")
+app.include_router(english_vocabulary_api.router, prefix="/api/v1")
 app.include_router(questions_api.router, prefix="/api/v1")
 app.include_router(reviews_api.router, prefix="/api/v1")
 app.include_router(question_metadata_api.router, prefix="/api/v1")

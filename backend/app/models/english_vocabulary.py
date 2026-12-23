@@ -139,6 +139,8 @@ class EnglishWordOccurrence(Base):
             "OR (NOT glossed AND gloss_text IS NULL)",
             name="ck_english_word_occurrences_gloss_consistency",
         ),
+        Index("idx_english_word_lemma_prefix", "lemma", postgresql_ops={"lemma": "text_pattern_ops"}),
+        Index("idx_english_word_surface_prefix", "surface", postgresql_ops={"surface": "text_pattern_ops"}),
         Index("idx_english_word_occurrences_lemma", "lemma"),
     )
 

@@ -1,0 +1,60 @@
+"""英语真题检索响应。"""
+
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel
+
+WordPos = Literal["NOUN", "VERB", "ADJ", "ADV"]
+Position = Literal["tested", "context"]
+Sort = Literal["year", "paper"]
+
+
+class Suggestion(BaseModel):
+    kind: Literal["word", "collocation"]
+    key: str
+    display: str
+    pos: WordPos | None = None
+    question_count: int
+    exact: bool
+
+
+class Source(BaseModel):
+    paper_id: UUID
+    paper_title: str
+    exam_year: int | None
+    exam_type: str | None
+    region: str | None
+    question_no: str | None
+    source_order: int
+
+
+class Hit(BaseModel):
+    char_start: int
+    char_end: int
+    segment_role: str
+    position: Position
+
+
+class Example(BaseModel):
+    question_id: UUID
+    question_number: int
+    english_question_kind: str | None
+    reading_passage: str | None = None
+    sentence_index: int
+    text: str
+    hits: list[Hit]
+    sources: list[Source]
+
+
+class Examples(BaseModel):
+    paper_count: int
+    question_count: int
+    occurrence_count: int
+    tested_count: int
+    context_count: int
+    years: list[int]
+    items: list[Example]
+    total: int
+    page: int
+    page_size: int
