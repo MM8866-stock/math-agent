@@ -168,6 +168,67 @@ def _run_top_english_vocabulary(
     return 0
 
 
+def _run_top_english_collocations(
+    *,
+    limit: int,
+    category: str | None,
+    sort_by: str,
+    as_json: bool,
+) -> int:
+    if limit <= 0:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "limit must be positive")
+    from app.services.questions.english_vocabulary_store import (
+        TopWordsSortBy,
+        query_top_english_collocations,
+    )
+
+    resolved_sort: TopWordsSortBy = (
+        "papers"
+        if sort_by == "papers"
+        else "occurrences"
+        if sort_by == "occurrences"
+        else "questions"
+    )
+    with SyncSessionLocal() as session:
+        if session.bind is not None and session.bind.dialect.name == "postgresql":
+            session.connection(execution_options={"postgresql_readonly": True})
+        report = query_top_english_collocations(
+            session,
+            limit=limit,
+            category=category,
+            sort_by=resolved_sort,
+        )
+        session.rollback()
+
+    if as_json:
+        print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+        return 0
+
+    print(
+        f"analyzer_version={report['analyzer_version']} "
+        f"analyzed_questions={report['analyzed_questions']} "
+        f"category={report['category'] or 'all'} "
+        f"distinct_collocations={report['distinct_collocations']} "
+        f"sort_by={report['sort_by']} "
+        f"limit={report['limit']}"
+    )
+    items = report["items"]
+    if not items:
+        print("（暂无英语固定搭配统计记录）")
+        return 0
+    print(
+        f"{'#':>4}  {'DISPLAY':<28} {'CATEGORY':<15} "
+        f"{'PAPERS':>7} {'QUESTIONS':>9} {'TOTAL':>7}  KEY"
+    )
+    for idx, item in enumerate(items, start=1):
+        print(
+            f"{idx:>4}  {item['display']:<28} {item['category']:<15} "
+            f"{item['paper_count']:>7} {item['question_count']:>9} "
+            f"{item['total_count']:>7}  {item['collocation_key']}"
+        )
+    return 0
+
+
 async def _run_account(args, password: str | None) -> int:
     from app.auth.store import create_user, disable_user, set_password, set_role
 
@@ -286,6 +347,43 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="as_json",
         help="以 JSON 格式输出聚合结果。",
     )
+    colloc_top = subparsers.add_parser(
+        "top-english-collocations",
+        help="只读打印英语正式题高频固定搭配前 N（支持按类别过滤及按卷数、题数或总次数排序）。",
+    )
+    colloc_top.add_argument(
+        "--limit",
+        type=int,
+        default=50,
+        help="打印前 N 条高频固定搭配（默认 50）。",
+    )
+    colloc_top.add_argument(
+        "--category",
+        choices=(
+            "phrasal_verb",
+            "verb_prep",
+            "verb_nonfinite",
+            "adj_prep",
+            "verb_noun",
+            "linking",
+            "prep_phrase",
+            "other",
+        ),
+        default=None,
+        help="可选搭配类别过滤。",
+    )
+    colloc_top.add_argument(
+        "--sort-by",
+        choices=("papers", "questions", "occurrences"),
+        default="questions",
+        help="排序口径：papers 按出现卷数优先，questions 按出现题数优先（默认），occurrences 按总出现次数优先。",
+    )
+    colloc_top.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="以 JSON 格式输出聚合结果。",
+    )
     create = subparsers.add_parser("account-create", help="创建本机账号；密码从终端安全输入。")
     create.sensitive_errors = True
     create.add_argument("username")
@@ -357,6 +455,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "top-english-vocabulary":
             return _run_top_english_vocabulary(
                 limit=args.limit,
+                sort_by=args.sort_by,
+                as_json=args.as_json,
+            )
+        if args.command == "top-english-collocations":
+            return _run_top_english_collocations(
+                limit=args.limit,
+                category=args.category,
                 sort_by=args.sort_by,
                 as_json=args.as_json,
             )

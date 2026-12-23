@@ -1,0 +1,829 @@
+"""英语正式题固定搭配与句法句型层识别、确定性归类与词典懒加载模块。"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+import gzip
+import json
+from pathlib import Path
+import sys
+import threading
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from spacy.tokens import Span
+
+CollocationCategory = Literal[
+    "phrasal_verb",
+    "verb_prep",
+    "verb_nonfinite",
+    "adj_prep",
+    "verb_noun",
+    "linking",
+    "prep_phrase",
+    "other",
+]
+COLLOCATION_CATEGORIES: tuple[CollocationCategory, ...] = (
+    "phrasal_verb",
+    "verb_prep",
+    "verb_nonfinite",
+    "adj_prep",
+    "verb_noun",
+    "linking",
+    "prep_phrase",
+    "other",
+)
+
+# 显式停用表：每条写明语言学误报原因，构建期与运行期双重拦截，并配回归单测。
+COLLOCATION_STOPLIST: dict[str, str] = {
+    "be well": "系动词 be + 表语形容词/副词 well（如 was well enough）在试卷中多为普通自由组合，非习语“保重”。",
+    "make it": "使役动词 make + 形式宾语/指代代词 it（如 make it possible / make it go）高频自由共现，无法仅凭双词表层确认为习语“成功做到”。",
+    "the more": "定冠词 the + 比较级修饰语（如 the more information）为自由比较结构，非独立固定词条。",
+    "and other": "并列连词 and + 限定词/代词 other(s) 的普通并列片段（ECDICT 词条残片）。",
+    "and then": "并列连词 and + 时间副词 then 的普通顺承组合（ECDICT 词条残片）。",
+    "the same": "定冠词 the + same 的普通名词短语前缀（完整短语 the same as 正常保留）。",
+    "be as": "系动词 be + 比较介词/副词 as（如 has been as ...）的自由句法共现。",
+    "be there": "系动词 be + 地点/存在副词 there 的普通句法共现。",
+}
+
+# 接不带 to 不定式（V sb do）的使役与感官动词封闭集合。
+BARE_INF_VERBS: frozenset[str] = frozenset(
+    {
+        "let",
+        "make",
+        "help",
+        "have",
+        "see",
+        "hear",
+        "watch",
+        "feel",
+        "notice",
+        "observe",
+    }
+)
+
+# 句法上真正支配“宾语 + 带 to 不定式补足语”（V sb to do）的宾语控制与例外格赋予动词封闭集合，
+# 排除 spend / use / take / have / make / find / buy / choose 等后接目的状语或名词修饰不定式的动词。
+OBJECT_TO_INF_VERBS: frozenset[str] = frozenset(
+    {
+        "allow",
+        "permit",
+        "forbid",
+        "ask",
+        "tell",
+        "order",
+        "command",
+        "instruct",
+        "direct",
+        "advise",
+        "urge",
+        "persuade",
+        "convince",
+        "encourage",
+        "discourage",
+        "inspire",
+        "motivate",
+        "stimulate",
+        "challenge",
+        "enable",
+        "empower",
+        "force",
+        "compel",
+        "drive",
+        "push",
+        "press",
+        "require",
+        "expect",
+        "want",
+        "wish",
+        "prefer",
+        "like",
+        "love",
+        "hate",
+        "need",
+        "help",
+        "assist",
+        "teach",
+        "train",
+        "educate",
+        "remind",
+        "warn",
+        "invite",
+        "cause",
+        "lead",
+        "get",
+        "tempt",
+        "beg",
+        "implore",
+        "entitle",
+        "authorize",
+        "appoint",
+        "elect",
+        "assign",
+        "hire",
+        "employ",
+    }
+)
+
+# 支配“宾语 + 现在分词补足语”（V sb doing）的感官、发现与持续使役动词集合。
+OBJECT_ING_VERBS: frozenset[str] = frozenset(
+    {
+        "keep",
+        "leave",
+        "find",
+        "catch",
+        "see",
+        "hear",
+        "watch",
+        "feel",
+        "notice",
+        "observe",
+        "spot",
+        "smell",
+        "have",
+        "get",
+        "set",
+        "start",
+        "send",
+    }
+)
+
+# 支配“宾语 + from + 动名词”（V sth from doing）的阻止与保护类动词封闭集合。
+FROM_DOING_VERBS: frozenset[str] = frozenset(
+    {
+        "prevent",
+        "stop",
+        "keep",
+        "prohibit",
+        "forbid",
+        "discourage",
+        "distract",
+        "ban",
+        "bar",
+        "block",
+        "deter",
+        "hinder",
+        "restrain",
+        "save",
+        "protect",
+        "rescue",
+        "dissuade",
+        "inhibit",
+    }
+)
+
+PARTICLES: frozenset[str] = frozenset(
+    {
+        "up",
+        "down",
+        "out",
+        "off",
+        "in",
+        "on",
+        "over",
+        "away",
+        "back",
+        "around",
+        "about",
+        "through",
+        "along",
+        "aside",
+        "by",
+        "forward",
+        "together",
+        "apart",
+        "behind",
+        "into",
+        "onto",
+        "upon",
+        "across",
+    }
+)
+POSS_TAGS: frozenset[str] = frozenset({"PRP$", "POS"})
+LIGHT_LEMMAS: frozenset[str] = frozenset(
+    {
+        "be",
+        "have",
+        "do",
+        "can",
+        "will",
+        "would",
+        "could",
+        "should",
+        "may",
+        "might",
+        "must",
+        "not",
+        "to",
+    }
+)
+
+_DEFAULT_DICT_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "data"
+    / "english"
+    / "collocations_v1.json.gz"
+)
+
+
+@dataclass(frozen=True)
+class CollocationOccurrence:
+    """单条固定搭配或非谓语句型出现明细（偏移相对所属句子 text）。"""
+
+    sentence_index: int
+    char_start: int
+    char_end: int
+    collocation_key: str
+    display: str
+    category: CollocationCategory
+    sources: tuple[str, ...]
+    matched_text: str
+    segment_role: str
+
+
+@dataclass(frozen=True, slots=True)
+class _CompiledEntry:
+    key: str
+    display: str
+    pattern: tuple[str, ...]
+    kind: str
+    category: CollocationCategory
+    sources: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _SentToken:
+    text: str
+    lower: str
+    lemma: str
+    pos: str
+    tag: str
+    dep: str
+    head_doc_i: int
+    doc_i: int
+    char_start: int
+    char_end: int
+
+
+@dataclass(frozen=True, slots=True)
+class _CandidateMatch:
+    key: str
+    display: str
+    category: CollocationCategory
+    sources: tuple[str, ...]
+    used: tuple[int, ...]
+    via_optional_be: bool = False
+
+
+_DICT_LOCK = threading.Lock()
+_DICT_INDEX: dict[str, tuple[tuple[_CompiledEntry, tuple[str, ...], bool], ...]] | None = None
+
+
+def _get_collocation_index() -> dict[str, tuple[tuple[_CompiledEntry, tuple[str, ...], bool], ...]]:
+    """进程内懒加载一次编译版固定搭配词典并建立首词根倒排索引。"""
+    global _DICT_INDEX
+    if _DICT_INDEX is None:
+        with _DICT_LOCK:
+            if _DICT_INDEX is None:
+                with gzip.open(_DEFAULT_DICT_PATH, "rt", encoding="utf-8") as fh:
+                    raw_entries: list[dict[str, object]] = json.load(fh).get(
+                        "entries", []
+                    )
+                sources_pool: dict[tuple[str, ...], tuple[str, ...]] = {}
+                buckets: dict[
+                    str, list[tuple[_CompiledEntry, tuple[str, ...], bool]]
+                ] = defaultdict(list)
+                while raw_entries:
+                    raw = raw_entries.pop()
+                    key = str(raw["k"])
+                    display = str(raw["d"])
+                    if key in COLLOCATION_STOPLIST or display in COLLOCATION_STOPLIST:
+                        continue
+                    pat = tuple(sys.intern(str(tok)) for tok in raw["p"])  # type: ignore[union-attr]
+                    if len(pat) < 2 or pat[0].startswith("$"):
+                        continue
+                    src_raw = tuple(sys.intern(str(s)) for s in raw["s"])  # type: ignore[union-attr]
+                    src_tuple = sources_pool.setdefault(src_raw, src_raw)
+                    interned_key = sys.intern(key)
+                    entry = _CompiledEntry(
+                        key=interned_key,
+                        display=interned_key if display == key else display,
+                        pattern=pat,
+                        kind=sys.intern(str(raw["t"])),
+                        category=sys.intern(str(raw["c"])),  # type: ignore[arg-type]
+                        sources=src_tuple,
+                    )
+                    buckets[pat[0]].append((entry, pat, False))
+                    # 系动词 be 起首的三词及以上条目允许在缩略分词从句中省略 be（如 tissue associated with ...）。
+                    if (
+                        pat[0] == "be"
+                        and len(pat) > 2
+                        and not pat[1].startswith("$")
+                    ):
+                        buckets[pat[1]].append((entry, pat[1:], True))
+                _DICT_INDEX = {k: tuple(v) for k, v in buckets.items()}
+    return _DICT_INDEX
+
+
+def _match_at(
+    toks: list[_SentToken],
+    start: int,
+    pat: tuple[str, ...],
+    entry: _CompiledEntry,
+    *,
+    via_optional_be: bool,
+) -> tuple[int, ...] | None:
+    """在句子 token 序列的 start 下标尝试匹配单个模式，成功返回锚点与槽位 token 下标序列。"""
+    pos = start
+    used: list[int] = []
+    verb_i: int | None = None
+    slot_doc_ids: set[int] = set()
+
+    for k, pat_tok in enumerate(pat):
+        if pos >= len(toks):
+            return None
+        if not pat_tok.startswith("$"):
+            val = pat_tok
+            # be 后允许插入至多 2 个副词或否定小品词（如 are even able to / was closely associated with）
+            if k > 0 and pat[k - 1] == "be":
+                skip = 0
+                while (
+                    pos < len(toks)
+                    and toks[pos].pos in ("ADV", "PART")
+                    and toks[pos].lemma != val
+                    and skip < 2
+                ):
+                    pos += 1
+                    skip += 1
+
+            # 语法填空括号提示词（如 "(pick) up"）可能紧跟右括号 ")"，跳过该右括号再检查小品词或介词
+            if (
+                verb_i is not None
+                and k == 1
+                and pos < len(toks)
+                and toks[pos].text == ")"
+            ):
+                pos += 1
+                if pos >= len(toks):
+                    return None
+
+            # 动词 + 小品词：允许中间插入至多 3 个词（如 picked it up），但小品词须依存于该动词（dep=prt）
+            if (
+                entry.kind == "verb"
+                and k == 1
+                and val in PARTICLES
+                and verb_i is not None
+            ):
+                matched_prt: int | None = None
+                for gap in range(4):
+                    p = pos + gap
+                    if p < len(toks) and toks[p].lemma == val:
+                        if gap == 0 or (
+                            toks[p].dep == "prt"
+                            and toks[p].head_doc_i == toks[verb_i].doc_i
+                        ):
+                            matched_prt = p
+                            break
+                if matched_prt is None:
+                    return None
+                pos = matched_prt
+
+            # 动词与后续介词之间允许至多 2 个副词（如 listened carefully to / looks more like）
+            if (
+                verb_i is not None
+                and k == 1
+                and pos < len(toks)
+                and toks[pos].lemma != val
+            ):
+                skip = 0
+                while (
+                    pos < len(toks)
+                    and toks[pos].pos == "ADV"
+                    and toks[pos].lemma != val
+                    and skip < 2
+                ):
+                    pos += 1
+                    skip += 1
+
+            if pos >= len(toks) or toks[pos].lemma != val:
+                return None
+
+            # 省略系动词 be 的缩略匹配仅允许形容词或过去分词（如 associated with），禁止命中主动谓语 associates with。
+            if k == 0 and via_optional_be:
+                if toks[pos].pos != "ADJ" and toks[pos].tag != "VBN":
+                    return None
+
+            # 分词介词词头（according to / based on）必须以分词原词出现，排除主动动词变形。
+            if k == 0 and entry.display == "according to" and toks[pos].lower != "according":
+                return None
+            if k == 0 and entry.display == "based on" and toks[pos].lower != "based":
+                return None
+
+            if k == 0 and not via_optional_be and (
+                entry.kind == "verb"
+                or (entry.kind == "unknown" and toks[pos].pos == "VERB")
+            ):
+                if toks[pos].pos != "VERB" and val != "be":
+                    return None
+                verb_i = pos
+
+            # 动词后的介词/小品词必须在依存上挂在该动词或其宾语槽位上，且绝不能是被动施事介词 by (dep=agent)。
+            if (
+                verb_i is not None
+                and k >= 1
+                and toks[pos].pos in ("ADP", "ADV")
+                and (pat[k - 1].startswith("$") or k == 1)
+            ):
+                head_doc_i = toks[pos].head_doc_i
+                if toks[pos].dep == "agent" or (
+                    head_doc_i != toks[verb_i].doc_i
+                    and head_doc_i not in slot_doc_ids
+                ):
+                    return None
+
+            used.append(pos)
+            pos += 1
+        elif pat_tok in ("$SB", "$STH"):
+            nxt = pat[k + 1] if k + 1 < len(pat) else None
+            if nxt is None:
+                if toks[pos].pos in ("NOUN", "PRON", "PROPN", "DET", "ADJ", "NUM"):
+                    used.append(pos)
+                    pos += 1
+                    continue
+                return None
+            if nxt.startswith("$"):
+                return None
+            matched_next: int | None = None
+            for span in range(1, 5):
+                p = pos + span
+                if p < len(toks) and toks[p].lemma == nxt:
+                    has_nominal = any(
+                        toks[x].pos in ("NOUN", "PRON", "PROPN")
+                        for x in range(pos, p)
+                    )
+                    attached_to_verb = verb_i is None or any(
+                        toks[x].dep in ("dobj", "dative", "nsubj")
+                        and toks[x].head_doc_i == toks[verb_i].doc_i
+                        for x in range(pos, p)
+                    )
+                    if has_nominal and attached_to_verb:
+                        slot_doc_ids.update(
+                            toks[x].doc_i for x in range(pos, p)
+                        )
+                        matched_next = p
+                        break
+            if matched_next is None:
+                return None
+            pos = matched_next
+        elif pat_tok == "$POSS":
+            if toks[pos].tag in POSS_TAGS:
+                used.append(pos)
+                pos += 1
+            elif pos + 1 < len(toks) and toks[pos + 1].tag == "POS":
+                used.extend((pos, pos + 1))
+                pos += 2
+            else:
+                return None
+        elif pat_tok == "$SELF":
+            if toks[pos].lemma.endswith(("self", "selves")):
+                used.append(pos)
+                pos += 1
+            else:
+                return None
+        elif pat_tok == "$DOING":
+            if toks[pos].tag == "VBG":
+                used.append(pos)
+                pos += 1
+            else:
+                return None
+    return tuple(used)
+
+
+def _extract_structural_matches(toks: list[_SentToken]) -> list[_CandidateMatch]:
+    """提取非谓语句法结构搭配（V to do / V sb to do / V doing / V oneself doing / V sb do / V sth from doing）。"""
+    matches: list[_CandidateMatch] = []
+    for v_idx, v in enumerate(toks):
+        if v.pos != "VERB":
+            continue
+        has_passive = any(
+            t.head_doc_i == v.doc_i and t.dep in ("auxpass", "nsubjpass")
+            for t in toks
+        )
+        kids = [
+            (t_idx, t)
+            for t_idx, t in enumerate(toks)
+            if t.head_doc_i == v.doc_i and t_idx != v_idx
+        ]
+        obj_pair = next(
+            (
+                (t_idx, t)
+                for t_idx, t in kids
+                if t.dep in ("dobj", "dative")
+            ),
+            None,
+        )
+
+        # 1. V sth from doing（如 prevents the virus from fluorescing -> prevent sth from doing）
+        if not has_passive and v.lemma in FROM_DOING_VERBS and obj_pair is not None:
+            obj_idx, obj_tok = obj_pair
+            for prep_idx, prep_tok in enumerate(toks):
+                if (
+                    prep_idx > v_idx
+                    and prep_tok.lemma == "from"
+                    and prep_tok.dep == "prep"
+                    and prep_tok.head_doc_i in (v.doc_i, obj_tok.doc_i)
+                ):
+                    vbg_idx = next(
+                        (
+                            x_idx
+                            for x_idx, x_tok in enumerate(toks)
+                            if x_tok.head_doc_i == prep_tok.doc_i
+                            and x_tok.dep in ("pcomp", "pobj")
+                            and x_tok.tag == "VBG"
+                        ),
+                        None,
+                    )
+                    if vbg_idx is not None:
+                        canon = f"{v.lemma} sth from doing"
+                        used = tuple(sorted({v_idx, obj_idx, prep_idx, vbg_idx}))
+                        matches.append(
+                            _CandidateMatch(
+                                key=canon,
+                                display=canon,
+                                category="verb_nonfinite",
+                                sources=("structure",),
+                                used=used,
+                            )
+                        )
+                        break
+
+        # 2. V to do / V sb to do / V doing / V oneself doing / V sb doing / V sth doing / V sb do
+        for c_idx, c in kids:
+            if c.dep not in ("xcomp", "ccomp") or c.pos != "VERB":
+                continue
+            to_idx = next(
+                (
+                    t_idx
+                    for t_idx, t in enumerate(toks)
+                    if t.head_doc_i == c.doc_i
+                    and t.dep in ("aux", "mark")
+                    and t.lemma == "to"
+                ),
+                None,
+            )
+            subj_pair = next(
+                (
+                    (t_idx, t)
+                    for t_idx, t in enumerate(toks)
+                    if t.head_doc_i == c.doc_i
+                    and t.dep == "nsubj"
+                    and v_idx < t_idx < c_idx
+                ),
+                None,
+            )
+            o_pair = (
+                obj_pair
+                if (obj_pair is not None and obj_pair[0] < c_idx)
+                else subj_pair
+            )
+
+            if c.dep == "ccomp":
+                is_reflexive_ing = (
+                    to_idx is None
+                    and c.tag == "VBG"
+                    and o_pair is not None
+                    and o_pair[1].lemma.endswith(("self", "selves"))
+                )
+                is_bare_inf = (
+                    to_idx is None
+                    and c.tag == "VB"
+                    and o_pair is not None
+                    and v.lemma in BARE_INF_VERBS
+                )
+                if not is_reflexive_ing and not is_bare_inf:
+                    continue
+
+            if to_idx is not None:
+                if has_passive or v.lemma == "be":
+                    continue
+                # 排除显式目的连词短语 in order to / so as to
+                if to_idx >= 2 and (
+                    (
+                        toks[to_idx - 2].lemma == "in"
+                        and toks[to_idx - 1].lemma == "order"
+                    )
+                    or (
+                        toks[to_idx - 2].lemma == "so"
+                        and toks[to_idx - 1].lemma == "as"
+                    )
+                ):
+                    continue
+                if o_pair is not None:
+                    # 仅限宾语控制/例外格赋予动词封闭集合，杜绝 spend money to revive / use images to illustrate 等目的状语误判。
+                    if v.lemma not in OBJECT_TO_INF_VERBS:
+                        continue
+                    canon = f"{v.lemma} sb to do"
+                    used = tuple(sorted({v_idx, o_pair[0], to_idx, c_idx}))
+                else:
+                    canon = f"{v.lemma} to do"
+                    used = tuple(sorted({v_idx, to_idx, c_idx}))
+            elif c.tag == "VBG" and not has_passive and v.lemma != "be":
+                if o_pair is not None:
+                    if o_pair[1].lemma.endswith(("self", "selves")):
+                        canon = f"{v.lemma} oneself doing"
+                    elif v.lemma in ("spend", "waste"):
+                        canon = f"{v.lemma} sth doing"
+                    elif v.lemma in OBJECT_ING_VERBS:
+                        canon = f"{v.lemma} sb doing"
+                    else:
+                        continue
+                    used = tuple(sorted({v_idx, o_pair[0], c_idx}))
+                else:
+                    canon = f"{v.lemma} doing"
+                    used = tuple(sorted({v_idx, c_idx}))
+            elif (
+                c.tag == "VB"
+                and o_pair is not None
+                and v.lemma in BARE_INF_VERBS
+                and not has_passive
+            ):
+                # 固定习语 let it go 交由词典层 let go 承载，避免被泛化句式 let sb do 覆盖。
+                if v.lemma == "let" and c.lemma == "go" and o_pair[1].lemma == "it":
+                    continue
+                canon = f"{v.lemma} sb do"
+                used = tuple(sorted({v_idx, o_pair[0], c_idx}))
+            else:
+                continue
+
+            if canon in COLLOCATION_STOPLIST:
+                continue
+            matches.append(
+                _CandidateMatch(
+                    key=canon,
+                    display=canon,
+                    category="verb_nonfinite",
+                    sources=("structure",),
+                    used=used,
+                )
+            )
+    return matches
+
+
+def extract_sentence_collocations(
+    *,
+    raw_sent: Span,
+    sentence_index: int,
+    sent_doc_start: int,
+    sent_doc_end: int,
+    sent_text: str,
+    segment_role: str,
+    token_overrides: dict[int, tuple[str, str]] | None = None,
+) -> list[CollocationOccurrence]:
+    """在已由 spaCy 解析的单句 Span 上识别固定搭配与非谓语句型。"""
+    toks: list[_SentToken] = []
+    for tok in raw_sent:
+        if tok.is_space:
+            continue
+        tok_start = tok.idx
+        tok_end = tok_start + len(tok.text)
+        if tok_start < sent_doc_start or tok_end > sent_doc_end:
+            continue
+        override = token_overrides.get(tok.i) if token_overrides else None
+        pos = override[0] if override is not None else tok.pos_
+        if tok.tag_ in ("JJR", "JJS", "RBR", "RBS"):
+            lemma = tok.text.lower()
+        else:
+            lemma = override[1] if override is not None else tok.lemma_.lower()
+        toks.append(
+            _SentToken(
+                text=tok.text,
+                lower=tok.text.lower(),
+                lemma=lemma,
+                pos=pos,
+                tag=tok.tag_,
+                dep=tok.dep_,
+                head_doc_i=tok.head.i,
+                doc_i=tok.i,
+                char_start=tok_start - sent_doc_start,
+                char_end=tok_end - sent_doc_start,
+            )
+        )
+
+    if len(toks) < 2:
+        return []
+
+    index = _get_collocation_index()
+    candidates: list[_CandidateMatch] = []
+
+    for i, tok in enumerate(toks):
+        for entry, pat, via_opt_be in index.get(tok.lemma, ()):
+            used = _match_at(
+                toks,
+                i,
+                pat,
+                entry,
+                via_optional_be=via_opt_be,
+            )
+            if used is None:
+                continue
+            mt = [toks[idx] for idx in used]
+            if not any(
+                t.pos in ("NOUN", "VERB", "ADJ", "ADV")
+                and t.lemma not in LIGHT_LEMMAS
+                for t in mt
+            ):
+                continue
+            if mt[-1].pos in ("DET", "PRON") and "wiktionary" not in entry.sources:
+                continue
+            if entry.sources == ("ecdict",) and all(
+                t.pos in ("NOUN", "ADJ", "PROPN", "NUM", "DET") for t in mt
+            ):
+                continue
+            candidates.append(
+                _CandidateMatch(
+                    key=entry.key,
+                    display=entry.display,
+                    category=entry.category,
+                    sources=entry.sources,
+                    used=used,
+                    via_optional_be=via_opt_be,
+                )
+            )
+
+    candidates.extend(_extract_structural_matches(toks))
+    if not candidates:
+        return []
+
+    # 统一在合并集合（词典层 + 句法句型层）上做真子集消除与同 token 集去重：
+    # - 词典二元条目 "want to" {want, to} 真包含于句型层 "want to do" {want, to, V}，自动去重为单一 "want to do"；
+    # - 同 token 集冲突（如缩略分词 associated with 同时命中 associate with 与省略 be 的 be associated with）按确定性优先级择优保留一条。
+    used_sets = [frozenset(cand.used) for cand in candidates]
+    surviving: list[tuple[frozenset[int], _CandidateMatch]] = []
+    for cand, u_set in zip(candidates, used_sets, strict=True):
+        if any(u_set < other_set for other_set in used_sets):
+            continue
+        surviving.append((u_set, cand))
+
+    best_by_set: dict[frozenset[int], _CandidateMatch] = {}
+    for u_set, cand in surviving:
+        prev = best_by_set.get(u_set)
+        if prev is None:
+            best_by_set[u_set] = cand
+            continue
+        # 优先级：
+        # 1. 含 wiktionary 来源优先；
+        # 2. 词典条目优先于泛化句型；
+        # 3. 当被修饰首词为过去分词/形容词（如 associated with）且主动动词条目（verb_prep）与省略 be 的形容词条目（adj_prep）同跨度竞争时，优先 adj_prep；
+        #    其余同类别情形（如显式词条 based on 与省略 be 的 be based on）优先不省略 be 的精确词条；
+        # 4. 稳定字典序。
+        first_tok = toks[min(u_set)]
+        is_participle_head = first_tok.tag == "VBN" or first_tok.pos == "ADJ"
+
+        def _rank(item: _CandidateMatch) -> tuple[int, int, int, int, str]:
+            has_wk = 0 if "wiktionary" in item.sources else 1
+            is_struct = 1 if item.sources == ("structure",) else 0
+            adj_on_participle = (
+                0 if (is_participle_head and item.category == "adj_prep") else 1
+            )
+            exact_non_opt_be = 1 if item.via_optional_be else 0
+            return (
+                has_wk,
+                is_struct,
+                adj_on_participle,
+                exact_non_opt_be,
+                item.key,
+            )
+
+        if _rank(cand) < _rank(prev):
+            best_by_set[u_set] = cand
+
+    ordered = sorted(
+        best_by_set.values(),
+        key=lambda item: (
+            toks[min(item.used)].char_start,
+            toks[max(item.used)].char_end,
+            item.key,
+        ),
+    )
+
+    occurrences: list[CollocationOccurrence] = []
+    for item in ordered:
+        lo_tok = toks[min(item.used)]
+        hi_tok = toks[max(item.used)]
+        c_start = lo_tok.char_start
+        c_end = hi_tok.char_end
+        occurrences.append(
+            CollocationOccurrence(
+                sentence_index=sentence_index,
+                char_start=c_start,
+                char_end=c_end,
+                collocation_key=item.key,
+                display=item.display,
+                category=item.category,
+                sources=item.sources,
+                matched_text=sent_text[c_start:c_end],
+                segment_role=segment_role,
+            )
+        )
+    return occurrences

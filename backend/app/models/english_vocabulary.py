@@ -1,4 +1,4 @@
-"""英语正式题句子、逐次分词与词形还原派生数据模型。"""
+"""英语正式题句子、逐次分词还原与固定搭配派生数据模型。"""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.dialects.postgresql import ARRAY, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -32,8 +32,22 @@ ENGLISH_SEGMENT_ROLES: tuple[str, ...] = (
     "given_word",
     "unclassified",
 )
+ENGLISH_COLLOCATION_CATEGORIES: tuple[str, ...] = (
+    "phrasal_verb",
+    "verb_prep",
+    "verb_nonfinite",
+    "adj_prep",
+    "verb_noun",
+    "linking",
+    "prep_phrase",
+    "other",
+)
 _SEGMENT_ROLES_SQL = (
     "('passage', 'item_stem', 'option', 'word_bank', 'given_word', 'unclassified')"
+)
+_CATEGORIES_SQL = (
+    "('phrasal_verb', 'verb_prep', 'verb_nonfinite', 'adj_prep', "
+    "'verb_noun', 'linking', 'prep_phrase', 'other')"
 )
 
 
@@ -152,8 +166,82 @@ class EnglishWordOccurrence(Base):
     gloss_text: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class EnglishCollocationOccurrence(Base):
+    """单道英语正式题的固定搭配与非谓语句型逐次出现明细。"""
+
+    __tablename__ = "english_collocation_occurrences"
+    __table_args__ = (
+        PrimaryKeyConstraint(
+            "question_id",
+            "sentence_index",
+            "char_start",
+            "char_end",
+            "collocation_key",
+            name="pk_english_collocation_occurrences",
+        ),
+        ForeignKeyConstraint(
+            ["question_id", "sentence_index"],
+            [
+                "english_question_sentences.question_id",
+                "english_question_sentences.sentence_index",
+            ],
+            name="fk_english_collocation_occurrences_sentence",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "sentence_index >= 0",
+            name="ck_english_collocation_occurrences_sentence_nonneg",
+        ),
+        CheckConstraint(
+            "char_start >= 0 AND char_end > char_start",
+            name="ck_english_collocation_occurrences_char_span",
+        ),
+        CheckConstraint(
+            "length(collocation_key) > 0 AND length(display) > 0 AND length(matched_text) > 0",
+            name="ck_english_collocation_occurrences_nonempty_texts",
+        ),
+        CheckConstraint(
+            f"category IN {_CATEGORIES_SQL}",
+            name="ck_english_collocation_occurrences_category",
+        ),
+        CheckConstraint(
+            "cardinality(sources) > 0",
+            name="ck_english_collocation_occurrences_sources_nonempty",
+        ),
+        CheckConstraint(
+            f"segment_role IN {_SEGMENT_ROLES_SQL}",
+            name="ck_english_collocation_occurrences_segment_role",
+        ),
+        Index("idx_english_collocation_occurrences_key", "collocation_key"),
+        Index(
+            "idx_english_collocation_occurrences_category",
+            "category",
+            "collocation_key",
+        ),
+    )
+
+    question_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(
+            "questions.id",
+            name="fk_english_collocation_occurrences_question",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    collocation_key: Mapped[str] = mapped_column(Text, nullable=False)
+    display: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False)
+    sources: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
+    sentence_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    char_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    char_end: Mapped[int] = mapped_column(Integer, nullable=False)
+    matched_text: Mapped[str] = mapped_column(Text, nullable=False)
+    segment_role: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
 class EnglishQuestionVocabularyState(Base):
-    """每道英语正式题的分词与词形还原分析状态。"""
+    """每道英语正式题的分词与固定搭配分析状态。"""
 
     __tablename__ = "english_question_vocabulary_states"
     __table_args__ = (

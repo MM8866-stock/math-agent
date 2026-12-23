@@ -1,4 +1,4 @@
-"""英语正式题句子与逐次分词还原结果的幂等持久化、回填查询与事务提交后触发。"""
+"""英语正式题句子、逐次分词还原与固定搭配结果的幂等持久化、回填查询与事务提交后触发。"""
 
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction
 
 from app.models.english_vocabulary import (
+    ENGLISH_COLLOCATION_CATEGORIES,
+    EnglishCollocationOccurrence,
     EnglishQuestionSentence,
     EnglishQuestionVocabularyState,
     EnglishWordOccurrence,
@@ -36,13 +38,14 @@ TopWordsSortBy = Literal["papers", "questions", "occurrences"]
 
 @dataclass(frozen=True)
 class VocabularyRefreshResult:
-    """单题英语词汇统计刷新结果。"""
+    """单题英语词汇与固定搭配统计刷新结果。"""
 
     question_id: uuid.UUID
     status: RefreshStatus
     sentence_count: int = 0
     word_count: int = 0
     total_occurrences: int = 0
+    collocation_count: int = 0
     text_hash: str | None = None
     analyzer_version: int = ANALYZER_VERSION
 
@@ -68,6 +71,14 @@ def _eligible_question_clause():
 
 
 def _clear_question_vocabulary(db: Session, question_id: uuid.UUID) -> int:
+    deleted_collocs = (
+        db.execute(
+            delete(EnglishCollocationOccurrence).where(
+                EnglishCollocationOccurrence.question_id == question_id
+            )
+        ).rowcount
+        or 0
+    )
     deleted_words = (
         db.execute(
             delete(EnglishWordOccurrence).where(
@@ -93,7 +104,7 @@ def _clear_question_vocabulary(db: Session, question_id: uuid.UUID) -> int:
         or 0
     )
     db.flush()
-    return deleted_words + deleted_sentences + deleted_state
+    return deleted_collocs + deleted_words + deleted_sentences + deleted_state
 
 
 def refresh_question_english_vocabulary(
@@ -102,7 +113,7 @@ def refresh_question_english_vocabulary(
     *,
     force: bool = False,
 ) -> VocabularyRefreshResult:
-    """在单题事务级咨询锁保护下幂等重算或清空英语句子与逐次词汇统计。"""
+    """在单题事务级咨询锁保护下幂等重算或清空英语句子、逐次分词与固定搭配统计。"""
     db.execute(
         select(func.pg_advisory_xact_lock(_question_vocabulary_lock_key(question_id)))
     )
@@ -151,6 +162,11 @@ def refresh_question_english_vocabulary(
         english_question_kind=question.english_question_kind,
     )
     db.execute(
+        delete(EnglishCollocationOccurrence).where(
+            EnglishCollocationOccurrence.question_id == question.id
+        )
+    )
+    db.execute(
         delete(EnglishWordOccurrence).where(
             EnglishWordOccurrence.question_id == question.id
         )
@@ -195,6 +211,26 @@ def refresh_question_english_vocabulary(
                 ]
             )
         )
+    if analysis.collocation_occurrences:
+        db.execute(
+            pg_insert(EnglishCollocationOccurrence).values(
+                [
+                    {
+                        "question_id": question.id,
+                        "collocation_key": col.collocation_key,
+                        "display": col.display,
+                        "category": col.category,
+                        "sources": list(col.sources),
+                        "sentence_index": col.sentence_index,
+                        "char_start": col.char_start,
+                        "char_end": col.char_end,
+                        "matched_text": col.matched_text,
+                        "segment_role": col.segment_role,
+                    }
+                    for col in analysis.collocation_occurrences
+                ]
+            )
+        )
 
     now = datetime.now(timezone.utc)
     db.execute(
@@ -224,6 +260,7 @@ def refresh_question_english_vocabulary(
         sentence_count=len(analysis.sentences),
         word_count=distinct_words,
         total_occurrences=len(analysis.word_occurrences),
+        collocation_count=len(analysis.collocation_occurrences),
         text_hash=text_hash,
         analyzer_version=ANALYZER_VERSION,
     )
@@ -241,35 +278,26 @@ def backfill_english_vocabulary(
         Question.merged_into_id.is_not(None),
         Question.english_question_kind.in_(tuple(EXCLUDED_ENGLISH_VOCABULARY_KINDS)),
     )
-    stale_state_ids = set(
-        db.scalars(
-            select(EnglishQuestionVocabularyState.question_id)
-            .join(Question, Question.id == EnglishQuestionVocabularyState.question_id)
-            .where(ineligible_clause)
-            .execution_options(include_merged_questions=True)
-        ).all()
-    )
-    stale_sent_ids = set(
-        db.scalars(
-            select(EnglishQuestionSentence.question_id)
-            .distinct()
-            .join(Question, Question.id == EnglishQuestionSentence.question_id)
-            .where(ineligible_clause)
-            .execution_options(include_merged_questions=True)
-        ).all()
-    )
-    stale_occ_ids = set(
-        db.scalars(
-            select(EnglishWordOccurrence.question_id)
-            .distinct()
-            .join(Question, Question.id == EnglishWordOccurrence.question_id)
-            .where(ineligible_clause)
-            .execution_options(include_merged_questions=True)
-        ).all()
-    )
+    stale_ids: set[uuid.UUID] = set()
+    for table_qid_col in (
+        EnglishQuestionVocabularyState.question_id,
+        EnglishQuestionSentence.question_id,
+        EnglishWordOccurrence.question_id,
+        EnglishCollocationOccurrence.question_id,
+    ):
+        stale_ids.update(
+            db.scalars(
+                select(table_qid_col)
+                .distinct()
+                .join(Question, Question.id == table_qid_col)
+                .where(ineligible_clause)
+                .execution_options(include_merged_questions=True)
+            ).all()
+        )
+
     cleared = 0
     pending_in_batch = 0
-    for stale_id in sorted(stale_state_ids | stale_sent_ids | stale_occ_ids):
+    for stale_id in sorted(stale_ids):
         res = refresh_question_english_vocabulary(db, stale_id, force=force)
         if res.status == "cleared":
             cleared += 1
@@ -473,6 +501,157 @@ def query_top_english_words(
         "analyzer_version": ANALYZER_VERSION,
         "analyzed_questions": analyzed_questions,
         "distinct_words": distinct_lemma_pos,
+        "sort_by": sort_by,
+        "limit": safe_limit,
+        "items": items,
+    }
+
+
+def query_top_english_collocations(
+    db: Session,
+    *,
+    limit: int = 50,
+    category: str | None = None,
+    sort_by: TopWordsSortBy = "questions",
+) -> dict[str, object]:
+    """只读聚合当前有效英语正式题的高频固定搭配前 N（支持按 category 过滤及三种排序）。"""
+    safe_limit = max(1, int(limit))
+    if category is not None and category not in ENGLISH_COLLOCATION_CATEGORIES:
+        raise ValueError(f"unsupported collocation category: {category}")
+
+    analyzed_questions = int(
+        db.scalar(
+            select(func.count())
+            .select_from(EnglishQuestionVocabularyState)
+            .join(Question, Question.id == EnglishQuestionVocabularyState.question_id)
+            .where(*_eligible_question_clause())
+        )
+        or 0
+    )
+
+    filter_clauses = list(_eligible_question_clause())
+    if category is not None:
+        filter_clauses.append(EnglishCollocationOccurrence.category == category)
+
+    distinct_collocations = int(
+        db.scalar(
+            select(
+                func.count(
+                    func.distinct(EnglishCollocationOccurrence.collocation_key)
+                )
+            )
+            .select_from(EnglishCollocationOccurrence)
+            .join(
+                Question,
+                Question.id == EnglishCollocationOccurrence.question_id,
+            )
+            .where(*filter_clauses)
+        )
+        or 0
+    )
+
+    colloc_stats = (
+        select(
+            EnglishCollocationOccurrence.collocation_key.label("collocation_key"),
+            func.min(EnglishCollocationOccurrence.display).label("display"),
+            func.min(EnglishCollocationOccurrence.category).label("category"),
+            func.count(
+                func.distinct(EnglishCollocationOccurrence.question_id)
+            ).label("question_count"),
+            func.count().label("total_count"),
+        )
+        .join(Question, Question.id == EnglishCollocationOccurrence.question_id)
+        .where(*filter_clauses)
+        .group_by(EnglishCollocationOccurrence.collocation_key)
+        .subquery("colloc_stats")
+    )
+
+    distinct_q_collocs = (
+        select(
+            EnglishCollocationOccurrence.question_id.label("question_id"),
+            EnglishCollocationOccurrence.collocation_key.label("collocation_key"),
+        )
+        .join(Question, Question.id == EnglishCollocationOccurrence.question_id)
+        .where(*filter_clauses)
+        .distinct()
+        .subquery("distinct_q_collocs")
+    )
+    paper_stats = (
+        select(
+            distinct_q_collocs.c.collocation_key.label("collocation_key"),
+            func.count(func.distinct(PaperQuestion.paper_id)).label("paper_count"),
+        )
+        .select_from(distinct_q_collocs)
+        .outerjoin(
+            PaperQuestion,
+            PaperQuestion.question_id == distinct_q_collocs.c.question_id,
+        )
+        .group_by(distinct_q_collocs.c.collocation_key)
+        .subquery("paper_stats")
+    )
+
+    paper_count_col = func.coalesce(paper_stats.c.paper_count, 0).label(
+        "paper_count"
+    )
+    if sort_by == "papers":
+        order_cols = (
+            desc(paper_count_col),
+            desc(colloc_stats.c.question_count),
+            desc(colloc_stats.c.total_count),
+            colloc_stats.c.display.asc(),
+            colloc_stats.c.collocation_key.asc(),
+        )
+    elif sort_by == "occurrences":
+        order_cols = (
+            desc(colloc_stats.c.total_count),
+            desc(colloc_stats.c.question_count),
+            desc(paper_count_col),
+            colloc_stats.c.display.asc(),
+            colloc_stats.c.collocation_key.asc(),
+        )
+    else:
+        order_cols = (
+            desc(colloc_stats.c.question_count),
+            desc(paper_count_col),
+            desc(colloc_stats.c.total_count),
+            colloc_stats.c.display.asc(),
+            colloc_stats.c.collocation_key.asc(),
+        )
+
+    rows = db.execute(
+        select(
+            colloc_stats.c.collocation_key,
+            colloc_stats.c.display,
+            colloc_stats.c.category,
+            paper_count_col,
+            colloc_stats.c.question_count,
+            colloc_stats.c.total_count,
+        )
+        .select_from(colloc_stats)
+        .outerjoin(
+            paper_stats,
+            paper_stats.c.collocation_key == colloc_stats.c.collocation_key,
+        )
+        .order_by(*order_cols)
+        .limit(safe_limit)
+    ).all()
+
+    items = [
+        {
+            "collocation_key": row.collocation_key,
+            "display": row.display,
+            "category": row.category,
+            "paper_count": int(row.paper_count or 0),
+            "question_count": int(row.question_count),
+            "total_count": int(row.total_count),
+        }
+        for row in rows
+    ]
+    return {
+        "analyzer_version": ANALYZER_VERSION,
+        "analyzed_questions": analyzed_questions,
+        "category": category,
+        "distinct_collocations": distinct_collocations,
         "sort_by": sort_by,
         "limit": safe_limit,
         "items": items,

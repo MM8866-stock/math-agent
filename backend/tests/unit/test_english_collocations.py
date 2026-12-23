@@ -1,0 +1,206 @@
+"""英语固定搭配与非谓语句型识别、确定性八分类及回归边界单元测试。"""
+
+from __future__ import annotations
+
+import pytest
+
+from app.services.questions.english_collocations import (
+    COLLOCATION_CATEGORIES,
+    COLLOCATION_STOPLIST,
+)
+from app.services.questions.english_vocabulary import (
+    analyze_english_question_content,
+)
+
+
+def _analyze(text: str, *, kind: str = "summary_writing"):
+    res = analyze_english_question_content(text, english_question_kind=kind)
+    sent_map = {s.sentence_index: s for s in res.sentences}
+    for col in res.collocation_occurrences:
+        sent = sent_map[col.sentence_index]
+        assert sent.text[col.char_start : col.char_end] == col.matched_text
+        assert col.category in COLLOCATION_CATEGORIES
+    return res
+
+
+def test_separable_phrasal_verb_picked_it_up_matches_pick_up_and_keeps_word_token():
+    res = _analyze("She picked it up quietly.")
+    by_display = {c.display: c for c in res.collocation_occurrences}
+
+    assert "pick up" in by_display
+    assert by_display["pick up"].collocation_key == "pick up"
+    assert by_display["pick up"].category == "phrasal_verb"
+    assert by_display["pick up"].matched_text == "picked it up"
+
+    # 搭配内的实词动词照常在单词逐次出现表中记录一次
+    word_lemmas = [(w.lemma, w.pos, w.surface) for w in res.word_occurrences]
+    assert ("pick", "VERB", "picked") in word_lemmas
+
+
+def test_passive_agent_by_does_not_match_drop_by():
+    res = _analyze("The baby hare had been chased and dropped by the dog.")
+    displays = {c.display for c in res.collocation_occurrences}
+    keys = {c.collocation_key for c in res.collocation_occurrences}
+
+    assert "drop by" not in displays
+    assert "drop by" not in keys
+
+
+def test_adverb_intervening_between_verb_and_preposition_matches_listen_to():
+    res = _analyze("Schleicher listened carefully to the debate.")
+    by_display = {c.display: c for c in res.collocation_occurrences}
+
+    assert "listen to" in by_display
+    assert by_display["listen to"].category == "verb_prep"
+    assert by_display["listen to"].matched_text == "listened carefully to"
+
+
+def test_prevent_sth_from_doing_and_find_oneself_doing_match_verb_nonfinite():
+    res = _analyze(
+        "The mice receive a diet that prevents the virus from fluorescing. "
+        "He found himself raising his hand."
+    )
+    by_display = {c.display: c for c in res.collocation_occurrences}
+
+    assert "prevent sth from doing" in by_display
+    assert by_display["prevent sth from doing"].category == "verb_nonfinite"
+    assert (
+        by_display["prevent sth from doing"].matched_text
+        == "prevents the virus from fluorescing"
+    )
+
+    assert "find oneself doing" in by_display
+    assert by_display["find oneself doing"].category == "verb_nonfinite"
+    assert (
+        by_display["find oneself doing"].matched_text
+        == "found himself raising"
+    )
+    assert "raise one's hand" in by_display
+    assert by_display["raise one's hand"].category == "verb_noun"
+
+
+def test_display_uses_dictionary_original_wording_instead_of_lemma_concatenation():
+    res = _analyze(
+        "According to the report, products based on natural ingredients come to terms with demand."
+    )
+    displays = {c.display for c in res.collocation_occurrences}
+
+    assert "according to" in displays
+    assert "accord to" not in displays
+    assert "based on" in displays
+    assert "base on" not in displays
+    assert "come to terms with" in displays
+    assert "come to term with" not in displays
+
+
+def test_want_to_does_not_double_count_with_want_to_do_while_prepositional_tend_to_kept():
+    res = _analyze(
+        "Students want to explore science. Volunteers tend to the animal's immediate needs."
+    )
+    sent0_collocs = [
+        c for c in res.collocation_occurrences if c.sentence_index == 0
+    ]
+    sent1_collocs = [
+        c for c in res.collocation_occurrences if c.sentence_index == 1
+    ]
+
+    assert [c.display for c in sent0_collocs] == ["want to do"]
+    assert "tend to" in {c.display for c in sent1_collocs}
+
+
+def test_explicit_stoplist_has_documented_reasons_and_never_matches():
+    for must_stop in ("be well", "make it", "the more", "and other"):
+        assert must_stop in COLLOCATION_STOPLIST
+        assert len(COLLOCATION_STOPLIST[must_stop]) >= 10
+
+    res = _analyze(
+        "The patient was well again, and other doctors tried to make it clear, "
+        "the more data they reviewed and then discussed the same plan."
+    )
+    hit_keys_and_displays = {
+        c.collocation_key for c in res.collocation_occurrences
+    } | {c.display for c in res.collocation_occurrences}
+
+    for stopped in COLLOCATION_STOPLIST:
+        assert stopped not in hit_keys_and_displays
+
+
+def test_purpose_adverbials_not_misclassified_as_v_sb_to_do_while_true_object_control_kept():
+    res = _analyze(
+        "Officials spend lottery money to revive the park and use projected images to illustrate ideas. "
+        "Shade structures take two days to build. "
+        "Teachers encourage students to explore nature and help children understand ecology."
+    )
+    displays = {c.display for c in res.collocation_occurrences}
+
+    assert "spend sb to do" not in displays
+    assert "use sb to do" not in displays
+    assert "take sb to do" not in displays
+    assert "encourage sb to do" in displays
+    assert "help sb do" in displays
+
+
+@pytest.mark.parametrize(
+    ("sentence", "expected_display", "expected_category"),
+    [
+        ("They make up a large group.", "make up", "phrasal_verb"),
+        ("Researchers focus on marine life.", "focus on", "verb_prep"),
+        ("Kids start learning early.", "start doing", "verb_nonfinite"),
+        (
+            "Citizens are aware of environmental risks.",
+            "be aware of",
+            "adj_prep",
+        ),
+        (
+            "Brain changes are associated with memory.",
+            "be associated with",
+            "adj_prep",
+        ),
+        (
+            "Leaders make a decision together.",
+            "make a decision",
+            "verb_noun",
+        ),
+        (
+            "Microbes play a role in preservation.",
+            "play a role in",
+            "verb_noun",
+        ),
+        (
+            "As a result, harvests improved; in contrast, waste fell rather than rose.",
+            "as a result",
+            "linking",
+        ),
+        (
+            "In contrast, costs dropped.",
+            "in contrast",
+            "linking",
+        ),
+        (
+            "Book tickets in advance in terms of schedule.",
+            "in advance",
+            "prep_phrase",
+        ),
+        (
+            "Evaluate progress in terms of quality.",
+            "in terms of",
+            "prep_phrase",
+        ),
+        (
+            "Results remained more or less stable.",
+            "more or less",
+            "other",
+        ),
+    ],
+)
+def test_deterministic_eight_categories(
+    sentence: str,
+    expected_display: str,
+    expected_category: str,
+):
+    res = _analyze(sentence)
+    by_display = {c.display: c for c in res.collocation_occurrences}
+    assert expected_display in by_display, (
+        f"{expected_display!r} not in {list(by_display)}"
+    )
+    assert by_display[expected_display].category == expected_category

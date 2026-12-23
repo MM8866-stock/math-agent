@@ -15,10 +15,11 @@ from tests.migration_support import temporary_migration_database
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 REV_0084 = "0084_english_word_occurrences"
 REV_0085 = "0085_english_token_occurrences"
+REV_0086 = "0086_english_collocations"
 PARENT_0083 = "0083_reviewed_figure_pair_proofs"
 
 
-def test_0084_and_0085_declare_expected_revision_chain() -> None:
+def test_0084_0085_and_0086_declare_expected_revision_chain() -> None:
     mig_0084 = (
         BACKEND_ROOT / "alembic/versions/0084_english_word_occurrences.py"
     ).read_text(encoding="utf-8")
@@ -32,6 +33,13 @@ def test_0084_and_0085_declare_expected_revision_chain() -> None:
     assert f'revision = "{REV_0085}"' in mig_0085
     assert len(REV_0085) <= 32
     assert f'down_revision = "{REV_0084}"' in mig_0085
+
+    mig_0086 = (
+        BACKEND_ROOT / "alembic/versions/0086_english_collocations.py"
+    ).read_text(encoding="utf-8")
+    assert f'revision = "{REV_0086}"' in mig_0086
+    assert len(REV_0086) <= 32
+    assert f'down_revision = "{REV_0085}"' in mig_0086
 
 
 def test_0085_upgrade_constraints_cascade_and_downgrade() -> None:
@@ -205,3 +213,111 @@ def test_0085_upgrade_constraints_cascade_and_downgrade() -> None:
         reupgraded_tables = set(inspect(database_engine).get_table_names())
         assert "english_question_sentences" in reupgraded_tables
         assert "english_word_occurrences" in reupgraded_tables
+
+        # 继续升级至 0086_english_collocations 并核验固定搭配表约束与级联删除
+        command.upgrade(config, REV_0086)
+        tables_0086 = set(inspect(database_engine).get_table_names())
+        assert "english_collocation_occurrences" in tables_0086
+
+        colloc_indexes = {
+            idx["name"]
+            for idx in inspect(database_engine).get_indexes(
+                "english_collocation_occurrences"
+            )
+        }
+        assert "idx_english_collocation_occurrences_key" in colloc_indexes
+        assert "idx_english_collocation_occurrences_category" in colloc_indexes
+
+        q_colloc_id = uuid.uuid4()
+        with database_engine.begin() as conn:
+            conn.execute(
+                text("""
+                    INSERT INTO questions (
+                        id, question_type, stem_text, subject,
+                        english_question_kind, content_fingerprint, quality_status
+                    ) VALUES (
+                        :qid, 'subjective', 'She picked it up in advance.',
+                        'english', 'summary_writing', :fp, 'active'
+                    )
+                """),
+                {"qid": q_colloc_id, "fp": "c" * 64},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO english_question_sentences (
+                        question_id, sentence_index, segment_role, text
+                    ) VALUES (
+                        :qid, 0, 'passage', 'She picked it up in advance.'
+                    )
+                """),
+                {"qid": q_colloc_id},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO english_collocation_occurrences (
+                        question_id, collocation_key, display, category, sources,
+                        sentence_index, char_start, char_end, matched_text, segment_role
+                    ) VALUES (
+                        :qid, 'pick up', 'pick up', 'phrasal_verb',
+                        ARRAY['ecdict', 'wiktionary'], 0, 4, 16, 'picked it up', 'passage'
+                    )
+                """),
+                {"qid": q_colloc_id},
+            )
+
+            invalid_colloc_cases = [
+                # 非法 category
+                ("in advance", "in advance", "idiom", ["wiktionary"], 0, 17, 27, "in advance", "passage"),
+                # 空 sources 数组
+                ("in advance", "in advance", "prep_phrase", [], 0, 17, 27, "in advance", "passage"),
+                # 非法偏移
+                ("in advance", "in advance", "prep_phrase", ["wiktionary"], 0, 20, 20, "in advance", "passage"),
+                # 不存在的句子外键
+                ("in advance", "in advance", "prep_phrase", ["wiktionary"], 5, 17, 27, "in advance", "passage"),
+            ]
+            for c_key, disp, cat, srcs, s_idx, c_s, c_e, m_txt, role in invalid_colloc_cases:
+                with pytest.raises(IntegrityError):
+                    with conn.begin_nested():
+                        conn.execute(
+                            text("""
+                                INSERT INTO english_collocation_occurrences (
+                                    question_id, collocation_key, display, category, sources,
+                                    sentence_index, char_start, char_end, matched_text, segment_role
+                                ) VALUES (
+                                    :qid, :c_key, :disp, :cat, :srcs,
+                                    :s_idx, :c_s, :c_e, :m_txt, :role
+                                )
+                            """),
+                            {
+                                "qid": q_colloc_id,
+                                "c_key": c_key,
+                                "disp": disp,
+                                "cat": cat,
+                                "srcs": srcs,
+                                "s_idx": s_idx,
+                                "c_s": c_s,
+                                "c_e": c_e,
+                                "m_txt": m_txt,
+                                "role": role,
+                            },
+                        )
+
+            conn.execute(
+                text("DELETE FROM questions WHERE id = :qid"),
+                {"qid": q_colloc_id},
+            )
+            assert (
+                conn.execute(
+                    text("SELECT count(*) FROM english_collocation_occurrences")
+                ).scalar_one()
+                == 0
+            )
+
+        command.downgrade(config, REV_0085)
+        assert "english_collocation_occurrences" not in set(
+            inspect(database_engine).get_table_names()
+        )
+        command.upgrade(config, REV_0086)
+        assert "english_collocation_occurrences" in set(
+            inspect(database_engine).get_table_names()
+        )

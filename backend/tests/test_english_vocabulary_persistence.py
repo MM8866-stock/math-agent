@@ -12,6 +12,7 @@ from sqlalchemy import select
 from app import cli as cli_module
 from app.api.dependencies import Identity, UserRole
 from app.models import (
+    EnglishCollocationOccurrence,
     EnglishQuestionSentence,
     EnglishQuestionVocabularyState,
     EnglishWordOccurrence,
@@ -30,6 +31,7 @@ from app.services.questions.editing import update_question
 from app.services.questions.english_vocabulary import ANALYZER_VERSION
 from app.services.questions.english_vocabulary_store import (
     backfill_english_vocabulary,
+    query_top_english_collocations,
     query_top_english_words,
     refresh_question_english_vocabulary,
 )
@@ -660,3 +662,130 @@ def test_cli_backfill_and_top_words_with_paper_count_and_sort_modes(
         )
         assert direct_papers["items"][0]["paper_count"] == 2
         assert backfill_english_vocabulary(session)["skipped"] == 4
+
+
+def test_collocations_persisted_with_vocabulary_and_top_collocations_cli(
+    clean_business_tables,
+    sync_session_factory,
+    monkeypatch,
+    capsys,
+) -> None:
+    monkeypatch.setattr(cli_module, "SyncSessionLocal", sync_session_factory)
+
+    with sync_session_factory() as session:
+        q1 = _create_english_question(
+            session,
+            stem_text=(
+                "According to the report, scientists picked it up in advance "
+                "and made a decision."
+            ),
+            english_question_kind="summary_writing",
+        )
+        _create_paper_link(session, title="2026 一模 A", question=q1)
+        _create_paper_link(session, title="2026 一模 B", question=q1)
+
+        q2 = _create_english_question(
+            session,
+            stem_text="Travelers booked tickets in advance and focused on safety.",
+            english_question_kind="summary_writing",
+        )
+        _create_paper_link(session, title="2026 二模", question=q2)
+        session.commit()
+
+    assert cli_module.main(["backfill-english-vocabulary"]) == 0
+    capsys.readouterr()
+
+    with sync_session_factory() as session:
+        q1_collocs = list(
+            session.scalars(
+                select(EnglishCollocationOccurrence)
+                .where(EnglishCollocationOccurrence.question_id == q1.id)
+                .order_by(EnglishCollocationOccurrence.char_start)
+            ).all()
+        )
+        displays = {c.display: c for c in q1_collocs}
+        assert "according to" in displays
+        assert "pick up" in displays
+        assert "in advance" in displays
+        assert "make a decision" in displays
+
+        # 搭配中的实词动词（pick / make）与名词（decision）照常在单词出现表独立记账
+        q1_words = _load_word_map(session, q1.id)
+        assert ("pick", "VERB") in q1_words
+        assert ("make", "VERB") in q1_words
+        assert ("decision", "NOUN") in q1_words
+
+    # CLI: top-english-collocations 支持 --category 与 --sort-by papers|questions|occurrences
+    assert (
+        cli_module.main(
+            [
+                "top-english-collocations",
+                "--limit",
+                "10",
+                "--sort-by",
+                "papers",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    all_json = json.loads(capsys.readouterr().out)
+    assert all_json["analyzed_questions"] == 2
+    assert all_json["items"][0]["display"] == "in advance"
+    assert all_json["items"][0]["paper_count"] == 3
+    assert all_json["items"][0]["question_count"] == 2
+    assert all_json["items"][0]["total_count"] == 2
+
+    assert (
+        cli_module.main(
+            [
+                "top-english-collocations",
+                "--category",
+                "phrasal_verb",
+                "--sort-by",
+                "questions",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    pv_json = json.loads(capsys.readouterr().out)
+    assert pv_json["category"] == "phrasal_verb"
+    assert [item["display"] for item in pv_json["items"]] == ["pick up"]
+
+    assert (
+        cli_module.main(
+            [
+                "top-english-collocations",
+                "--limit",
+                "5",
+                "--sort-by",
+                "occurrences",
+            ]
+        )
+        == 0
+    )
+    table_out = capsys.readouterr().out
+    assert "in advance" in table_out
+    assert "PAPERS" in table_out
+
+    with sync_session_factory() as session:
+        direct_vn = query_top_english_collocations(
+            session, category="verb_noun", sort_by="occurrences"
+        )
+        assert [x["display"] for x in direct_vn["items"]] == ["make a decision"]
+
+        # 改为排除题型 translation 后，搭配出现表随句子表和单词表一同清空
+        q1_row = session.get(Question, q1.id)
+        assert q1_row is not None
+        q1_row.english_question_kind = "translation"
+        session.flush()
+        cleared = refresh_question_english_vocabulary(session, q1.id)
+        session.commit()
+        assert cleared.status == "cleared"
+        remaining_collocs = session.scalars(
+            select(EnglishCollocationOccurrence).where(
+                EnglishCollocationOccurrence.question_id == q1.id
+            )
+        ).all()
+        assert remaining_collocs == []

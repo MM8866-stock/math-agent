@@ -10,14 +10,18 @@ import re
 import threading
 from typing import TYPE_CHECKING, Literal
 
+from app.services.questions.english_collocations import (
+    CollocationOccurrence,
+    extract_sentence_collocations,
+)
 from app.services.questions.english_group import parse_english_group
 from app.services.subjects import is_english_subject
 
 if TYPE_CHECKING:
     from spacy.language import Language
 
-# 清洗规则、题面角色划分、词性过滤或显式修正表变化时必须递增，驱动幂等重算。
-ANALYZER_VERSION = 3
+# 清洗规则、题面角色划分、词性过滤、显式修正表或固定搭配规则变化时必须递增，驱动幂等重算。
+ANALYZER_VERSION = 4
 
 SegmentRole = Literal[
     "passage",
@@ -96,10 +100,11 @@ class WordTokenOccurrence:
 
 @dataclass(frozen=True)
 class EnglishQuestionAnalysis:
-    """单道英语正式题的结构化句子与逐次分词分析结果。"""
+    """单道英语正式题的结构化句子、逐次分词与固定搭配分析结果。"""
 
     sentences: tuple[AnalyzedSentence, ...]
     word_occurrences: tuple[WordTokenOccurrence, ...]
+    collocation_occurrences: tuple[CollocationOccurrence, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1120,6 +1125,7 @@ def analyze_english_question_content(
     nlp = _get_nlp()
     sentences: list[AnalyzedSentence] = []
     occurrences: list[WordTokenOccurrence] = []
+    collocations: list[CollocationOccurrence] = []
 
     for seg, doc in zip(prepared, nlp.pipe([item.text for item in prepared]), strict=True):
         raw_sents = list(doc.sents) if doc.has_annotation("SENT_START") else [doc[:]]
@@ -1152,6 +1158,7 @@ def analyze_english_question_content(
                 and tok.idx + len(tok.text) <= sent_doc_end
             ]
             is_single_token_sent = len(non_punct_tokens) == 1
+            token_overrides: dict[int, tuple[str, str]] = {}
 
             for token in non_punct_tokens:
                 if token.like_num:
@@ -1209,6 +1216,7 @@ def analyze_english_question_content(
                 lemma = _resolve_token_lemma(pos, tag, surface, raw_lemma)
                 if not _VALID_WORD_RE.fullmatch(lemma):
                     continue
+                token_overrides[token.i] = (pos, lemma)
 
                 char_start = tok_doc_start - sent_doc_start
                 char_end = tok_doc_end - sent_doc_start
@@ -1227,9 +1235,23 @@ def analyze_english_question_content(
                     )
                 )
 
+            if not is_single_token_sent:
+                collocations.extend(
+                    extract_sentence_collocations(
+                        raw_sent=raw_sent,
+                        sentence_index=sent_idx,
+                        sent_doc_start=sent_doc_start,
+                        sent_doc_end=sent_doc_end,
+                        sent_text=sent_text,
+                        segment_role=seg.role,
+                        token_overrides=token_overrides or None,
+                    )
+                )
+
     return EnglishQuestionAnalysis(
         sentences=tuple(sentences),
         word_occurrences=tuple(occurrences),
+        collocation_occurrences=tuple(collocations),
     )
 
 
