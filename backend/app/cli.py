@@ -347,6 +347,8 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="as_json",
         help="以 JSON 格式输出聚合结果。",
     )
+    from app.models.english_vocabulary import ENGLISH_COLLOCATION_CATEGORIES
+
     colloc_top = subparsers.add_parser(
         "top-english-collocations",
         help="只读打印英语正式题高频固定搭配前 N（支持按类别过滤及按卷数、题数或总次数排序）。",
@@ -359,16 +361,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     colloc_top.add_argument(
         "--category",
-        choices=(
-            "phrasal_verb",
-            "verb_prep",
-            "verb_nonfinite",
-            "adj_prep",
-            "verb_noun",
-            "linking",
-            "prep_phrase",
-            "other",
-        ),
+        choices=ENGLISH_COLLOCATION_CATEGORIES,
         default=None,
         help="可选搭配类别过滤。",
     )

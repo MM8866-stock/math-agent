@@ -11,6 +11,7 @@ import argparse
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
+import re
 import resource
 import sys
 import time
@@ -278,10 +279,11 @@ def run_full_corpus_readonly_benchmark(*, top_n: int = 30) -> dict[str, Any]:
     word_role_counts: Counter[str] = Counter()
     colloc_category_counts: Counter[str] = Counter()
 
-    colloc_occ_counts: Counter[str] = Counter()
-    colloc_qids: dict[str, set[Any]] = defaultdict(set)
-    colloc_papers: dict[str, set[Any]] = defaultdict(set)
-    colloc_meta: dict[str, tuple[str, str]] = {}
+    pair = tuple[str, str]
+    colloc_occ_counts: Counter[pair] = Counter()
+    colloc_qids: dict[pair, set[Any]] = defaultdict(set)
+    colloc_papers: dict[pair, set[Any]] = defaultdict(set)
+    displays: dict[pair, Counter[str]] = defaultdict(Counter)
 
     for row in q_rows:
         qid = row["id"]
@@ -303,12 +305,16 @@ def run_full_corpus_readonly_benchmark(*, top_n: int = 30) -> dict[str, Any]:
         linked_papers = papers_by_qid.get(qid, set())
         for c in res.collocation_occurrences:
             colloc_category_counts[c.category] += 1
-            colloc_occ_counts[c.collocation_key] += 1
-            colloc_qids[c.collocation_key].add(qid)
-            colloc_papers[c.collocation_key].update(linked_papers)
-            if c.collocation_key not in colloc_meta:
-                colloc_meta[c.collocation_key] = (c.display, c.category)
+            k = (c.collocation_key, c.category)
+            colloc_occ_counts[k] += 1
+            colloc_qids[k].add(qid)
+            colloc_papers[k].update(linked_papers)
+            surface = c.display != c.collocation_key or re.search(
+                r"\b(sb|sth|oneself|one's|doing|do)\b", c.display
+            )
+            displays[k][c.matched_text.lower() if surface else c.display] += 1
 
+    names = {k: min(freq, key=lambda name: (-freq[name], name)) for k, freq in displays.items()}
     elapsed_total = round(time.monotonic() - t0, 2)
     elapsed_analysis = round(time.monotonic() - t_analysis_start, 2)
     rss_after_mb = _peak_rss_mb()
@@ -319,16 +325,16 @@ def run_full_corpus_readonly_benchmark(*, top_n: int = 30) -> dict[str, Any]:
             -len(colloc_qids[k]),
             -len(colloc_papers[k]),
             -colloc_occ_counts[k],
-            colloc_meta[k][0],
+            names[k],
             k,
         ),
-    )[:top_n]
+    )
     top_items = [
         {
             "rank": idx,
-            "collocation_key": k,
-            "display": colloc_meta[k][0],
-            "category": colloc_meta[k][1],
+            "collocation_key": k[0],
+            "display": names[k],
+            "category": k[1],
             "paper_count": len(colloc_papers[k]),
             "question_count": len(colloc_qids[k]),
             "total_count": colloc_occ_counts[k],
@@ -343,14 +349,15 @@ def run_full_corpus_readonly_benchmark(*, top_n: int = 30) -> dict[str, Any]:
         "total_word_occurrence_rows": total_words,
         "total_glossed_word_rows": total_glossed_words,
         "total_collocation_occurrence_rows": total_collocations,
-        "distinct_collocation_keys": len(colloc_occ_counts),
+        "distinct_collocation_keys": len({k[0] for k in colloc_occ_counts}),
         "word_occurrences_by_segment_role": dict(sorted(word_role_counts.items())),
         "collocations_by_category": dict(sorted(colloc_category_counts.items())),
         "elapsed_total_seconds": elapsed_total,
         "elapsed_analysis_seconds": elapsed_analysis,
         "peak_rss_before_mb": rss_before_mb,
         "peak_rss_after_mb": rss_after_mb,
-        "top_collocations_by_questions": top_items,
+        "top_collocations_by_questions": top_items[:top_n],
+        "top_other": [i for i in top_items if i["category"] == "other"][:top_n],
     }
 
 

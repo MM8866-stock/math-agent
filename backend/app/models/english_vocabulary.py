@@ -40,6 +40,8 @@ ENGLISH_COLLOCATION_CATEGORIES: tuple[str, ...] = (
     "verb_noun",
     "linking",
     "prep_phrase",
+    "quantity_time",
+    "comparison",
     "other",
 )
 _SEGMENT_ROLES_SQL = (
@@ -47,7 +49,7 @@ _SEGMENT_ROLES_SQL = (
 )
 _CATEGORIES_SQL = (
     "('phrasal_verb', 'verb_prep', 'verb_nonfinite', 'adj_prep', "
-    "'verb_noun', 'linking', 'prep_phrase', 'other')"
+    "'verb_noun', 'linking', 'prep_phrase', 'quantity_time', 'comparison', 'other')"
 )
 
 

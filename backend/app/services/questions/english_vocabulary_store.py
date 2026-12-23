@@ -8,7 +8,7 @@ import hashlib
 from typing import Literal
 import uuid
 
-from sqlalchemy import delete, desc, event, func, or_, select
+from sqlalchemy import case, delete, desc, event, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction
@@ -533,60 +533,34 @@ def query_top_english_collocations(
     if category is not None:
         filter_clauses.append(EnglishCollocationOccurrence.category == category)
 
-    distinct_collocations = int(
-        db.scalar(
-            select(
-                func.count(
-                    func.distinct(EnglishCollocationOccurrence.collocation_key)
-                )
-            )
-            .select_from(EnglishCollocationOccurrence)
-            .join(
-                Question,
-                Question.id == EnglishCollocationOccurrence.question_id,
-            )
-            .where(*filter_clauses)
-        )
-        or 0
+    occ = EnglishCollocationOccurrence
+    # 先聚合出现次数，再连接试卷，避免一题多卷放大词频。
+    display = case(
+        (or_(occ.display != occ.collocation_key,
+             occ.display.op("~")(r"\m(sb|sth|oneself|one's|doing|do)\M")),
+         func.lower(occ.matched_text)),
+        else_=occ.display,
     )
-
     colloc_stats = (
         select(
-            EnglishCollocationOccurrence.collocation_key.label("collocation_key"),
-            func.min(EnglishCollocationOccurrence.display).label("display"),
-            func.min(EnglishCollocationOccurrence.category).label("category"),
-            func.count(
-                func.distinct(EnglishCollocationOccurrence.question_id)
-            ).label("question_count"),
+            occ.collocation_key, occ.category,
+            func.mode().within_group(display).label("display"),
+            func.count(func.distinct(occ.question_id)).label("question_count"),
             func.count().label("total_count"),
         )
-        .join(Question, Question.id == EnglishCollocationOccurrence.question_id)
+        .join(Question, Question.id == occ.question_id)
         .where(*filter_clauses)
-        .group_by(EnglishCollocationOccurrence.collocation_key)
+        .group_by(occ.collocation_key, occ.category)
         .subquery("colloc_stats")
     )
-
-    distinct_q_collocs = (
-        select(
-            EnglishCollocationOccurrence.question_id.label("question_id"),
-            EnglishCollocationOccurrence.collocation_key.label("collocation_key"),
-        )
-        .join(Question, Question.id == EnglishCollocationOccurrence.question_id)
-        .where(*filter_clauses)
-        .distinct()
-        .subquery("distinct_q_collocs")
-    )
+    distinct_collocations = db.scalar(select(func.count()).select_from(colloc_stats))
     paper_stats = (
-        select(
-            distinct_q_collocs.c.collocation_key.label("collocation_key"),
-            func.count(func.distinct(PaperQuestion.paper_id)).label("paper_count"),
-        )
-        .select_from(distinct_q_collocs)
-        .outerjoin(
-            PaperQuestion,
-            PaperQuestion.question_id == distinct_q_collocs.c.question_id,
-        )
-        .group_by(distinct_q_collocs.c.collocation_key)
+        select(occ.collocation_key, occ.category,
+               func.count(func.distinct(PaperQuestion.paper_id)).label("paper_count"))
+        .join(Question, Question.id == occ.question_id)
+        .join(PaperQuestion, PaperQuestion.question_id == occ.question_id)
+        .where(*filter_clauses)
+        .group_by(occ.collocation_key, occ.category)
         .subquery("paper_stats")
     )
 
@@ -630,9 +604,10 @@ def query_top_english_collocations(
         .select_from(colloc_stats)
         .outerjoin(
             paper_stats,
-            paper_stats.c.collocation_key == colloc_stats.c.collocation_key,
+            (paper_stats.c.collocation_key == colloc_stats.c.collocation_key)
+            & (paper_stats.c.category == colloc_stats.c.category),
         )
-        .order_by(*order_cols)
+        .order_by(*order_cols, colloc_stats.c.category)
         .limit(safe_limit)
     ).all()
 

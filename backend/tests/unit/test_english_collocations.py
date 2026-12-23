@@ -204,3 +204,37 @@ def test_deterministic_eight_categories(
         f"{expected_display!r} not in {list(by_display)}"
     )
     assert by_display[expected_display].category == expected_category
+
+
+@pytest.mark.parametrize(("sentence", "display", "category"), [
+    ("Part of the team left.", "part of", "quantity_time"),
+    ("Most of them stayed.", "most of", "quantity_time"),
+    ("Much of it disappeared.", "much of", "quantity_time"),
+    ("A lot of people left.", "a lot of", "quantity_time"),
+    ("Thousands of people left.", "thousands of", "quantity_time"),
+    ("They left years ago.", "years ago", "quantity_time"),
+    ("They left last year.", "last year", "quantity_time"),
+    ("The number of visitors rose a little.", "the number of", "quantity_time"),
+    ("The number of visitors rose a little.", "a little", "quantity_time"),
+    ("More than ten left.", "more than", "comparison"),
+    ("Less than half left.", "less than", "comparison"),
+    ("They are more likely to pass.", "more likely", "comparison"),
+    ("They were involved in it.", "be involved in", "adj_prep"),
+    ("They depend on you.", "depending on", "verb_prep"),
+    ("Depending on the weather, we may leave.", "depending on", "prep_phrase"),
+    ("According to him, we win.", "according to", "prep_phrase"),
+    ("Products based on science sell.", "based on", "prep_phrase"),
+    ("We watch TV.", "watch tv", "verb_noun"),
+])
+def test_context_category(sentence, display, category):
+    assert (display, category) in {(c.display, c.category) for c in _analyze(sentence).collocation_occurrences}
+
+
+def test_passives_and_nominal_modifiers():
+    hits = _analyze(
+        "Students were given books. He was called Tom. This tool is used in schools. "
+        "Tools used in schools are cheap. They live in a developed country. "
+        "The watch TV campaign ended."
+    ).collocation_occurrences
+    assert not {"be give", "be call", "use in"} & {c.collocation_key for c in hits}
+    assert not {"develop country", "watch tv"} & {c.collocation_key for c in hits if c.category == "verb_noun"}

@@ -22,6 +22,8 @@ CollocationCategory = Literal[
     "verb_noun",
     "linking",
     "prep_phrase",
+    "quantity_time",
+    "comparison",
     "other",
 ]
 COLLOCATION_CATEGORIES: tuple[CollocationCategory, ...] = (
@@ -32,6 +34,8 @@ COLLOCATION_CATEGORIES: tuple[CollocationCategory, ...] = (
     "verb_noun",
     "linking",
     "prep_phrase",
+    "quantity_time",
+    "comparison",
     "other",
 )
 
@@ -247,7 +251,6 @@ class _CompiledEntry:
     key: str
     display: str
     pattern: tuple[str, ...]
-    kind: str
     category: CollocationCategory
     sources: tuple[str, ...]
 
@@ -310,7 +313,6 @@ def _get_collocation_index() -> dict[str, tuple[tuple[_CompiledEntry, tuple[str,
                         key=interned_key,
                         display=interned_key if display == key else display,
                         pattern=pat,
-                        kind=sys.intern(str(raw["t"])),
                         category=sys.intern(str(raw["c"])),  # type: ignore[arg-type]
                         sources=src_tuple,
                     )
@@ -370,8 +372,7 @@ def _match_at(
 
             # 动词 + 小品词：允许中间插入至多 3 个词（如 picked it up），但小品词须依存于该动词（dep=prt）
             if (
-                entry.kind == "verb"
-                and k == 1
+                k == 1
                 and val in PARTICLES
                 and verb_i is not None
             ):
@@ -420,12 +421,7 @@ def _match_at(
             if k == 0 and entry.display == "based on" and toks[pos].lower != "based":
                 return None
 
-            if k == 0 and not via_optional_be and (
-                entry.kind == "verb"
-                or (entry.kind == "unknown" and toks[pos].pos == "VERB")
-            ):
-                if toks[pos].pos != "VERB" and val != "be":
-                    return None
+            if k == 0 and not via_optional_be and toks[pos].pos == "VERB" and val != "be":
                 verb_i = pos
 
             # 动词后的介词/小品词必须在依存上挂在该动词或其宾语槽位上，且绝不能是被动施事介词 by (dep=agent)。
@@ -670,6 +666,78 @@ def _extract_structural_matches(toks: list[_SentToken]) -> list[_CandidateMatch]
     return matches
 
 
+_QUANTITIES = {
+    "a lot of", "lot of", "a number of", "the number of", "a little", "a few",
+    "a bit of", "a great deal of", "a couple of", "plenty of", "a large number of",
+    "a great number of", "a variety of", "a range of", "a pair of", "a group of",
+    "a series of", "a piece of", "a small number of", "a large amount of",
+    "a handful of", "a little bit", "a bit", "a few of", "a great deal",
+}
+_PARTITIVES = {
+    "most", "much", "many", "part", "half", "all", "some", "none", "one", "each",
+    "both", "either", "neither", "few", "several", "dozen", "hundred", "thousand",
+    "million", "billion", "tens", "percent", "majority", "rest", "any",
+}
+_TIME_UNITS = {"second", "minute", "hour", "day", "week", "month", "year", "decade", "century", "night"}
+
+
+def _classify_hit(entry: _CompiledEntry, mt: list[_SentToken]) -> CollocationCategory | None:
+    first, second = mt[:2]
+    key = entry.key
+    pair = (first.lower, second.lower)
+    if pair in {("according", "to"), ("based", "on"), ("depending", "on")} and (
+        first.dep not in {"ROOT", "conj"} or first.pos == "ADP"
+    ):
+        return "prep_phrase"
+    if key in _QUANTITIES or (len(mt) == 2 and (
+        (first.lemma in _PARTITIVES and second.lower == "of" and first.pos != "VERB")
+        or (first.lemma in _TIME_UNITS and second.lower == "ago")
+        or (first.lower in {"last", "next", "this", "every", "each"} and second.lemma in _TIME_UNITS)
+    )):
+        return "quantity_time"
+    if key in {"more than", "less than", "fewer than", "better than", "worse than",
+               "as much as", "as many as", "no more than", "no less than"} or (
+        first.lower in {"more", "less"} and second.pos in {"ADJ", "ADV"}
+        and second.head_doc_i != first.doc_i and first.head_doc_i == second.doc_i
+    ):
+        return "comparison"
+
+    copula = first.lemma == "be"
+    head = second if copula else first
+    prep = next((t for t in mt[2 if copula else 1:] if t.pos == "ADP" or t.lower == "to"), None)
+    if copula and second.tag == "VBN":
+        if prep is None or prep.doc_i != second.doc_i + 1 or prep.head_doc_i != second.doc_i:
+            return None
+        return "adj_prep"
+    if first.lemma == "depend" and second.lower == "on" and first.pos == "VERB":
+        return "verb_prep" if second.head_doc_i == first.doc_i else None
+    if entry.category == "linking":
+        return "linking"
+    if entry.category == "prep_phrase" and first.pos != "VERB":
+        return "prep_phrase"
+    if first.tag == "VBN" and first.dep in {"acl", "advcl"} and entry.pattern[0] != "be" and prep:
+        return None
+    if head.pos == "ADJ" and prep and prep.lower == "to" and prep.dep == "aux":
+        return "adj_prep"
+    if prep and (head.pos == "ADJ" or (
+        head.tag == "VBN" and head.dep in {"amod", "acl", "acomp", "attr", "oprd"}
+    )) and prep.head_doc_i == head.doc_i:
+        return "adj_prep"
+    if first.pos == "VERB" and not copula:
+        if any(t.pos in {"NOUN", "PROPN"} and t.dep == "dobj" and t.head_doc_i == first.doc_i for t in mt[1:]):
+            return "verb_noun"
+        if second.head_doc_i == first.doc_i:
+            if second.dep == "prt" or (second.pos == "ADV" and second.lower in PARTICLES):
+                return "phrasal_verb"
+            if second.pos == "ADP" and second.dep != "agent":
+                return "verb_prep"
+        if entry.category == "verb_nonfinite" and any(
+            t.pos == "VERB" and t.head_doc_i == first.doc_i for t in mt[1:]
+        ):
+            return "verb_nonfinite"
+    return "other"
+
+
 def extract_sentence_collocations(
     *,
     raw_sent: Span,
@@ -728,7 +796,15 @@ def extract_sentence_collocations(
             if used is None:
                 continue
             mt = [toks[idx] for idx in used]
-            if not any(
+            category = _classify_hit(entry, mt)
+            if category is None:
+                continue
+            if mt[0].tag == "VBN" and entry.pattern[0] != "be" and any(
+                t.dep == "auxpass" and t.head_doc_i == mt[0].doc_i for t in toks
+            ):
+                continue
+            special = category in {"quantity_time", "comparison"}
+            if not special and not any(
                 t.pos in ("NOUN", "VERB", "ADJ", "ADV")
                 and t.lemma not in LIGHT_LEMMAS
                 for t in mt
@@ -736,7 +812,7 @@ def extract_sentence_collocations(
                 continue
             if mt[-1].pos in ("DET", "PRON") and "wiktionary" not in entry.sources:
                 continue
-            if entry.sources == ("ecdict",) and all(
+            if not special and entry.sources == ("ecdict",) and all(
                 t.pos in ("NOUN", "ADJ", "PROPN", "NUM", "DET") for t in mt
             ):
                 continue
@@ -744,7 +820,7 @@ def extract_sentence_collocations(
                 _CandidateMatch(
                     key=entry.key,
                     display=entry.display,
-                    category=entry.category,
+                    category=category,
                     sources=entry.sources,
                     used=used,
                     via_optional_be=via_opt_be,

@@ -321,3 +321,16 @@ def test_0085_upgrade_constraints_cascade_and_downgrade() -> None:
         assert "english_collocation_occurrences" in set(
             inspect(database_engine).get_table_names()
         )
+
+
+def test_context_categories_round_trip():
+    with temporary_migration_database(
+        "english_context", target_revision="0087_student_portal",
+        unavailable_message="PostgreSQL 不可连接",
+    ) as (config, engine):
+        for revision, expanded in [("0088_english_categories", True), ("0087_student_portal", False)]:
+            (command.upgrade if expanded else command.downgrade)(config, revision)
+            checks = inspect(engine).get_check_constraints("english_collocation_occurrences")
+            constraint = next(c for c in checks if c["name"].endswith("_category"))
+            for label in ("quantity_time", "comparison"):
+                assert (label in constraint["sqltext"]) is expanded

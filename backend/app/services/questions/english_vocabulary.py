@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from spacy.language import Language
 
 # 清洗规则、题面角色划分、词性过滤、显式修正表或固定搭配规则变化时必须递增，驱动幂等重算。
-ANALYZER_VERSION = 4
+ANALYZER_VERSION = 5
 
 SegmentRole = Literal[
     "passage",
