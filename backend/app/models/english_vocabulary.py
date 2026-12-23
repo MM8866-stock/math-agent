@@ -40,6 +40,8 @@ ENGLISH_COLLOCATION_CATEGORIES: tuple[str, ...] = (
     "verb_noun",
     "linking",
     "prep_phrase",
+    "noun_prep",
+    "verb_adj",
     "quantity_time",
     "comparison",
     "other",
@@ -47,10 +49,7 @@ ENGLISH_COLLOCATION_CATEGORIES: tuple[str, ...] = (
 _SEGMENT_ROLES_SQL = (
     "('passage', 'item_stem', 'option', 'word_bank', 'given_word', 'unclassified')"
 )
-_CATEGORIES_SQL = (
-    "('phrasal_verb', 'verb_prep', 'verb_nonfinite', 'adj_prep', "
-    "'verb_noun', 'linking', 'prep_phrase', 'quantity_time', 'comparison', 'other')"
-)
+_CATEGORIES_SQL = str(ENGLISH_COLLOCATION_CATEGORIES)
 
 
 class EnglishQuestionSentence(Base):

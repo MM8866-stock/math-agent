@@ -1,4 +1,4 @@
-"""英语固定搭配与非谓语句型识别、确定性八分类及回归边界单元测试。"""
+"""英语固定搭配与非谓语句型识别、句法分类及回归边界单元测试。"""
 
 from __future__ import annotations
 
@@ -193,7 +193,7 @@ def test_purpose_adverbials_not_misclassified_as_v_sb_to_do_while_true_object_co
         ),
     ],
 )
-def test_deterministic_eight_categories(
+def test_deterministic_categories(
     sentence: str,
     expected_display: str,
     expected_category: str,
@@ -238,3 +238,62 @@ def test_passives_and_nominal_modifiers():
     ).collocation_occurrences
     assert not {"be give", "be call", "use in"} & {c.collocation_key for c in hits}
     assert not {"develop country", "watch tv"} & {c.collocation_key for c in hits if c.category == "verb_noun"}
+
+
+@pytest.mark.parametrize(("sentence", "key", "category"), [
+    ("A growing number of young people read a lot.", "number of", "quantity_time"),
+    ("They read a lot.", "a lot", "quantity_time"),
+    ("Too much noise can be harmful.", "too much", "quantity_time"),
+    ("They talk too much.", "too much", "quantity_time"),
+    ("She has so many books.", "so many", "quantity_time"),
+    ("These days we study every night.", "these day", "quantity_time"),
+    ("One day he left.", "one day", "quantity_time"),
+    ("The demand for oil was surprising.", "demand for", "noun_prep"),
+    ("Her interest in books grew.", "interest in", "noun_prep"),
+    ("They require a specific kind of darkness.", "kind of", "noun_prep"),
+    ("Make sure you get enough sleep.", "make sure", "verb_adj"),
+    ("Everything went wrong.", "go wrong", "verb_adj"),
+    ("They feel good.", "feel good", "verb_adj"),
+    ("She is very good at maths.", "be good at", "adj_prep"),
+    ("They tend to be quiet.", "tend to", "verb_nonfinite"),
+    ("She needs to be patient.", "need to", "verb_nonfinite"),
+    ("This is the team that I rely on.", "rely on", "verb_prep"),
+    ("She listens to and depends on us.", "depend on", "verb_prep"),
+    ("Children are turning to books.", "turn to", "verb_prep"),
+    ("She is used to cold weather.", "be use to", "adj_prep"),
+])
+def test_syntax_based_categories(sentence, key, category):
+    hits = _analyze(sentence).collocation_occurrences
+    assert (key, category) in {(hit.collocation_key, hit.category) for hit in hits}
+
+
+@pytest.mark.parametrize(("sentence", "excluded"), [
+    ("They received a text message from a developed country.", {"text message", "develop country"}),
+    ("Students were given books. He is giving a talk.", {"be give"}),
+    ("They are used to make predictions.", {"be use to"}),
+    ("Children are turning to books.", {"be turn"}),
+    ("They require a specific kind of darkness.", {"require sth of"}),
+    ("He took two months to finish.", {"take sth to"}),
+    ("We spent time in the library.", {"time in"}),
+    ("They decided not to go. She will not go.", {"to go", "not go"}),
+    ("They go and see. You can get your own copy.", {"go and", "get one's"}),
+    ("We know what makes people happy.", {"know what"}),
+])
+def test_false_fragments_are_removed_before_ranking(sentence, excluded):
+    hits = _analyze(sentence).collocation_occurrences
+    assert not {hit.collocation_key for hit in hits} & excluded
+
+
+def test_slot_governors_and_measurement_units():
+    hits = _analyze(
+        "With these facts in mind, we left. Twenty per cent of people agree. "
+        "They share information with us. They accuse the boy of cheating. "
+        "They saw a stone statue of a horse. Things are changing."
+    ).collocation_occurrences
+    categories = {hit.collocation_key: hit.category for hit in hits}
+    assert categories["with sth in mind"] == "prep_phrase"
+    assert categories["per cent"] == "quantity_time"
+    assert categories["share sth with"] == "verb_prep"
+    assert "accuse sb of" in categories
+    assert "see sth of" not in categories
+    assert "thing be" not in categories

@@ -354,3 +354,23 @@ def test_grade_cache_round_trip():
         command.downgrade(config, "0088_english_categories")
         assert table not in inspect(engine).get_table_names()
         command.upgrade(config, "0089_english_grades")
+
+
+def test_english_syntax_categories_round_trip():
+    from app.models.english_vocabulary import ENGLISH_COLLOCATION_CATEGORIES
+    from app.services.questions.english_collocations import COLLOCATION_CATEGORIES
+
+    assert COLLOCATION_CATEGORIES == ENGLISH_COLLOCATION_CATEGORIES
+    with temporary_migration_database(
+        "english_syntax", target_revision="0089_english_grades",
+        unavailable_message="PostgreSQL 不可连接",
+    ) as (config, engine):
+        for expanded in (True, False, True):
+            if expanded:
+                command.upgrade(config, "0090_english_syntax_categories")
+            else:
+                command.downgrade(config, "0089_english_grades")
+            checks = inspect(engine).get_check_constraints("english_collocation_occurrences")
+            check = next(c for c in checks if c["name"].endswith("_category"))
+            for label in COLLOCATION_CATEGORIES:
+                assert (f"'{label}'" in check["sqltext"]) == (expanded or label not in {"noun_prep", "verb_adj"})

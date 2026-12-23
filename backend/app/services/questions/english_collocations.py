@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import sys
 import threading
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, get_args
 
 if TYPE_CHECKING:
     from spacy.tokens import Span
@@ -22,22 +22,13 @@ CollocationCategory = Literal[
     "verb_noun",
     "linking",
     "prep_phrase",
+    "noun_prep",
+    "verb_adj",
     "quantity_time",
     "comparison",
     "other",
 ]
-COLLOCATION_CATEGORIES: tuple[CollocationCategory, ...] = (
-    "phrasal_verb",
-    "verb_prep",
-    "verb_nonfinite",
-    "adj_prep",
-    "verb_noun",
-    "linking",
-    "prep_phrase",
-    "quantity_time",
-    "comparison",
-    "other",
-)
+COLLOCATION_CATEGORIES: tuple[CollocationCategory, ...] = get_args(CollocationCategory)
 
 # 显式停用表：每条写明语言学误报原因，构建期与运行期双重拦截，并配回归单测。
 COLLOCATION_STOPLIST: dict[str, str] = {
@@ -336,6 +327,13 @@ def dictionary_gloss(key: str) -> str:
                  if e.key == key), "")
 
 
+def _shared_conj_head(head: _SentToken, child: _SentToken, toks: list[_SentToken]) -> bool:
+    return (
+        head.dep == "conj" and child.dep == "prep" and child.head_doc_i == head.head_doc_i
+        and any(t.doc_i == head.head_doc_i and t.pos == head.pos for t in toks)
+    )
+
+
 def _match_at(
     toks: list[_SentToken],
     start: int,
@@ -348,7 +346,7 @@ def _match_at(
     pos = start
     used: list[int] = []
     verb_i: int | None = None
-    slot_doc_ids: set[int] = set()
+    object_head: _SentToken | None = None
 
     for k, pat_tok in enumerate(pat):
         if pos >= len(toks):
@@ -432,7 +430,10 @@ def _match_at(
             if k == 0 and not via_optional_be and toks[pos].pos == "VERB" and val != "be":
                 verb_i = pos
 
-            # 动词后的介词/小品词必须在依存上挂在该动词或其宾语槽位上，且绝不能是被动施事介词 by (dep=agent)。
+            # 宾语内部的 of 等修饰语不能充当动词配价。并列共享仅允许同词性的直接并列中心。
+            if object_head is not None and verb_i is not None and toks[pos].lower == "to" and toks[pos].dep == "aux":
+                # 不定式由完整句型层处理，不能把目的状语当作介词宾语。
+                return None
             if (
                 verb_i is not None
                 and k >= 1
@@ -440,9 +441,15 @@ def _match_at(
                 and (pat[k - 1].startswith("$") or k == 1)
             ):
                 head_doc_i = toks[pos].head_doc_i
+                # 介词可挂在显式宾语上。普通名词内部的 of 短语不能据此充当动词配价。
+                attached_to_object = object_head is not None and head_doc_i == object_head.doc_i
+                if attached_to_object and val == "of" and object_head.pos == "NOUN":
+                    if pat[k - 1] == "$STH":
+                        return None
                 if toks[pos].dep == "agent" or (
                     head_doc_i != toks[verb_i].doc_i
-                    and head_doc_i not in slot_doc_ids
+                    and not _shared_conj_head(toks[verb_i], toks[pos], toks)
+                    and not attached_to_object
                 ):
                     return None
 
@@ -462,19 +469,14 @@ def _match_at(
             for span in range(1, 5):
                 p = pos + span
                 if p < len(toks) and toks[p].lemma == nxt:
-                    has_nominal = any(
-                        toks[x].pos in ("NOUN", "PRON", "PROPN")
-                        for x in range(pos, p)
-                    )
-                    attached_to_verb = verb_i is None or any(
-                        toks[x].dep in ("dobj", "dative", "nsubj")
-                        and toks[x].head_doc_i == toks[verb_i].doc_i
-                        for x in range(pos, p)
-                    )
-                    if has_nominal and attached_to_verb:
-                        slot_doc_ids.update(
-                            toks[x].doc_i for x in range(pos, p)
-                        )
+                    # 介词起首模式的槽位是介词宾语，如 with these facts in mind。
+                    anchor = toks[verb_i] if verb_i is not None else toks[used[-1]]
+                    roles = {"pobj"} if anchor.pos == "ADP" else {"dobj", "dative"}
+                    object_head = next((
+                        t for t in toks[pos:p] if t.pos in {"NOUN", "PRON", "PROPN"}
+                        and t.dep in roles and t.head_doc_i == anchor.doc_i
+                    ), None)
+                    if object_head is not None:
                         matched_next = p
                         break
             if matched_next is None:
@@ -686,10 +688,48 @@ _PARTITIVES = {
     "both", "either", "neither", "few", "several", "dozen", "hundred", "thousand",
     "million", "billion", "tens", "percent", "majority", "rest", "any",
 }
-_TIME_UNITS = {"second", "minute", "hour", "day", "week", "month", "year", "decade", "century", "night"}
+
+_MEASURES = {
+    "number", "amount", "quantity", "total", "lot", "bit", "portion", "fraction",
+    "percentage", "proportion", "minority", "majority", "rest", "part", "half",
+    "dozen", "hundred", "thousand", "million", "billion", "couple", "pair", "handful",
+}
+_TIME_UNITS = {
+    "second", "minute", "hour", "day", "week", "month", "year", "decade", "century",
+    "night", "time", "morning", "afternoon", "evening", "weekend", "season",
+}
 
 
-def _classify_hit(entry: _CompiledEntry, mt: list[_SentToken]) -> CollocationCategory | None:
+def _quantity_or_time(mt: list[_SentToken]) -> bool:
+    first, second = mt[:2]
+    last = mt[-1]
+    if last.lower == "of" and mt[-2].lemma in _MEASURES and mt[-2].pos in {"NOUN", "NUM"}:
+        return last.head_doc_i == mt[-2].doc_i and all(
+            t.pos in {"DET", "ADJ", "NUM", "ADV"} for t in mt[:-2]
+        )
+    if last.lemma in _TIME_UNITS and last.pos == "NOUN":
+        return all(t.pos == "NUM" or t.lower in {
+            "the", "a", "an", "this", "that", "these", "those", "each", "every",
+            "last", "next", "first", "second", "third", "all", "many", "several", "few",
+        } for t in mt[:-1])
+    if last.lower == "ago" and mt[-2].lemma in _TIME_UNITS:
+        return all(t.pos in {"DET", "NUM", "ADJ"} for t in mt[:-2])
+    if len(mt) != 2:
+        return False
+    if first.lower == "per" and second.lemma in _TIME_UNITS | {"cent"}:
+        return True
+    if first.lower in {"a", "an"} and second.lemma in {"lot", "bit", "couple", "dozen", "handful"}:
+        return first.head_doc_i == second.doc_i and second.dep != "compound"
+    return (
+        first.lower in {"too", "so", "as", "how", "very", "quite"}
+        and second.lower in {"much", "many", "little", "few"}
+        and first.dep == "advmod" and first.head_doc_i == second.doc_i
+    )
+
+
+def _classify_hit(
+    entry: _CompiledEntry, mt: list[_SentToken], toks: list[_SentToken],
+) -> CollocationCategory | None:
     first, second = mt[:2]
     key = entry.key
     pair = (first.lower, second.lower)
@@ -697,11 +737,9 @@ def _classify_hit(entry: _CompiledEntry, mt: list[_SentToken]) -> CollocationCat
         first.dep not in {"ROOT", "conj"} or first.pos == "ADP"
     ):
         return "prep_phrase"
-    if key in _QUANTITIES or (len(mt) == 2 and (
-        (first.lemma in _PARTITIVES and second.lower == "of" and first.pos != "VERB")
-        or (first.lemma in _TIME_UNITS and second.lower == "ago")
-        or (first.lower in {"last", "next", "this", "every", "each"} and second.lemma in _TIME_UNITS)
-    )):
+    if key in _QUANTITIES or _quantity_or_time(mt) or (
+        len(mt) == 2 and first.lemma in _PARTITIVES and second.lower == "of" and first.pos != "VERB"
+    ):
         return "quantity_time"
     if key in {"more than", "less than", "fewer than", "better than", "worse than",
                "as much as", "as many as", "no more than", "no less than"} or (
@@ -710,6 +748,53 @@ def _classify_hit(entry: _CompiledEntry, mt: list[_SentToken]) -> CollocationCat
     ):
         return "comparison"
 
+    if entry.category == "linking":
+        return "linking"
+    if len(mt) == 2:
+        # 排除并列残片及从句内部的疑问代词，不能把下一个分句截断成搭配。
+        if second.dep == "cc" or (first.pos == "VERB" and second.tag in {"WP", "WRB"}
+                                 and second.head_doc_i != first.doc_i):
+            return None
+        # 不定式标记、否定词、时态助动词及名词内部修饰语不构成独立搭配。
+        if first.pos == "NOUN" and second.lemma == "be" and first.dep in {"nsubj", "nsubjpass"}:
+            return None
+        if first.pos == "DET" and second.dep == "compound" and first.head_doc_i != second.doc_i:
+            return None
+        if first.pos == "PART" and second.pos in {"VERB", "AUX"}:
+            return None
+        if first.pos == "AUX" and second.pos == "VERB" and (
+            first.lemma == "be" or (first.dep == "aux" and second.tag == "VBN")
+        ):
+            return None
+        if (first.pos in {"NOUN", "PROPN", "ADJ", "VERB"} and second.pos in {"NOUN", "PROPN"}
+                and first.dep in {"amod", "compound"} and first.head_doc_i == second.doc_i):
+            return None
+        if second.dep == "poss" or (first.pos == "DET" and second.pos in {"ADJ", "ADV"} and second.dep == "amod"):
+            return None
+        if first.pos == "VERB" and second.pos == "ADJ" and second.head_doc_i == first.doc_i and second.dep in {
+            "acomp", "oprd", "ccomp", "xcomp", "advmod",
+        }:
+            return "verb_adj"
+        if first.pos == "ADV" and second.pos == "ADP" and second.dep == "prep" and second.head_doc_i == first.doc_i:
+            return "prep_phrase"
+    if first.pos == "VERB" and second.lower == "to" and second.dep == "aux":
+        if entry.pattern[0] == "be" and first.tag == "VBN":
+            # 缩略的 be + 分词不能借不定式 to 冒充介词搭配。
+            return None
+        # to 是补语动词的子节点。允许 be 等被标为 AUX 的不定式中心。
+        complement = next((t for t in toks if t.doc_i == second.head_doc_i), None)
+        if complement and complement.dep == "xcomp" and complement.head_doc_i == first.doc_i:
+            return "verb_nonfinite"
+    if first.lower == "to" and first.dep == "aux" and second.pos == "VERB" and first.head_doc_i == second.doc_i:
+        # 让内部完整句型参与最长匹配，避免 to avoid doing 覆盖 avoid doing。
+        return None
+    noun, tail = mt[-2:]
+    if (noun.pos == "NOUN" and tail.pos == "ADP" and tail.dep == "prep"
+            and all(t.pos in {"DET", "ADJ", "NUM"} for t in mt[:-2])):
+        if tail.head_doc_i == noun.doc_i or _shared_conj_head(noun, tail, toks):
+            return "noun_prep"
+        # 介词属于外层谓语，不能因为紧跟宾语就组成名词搭配。
+        return None
     copula = first.lemma == "be"
     head = second if copula else first
     prep = next((t for t in mt[2 if copula else 1:] if t.pos == "ADP" or t.lower == "to"), None)
@@ -717,14 +802,13 @@ def _classify_hit(entry: _CompiledEntry, mt: list[_SentToken]) -> CollocationCat
         if prep is None or prep.doc_i != second.doc_i + 1 or prep.head_doc_i != second.doc_i:
             return None
         return "adj_prep"
-    if first.lemma == "depend" and second.lower == "on" and first.pos == "VERB":
-        return "verb_prep" if second.head_doc_i == first.doc_i else None
-    if entry.category == "linking":
-        return "linking"
     if entry.category == "prep_phrase" and first.pos != "VERB":
         return "prep_phrase"
     if first.tag == "VBN" and first.dep in {"acl", "advcl"} and entry.pattern[0] != "be" and prep:
         return None
+    if (copula and head.pos == "ADJ" and head.dep == "acomp" and head.head_doc_i == first.doc_i
+            and prep and prep.dep == "prep" and prep.head_doc_i == first.doc_i):
+        return "adj_prep"
     if head.pos == "ADJ" and prep and prep.lower == "to" and prep.dep == "aux":
         return "adj_prep"
     if prep and (head.pos == "ADJ" or (
@@ -734,11 +818,17 @@ def _classify_hit(entry: _CompiledEntry, mt: list[_SentToken]) -> CollocationCat
     if first.pos == "VERB" and not copula:
         if any(t.pos in {"NOUN", "PROPN"} and t.dep == "dobj" and t.head_doc_i == first.doc_i for t in mt[1:]):
             return "verb_noun"
-        if second.head_doc_i == first.doc_i:
+        if (len(entry.pattern) == 3 and entry.pattern[1] in {"$SB", "$STH"}
+                and second.dep == "prep" and second.lower == "with"):
+            # _match_at 已核实宾语归属和介词挂接，可识别 share sth with、provide sb with。
+            return "verb_prep"
+        if second.head_doc_i == first.doc_i or _shared_conj_head(first, second, toks):
             if second.dep == "prt" or (second.pos == "ADV" and second.lower in PARTICLES):
                 return "phrasal_verb"
             if second.pos == "ADP" and second.dep != "agent":
                 return "verb_prep"
+        if second.tag == "VBG" and second.dep == "xcomp" and second.head_doc_i == first.doc_i:
+            return "verb_nonfinite"
         if entry.category == "verb_nonfinite" and any(
             t.pos == "VERB" and t.head_doc_i == first.doc_i for t in mt[1:]
         ):
@@ -804,7 +894,7 @@ def extract_sentence_collocations(
             if used is None:
                 continue
             mt = [toks[idx] for idx in used]
-            category = _classify_hit(entry, mt)
+            category = _classify_hit(entry, mt, toks)
             if category is None:
                 continue
             if mt[0].tag == "VBN" and entry.pattern[0] != "be" and any(
