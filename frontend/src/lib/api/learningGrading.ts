@@ -22,7 +22,8 @@ export interface GradeItem {
 export interface GradingSummary {
   id: string
   version: number
-  status: 'processing' | 'ready' | 'failed' | 'confirmed'
+  /** uploading、submitted、queued、returned 只出现在学生端上传的记录上。 */
+  status: 'uploading' | 'submitted' | 'queued' | 'processing' | 'ready' | 'failed' | 'returned' | 'confirmed'
   paper_id: string | null
   paper_title: string | null
   exam_id: string | null
@@ -34,6 +35,9 @@ export interface GradingSummary {
   work_kind: 'homework' | 'test' | null
   work_date: string | null
   work_title: string | null
+  /** 老师发布给学生端的时间，未发布时学生看不到结果。 */
+  published_at: string | null
+  return_note: string | null
 }
 
 export type GradingRun = GradingSummary & { items: GradeItem[] }
@@ -100,4 +104,30 @@ export async function confirmGrading(studentId: string, id: string, version: num
 
 export async function discardGrading(studentId: string, id: string, version: number) {
   await api.delete(record(studentId, id), { params: { version } })
+}
+
+/** 学生上传进入排队批改；可重复触发，每次调用一次模型。 */
+export async function gradeWork(studentId: string, id: string, version: number) {
+  return (await api.post<GradingRun>(`${record(studentId, id)}/grade`, { version })).data
+}
+
+export async function publishWork(studentId: string, id: string, version: number) {
+  return (await api.post<GradingRun>(`${record(studentId, id)}/publish`, { version })).data
+}
+
+export async function withdrawWork(studentId: string, id: string, version: number) {
+  return (await api.delete<GradingRun>(`${record(studentId, id)}/publish`, { params: { version } })).data
+}
+
+export async function returnWork(studentId: string, id: string, version: number, note: string) {
+  return (await api.post<GradingRun>(`${record(studentId, id)}/return`, { version, note })).data
+}
+
+/** 学生端留存的照片，按页序返回 JPEG data URL。 */
+export async function storedPages(studentId: string, id: string, signal: AbortSignal) {
+  return (await api.get<string[]>(`${record(studentId, id)}/pages`, { signal, timeout: 120_000 })).data
+}
+
+export async function pendingWorks(signal?: AbortSignal) {
+  return (await api.get<{ student_id: string, count: number }[]>('/learning/pending-works', { signal })).data
 }

@@ -107,9 +107,13 @@ export const RUN_STATUS_META: Record<
   GradingSummary['status'],
   { label: string; badgeClass: string }
 > = {
+  uploading: { label: '学生上传中', badgeClass: styles.badgeNeutral },
+  submitted: { label: '待老师批改', badgeClass: styles.badgeAmber },
+  queued: { label: '排队批改', badgeClass: styles.badgeBlue },
   processing: { label: '识别批改中', badgeClass: styles.badgeBlue },
   ready: { label: '待核对草稿', badgeClass: styles.badgeOrange },
   failed: { label: '识别失败', badgeClass: styles.badgeRed },
+  returned: { label: '已退回学生', badgeClass: styles.badgeNeutral },
   confirmed: { label: '已确认写入', badgeClass: styles.badgeGreen },
 }
 
@@ -417,5 +421,7 @@ export function toGradingSummary(run: GradingRun): GradingSummary {
     work_kind: run.work_kind,
     work_date: run.work_date,
     work_title: run.work_title,
+    published_at: run.published_at,
+    return_note: run.return_note,
   }
 }

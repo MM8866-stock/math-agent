@@ -32,7 +32,7 @@ import {
   type ReactNode,
 } from 'react'
 
-import { previewGrading, type GradingRun } from '@/lib/api/learningGrading'
+import { previewGrading, storedPages, type GradingRun } from '@/lib/api/learningGrading'
 
 import {
   GRADING_ACCEPT,
@@ -130,6 +130,8 @@ export function SheetPreviewProvider({
   }, [])
 
   const effectiveFile = localFile ?? file
+  // 学生端上传的照片留存在服务端，直接读取，不需要老师重新选择原件。
+  const stored = run.work_kind !== null
   const totalPages = pages ? pages.length : Math.max(1, run.page_count)
   const safePage = clampPage(currentPage, totalPages)
 
@@ -139,7 +141,7 @@ export function SheetPreviewProvider({
   }, [])
 
   const fetchPreview = useCallback(
-    async (candidate: File) => {
+    async (candidate: File | null) => {
       cancelInFlight()
       const controller = new AbortController()
       controllerRef.current = controller
@@ -151,7 +153,9 @@ export function SheetPreviewProvider({
       setFileError(null)
 
       try {
-        const result = await previewGrading(reqStudentId, reqRunId, candidate, controller.signal)
+        const result = candidate
+          ? await previewGrading(reqStudentId, reqRunId, candidate, controller.signal)
+          : await storedPages(reqStudentId, reqRunId, controller.signal)
         if (
           controller.signal.aborted
           || !mountedRef.current
@@ -203,11 +207,11 @@ export function SheetPreviewProvider({
       setFileError(null)
       setOpen(true)
 
-      if (!pages && !loading && !loadError && effectiveFile) {
-        void fetchPreview(effectiveFile)
+      if (!pages && !loading && !loadError && (stored || effectiveFile)) {
+        void fetchPreview(stored ? null : effectiveFile)
       }
     },
-    [effectiveFile, fetchPreview, loadError, loading, pages, run.page_count],
+    [effectiveFile, fetchPreview, loadError, loading, pages, run.page_count, stored],
   )
 
   const closePreview = useCallback(() => {
@@ -231,9 +235,9 @@ export function SheetPreviewProvider({
   )
 
   const handleRetry = useCallback(() => {
-    if (!effectiveFile || loading) return
-    void fetchPreview(effectiveFile)
-  }, [effectiveFile, fetchPreview, loading])
+    if ((!stored && !effectiveFile) || loading) return
+    void fetchPreview(stored ? null : effectiveFile)
+  }, [effectiveFile, fetchPreview, loading, stored])
 
   const handleImageDecodeError = useCallback(() => {
     setPages(null)
@@ -261,6 +265,7 @@ export function SheetPreviewProvider({
           zoomIndex={zoomIndex}
           pages={pages}
           activeFile={effectiveFile}
+          stored={stored}
           loading={loading}
           loadError={loadError}
           fileError={fileError}
@@ -303,6 +308,7 @@ interface SheetPreviewDialogProps {
   zoomIndex: number
   pages: string[] | null
   activeFile: File | null
+  stored: boolean
   loading: boolean
   loadError: string | null
   fileError: string | null
@@ -322,6 +328,7 @@ function SheetPreviewDialog({
   zoomIndex,
   pages,
   activeFile,
+  stored,
   loading,
   loadError,
   fileError,
@@ -605,7 +612,11 @@ function SheetPreviewDialog({
           </div>
 
           <footer className={styles.dialogFooter}>
-            <span>预览图仅保存在当前页面内存中，离开本次批改后自动清除，系统不保留原件。</span>
+            <span>
+              {stored
+                ? '照片来自学生端上传，已在本机留存。'
+                : '预览图仅保存在当前页面内存中，离开本次批改后自动清除，系统不保留原件。'}
+            </span>
             <span className={styles.shortcutHint}>方向键翻页 · +/- 缩放 · ESC 关闭</span>
           </footer>
         </>
@@ -615,9 +626,11 @@ function SheetPreviewDialog({
             <span className={styles.stateIcon} aria-hidden="true">
               <Loader2 size={22} className={styles.spin} />
             </span>
-            <p className={styles.stateTitle}>正在核对原件并临时渲染预览…</p>
+            <p className={styles.stateTitle}>{stored ? '正在读取学生上传的照片…' : '正在核对原件并临时渲染预览…'}</p>
             <p className={styles.stateDesc}>
-              服务端仅校验所选文件与本次批改原件是否一致并临时生成页面预览图，不保存原件、不重新批改，也不产生模型计费。关闭窗口可随时取消加载。
+              {stored
+                ? '只读取留存的照片，不重新批改，也不产生模型计费。关闭窗口可随时取消加载。'
+                : '服务端仅校验所选文件与本次批改原件是否一致并临时生成页面预览图，不保存原件、不重新批改，也不产生模型计费。关闭窗口可随时取消加载。'}
             </p>
             {activeFile && (
               <span className={styles.filePill}>
@@ -626,6 +639,22 @@ function SheetPreviewDialog({
                 <span>{formatFileSize(activeFile.size)}</span>
               </span>
             )}
+          </div>
+        </div>
+      ) : stored ? (
+        <div className={styles.panelBody}>
+          <div className={`${styles.callout} ${styles.calloutRed}`} role="alert">
+            <AlertCircle size={17} className={styles.calloutIcon} aria-hidden="true" />
+            <div className={styles.calloutBody}>
+              <p className={styles.calloutTitle}>无法读取学生上传的照片</p>
+              <span>{loadError ?? '照片尚未加载。'}</span>
+            </div>
+          </div>
+          <div className={styles.dropzoneActions}>
+            <button type="button" className={styles.secondaryBtn} onClick={onRetry}>
+              <RefreshCw size={14} aria-hidden="true" />
+              重试加载
+            </button>
           </div>
         </div>
       ) : (
