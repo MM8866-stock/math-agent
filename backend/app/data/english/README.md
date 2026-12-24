@@ -58,7 +58,7 @@
 
 ## 5. 词族映射
 
-`word_families.json` 独立于课标表，收录库内原形的父节点、最终词头、深度和证据。没有父节点的原形无需存储。使用第 4.1 节的 OEWN 2026（CC BY 4.0）及第 1 节的英文 Wiktionary（英语维基词典贡献者，Tatu Ylonen / kaikki.org 经 wiktextract 抽取，CC BY-SA 4.0）。本项目筛选构词关系、核验词缀、剔除歧义并选定词头。词族映射按 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 共享，保留上述署名与修改说明。编译文件不包含课标等级或试题原文。
+`word_families.jsonl.gz` 独立于课标表，收录全词典透明派生词的父节点、最终词头、深度和证据。没有父节点的原形无需存储。使用第 4.1 节的 OEWN 2026（CC BY 4.0）及第 1 节的英文 Wiktionary（英语维基词典贡献者，Tatu Ylonen / kaikki.org 经 wiktextract 抽取，CC BY-SA 4.0）。本项目筛选构词关系、核验词缀、剔除歧义并选定词头。词族映射按 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 共享，保留上述署名与修改说明。编译文件不包含课标等级或试题原文。
 
 Wiktionary 使用 [kaikki.org 英语分词性导出](https://kaikki.org/dictionary/English/) 2026-10-31 快照。原文件保存在仓库根目录下被忽略的 `.runtime/sources/english-families/`。下载路径为 `https://kaikki.org/dictionary/English/pos-{pos}/kaikki.org-dictionary-English-by-pos-{pos}.jsonl`，本地文件名和 SHA-256 如下。
 
@@ -67,22 +67,11 @@ Wiktionary 使用 [kaikki.org 英语分词性导出](https://kaikki.org/dictiona
 - `noun.jsonl` — `5540e77a1b19c72a05772148f74ff54d0d667388601dd4d2c91841ccc3b37a49`
 - `verb.jsonl` — `4090549f13cc5bd726fce6b72abbac9fd3770f36736b8f8e29243d34f986507c`
 
-在 backend 目录用只读连接导出当时合格正式题的原形与词次，每行用制表符分隔两列，再执行离线构建。下面假定已将第 4.1 节文件放到课标来源目录。标准输出为 JSON 构建报告，可重定向到临时文件。更新词族时重新构建并重启 API 以刷新缓存，无需重算单词出现表。
+从 backend 目录执行下列命令。原始词典位置见上文，构建不连接数据库。每行依次保存派生词、直接词根、最终词头、深度和证据。同期生成的 `english_inflections.json.gz` 保存 -ie 校正、比较级与最高级词形及无歧义集合，沿用本节来源、署名与共享许可。
 
 ```bash
-D=$(mktemp -d)
-PGOPTIONS='-c default_transaction_read_only=on' .venv/bin/python - > "$D/lemmas" <<'PYTHON'
-from sqlalchemy import func, select
-from app.database import SyncSessionLocal
-from app.models import EnglishWordOccurrence as W, Question
-from app.services.questions.english_vocabulary_store import _eligible_question_clause
-with SyncSessionLocal() as db:
-    stmt = select(W.lemma, func.count()).join(Question, Question.id == W.question_id)
-    for lemma, count in db.execute(stmt.where(*_eligible_question_clause()).group_by(W.lemma).order_by(W.lemma)):
-        print(lemma, count, sep="\t")
-PYTHON
-.venv/bin/python -m scripts.build_english_families --lemmas "$D/lemmas" \
-  --wordnet ../.runtime/sources/english-curriculum/english-wordnet-2026.xml.gz > "$D/report.json"
+.venv/bin/python -m scripts.build_english_families > "$(mktemp)"
+.venv/bin/python scripts/evaluate_english_families.py --gold ../.runtime/english-family-gold/gold.csv
 ```
 
-单列原形输入仍可编译，但无法生成按词次排序的无证据候选。报告的 `rejected` 按原因列出未采用的直接关系，`no_evidence` 列出前 100 对仅形态命中的候选。`tests/fixtures/english_family_gold.csv` 仅在归并完成后用于评估，不参与选根。更新共用形态规则后，还需按第 4 节重新构建课标单层派生。词族映射及由词典关系整理的审计附件沿用本节署名与共享许可。
+构建报告含拒绝理由、来源、层数、候选冲突和旧评估集结果。独立标注仅供第二条命令评估。变更原形规则需递增分析版本并回填。更新词族后运行 `.venv/bin/python -m app.cli rebuild-english-rankings` 并重启应用刷新缓存。
