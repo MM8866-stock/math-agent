@@ -449,6 +449,13 @@ def _classify_entry(
     return "other"
 
 
+def write_glosses(output_path: Path, entries: list[dict[str, Any]]) -> None:
+    """单独输出 API 展示所需的释义，避免加载分析器和匹配索引。"""
+    glosses = {item["k"]: item["z"] for item in entries if item.get("z")}
+    data = json.dumps(glosses, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    output_path.with_suffix(".glosses.gz").write_bytes(gzip.compress(data, mtime=0))
+
+
 def build_collocation_dictionary(
     *,
     wiktionary_dir: Path,
@@ -827,6 +834,7 @@ def build_collocation_dictionary(
     ).encode("utf-8")
     with gzip.open(output_path, "wb", compresslevel=9) as gz_fh:
         gz_fh.write(raw_bytes)
+    write_glosses(output_path, compiled_entries)
 
     elapsed = round(time.monotonic() - t0, 2)
     cat_counts = Counter(item["c"] for item in compiled_entries)

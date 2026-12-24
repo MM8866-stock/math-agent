@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 from typing import Literal
 import uuid
 
-from sqlalchemy import and_, case, delete, desc, event, func, or_, select
+from sqlalchemy import and_, case, delete, event, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session, SessionTransaction
+from sqlalchemy.orm import Session, SessionTransaction, aliased
 
 from app.clients.split_constants import ENGLISH_GRADING_VERSION
 from app.models.english_vocabulary import (
@@ -22,6 +23,7 @@ from app.models.english_vocabulary import (
     EnglishQuestionVocabularyState,
     EnglishWordOccurrence,
 )
+from app.models.paper import Paper
 from app.models.paper_question import PaperQuestion
 from app.models.question import Question
 from app.services.questions.english_vocabulary import (
@@ -36,7 +38,8 @@ _VERB_HEADED_CATEGORIES = ("verb_prep", "phrasal_verb", "verb_noun", "verb_nonfi
 _PENDING_VOCAB_DISPATCH_KEY = "pending_english_vocabulary_dispatches"
 
 RefreshStatus = Literal["analyzed", "skipped", "cleared", "not_found"]
-TopWordsSortBy = Literal["papers", "questions", "occurrences"]
+TopWordsSortBy = Literal["papers", "questions", "occurrences", "tested"]
+TESTED_ROLES = ("option", "word_bank", "given_word")
 
 
 @dataclass(frozen=True)
@@ -360,156 +363,6 @@ def backfill_english_vocabulary(
     }
 
 
-def query_top_english_words(
-    db: Session,
-    *,
-    limit: int = 50,
-    sort_by: TopWordsSortBy = "questions",
-) -> dict[str, object]:
-    """只读聚合当前有效英语正式题的高频词前 N（含关联出现卷数）。"""
-    safe_limit = max(1, int(limit))
-    analyzed_questions = int(
-        db.scalar(
-            select(func.count())
-            .select_from(EnglishQuestionVocabularyState)
-            .join(Question, Question.id == EnglishQuestionVocabularyState.question_id)
-            .where(*_eligible_question_clause())
-        )
-        or 0
-    )
-    distinct_lemma_pos = int(
-        db.scalar(
-            select(
-                func.count(
-                    func.distinct(
-                        func.row(
-                            EnglishWordOccurrence.lemma,
-                            EnglishWordOccurrence.pos,
-                        )
-                    )
-                )
-            )
-            .select_from(EnglishWordOccurrence)
-            .join(Question, Question.id == EnglishWordOccurrence.question_id)
-            .where(*_eligible_question_clause())
-        )
-        or 0
-    )
-
-    word_stats = (
-        select(
-            EnglishWordOccurrence.lemma.label("lemma"),
-            EnglishWordOccurrence.pos.label("pos"),
-            func.count(func.distinct(EnglishWordOccurrence.question_id)).label(
-                "question_count"
-            ),
-            func.count().label("total_count"),
-            func.array_agg(func.distinct(EnglishWordOccurrence.surface)).label(
-                "surface_forms"
-            ),
-        )
-        .join(Question, Question.id == EnglishWordOccurrence.question_id)
-        .where(*_eligible_question_clause())
-        .group_by(EnglishWordOccurrence.lemma, EnglishWordOccurrence.pos)
-        .subquery("word_stats")
-    )
-
-    distinct_q_words = (
-        select(
-            EnglishWordOccurrence.question_id.label("question_id"),
-            EnglishWordOccurrence.lemma.label("lemma"),
-            EnglishWordOccurrence.pos.label("pos"),
-        )
-        .join(Question, Question.id == EnglishWordOccurrence.question_id)
-        .where(*_eligible_question_clause())
-        .distinct()
-        .subquery("distinct_q_words")
-    )
-    paper_stats = (
-        select(
-            distinct_q_words.c.lemma.label("lemma"),
-            distinct_q_words.c.pos.label("pos"),
-            func.count(func.distinct(PaperQuestion.paper_id)).label("paper_count"),
-        )
-        .select_from(distinct_q_words)
-        .outerjoin(
-            PaperQuestion,
-            PaperQuestion.question_id == distinct_q_words.c.question_id,
-        )
-        .group_by(distinct_q_words.c.lemma, distinct_q_words.c.pos)
-        .subquery("paper_stats")
-    )
-
-    paper_count_col = func.coalesce(paper_stats.c.paper_count, 0).label(
-        "paper_count"
-    )
-    if sort_by == "papers":
-        order_cols = (
-            desc(paper_count_col),
-            desc(word_stats.c.question_count),
-            desc(word_stats.c.total_count),
-            word_stats.c.lemma.asc(),
-            word_stats.c.pos.asc(),
-        )
-    elif sort_by == "occurrences":
-        order_cols = (
-            desc(word_stats.c.total_count),
-            desc(word_stats.c.question_count),
-            desc(paper_count_col),
-            word_stats.c.lemma.asc(),
-            word_stats.c.pos.asc(),
-        )
-    else:
-        order_cols = (
-            desc(word_stats.c.question_count),
-            desc(paper_count_col),
-            desc(word_stats.c.total_count),
-            word_stats.c.lemma.asc(),
-            word_stats.c.pos.asc(),
-        )
-
-    rows = db.execute(
-        select(
-            word_stats.c.lemma,
-            word_stats.c.pos,
-            paper_count_col,
-            word_stats.c.question_count,
-            word_stats.c.total_count,
-            word_stats.c.surface_forms,
-        )
-        .select_from(word_stats)
-        .outerjoin(
-            paper_stats,
-            (paper_stats.c.lemma == word_stats.c.lemma)
-            & (paper_stats.c.pos == word_stats.c.pos),
-        )
-        .order_by(*order_cols)
-        .limit(safe_limit)
-    ).all()
-
-    items = [
-        {
-            "lemma": row.lemma,
-            "pos": row.pos,
-            "paper_count": int(row.paper_count or 0),
-            "question_count": int(row.question_count),
-            "total_count": int(row.total_count),
-            "surface_forms": sorted(
-                {form for form in (row.surface_forms or []) if isinstance(form, str)}
-            ),
-        }
-        for row in rows
-    ]
-    return {
-        "analyzer_version": ANALYZER_VERSION,
-        "analyzed_questions": analyzed_questions,
-        "distinct_words": distinct_lemma_pos,
-        "sort_by": sort_by,
-        "limit": safe_limit,
-        "items": items,
-    }
-
-
 def collocation_display_expression():
     occ = EnglishCollocationOccurrence
     # 动词类搭配统一显示原形键（depend on，而不是词典里作介词的 depending on）；
@@ -527,142 +380,253 @@ def collocation_display_expression():
     )
 
 
+@dataclass(frozen=True)
+class RankingFilters:
+    year_from: int | None = None
+    year_to: int | None = None
+    english_question_kind: str | None = None
+    tested_only: bool = False
+    prefix: str | None = None
+
+
+def _scope(filters: RankingFilters):
+    # 年份先于编号筛选，保留每题全部符合条件的卷。无年份条件时保留无卷题。
+    stmt = (
+        select(
+            Question.id.label("qid"),
+            Paper.id.label("paper_id"),
+            Paper.exam_year,
+            func.row_number()
+            .over(partition_by=Question.id, order_by=PaperQuestion.id)
+            .label("rn"),
+        )
+        .select_from(Question)
+        .outerjoin(PaperQuestion, PaperQuestion.question_id == Question.id)
+        .outerjoin(Paper, Paper.id == PaperQuestion.paper_id)
+        .where(*_eligible_question_clause())
+    )
+    if filters.year_from is not None:
+        stmt = stmt.where(Paper.exam_year >= filters.year_from)
+    if filters.year_to is not None:
+        stmt = stmt.where(Paper.exam_year <= filters.year_to)
+    if filters.english_question_kind:
+        stmt = stmt.where(
+            Question.english_question_kind == filters.english_question_kind
+        )
+    return stmt.subquery("scope")
+
+
+def vocabulary_summary(db: Session, filters: RankingFilters = RankingFilters()):
+    scope = _scope(filters)
+    state = EnglishQuestionVocabularyState
+    papers, questions, years, versions = db.execute(
+        select(
+            func.count(func.distinct(scope.c.paper_id)),
+            func.count(func.distinct(scope.c.qid)),
+            func.array_agg(func.distinct(scope.c.exam_year)),
+            func.array_agg(func.distinct(state.analyzer_version)),
+        )
+        .select_from(scope)
+        .join(state, state.question_id == scope.c.qid)
+    ).one()
+    return {
+        "paper_count": papers,
+        "question_count": questions,
+        "years": sorted((y for y in years or [] if y is not None), reverse=True),
+        "versions": sorted(versions or []),
+        "analyzer_version": ANALYZER_VERSION,
+    }
+
+
+def _ranking(
+    db: Session,
+    *,
+    words: bool,
+    filters: RankingFilters,
+    sort_by: TopWordsSortBy,
+    limit: int | None,
+    offset: int,
+    group: str | None,
+    include: str,
+):
+    scope = _scope(filters)
+    occ = EnglishWordOccurrence if words else EnglishCollocationOccurrence
+    clauses = []
+    if group:
+        clauses.append((occ.pos if words else occ.category) == group)
+    if filters.tested_only:
+        clauses.append(occ.segment_role.in_(TESTED_ROLES))
+    if words and filters.prefix:
+        # 将前缀限制为一次索引扫描，避免每道题都重复构造同一份位图。
+        matched = select(occ).where(
+            *clauses, occ.lemma.startswith(filters.prefix, autoescape=True)
+        )
+        clauses = []
+        occ = aliased(occ, matched.cte("matched").prefix_with("MATERIALIZED"))
+    if words:
+        key, bucket = occ.lemma.collate("C").label("lemma"), occ.pos
+    else:
+        key, bucket = occ.collocation_key, occ.category
+    # 仅卷数使用所有关联。其余聚合只取每题首个关联，含无卷题的空关联。
+    first = scope.c.rn == 1
+    tested = occ.segment_role.in_(TESTED_ROLES)
+    detail = (
+        func.array_agg(occ.surface).filter(first).label("forms")
+        if words
+        else func.mode()
+        .within_group(collocation_display_expression())
+        .filter(first)
+        .label("display")
+    )
+    stmt = (
+        select(
+            key,
+            bucket,
+            detail,
+            func.count(func.distinct(scope.c.paper_id)).label("paper_count"),
+            func.count(func.distinct(occ.question_id)).label("question_count"),
+            func.count().filter(first).label("total_count"),
+            func.count().filter(and_(first, tested)).label("tested_count"),
+        )
+        .select_from(occ)
+        .join(scope, scope.c.qid == occ.question_id)
+        .where(*clauses)
+        .group_by(key, bucket)
+    )
+    if filters.prefix and not words:
+        stmt = stmt.having(
+            or_(
+                key.startswith(filters.prefix, autoescape=True),
+                detail.startswith(filters.prefix, autoescape=True),
+            )
+        )
+    stats = stmt.subquery("stats")
+    c = stats.c
+    ungraded = 0
+    query = select(stats, func.count().over().label("matches"))
+    if not words:
+        grade = EnglishCollocationGrade
+        graded = and_(
+            grade.collocation_key == c.collocation_key,
+            grade.prompt_version == ENGLISH_GRADING_VERSION,
+        )
+        ungraded = db.scalar(
+            select(func.count(func.distinct(c.collocation_key)))
+            .select_from(stats)
+            .outerjoin(grade, graded)
+            .where(grade.verdict.is_(None))
+        )
+        if include != "all":
+            query = query.outerjoin(grade, graded).where(
+                grade.verdict.is_(None)
+                if include == "ungraded"
+                else grade.verdict == include
+            )
+    ties = (
+        (c.lemma.collate("default"), c.pos)
+        if words
+        else (c.display, c.collocation_key, c.category)
+    )
+    primary = {
+        "papers": c.paper_count,
+        "questions": c.question_count,
+        "occurrences": c.total_count,
+        "tested": c.tested_count,
+    }[sort_by]
+    order = [
+        primary,
+        *(
+            x
+            for x in (c.question_count, c.paper_count, c.total_count)
+            if x is not primary
+        ),
+    ]
+    rows = (
+        db.execute(
+            query.order_by(*(x.desc() for x in order), *ties)
+            .offset(offset)
+            .limit(limit)
+        )
+        .mappings()
+        .all()
+    )
+    total = rows[0]["matches"] if rows else 0
+    if offset and not rows:
+        total = db.scalar(select(func.count()).select_from(query.subquery()))
+    items = []
+    for row in rows:
+        item = dict(row)
+        item.pop("matches")
+        if words:
+            counts = Counter(item.pop("forms"))
+            item["surface_forms"] = sorted(counts, key=lambda x: (-counts[x], x))
+        items.append(item)
+    result = {
+        "analyzer_version": ANALYZER_VERSION,
+        "analyzed_questions": vocabulary_summary(db, filters)["question_count"],
+        "sort_by": sort_by,
+        "limit": limit,
+        "items": items,
+    }
+    if words:
+        result["distinct_words"] = total
+    else:
+        result.update(
+            category=group,
+            include=include,
+            ungraded_count=ungraded,
+            distinct_collocations=total,
+        )
+    return result
+
+
+def query_top_english_words(
+    db: Session,
+    *,
+    limit: int | None = 50,
+    offset: int = 0,
+    pos: str | None = None,
+    sort_by: TopWordsSortBy = "questions",
+    filters: RankingFilters = RankingFilters(),
+) -> dict[str, object]:
+    """按原形和词性聚合。仅完整导出时传 limit=None。"""
+    return _ranking(
+        db,
+        words=True,
+        filters=filters,
+        sort_by=sort_by,
+        group=pos,
+        include="all",
+        limit=None if limit is None else max(1, limit),
+        offset=offset,
+    )
+
+
 def query_top_english_collocations(
     db: Session,
     *,
-    limit: int = 50,
+    limit: int | None = 50,
+    offset: int = 0,
     include: str = "gaokao",
     category: str | None = None,
     sort_by: TopWordsSortBy = "questions",
+    filters: RankingFilters = RankingFilters(),
 ) -> dict[str, object]:
-    """只读聚合当前有效英语正式题的高频固定搭配前 N（支持按 category 过滤及三种排序）。"""
-    safe_limit = max(1, int(limit))
+    """按搭配键和实际类别聚合。CLI 保留默认高考常见口径。"""
     if category is not None and category not in ENGLISH_COLLOCATION_CATEGORIES:
         raise ValueError(f"unsupported collocation category: {category}")
-
-    analyzed_questions = int(
-        db.scalar(
-            select(func.count())
-            .select_from(EnglishQuestionVocabularyState)
-            .join(Question, Question.id == EnglishQuestionVocabularyState.question_id)
-            .where(*_eligible_question_clause())
-        )
-        or 0
-    )
-
-    filter_clauses = list(_eligible_question_clause())
-    if category is not None:
-        filter_clauses.append(EnglishCollocationOccurrence.category == category)
-
-    if include not in {"gaokao", "rare", "ungraded"}:
+    if include not in {"all", "gaokao", "rare", "ungraded"}:
         raise ValueError(f"unsupported verdict: {include}")
-    occ = EnglishCollocationOccurrence
-    grade = EnglishCollocationGrade
-    current = select(grade.verdict).where(
-        grade.collocation_key == occ.collocation_key,
-        grade.prompt_version == ENGLISH_GRADING_VERSION,
+    return _ranking(
+        db,
+        words=False,
+        filters=filters,
+        sort_by=sort_by,
+        group=category,
+        include=include,
+        limit=None if limit is None else max(1, limit),
+        offset=offset,
     )
-    ungraded = db.scalar(
-        select(func.count(func.distinct(occ.collocation_key)))
-        .join(Question, Question.id == occ.question_id)
-        .where(*filter_clauses, ~current.exists())
-    )
-    filter_clauses.append(~current.exists() if include == "ungraded"
-                          else current.where(grade.verdict == include).exists())
-    # 先聚合出现次数，再连接试卷，避免一题多卷放大词频。
-    display = collocation_display_expression()
-    colloc_stats = (
-        select(
-            occ.collocation_key, occ.category,
-            func.mode().within_group(display).label("display"),
-            func.count(func.distinct(occ.question_id)).label("question_count"),
-            func.count().label("total_count"),
-        )
-        .join(Question, Question.id == occ.question_id)
-        .where(*filter_clauses)
-        .group_by(occ.collocation_key, occ.category)
-        .subquery("colloc_stats")
-    )
-    distinct_collocations = db.scalar(select(func.count()).select_from(colloc_stats))
-    paper_stats = (
-        select(occ.collocation_key, occ.category,
-               func.count(func.distinct(PaperQuestion.paper_id)).label("paper_count"))
-        .join(Question, Question.id == occ.question_id)
-        .join(PaperQuestion, PaperQuestion.question_id == occ.question_id)
-        .where(*filter_clauses)
-        .group_by(occ.collocation_key, occ.category)
-        .subquery("paper_stats")
-    )
-
-    paper_count_col = func.coalesce(paper_stats.c.paper_count, 0).label(
-        "paper_count"
-    )
-    if sort_by == "papers":
-        order_cols = (
-            desc(paper_count_col),
-            desc(colloc_stats.c.question_count),
-            desc(colloc_stats.c.total_count),
-            colloc_stats.c.display.asc(),
-            colloc_stats.c.collocation_key.asc(),
-        )
-    elif sort_by == "occurrences":
-        order_cols = (
-            desc(colloc_stats.c.total_count),
-            desc(colloc_stats.c.question_count),
-            desc(paper_count_col),
-            colloc_stats.c.display.asc(),
-            colloc_stats.c.collocation_key.asc(),
-        )
-    else:
-        order_cols = (
-            desc(colloc_stats.c.question_count),
-            desc(paper_count_col),
-            desc(colloc_stats.c.total_count),
-            colloc_stats.c.display.asc(),
-            colloc_stats.c.collocation_key.asc(),
-        )
-
-    rows = db.execute(
-        select(
-            colloc_stats.c.collocation_key,
-            colloc_stats.c.display,
-            colloc_stats.c.category,
-            paper_count_col,
-            colloc_stats.c.question_count,
-            colloc_stats.c.total_count,
-        )
-        .select_from(colloc_stats)
-        .outerjoin(
-            paper_stats,
-            (paper_stats.c.collocation_key == colloc_stats.c.collocation_key)
-            & (paper_stats.c.category == colloc_stats.c.category),
-        )
-        .order_by(*order_cols, colloc_stats.c.category)
-        .limit(safe_limit)
-    ).all()
-
-    items = [
-        {
-            "collocation_key": row.collocation_key,
-            "display": row.display,
-            "category": row.category,
-            "paper_count": int(row.paper_count or 0),
-            "question_count": int(row.question_count),
-            "total_count": int(row.total_count),
-        }
-        for row in rows
-    ]
-    return {
-        "analyzer_version": ANALYZER_VERSION,
-        "analyzed_questions": analyzed_questions,
-        "category": category,
-        "include": include,
-        "ungraded_count": ungraded,
-        "distinct_collocations": distinct_collocations,
-        "sort_by": sort_by,
-        "limit": safe_limit,
-        "items": items,
-    }
 
 
 def _enclosing_real_tx(session: Session) -> SessionTransaction | None:

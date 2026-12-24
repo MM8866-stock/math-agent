@@ -23,11 +23,11 @@ from app.schemas.english_vocabulary import (
 )
 from app.services.questions.english_passage import READING, formal_reading_passages
 from app.services.questions.english_vocabulary_store import (
+    TESTED_ROLES,
     _eligible_question_clause,
     collocation_display_expression,
 )
 
-_TESTED = ("option", "word_bank", "given_word")
 _VALID_KEY = r"^[a-z ’'-]*[a-z][a-z ’'-]*$"
 
 
@@ -182,7 +182,7 @@ async def examples(
     if kind:
         query = query.where(Question.english_question_kind == kind)
     if position:
-        tested = occ.segment_role.in_(_TESTED)
+        tested = occ.segment_role.in_(TESTED_ROLES)
         query = query.where(tested if position == "tested" else ~tested)
 
     # 按命中取一次、出处另取一次，避免卷关联倍增。仅为当前页解析阅读篇标。
@@ -231,7 +231,7 @@ async def examples(
                 hits=[],
                 sources=sources[row.question_id],
             )
-        is_tested = row.segment_role in _TESTED
+        is_tested = row.segment_role in TESTED_ROLES
         tested_count += int(is_tested)
         context_count += int(not is_tested)
         grouped[index].hits.append(

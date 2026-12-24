@@ -1,0 +1,75 @@
+"""排行展示及导出，仅使用独立的中文释义文件。"""
+
+import csv
+from functools import cache
+import gzip
+import io
+import json
+from pathlib import Path
+
+from app.schemas.english_vocabulary import CollocationFrequency, WordFrequency
+
+CATEGORIES = {
+    "verb_prep": "动词+介词",
+    "adj_prep": "形容词+介词",
+    "verb_nonfinite": "动词+非谓语",
+    "noun_prep": "名词+介词",
+    "phrasal_verb": "短语动词",
+    "verb_noun": "动词+名词",
+    "verb_adj": "动词+形容词",
+    "linking": "逻辑连接",
+    "prep_phrase": "介词短语",
+    "quantity_time": "数量/时间",
+    "comparison": "比较结构",
+    "other": "其他",
+}
+_POS = {"NOUN": "名词", "VERB": "动词", "ADJ": "形容词", "ADV": "副词"}
+
+
+@cache
+def _glosses() -> dict[str, str]:
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "data/english/collocations_v1.json.glosses.gz"
+    )
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def collocation_rows(items: list[dict]) -> list[CollocationFrequency]:
+    glosses = _glosses()
+    return [
+        CollocationFrequency(**row, gloss=glosses.get(row["collocation_key"], ""))
+        for row in items
+    ]
+
+
+def _safe_cell(value: str) -> str:
+    # 词形或释义可能来自外部资料，避免电子表格将文本作为公式执行。
+    return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
+
+
+def ranking_csv(
+    items: list[WordFrequency] | list[CollocationFrequency], words: bool
+) -> bytes:
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    labels = (
+        ["原形", "词性", "常见原文写法"] if words else ["展示写法", "类别", "中文释义"]
+    )
+    writer.writerow([*labels, "出现卷数", "题数", "总次数", "考查次数"])
+    for row in items:
+        if isinstance(row, WordFrequency):
+            cells = [row.lemma, _POS[row.pos], ", ".join(row.surface_forms[:5])]
+        else:
+            cells = [row.display, CATEGORIES[row.category], row.gloss]
+        writer.writerow(
+            [
+                *map(_safe_cell, cells),
+                row.paper_count,
+                row.question_count,
+                row.total_count,
+                row.tested_count,
+            ]
+        )
+    return stream.getvalue().encode("utf-8-sig")

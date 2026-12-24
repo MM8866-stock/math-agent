@@ -58,3 +58,46 @@ class Examples(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class RankingSummary(BaseModel):
+    paper_count: int
+    question_count: int
+    analyzer_version: int
+    versions: list[int]
+    years: list[int]
+    categories: dict[str, str]
+
+
+class Frequency(BaseModel):
+    paper_count: int
+    question_count: int
+    total_count: int
+    tested_count: int
+
+
+class WordFrequency(Frequency):
+    lemma: str
+    pos: WordPos
+    surface_forms: list[str]
+
+
+class CollocationFrequency(Frequency):
+    collocation_key: str
+    category: str
+    display: str
+    gloss: str
+
+
+class WordRanking(BaseModel):
+    items: list[WordFrequency]
+    page: int
+    page_size: int
+    total: int
+
+
+class CollocationRanking(BaseModel):
+    items: list[CollocationFrequency]
+    page: int
+    page_size: int
+    total: int

@@ -1,16 +1,34 @@
-"""英语正式题例句与出处，只读已分析的命中。"""
+"""英语词频词典、正式题例句与出处，只读已分析的命中。"""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import AfterValidator, StringConstraints
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.concurrency import run_in_threadpool
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_current_identity
 from app.database import get_async_session
 from app.models.question import EnglishWrittenKind
 from app.schemas.english_vocabulary import Examples, Position, Sort, Suggestion, WordPos
-from app.services.questions import english_lookup
+from app.schemas.english_vocabulary import (
+    CollocationRanking,
+    RankingSummary,
+    WordFrequency,
+    WordRanking,
+)
+from app.services.questions import (
+    english_lookup,
+    english_dictionary as dictionary,
+    english_vocabulary_store as store,
+)
 
 router = APIRouter(
     prefix="/english-vocabulary",
@@ -42,10 +60,18 @@ async def suggestions(
     return await english_lookup.suggestions(db, q, limit)
 
 
+# 排行还会返回原卷中保留了行首项目符号的句型键。只有精确搭配键允许这个前缀。
+CollocationKey = Annotated[
+    str,
+    StringConstraints(max_length=100, pattern=r"^(?:• )?[a-zA-Z ’'-]+$"),
+    AfterValidator(normalize),
+]
+
+
 @router.get("/examples")
 async def examples(
     lemma: Term | None = None,
-    collocation_key: Term | None = None,
+    collocation_key: CollocationKey | None = None,
     pos: WordPos | None = None,
     year: int | None = Query(None, ge=1000, le=9999),
     english_question_kind: EnglishWrittenKind | None = None,
@@ -73,4 +99,116 @@ async def examples(
         sort=sort,
         page=page,
         page_size=page_size,
+    )
+
+
+class ScopeParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    year_from: int | None = Field(None, ge=1000, le=9999)
+    year_to: int | None = Field(None, ge=1000, le=9999)
+    english_question_kind: EnglishWrittenKind | None = None
+
+    @model_validator(mode="after")
+    def validate_years(self):
+        if self.year_from and self.year_to and self.year_from > self.year_to:
+            raise ValueError("起始年份不能晚于结束年份")
+        return self
+
+
+class RankingParams(ScopeParams):
+    prefix: Term | None = None
+    tested_only: bool = False
+    sort_by: store.TopWordsSortBy = "papers"
+    page: int = Field(1, ge=1, le=1000000)
+    page_size: int = Field(20, ge=1, le=100)
+    format: Literal["json", "csv"] = "json"
+
+    def options(self):
+        export = self.format == "csv"
+        return dict(
+            filters=store.RankingFilters(
+                self.year_from,
+                self.year_to,
+                self.english_question_kind,
+                self.tested_only,
+                self.prefix,
+            ),
+            sort_by=self.sort_by,
+            limit=None if export else self.page_size,
+            offset=0 if export else (self.page - 1) * self.page_size,
+        )
+
+
+class WordParams(RankingParams):
+    pos: WordPos | None = None
+
+
+class CollocationParams(RankingParams):
+    category: str | None = None
+    include: Literal["all", "gaokao", "rare", "ungraded"] = "all"
+
+
+@router.get("/summary")
+async def summary(
+    params: Annotated[ScopeParams, Query()],
+    db: AsyncSession = Depends(get_async_session),
+) -> RankingSummary:
+    """已分析的有效正式题范围，按年份和题型统计，不随词条筛选变化。"""
+    result = await db.run_sync(
+        store.vocabulary_summary, store.RankingFilters(**params.model_dump())
+    )
+    return RankingSummary(**result, categories=dictionary.CATEGORIES)
+
+
+async def _csv(items, words: bool):
+    filename = "words.csv" if words else "collocations.csv"
+    return Response(
+        await run_in_threadpool(dictionary.ranking_csv, items, words),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/words", response_model=WordRanking)
+async def words(
+    params: Annotated[WordParams, Query()],
+    db: AsyncSession = Depends(get_async_session),
+):
+    """原形与词性排行。format=csv 导出当前筛选的所有行，忽略分页。"""
+    report = await db.run_sync(
+        store.query_top_english_words, pos=params.pos, **params.options()
+    )
+    items = [WordFrequency(**row) for row in report["items"]]
+    if params.format == "csv":
+        return await _csv(items, True)
+    return WordRanking(
+        items=items,
+        total=report["distinct_words"],
+        page=params.page,
+        page_size=params.page_size,
+    )
+
+
+@router.get("/collocations", response_model=CollocationRanking)
+async def collocations(
+    params: Annotated[CollocationParams, Query()],
+    db: AsyncSession = Depends(get_async_session),
+):
+    """按搭配键和句中类别排行，默认全部分级。format=csv 忽略分页。"""
+    if params.category is not None and params.category not in dictionary.CATEGORIES:
+        raise HTTPException(422, "无效搭配类别")
+    report = await db.run_sync(
+        store.query_top_english_collocations,
+        category=params.category,
+        include=params.include,
+        **params.options(),
+    )
+    items = await run_in_threadpool(dictionary.collocation_rows, report["items"])
+    if params.format == "csv":
+        return await _csv(items, False)
+    return CollocationRanking(
+        items=items,
+        total=report["distinct_collocations"],
+        page=params.page,
+        page_size=params.page_size,
     )
