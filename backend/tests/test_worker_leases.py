@@ -258,7 +258,10 @@ def test_all_new_stage_lease_tokens_record_owner():
                 continue
             assert 'attempt_owner' in fields, (path, node.lineno)
             claims.append(path.name)
-    assert len(claims) == 8, claims
+    assert sorted(claims) == sorted([
+        "prepare_pdf.py", "mineru.py", "layout.py", "split.py", "extract.py",
+        "deduplicate.py", "embed.py", "route.py", "question_llm.py",
+    ])
 
 
 def test_recovered_job_resumes_through_task_without_reextracting_completed_question(

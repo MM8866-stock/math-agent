@@ -71,6 +71,10 @@ class QuestionProcessingResult(Base):
     __tablename__ = "question_processing_results"
     __table_args__ = (
         Index(
+            "ix_processing_cjk_bigrams", text("cjk_bigrams(search_text)"),
+            postgresql_using="gin", postgresql_where=text("valid"),
+        ),
+        Index(
             "ix_processing_search_trgm",
             "search_text",
             postgresql_using="gin",

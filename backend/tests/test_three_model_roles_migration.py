@@ -76,14 +76,15 @@ def test_cutover_preserves_core_bindings_business_events_and_provider_credential
             """), {"fingerprint": "1".ljust(64, "0")})
             vector_role = next(binding for binding in bindings if binding.purpose == "question_embedding")
             target_space = retrieval_space(vector_role, revision)
-            run = QuestionProcessingRun(
+            # 0055 不含 0078 的生成列，避免 ORM 自动 RETURNING 新列。
+            run_id = uuid.uuid4()
+            session.execute(QuestionProcessingRun.__table__.insert().inline().values(
+                id=run_id,
                 question_id=question_id, idempotency_key="roles-test", trace_id="0" * 32,
                 input_hash="a" * 64, input_snapshot={}, config_snapshot={}, status="ready",
-            )
-            session.add(run)
-            session.flush()
+            ))
             session.add(QuestionProcessingResult(
-                question_id=question_id, run_id=run.id, valid=True, input_hash=run.input_hash,
+                question_id=question_id, run_id=run_id, valid=True, input_hash="a" * 64,
                 search_text="函数", content_hash="b" * 64, embedding=[1.0] * 1024,
                 embedding_space=f"retrieval-v1:binding:{legacy.id}",
             ))
@@ -137,6 +138,7 @@ def test_cutover_preserves_core_bindings_business_events_and_provider_credential
                 "question_extract_vision": {"thinking_level"},
                 "question_secondary_review": {"thinking_level"},
                 "question_solution_generation": {"thinking_level"},
+                "english_collocation_grading": {"thinking_level"},
             }
             assert db.scalar(text("SELECT count(*) FROM model_call_attempts")) == 1
             assert not {"model_call_outcomes", "model_metric_daily"} & set(inspect(db).get_table_names())

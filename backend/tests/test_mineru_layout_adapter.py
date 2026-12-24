@@ -587,7 +587,11 @@ def test_historical_snapshots_are_not_upgraded_and_reuse_closes_automatic():
         "reuse_extraction_version": REUSE_VERSION,
         "review_mode": "automatic",
     }
-    assert recognition_fields(current)["review_mode"] == "manual"
+    from app.utils.errors import BusinessError, ErrorCode
+
+    with pytest.raises(BusinessError, match="已退役") as retired:
+        recognition_fields(current)
+    assert retired.value.code == ErrorCode.TASK_NOT_RETRYABLE
     assert not automatic_review_enabled(SimpleNamespace(stage_inputs=current))
 
 

@@ -39,12 +39,17 @@ def test_old_automatic_route_unchanged():
 def test_direct_publisher_cannot_bypass_human_decision(monkeypatch, kind, system):
     job = SimpleNamespace(stage_inputs={"pipeline_version": "region-v1", "recognition_review": {"schema": "recognition-review-v1"}})
     monkeypatch.setattr(publishing, "_publish_job", lambda *_: job)
+    from app.models import Paper
+
     db = Mock()
+    db.get.return_value = SimpleNamespace(subject="math")
+    paper_id = uuid.uuid4()
     candidate = SimpleNamespace(split_evidence={}, version=1)
     with pytest.raises(publishing.PublishingError):
-        publishing.publish_candidate(db, candidate=candidate, paper_id=uuid.uuid4(), job_id=uuid.uuid4(),
+        publishing.publish_candidate(db, candidate=candidate, paper_id=paper_id, job_id=uuid.uuid4(),
             kind=kind, system_approval=system, embedding_version=None)
-    assert not db.mock_calls
+    db.get.assert_called_once_with(Paper, paper_id, with_for_update=True, populate_existing=True)
+    assert len(db.mock_calls) == 1
 
 
 HASH = "ab" * 32

@@ -152,7 +152,7 @@ async def test_retry_batch_item_keeps_job_inplace_unless_config_changed(monkeypa
     prev_inputs = _stage_inputs(extract_model="vision-old" if config_changed else "vision-v1")
     previous = _job(batch_id=batch.id, paper_id=paper_id, stage_inputs=prev_inputs)
     item = _item(batch_id=batch.id, paper_id=paper_id, job_id=previous.id)
-    paper = SimpleNamespace(id=paper_id, created_by_job_id=previous.id, current_result_job_id=None)
+    paper = SimpleNamespace(id=paper_id, subject="math", created_by_job_id=previous.id, current_result_job_id=None)
 
     async def no_refresh(_db, inputs, **_kwargs):
         return dict(inputs), []
@@ -255,7 +255,7 @@ def test_advance_locked_batch_reuses_job_or_prunes_old_on_create(monkeypatch, re
     paper_id = uuid.uuid4()
     batch = _batch(creator_id=creator_id)
     batch.execution_status = ImportBatchExecutionStatus.running
-    paper = SimpleNamespace(id=paper_id, created_by_job_id=None, current_result_job_id=None)
+    paper = SimpleNamespace(id=paper_id, subject="math", created_by_job_id=None, current_result_job_id=None)
     existing_job = _job(batch_id=batch.id, paper_id=paper_id) if reuse_existing else None
     item = _item(
         batch_id=batch.id,

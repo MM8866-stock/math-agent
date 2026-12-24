@@ -119,6 +119,8 @@ def _table_manifest(engine, table_name, columns=None):
 
 def _assert_added_columns_null(engine, baseline_columns):
     """确认升级 head 后在历史表新增的列未对历史行做意外回填。"""
+    # 0078 的存储生成列随历史行自动计算，本夹具的选项只有 A. 2。
+    generated = {"has_answer_text": True, "has_solution_text": True, "options_search_text": "2"}
     with engine.connect() as connection:
         for table_name, before_cols in baseline_columns.items():
             reflected = Table(table_name, MetaData(), autoload_with=engine)
@@ -132,7 +134,11 @@ def _assert_added_columns_null(engine, baseline_columns):
             ).mappings().all()
             for row in rows:
                 for col in added_cols:
-                    assert row[col] is None, f"{table_name}.{col} 不应回填历史行"
+                    if table_name == "questions" and col in generated:
+                        assert reflected.c[col].computed is not None
+                        assert row[col] == generated[col]
+                    else:
+                        assert row[col] is None, f"{table_name}.{col} 不应回填历史行"
 
 
 def _seed_legacy_rows(engine):

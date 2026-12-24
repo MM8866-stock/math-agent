@@ -350,7 +350,8 @@ async def test_invoke_one_success_persists_verified_estimate_and_official_state(
         assert stored.current_difficulty_assessment_id == assessment.id
         assert stored.difficulty_review_status == "suggested"
         assert stored.difficulty_applicability == "current"
-        assert stored.difficulty_score is None and stored.difficulty_label is None
+        assert stored.difficulty_score == assessment.difficulty_final_score == 33
+        assert stored.difficulty_label is None
         assert stored.knowledge_points == {"stable_id": "hs.function.definition"}
         assert stored.knowledge_review_status == "suggested"
         assert stored.knowledge_applicability == "current"

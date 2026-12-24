@@ -36,6 +36,19 @@ from app.models.question_metadata import (
 from app.utils.tracing import get_trace_id
 
 
+# 0080 和 0082 的表达式索引与导入去重查询共用同一表达式。
+IMPORT_BUCKET_SQL = (
+    'md5(regexp_replace('
+    'regexp_replace(stem_text COLLATE "C", '
+    "'\\\\(hspace\\*?[ \\t\\n\\r\\f\\v\u00a0\u3000]*\\{[^{}]*\\}"
+    "|kern[ \\t\\n\\r\\f\\v\u00a0\u3000]*[-+]?[0-9.]+[ \\t\\n\\r\\f\\v\u00a0\u3000]*[a-zA-Z]{2})', '', 'g'), "
+    "'[^0-9一-鿿]', '', 'g'))"
+)
+IMPORT_SEMANTIC_BUCKET_SQL = (
+    'md5(split_part(translate(regexp_replace(stem_text COLLATE "C", '
+    "'[^一-鿿]', '', 'g'), '已知若试的值', ''), '还', 1))"
+)
+
 EnglishWrittenKind = Literal[
     "grammar_fill", "vocabulary_bank", "cloze", "reading_comprehension",
     "sentence_restoration", "summary_writing", "translation", "guided_writing",
@@ -124,6 +137,21 @@ class Question(Base):
         ),
         Index(
             "idx_questions_type_subject_grade", "question_type", "subject", "grade"
+        ),
+        Index("idx_questions_import_bucket", text(IMPORT_BUCKET_SQL), postgresql_where=text("merged_into_id IS NULL")),
+        Index(
+            "idx_questions_import_semantic_bucket", text(IMPORT_SEMANTIC_BUCKET_SQL),
+            postgresql_where=text("merged_into_id IS NULL"),
+        ),
+        Index(
+            "idx_questions_cjk_bigrams",
+            # 保留 PostgreSQL 反射的左结合括号，避免 Alembic 重建等价索引。
+            text(
+                "cjk_bigrams((((COALESCE(stem_text, '') || chr(31)) "
+                "|| COALESCE(answer_text, '')) || chr(31)) || COALESCE(options_search_text, ''))"
+            ),
+            postgresql_using="gin",
+            postgresql_where=text("merged_into_id IS NULL"),
         ),
         Index("idx_questions_stem_tsv", "stem_tsv", postgresql_using="gin"),
         Index(

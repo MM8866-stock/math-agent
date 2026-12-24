@@ -522,15 +522,21 @@ def test_existing_0047_records_survive_upgrade_unchanged():
                 for table_name in COMPOSER_TABLES
             }
 
-        def assert_row_preserved(before_row, after_row):
+        def assert_row_preserved(before_row, after_row, *, generated=None):
             assert set(before_row) <= set(after_row)
             assert {key: after_row[key] for key in before_row} == before_row
             for added_key in set(after_row) - set(before_row):
-                assert after_row[added_key] is None, f"新增列 {added_key} 不应回填历史行"
+                if generated and added_key in generated:
+                    assert after_row[added_key] == generated[added_key]
+                else:
+                    assert after_row[added_key] is None, f"新增列 {added_key} 不应回填历史行"
 
         before_question, before_paper, before_links = before
         after_question, after_paper, after_links = after
-        assert_row_preserved(before_question, after_question)
+        # 0078 存储生成列。旧题没有答案、解析或选项。
+        assert_row_preserved(before_question, after_question, generated={
+            "has_answer_text": False, "has_solution_text": False, "options_search_text": None,
+        })
         assert_row_preserved(before_paper, after_paper)
         assert len(after_links) == len(before_links)
         for before_link, after_link in zip(before_links, after_links, strict=True):

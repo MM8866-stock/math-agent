@@ -195,6 +195,7 @@ def _job(paper):
         paper_id=paper.id,
         stage_inputs={"pipeline_version": PIPELINE_MINERU_REGION},
         stage_outputs={"question_review": {"status": "awaiting"}},
+        stage_states={},
         status=ImportJobStatus.succeeded,
         finished_at=None,
         progress=1,
@@ -228,8 +229,13 @@ def test_finalize_does_not_replace_relations_before_every_decision():
     assert paper.current_result_job_id != job.id
 
 
-def test_all_rejections_stay_partial_and_keep_the_official_result():
+def test_all_rejections_stay_partial_and_keep_the_official_result(monkeypatch):
     """确认全部拒绝时任务保持部分完成并保留原正式结果，重复调用幂等。"""
+    locked = []
+    monkeypatch.setattr(
+        "app.services.questions.source_review.lock_import_identity",
+        lambda db, candidates: locked.extend(row.id for row in candidates),
+    )
     official = uuid.uuid4()
     paper = SimpleNamespace(id=uuid.uuid4(), current_result_job_id=official)
     job = _job(paper)
@@ -250,6 +256,7 @@ def test_all_rejections_stay_partial_and_keep_the_official_result():
         pending_counts=(0, 0),
     )
     result = finalize_reviewed_import(db, job.id)
+    assert locked == [rejected.id]
     assert result == {
         "status": "rejected",
         "partial": True,

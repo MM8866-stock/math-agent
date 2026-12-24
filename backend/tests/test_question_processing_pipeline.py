@@ -686,15 +686,14 @@ async def test_missing_catalog_reports_actionable_failure(db_session):
 async def test_non_math_subject_is_rejected_before_outbound(db_session):
     await prepare(db_session)
     question = await make_question(db_session, subject="physics")
-    queued = await enqueue(db_session, question)
-    gateway = FakeGateway()
+    from app.utils.errors import ErrorCode
 
-    status = await run(db_session, queued.id, gateway)
-
-    assert status == "failed"
-    refreshed = await db_session.get(QuestionProcessingRun, queued.id)
-    assert refreshed.error_code == "subject_unsupported"
-    assert gateway.chat_calls == []
+    with pytest.raises(BusinessError, match="物理题目") as rejected:
+        await enqueue(db_session, question)
+    assert rejected.value.code == ErrorCode.METADATA_SCOPE_UNSUPPORTED
+    assert await db_session.scalar(
+        select(QuestionProcessingRun.id).where(QuestionProcessingRun.question_id == question.id)
+    ) is None
 
 
 # --- 迟到结果与代次 ---------------------------------------------------------

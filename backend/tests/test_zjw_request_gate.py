@@ -669,8 +669,10 @@ def test_killed_process_releases_its_inflight_slots(tmp_path):
     assert sorted(recorder.order) == ["after-0", "after-1", "after-2", "after-3"]
 
 
-def _probe_process(root: str, result_path: str) -> None:
+def _probe_process(root: str, result_path: str, now: float) -> None:
     settings.STORAGE_ROOT = root
+    # spawn 导入模块需要时间，子进程使用父进程发起探测时的时钟。
+    source_gate._now = lambda: now
 
     async def main() -> None:
         outcome: dict[str, str] = {}
@@ -687,14 +689,14 @@ def _probe_process(root: str, result_path: str) -> None:
 
 def _run_probe(ctx, tmp_path: Path, name: str) -> dict[str, str]:
     result_path = tmp_path / f"probe-{name}.json"
-    process = ctx.Process(target=_probe_process, args=(str(tmp_path), str(result_path)))
+    process = ctx.Process(target=_probe_process, args=(str(tmp_path), str(result_path), source_gate._now()))
     process.start()
     process.join(timeout=60)
     assert process.exitcode == 0, f"子进程异常退出: {process.exitcode}"
     return json.loads(result_path.read_text(encoding="utf-8"))
 
 
-def test_manual_pause_and_source_restriction_apply_across_processes(tmp_path):
+def test_manual_pause_and_source_restriction_apply_across_processes(tmp_path, monkeypatch):
     ctx = multiprocessing.get_context("spawn")
     gate = source_gate
     gate.set_paused(desired=True, revision=gate.status().revision)
@@ -705,13 +707,18 @@ def test_manual_pause_and_source_restriction_apply_across_processes(tmp_path):
     assert _run_probe(ctx, tmp_path, "open") == {
         "page": "admitted", "image": "admitted", "json": "admitted", "probe": "admitted",
     }
+    now = gate._now()
+    monkeypatch.setattr(gate, "_now", lambda: now)
     gate.pause("1")
     assert _run_probe(ctx, tmp_path, "restricted") == {
         "page": "paused", "image": "paused", "json": "paused", "probe": "paused",
     }
-    deadline = time.monotonic() + 3
-    while gate.status().retry_after_seconds > 0 and time.monotonic() < deadline:
-        time.sleep(0.05)
+    assert not gate.resume()
+    now += 1
+    # 冷却结束后允许登录探测，内容采集仍须显式恢复。
+    assert _run_probe(ctx, tmp_path, "cooled") == {
+        "page": "paused", "image": "paused", "json": "paused", "probe": "admitted",
+    }
     assert gate.resume() is True
     assert _run_probe(ctx, tmp_path, "resumed") == {
         "page": "admitted", "image": "admitted", "json": "admitted", "probe": "admitted",

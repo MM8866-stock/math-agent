@@ -1,5 +1,6 @@
 """解析改框后的当前人工批准与已有题干公式证据。"""
 
+import asyncio
 import uuid
 
 import pytest
@@ -17,7 +18,7 @@ from tests.test_zjw_solution_figures import RECTS, _snapshot, _tokens
 
 @pytest.fixture
 async def verified_formula_paper(
-    db_session, clean_business_tables, monkeypatch, tmp_path, no_outbound_model_calls,
+    db_session, sync_session_factory, clean_business_tables, monkeypatch, tmp_path, no_outbound_model_calls,
 ):
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
@@ -58,8 +59,13 @@ async def verified_formula_paper(
         assert current_ai_review_passed(candidate, job)
         return candidate.id, sibling.id, paper.id
 
+    def prepare():
+        # 同步导入器自行管理事件循环，整个会话在同一工作线程内创建并关闭。
+        with sync_session_factory() as db:
+            return seed_and_verify(db)
+
     try:
-        yield await db_session.run_sync(seed_and_verify)
+        yield await asyncio.to_thread(prepare)
     finally:
         await db_session.rollback()
 

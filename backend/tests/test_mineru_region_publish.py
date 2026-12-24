@@ -379,10 +379,10 @@ class PublishedDatabase(Database):
         super().__init__()
         self.candidate = candidate
         self.question = Question(
-            id=uuid.uuid4(),
+            id=uuid.uuid4(), subject="math",
             **{field: getattr(candidate, field) for field in structural_fields()},
         )
-        self.paper = SimpleNamespace(id=uuid.uuid4(), current_result_job_id=candidate.import_job_id)
+        self.paper = SimpleNamespace(id=uuid.uuid4(), subject="math", current_result_job_id=candidate.import_job_id)
         self.job = _confirmed_job(candidate.import_job_id)
         self.job.paper_id = self.paper.id
         self.job.stage_outputs["question_review"] = {

@@ -628,24 +628,30 @@ async def test_invalid_selection_writes_audit_and_skips_enqueue(db_session, monk
 
 @pytest.mark.parametrize(
     "paper_kwargs",
-    [{"subject": "physics"}, {"stage": "初中"}],
+    [{"subject": "physics", "stage": "high_school"}, {"stage": "初中"}],
 )
 async def test_unsupported_subject_or_stage_is_not_guessed(db_session, monkeypatch, sync_session_factory, paper_kwargs):
-    """未支持学科/学段不猜测：发布成功但 run 明确 metadata_scope_unsupported。"""
+    """物理发布不触发数学分析，数学的未支持学段明确记录失败。"""
     await _prepare_metadata_models(db_session, monkeypatch)
     frozen = await freeze_metadata_analysis(db_session, SCOPE)
     await db_session.commit()
 
     with sync_session_factory() as session:
         _, paper, job, candidate = _publish_fixture(session, selection={NAMESPACE: frozen}, **paper_kwargs)
+        if paper.subject == "physics":
+            paper.grade = "高一"
         publication = _publish(session, paper=paper, job=job, candidate=candidate)
         run = session.scalar(
             select(QuestionMetadataRun).where(
                 QuestionMetadataRun.idempotency_key == f"import:{job.id.hex}:{publication.question_id.hex}"
             )
         )
-        assert run.status == "failed"
-        assert run.error_code == "metadata_scope_unsupported"
+        if paper.subject == "physics":
+            assert publication.question_id is not None
+            assert run is None
+        else:
+            assert run.status == "failed"
+            assert run.error_code == "metadata_scope_unsupported"
         session.commit()
 
 

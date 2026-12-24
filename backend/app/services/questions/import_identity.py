@@ -26,6 +26,7 @@ from app.models import (
     QuestionType,
     ReviewedFigurePairProof,
 )
+from app.models.question import IMPORT_BUCKET_SQL, IMPORT_SEMANTIC_BUCKET_SQL
 from app.services.composer_snapshots.storage import read_storage_bytes, validate_image
 from app.services.imports.limits import MAX_ASSET_BYTES
 from app.services.paper_composer.eligibility import explicit_high_school_math
@@ -58,21 +59,12 @@ _STRIP_LAYOUT_LENGTHS_RE = re.compile(
     .replace(r"\{\[", r"\{[")
     .replace(r"\]*\}", r"]*\}")
 )
-_BUCKET_SQL_EXPR = (
-    'md5(regexp_replace('
-    'regexp_replace(questions.stem_text COLLATE "C", '
-    "'\\\\(hspace\\*?[ \\t\\n\\r\\f\\v\u00a0\u3000]*\\{[^{}]*\\}"
-    "|kern[ \\t\\n\\r\\f\\v\u00a0\u3000]*[-+]?[0-9.]+[ \\t\\n\\r\\f\\v\u00a0\u3000]*[a-zA-Z]{2})', '', 'g'), "
-    "'[^0-9一-鿿]', '', 'g'))"
-)
+_BUCKET_SQL_EXPR = IMPORT_BUCKET_SQL.replace("stem_text", "questions.stem_text")
 _BUCKET = text(f"{_BUCKET_SQL_EXPR} = md5(:bucket)")
 _BUCKET_ANY = text(f"{_BUCKET_SQL_EXPR} = ANY(:bucket_md5s)")
 # 0082 的粗筛索引只负责召回和串行化。等价方程可能改变数字，常用问法可能省略
 # “已知/若”“试”“的值”及“还剩几个”后的对象。完整题面仍由两档键逐项比较。
-_SEMANTIC_BUCKET_SQL_EXPR = (
-    'md5(split_part(translate(regexp_replace(questions.stem_text COLLATE "C", '
-    "'[^一-鿿]', '', 'g'), '已知若试的值', ''), '还', 1))"
-)
+_SEMANTIC_BUCKET_SQL_EXPR = IMPORT_SEMANTIC_BUCKET_SQL.replace("stem_text", "questions.stem_text")
 _SEMANTIC_BUCKET = text(f"{_SEMANTIC_BUCKET_SQL_EXPR} = md5(:bucket)")
 _SEMANTIC_BUCKET_ANY = text(f"{_SEMANTIC_BUCKET_SQL_EXPR} = ANY(:bucket_md5s)")
 _WORDING_DROP = str.maketrans("", "", "已知若试的值")

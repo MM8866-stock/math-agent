@@ -112,7 +112,7 @@ def _job(
 
 
 def _paper(paper_id: uuid.UUID):
-    return SimpleNamespace(id=paper_id, paper_title="测试试卷", source_provider="zjw")
+    return SimpleNamespace(id=paper_id, subject="math", paper_title="测试试卷", source_provider="zjw")
 
 
 def _batch(

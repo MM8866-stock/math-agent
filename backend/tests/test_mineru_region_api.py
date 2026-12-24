@@ -115,7 +115,7 @@ async def test_create_routes_forward_optional_pipeline_version(monkeypatch):
 
     async def fake_reprocess(db, **kwargs):
         captured["reprocess"] = kwargs["pipeline_version"]
-        return type("Job", (), {"id": uuid.uuid4()})()
+        return SimpleNamespace(id=uuid.uuid4(), paper_id=uuid.uuid4(), stage_inputs={"subject": "math"})
 
     async def fake_detail(db, job_id, *, identity):
         return {"id": str(job_id)}
@@ -155,7 +155,7 @@ async def test_create_routes_forward_optional_pipeline_version(monkeypatch):
         uuid.uuid4(),
         ReprocessRequest(mode="reparse", pipeline_version=PIPELINE_MINERU_REGION),
         identity,
-        None,
+        SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(subject="math"))),
     )
     assert captured == {"file": None, "file_edition": "student", "zjw": PIPELINE_MINERU_REGION, "zjw_edition": "annotated", "reprocess": PIPELINE_MINERU_REGION}
 

@@ -902,7 +902,10 @@ def test_review_only_budget_exhaustion_fails_safely(sessions, tmp_path, monkeypa
     asyncio.run(_execute(data["job_id"], lambda request: (_ for _ in ()).throw(OSError("transport down"))))
 
     job, candidates = _read(data["job_id"])
-    assert _marker(data["job_id"])["status"] == "succeeded"
+    marker = _marker(data["job_id"])
+    assert marker["status"] == "failed"
+    assert marker["error"]["code"] == "AI_REVIEW_FAILED"
+    assert marker["pipeline_finished_at"]
     assert job.status is ImportJobStatus(data["original"]["status"])
     assert job.current_stage is ImportJobStage(data["original"]["current_stage"])
     assert sleeps, "重试之间必须等待冻结的退避时间"
@@ -932,7 +935,10 @@ def test_review_only_fails_safe_when_current_binding_disabled(sessions, tmp_path
     asyncio.run(_execute(data["job_id"], _forbidden_reviewer))
 
     job, candidates = _read(data["job_id"])
-    assert _marker(data["job_id"])["status"] == "succeeded"
+    marker = _marker(data["job_id"])
+    assert marker["status"] == "failed"
+    assert marker["error"]["code"] == "AI_REVIEW_FAILED"
+    assert marker["pipeline_finished_at"]
     assert job.status is ImportJobStatus(data["original"]["status"])
     for row in candidates:
         assert _record(row)["status"] == "failed"
@@ -1018,7 +1024,10 @@ def test_review_only_fails_safe_when_active_binding_missing(sessions, tmp_path, 
     asyncio.run(asyncio.to_thread(run_live))
 
     job, candidates = _read(data["job_id"])
-    assert _marker(data["job_id"])["status"] == "succeeded"
+    marker = _marker(data["job_id"])
+    assert marker["status"] == "failed"
+    assert marker["error"]["code"] == "AI_REVIEW_FAILED"
+    assert marker["pipeline_finished_at"]
     assert job.status is ImportJobStatus(data["original"]["status"])
     for row in candidates:
         assert _record(row)["status"] == "failed"

@@ -363,6 +363,7 @@ def test_foreign_key_ondelete_actions_match_migration():
         ("question_embeddings", "candidate_id"): "CASCADE",
         ("question_embeddings", "question_id"): "CASCADE",
         ("questions", "created_by_job_id"): "SET NULL",
+        ("questions", "merged_into_id"): "RESTRICT",
         ("questions", "difficulty_rubric_id"): "RESTRICT",
         ("questions", "current_difficulty_assessment_id"): "SET NULL",
         ("questions", "current_knowledge_assessment_id"): "SET NULL",

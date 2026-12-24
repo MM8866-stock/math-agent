@@ -269,6 +269,7 @@ def test_sync_backfilled_published_question_handles_unpublished_and_published(mo
     pq = SimpleNamespace(question_id=question_id, source_evidence={"bundle_hash": "0" * 64})
     question = SimpleNamespace(
         id=question_id,
+        subject="math",
         question_type="subjective",
         stem_text="原题题干",
         options_json=None,

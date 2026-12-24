@@ -179,7 +179,7 @@ def _create_zjw_candidates(db, monkeypatch, *, fail_initial: bool = False):
 
     class Fetcher:
         def fetch_html(self, url, header):
-            return "<html>mock</html>"
+            return '<html><div class="zjw-question">9. 已知直线 l</div></html>'
 
         def fetch_image(self, url, header):
             return zjw_png()
