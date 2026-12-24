@@ -2122,6 +2122,49 @@ async def test_student_never_sends_replaced_cookie_with_old_check(cookie_file, n
     assert changed
 
 
+def test_ctime_only_change_keeps_verified_version(cookie_file, network):
+    """macOS 写入后补加扩展属性只改 ctime；不能因此把已核验的文件当成新版本。"""
+    network.reply()
+    asyncio.run(cookie_session.check_cookie_session(OWNER, force=True))
+    before = cookie_file.stat()
+    time.sleep(0.01)
+    cookie_file.chmod(0o600)
+    os.utime(cookie_file, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert cookie_file.stat().st_ctime_ns != before.st_ctime_ns
+    assert cookie_session.required_student_cookie_jar(OWNER) is not None
+    assert cookie_session.get_cookie_session(OWNER).status == "valid"
+
+
+def test_student_read_waits_for_cookie_and_status_write_in_progress(cookie_file, network):
+    """其他任务已写新 Cookie、核验结果尚未写入时，读取方等会话锁释放后再读，不直接失败。"""
+    import threading
+
+    network.reply()
+    asyncio.run(cookie_session.check_cookie_session(OWNER, force=True))
+    state_after = _state(cookie_file).read_text()
+    lock = cookie_file.with_name(cookie_file.name + ".lock")
+    handle = lock.open("rb+")
+    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    _publish_new_cookie(cookie_file)
+    cookie_file.chmod(0o600)
+
+    def finish_write():
+        time.sleep(0.3)
+        state = json.loads(state_after)
+        state["cookie_mtime"] = cookie_file.stat().st_mtime_ns
+        state["cookie_version"] = list(cookie_session.file_version(cookie_file.stat()))
+        _state(cookie_file).write_text(json.dumps(state))
+        handle.close()
+
+    writer = threading.Thread(target=finish_write)
+    writer.start()
+    try:
+        jar = cookie_session.required_student_cookie_jar(OWNER)
+    finally:
+        writer.join()
+    assert jar.header_for("zujuan.xkw.com") == f"user_token={RENEWED}"
+
+
 def test_pending_owner_cannot_silently_downgrade_to_anonymous(cookie_file, monkeypatch):
     from app.services.zjw import question_llm
 
