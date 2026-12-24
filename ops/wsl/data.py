@@ -549,31 +549,48 @@ def subset(manifest, pids):
     return {p: manifest.get(p, {}) for p in pids}
 
 
-def absorb(remote, local, manifests, pids):
+def adjacency(links):
+    out = {}
+    incoming = {}
+    for a, b in links:
+        out.setdefault(a, set()).add(b)
+        incoming.setdefault(b, set()).add(a)
+    return out, incoming
+
+
+def absorb(remote, local, manifests, pids, remote_adj=None):
     for pid in pids:
         remote["papers"][pid] = manifests[pid]
     remote["final"] = sorted(set(remote.get("final", [])) | set(pids))
     known = set(manifests)
     edges = {tuple(edge) for edge in remote["links"]}
     for a, b in local["links"]:
-        if a in known and b in known:
+        if a in known and b in known and (a, b) not in edges:
             edges.add((a, b))
+            if remote_adj is not None:
+                remote_adj[0].setdefault(a, set()).add(b)
+                remote_adj[1].setdefault(b, set()).add(a)
     remote["links"] = [list(edge) for edge in sorted(edges)]
 
 
-def expected_edges(local, remote, affected, group, fresh):
+def expected_edges(local_adj, remote, remote_adj, affected, group, fresh):
     after = fresh | set(group)
+    local_out, local_in = local_adj
+    remote_out, remote_in = remote_adj
     edges = set()
-    for a, b in remote["links"]:
-        if (
-            (a in affected or b in affected)
-            and a in remote["papers"]
-            and b in remote["papers"]
-        ):
-            edges.add((a, b))
-    for a, b in local["links"]:
-        if (a in affected or b in affected) and a in after and b in after:
-            edges.add((a, b))
+    for pid in affected:
+        for nxt in remote_out.get(pid, ()):
+            if nxt in remote["papers"]:
+                edges.add((pid, nxt))
+        for prev in remote_in.get(pid, ()):
+            if prev in remote["papers"]:
+                edges.add((prev, pid))
+        for nxt in local_out.get(pid, ()):
+            if nxt in after:
+                edges.add((pid, nxt))
+        for prev in local_in.get(pid, ()):
+            if prev in after:
+                edges.add((prev, pid))
     return sorted([list(edge) for edge in edges])
 
 
@@ -941,20 +958,24 @@ def plan(local, remote, state, adopt):
             dependencies[child].discard(index)
             if not dependencies[child]:
                 heapq.heappush(ready, (components[child][0], child))
+    outgoing = {}
+    for a, b in links:
+        outgoing.setdefault(a, set()).add(b)
+    remote_neighbours = {}
+    for a, b in remote["links"]:
+        remote_neighbours.setdefault(a, set()).add(b)
+        remote_neighbours.setdefault(b, set()).add(a)
     groups = []
     for index in ordered:
         group = components[index]
         if any(pid in conflicts or pid in blocked for pid in group):
             continue
-        required = {b for a, b in links if a in group and b not in group}
-        neighbours = {
-            pid
-            for a, b in remote["links"]
-            if a in group or b in group
-            for pid in (a, b)
-            if pid not in group
-        }
-        affected = set(group) | required | neighbours
+        members = set(group)
+        required = set().union(*(outgoing.get(pid, ()) for pid in group)) - members
+        neighbours = (
+            set().union(*(remote_neighbours.get(pid, ()) for pid in group)) - members
+        )
+        affected = members | required | neighbours
         if affected & conflicts.keys():
             conflicts.update(dict.fromkeys(group, "related_conflict"))
         elif affected & blocked:
@@ -983,7 +1004,9 @@ def client(mode):
     conn, root = connect(source)
     with contextlib.closing(conn), receiver(mode) as (src, dst):
         spec, local = inventory(conn, root, mode == "audit")
+        local_adj = adjacency(local["links"])
         remote = receive(src)
+        remote_adj = adjacency(remote["links"])
         require(
             remote["schema"] == local["schema"] == SCHEMA_DIGEST,
             "unreviewed schema",
@@ -1007,7 +1030,7 @@ def client(mode):
                     state["owned"] = sorted(
                         set(state.get("owned", [])) | set(pending["group"])
                     )
-                absorb(remote, local, result, pending["group"])
+                absorb(remote, local, result, pending["group"], remote_adj)
             del state["inflight"]
             atomic(path, canonical(state))
         groups, conflicts, blocked = plan(local, remote, state, bool(approval))
@@ -1111,7 +1134,9 @@ def client(mode):
                 old=old,
                 new=new,
                 assets=assets,
-                edges=expected_edges(local, remote, affected, group, fresh),
+                edges=expected_edges(
+                    local_adj, remote, remote_adj, affected, group, fresh
+                ),
                 receipt=sha(canonical([started, group, new])),
             )
             state["inflight"] = dict(
@@ -1139,7 +1164,7 @@ def client(mode):
                     state["baseline"][pid] = sha(canonical(new[pid]))
                 if TARGET == "oracle":
                     state["owned"] = sorted(set(state.get("owned", [])) | set(group))
-                absorb(remote, local, new, group)
+                absorb(remote, local, new, group, remote_adj)
                 pending_papers -= set(group)
                 fresh |= set(group)
                 summary["committed"] += len(group)
