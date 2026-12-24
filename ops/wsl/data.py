@@ -901,6 +901,7 @@ def plan(local, remote, state, adopt):
             changes.add(pid)
         else:
             conflicts[pid] = "initial_difference"
+    changes -= blocked | conflicts.keys()
     # Questions are owned by their creating paper. A referencing paper must be
     # synced after its owners, and cycles must commit atomically.
     links = local["links"] + remote["links"]
