@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { expect, it, vi } from 'vitest'
@@ -20,9 +20,11 @@ it('词族详情继承筛选，按成员词性和搭配键查例句，导出跟�
       requests.push(url)
       if (url.searchParams.has('export')) return new HttpResponse('csv')
       return HttpResponse.json({
-        ...counts, years: { 2025: 2 }, headword: 'depend', curriculum_level: 'junior',
-        members: [{ ...counts, lemma: 'dependent', pos: 'ADJ', derived_from: 'depend', evidence: ['wordnet: derivation (-ent)'], curriculum_level: 'junior', surface_forms: ['dependent'] }],
-        collocations: [{ ...counts, collocation_key: 'depend on', display: 'depend on', category: 'verb_prep', gloss: '依靠' }],
+        ...counts, paper_total: 8, years: { 2025: 2 }, headword: 'depend', curriculum_level: 'junior',
+        members: [{ ...counts, lemma: 'dependent', pos: 'ADJ', derived_from: 'depend', evidence: ['wordnet: derivation (-ent)'], curriculum_level: 'junior', surface_forms: ['dependent'] },
+          { ...counts, lemma: 'depend', pos: 'VERB', evidence: [], curriculum_level: 'junior', surface_forms: ['depend'], paper_count: 1, total_count: 10 }],
+        collocations: [{ ...counts, collocation_key: 'depend on', display: 'depend on', category: 'verb_prep', gloss: '依靠' },
+          { ...counts, collocation_key: 'be dependent on', display: 'be dependent on', category: 'verb_prep', gloss: '取决于', paper_count: 1 }],
       })
     }),
     http.get(base + '/examples', ({ request }) => {
@@ -37,6 +39,17 @@ it('词族详情继承筛选，按成员词性和搭配键查例句，导出跟�
     render(await WordFamilyPage({ params: Promise.resolve({ headword: 'depend' }),
       searchParams: Promise.resolve({ year_from: '2024', tested_only: 'true', english_question_kind: 'cloze' }) }))
     expect(await screen.findByText('wordnet: derivation (-ent)')).toBeVisible()
+    expect(screen.getAllByText('2 / 8（25.0%）')).toHaveLength(3)
+    const [members, phrases] = screen.getAllByRole('table').map(el => within(el))
+    expect(members.getAllByRole('row')[1]).toHaveTextContent('dependent')
+    await user.click(members.getByRole('button', { name: '总次数' }))
+    expect(members.getAllByRole('row')[1]).toHaveTextContent('动词')
+    await user.click(phrases.getByRole('button', { name: '展示写法' }))
+    expect(phrases.getAllByRole('row')[1]).toHaveTextContent('be dependent on')
+    expect(members.getByRole('columnheader', { name: '总次数' })).toHaveAttribute('aria-sort', 'descending')
+    await user.click(members.getByRole('button', { name: '总次数' }))
+    expect(members.getAllByRole('row')[1]).toHaveTextContent('形容词')
+    expect(requests).toHaveLength(1)
     expect(Object.fromEntries(requests[0].searchParams)).toMatchObject({ year_from: '2024', tested_only: 'true', english_question_kind: 'cloze' })
     await user.selectOptions(screen.getByLabelText('起始年份'), '2025')
     await user.selectOptions(await screen.findByLabelText('搭配类别'), 'verb_prep')

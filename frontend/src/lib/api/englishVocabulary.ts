@@ -145,6 +145,7 @@ export type FamilyMember = Frequency & {
   curriculum_level: CurriculumLevel; surface_forms: string[]
 }
 export type FamilyDetail = Frequency & {
+  paper_total: number
   headword: string; curriculum_level: CurriculumLevel; years: Record<string, number>
   members: FamilyMember[]; collocations: Extract<RankingRow, { collocation_key: string }>[]
 }
