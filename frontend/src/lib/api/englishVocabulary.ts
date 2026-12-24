@@ -83,12 +83,14 @@ export interface RankingSummary {
   categories: Record<string, string>
 }
 
-export type RankingRow = {
+export type Frequency = {
   paper_count: number
   question_count: number
   total_count: number
   tested_count: number
-} & (
+}
+
+export type RankingRow = Frequency & (
   { lemma: string; curriculum_level: CurriculumLevel; derived_from: string | null; pos: NonNullable<Candidate['pos']>; surface_forms: string[] }
   | { collocation_key: string; display: string; category: string; gloss: string }
 )
@@ -114,13 +116,42 @@ export async function exportRanking(kind: DictionaryKind, filters: RankingFilter
   const { data } = await api.get<Blob>('/english-vocabulary/' + kind, {
     params: { ...rankingParams(kind, filters), format: 'csv' }, responseType: 'blob',
   })
+  downloadCsv(data, kind === 'words' ? '英语词族词频.csv' : '英语固定搭配词频.csv')
+}
+
+function downloadCsv(data: Blob, filename: string) {
   const url = URL.createObjectURL(data)
   try {
     const link = document.createElement('a')
     link.href = url
-    link.download = kind === 'words' ? '英语单词词频.csv' : '英语固定搭配词频.csv'
+    link.download = filename
     link.click()
   } finally {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
+}
+
+export type FamilyFilters = RankingScope & { tested_only: boolean; category: string }
+export type FamilyMember = Frequency & {
+  lemma: string; pos: NonNullable<Candidate['pos']>; derived_from: string | null; evidence: string[]
+  curriculum_level: CurriculumLevel; surface_forms: string[]
+}
+export type FamilyDetail = Frequency & {
+  headword: string; curriculum_level: CurriculumLevel; years: Record<string, number>
+  members: FamilyMember[]; collocations: Extract<RankingRow, { collocation_key: string }>[]
+}
+
+function familyPath(head: string) {
+  return '/english-vocabulary/families/' + encodeURIComponent(head)
+}
+
+export function getFamily(head: string, filters: FamilyFilters, signal: AbortSignal) {
+  return api.get<FamilyDetail>(familyPath(head), { params: definedParams({ ...filters }), signal })
+}
+
+export async function exportFamily(head: string, filters: FamilyFilters, table: 'members' | 'collocations') {
+  const { data } = await api.get<Blob>(familyPath(head), {
+    params: definedParams({ ...filters, export: table }), responseType: 'blob',
+  })
+  downloadCsv(data, head + (table === 'members' ? '-成员.csv' : '-搭配.csv'))
 }
