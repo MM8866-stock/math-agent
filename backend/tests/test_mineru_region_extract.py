@@ -166,10 +166,6 @@ def test_new_pipeline_never_calls_text_extract_or_wipes_candidates(monkeypatch):
         lambda *_args, **_kwargs: called.append("visual"),
     )
     monkeypatch.setattr(
-        "app.services.imports.stages.extract._mineru_extract",
-        lambda *_args, **_kwargs: called.append("mineru-text"),
-    )
-    monkeypatch.setattr(
         "app.services.imports.stages.extract._publish_candidates",
         lambda *_args, **_kwargs: called.append("wipe"),
     )
@@ -322,10 +318,6 @@ def test_reused_fingerprint_does_not_call_the_model(monkeypatch):
     monkeypatch.setattr(
         "app.services.imports.stages.extract._publish_mineru_candidates",
         lambda *_a, **_k: published.update(results=_a[2], model_calls=_a[5], reused=_a[6]),
-    )
-    monkeypatch.setattr(
-        "app.services.imports.stages.extract._mineru_extract",
-        lambda *_a, **_k: pytest.fail("text extract"),
     )
 
     from app.services.imports.stages.extract import _run_mineru_region_extract

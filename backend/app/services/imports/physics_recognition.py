@@ -525,21 +525,6 @@ def build_physics_pdf_visual_prompt(schema_json: str, lines: list[str]) -> str:
     )
 
 
-def build_physics_pdf_text_prompt(schema_json: str) -> str:
-    """构造旧文本整理通道在物理模式下的忠实整理提示词。"""
-    return (
-        "下面是上海高中物理同一道题或同一完整大题组的 OCR 文本。只根据给定文本忠实整理字段，缺失字段留空，严禁解题或补写答案解析。"
-        f"必须填写 physics_question_kind（枚举：{_ORDERED_PHYSICS_KINDS_TEXT}）。"
-        "严格保留向量记号、正负号、上下标、物理单位与词头、有效数字末尾零及实验数据表格；"
-        "综合主题大题组、实验题、计算题、作图题及填空题将共享背景、表格、有序小问及局部选项整体保留在 stem_markdown，顶层 options 设为 []；"
-        "仅独立单问选择题（single_choice/multiple_choice/graph_choice）将唯一一组 A—H 选项填入顶层 options，多选题完整保留全部正确字母；"
-        "缺共享条件、缺必需图表或归属不明时在 problems 中写入 \"shared_material_missing\"、\"required_diagram_or_table_missing\" 或 \"cross_source_ownership_unresolved\"。"
-        + problems_prompt(*sorted(PHYSICS_PROBLEM_FLAGS))
-        + "只返回严格 JSON："
-        + schema_json
-    )
-
-
 def build_physics_zjw_vision_prompt(
     schema_json: str,
     lines: list[str],

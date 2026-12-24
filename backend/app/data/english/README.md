@@ -67,20 +67,22 @@ Wiktionary 使用 [kaikki.org 英语分词性导出](https://kaikki.org/dictiona
 - `noun.jsonl` — `5540e77a1b19c72a05772148f74ff54d0d667388601dd4d2c91841ccc3b37a49`
 - `verb.jsonl` — `4090549f13cc5bd726fce6b72abbac9fd3770f36736b8f8e29243d34f986507c`
 
-在 backend 目录用只读连接导出当时合格正式题的原形，每行一个，再执行离线构建。下面假定已将第 4.1 节文件放到课标来源目录。标准输出为 JSON 构建报告，可重定向到临时文件。更新词族时重新构建并重启 API 以刷新缓存，无需重算单词出现表。
+在 backend 目录用只读连接导出当时合格正式题的原形与词次，每行用制表符分隔两列，再执行离线构建。下面假定已将第 4.1 节文件放到课标来源目录。标准输出为 JSON 构建报告，可重定向到临时文件。更新词族时重新构建并重启 API 以刷新缓存，无需重算单词出现表。
 
 ```bash
 D=$(mktemp -d)
 PGOPTIONS='-c default_transaction_read_only=on' .venv/bin/python - > "$D/lemmas" <<'PYTHON'
-from sqlalchemy import select
+from sqlalchemy import func, select
 from app.database import SyncSessionLocal
 from app.models import EnglishWordOccurrence as W, Question
 from app.services.questions.english_vocabulary_store import _eligible_question_clause
 with SyncSessionLocal() as db:
-    stmt = select(W.lemma).join(Question, Question.id == W.question_id)
-    for lemma in db.scalars(stmt.where(*_eligible_question_clause()).distinct().order_by(W.lemma)):
-        print(lemma)
+    stmt = select(W.lemma, func.count()).join(Question, Question.id == W.question_id)
+    for lemma, count in db.execute(stmt.where(*_eligible_question_clause()).group_by(W.lemma).order_by(W.lemma)):
+        print(lemma, count, sep="\t")
 PYTHON
 .venv/bin/python -m scripts.build_english_families --lemmas "$D/lemmas" \
   --wordnet ../.runtime/sources/english-curriculum/english-wordnet-2026.xml.gz > "$D/report.json"
 ```
+
+单列原形输入仍可编译，但无法生成按词次排序的无证据候选。报告的 `rejected` 按原因列出未采用的直接关系，`no_evidence` 列出前 100 对仅形态命中的候选。`tests/fixtures/english_family_gold.csv` 仅在归并完成后用于评估，不参与选根。更新共用形态规则后，还需按第 4 节重新构建课标单层派生。词族映射及由词典关系整理的审计附件沿用本节署名与共享许可。

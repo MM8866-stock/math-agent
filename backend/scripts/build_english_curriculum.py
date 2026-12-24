@@ -243,36 +243,65 @@ def build(compulsory: str, high: str):
 
 # 只核验 WordNet 明示关系两端的拼写。长后缀在前，避免把 -ation 记为 -ion。
 SUFFIXES = (
-    "ization",
     "isation",
+    "ization",
+    "ically",
     "ation",
+    "ative",
+    "atory",
+    "istic",
     "ition",
-    "tion",
-    "sion",
-    "ness",
-    "ment",
-    "less",
     "able",
-    "ible",
     "ance",
+    "atic",
     "ence",
-    "ship",
+    "etic",
     "hood",
-    "ist",
-    "ism",
-    "ity",
+    "ible",
+    "ical",
+    "less",
+    "ling",
+    "ment",
+    "ness",
+    "ship",
+    "sion",
+    "tion",
+    "tive",
+    "ward",
+    "age",
+    "ary",
+    "ate",
+    "dom",
+    "ern",
+    "ery",
     "ful",
-    "ous",
-    "ive",
-    "ize",
-    "ise",
+    "ial",
     "ify",
     "ion",
-    "er",
-    "or",
+    "ise",
+    "ish",
+    "ism",
+    "ist",
+    "ity",
+    "ive",
+    "ize",
+    "let",
+    "ory",
+    "ous",
+    "ual",
+    "ure",
     "al",
+    "ee",
+    "en",
+    "er",
+    "ic",
     "ly",
+    "or",
+    "ry",
+    "th",
+    "ty",
 )
+PREFIXES = ("re", "en", "em", "mis", "over", "under", "inter", "pre", "co")
 NEGATIVE = ("un", "dis", "in", "im", "ir", "il", "non")
 RELATIONS = {"derivation", "pertainym", "antonym"}
 EXCLUSIONS = {
@@ -296,14 +325,175 @@ EXCLUSIONS = {
     ("necker", "neck"): "指拥吻者，不能承接脖子的基础义。",
     ("impaction", "impact"): "医学上的嵌塞、阻生不同于一般的影响或撞击。",
     ("multiply", "multiple"): "常见动词乘、繁殖不能按副词多重地处理。",
+    ("quality", "qualify"): "质量或特性不等于获得资格。",
+    ("optimist", "optimize"): "乐观者与最优化不构成直接派生。",
+    ("final", "fine"): "最终的与罚款或优良义不同。",
+    ("virtual", "virtue"): "虚拟的与美德不是可直接推导的关系。",
+    ("expedition", "expedite"): "远征、考察不同于加速办理。",
+    ("gutter", "gut"): "排水沟不是取出内脏的人。",
+    ("recession", "recess"): "经济衰退与课间休息的常用义不同。",
+    ("suit", "sue"): "诉讼只是 suit 的一个义项，不按起诉归并西装、合适等用法。",
+    ("physical", "physics"): "身体、实体的常用义不能统一按物理学归并。",
+    ("critical", "crisis"): "批判性、关键的常用义不能统一并入危机。",
+    ("gradual", "grade"): "逐渐的与成绩、年级的常见义不同。",
+    ("eventual", "event"): "最终的不是一般事件的属性。",
+    ("passage", "pass"): "阅读题中指文章、段落，不能按经过或通行归并。",
+    ("actual", "act"): "实际的与动作义不能直接互推。",
+    ("bee", "be"): "蜜蜂不是 be 的古拼写。",
+    ("haven", "have"): "避风港不是拥有的变形。",
+    ("sorry", "sore"): "抱歉不同于疼痛的性质。",
+    ("ridden", "rid"): "常见的骑乘分词不按摆脱义并入。",
+    ("critic", "crisis"): "评论家与危机是词源相关而非直接派生。",
+    ("mistake", "take"): "错误不能整体按拿错处理。",
+    ("internet", "net"): "互联网是专门概念，不按普通网具判定。",
+    ("dictionary", "diction"): "词典与措辞、发音的常用义不同。",
+    ("property", "proper"): "财产、性质与恰当义不同。",
+    ("undergo", "go"): "经历不同于在下方行走。",
+    ("undertake", "take"): "承担不能由拿取的方位推断。",
+    ("underdog", "dog"): "处于劣势的一方为比喻义，不是狗。",
+    ("underlie", "lie"): "作为基础与躺或撒谎义不能混用。",
+    ("underpin", "pin"): "支撑与普通别针义不同。",
+    ("undermine", "mine"): "削弱不能按在下面采矿理解。",
+    ("oversight", "sight"): "疏漏或监督与视力不同。",
+    ("oversee", "see"): "监督不同于过度观看。",
+    ("overhear", "hear"): "无意中听到不同于过度听取。",
+    ("overlap", "lap"): "重叠与膝部或圈数义不同。",
+    ("embrace", "brace"): "拥抱或接受与支架的常用义不同。",
+    ("prefix", "fix"): "前缀与修理的常见义不同。",
+    ("instance", "instant"): "实例与瞬间不是同一个义项。",
+    ("research", "search"): "研究不同于再搜一次，保留研究词族。",
+    ("university", "universe"): "大学不能按宇宙的性质理解。",
+    ("party", "part"): "派对或政党不是部分的形容词。",
+    ("organize", "organ"): "组织安排与器官的常用义不同。",
+    ("organise", "organ"): "同 organize，英式拼写同样排除。",
+    ("return", "turn"): "返回不等于再次转动。",
+    ("disease", "ease"): "疾病与轻松的否定义不透明。",
+    ("only", "one"): "仅仅不能按数字一的方式副词处理。",
+    ("music", "muse"): "音乐不按沉思或缪斯义合并。",
+    ("former", "form"): "以前的不是塑造者。",
+    ("classic", "class"): "经典不是班级的形容词。",
+    ("interview", "view"): "面试不能按相互观看理解。",
+    ("understand", "stand"): "理解不是站在下方。",
+    ("present", "sent"): "现在、展示与提前发送不同。",
+    ("prepare", "pare"): "准备不同于提前削皮。",
+    ("prevent", "vent"): "防止不同于提前通风。",
+    ("overcome", "come"): "克服不同于过度到来。",
+    ("overlook", "look"): "忽视不同于过度观看。",
+    ("customer", "custom"): "顾客与习俗义不同。",
+    ("discount", "count"): "折扣不能按否定计数理解。",
+    ("dissolve", "solve"): "溶解不是解决的反义。",
+    ("disappoint", "appoint"): "使失望不是取消任命。",
+    ("portable", "port"): "便携的不同于港口、端口。",
+    ("terrific", "terrify"): "极好的不同于恐吓。",
+    ("indifferent", "different"): "不关心并非没有差异。",
+    ("respective", "respect"): "各自的不能直接由尊重推断。",
+    ("fleeting", "fleet"): "短暂的与船队义不同。",
+    ("habitable", "habit"): "宜居的与习惯义不同。",
+    ("encompass", "compass"): "包含不是使变为指南针。",
+    ("relax", "lax"): "放松不同于再次松懈。",
+    ("currency", "current"): "货币不能统一按当前的派生义处理。",
     ("business", "busy"): "business 通常表示商业或事务，不能按忙碌状态处理。",
 }
 
 
-def affix(root: str, word: str, relation: str) -> str | None:
-    if relation not in RELATIONS or len(root) < 2 or len(word) < len(root):
+# 有方向的词尾替换。词典给出关联，拼写只校验两端，不单独认定派生。
+ALTERNATIONS = {
+    "ceive": ("ception", "ceptive"),
+    "icine": ("ical",),
+    "able": ("ability",),
+    "edy": ("ic", "ical"),
+    "duce": ("duct",),
+    "ible": ("ibility",),
+    "ieve": ("ief",),
+    "ique": ("ical", "ician"),
+    "olve": ("olution",),
+    "tend": ("tensive",),
+    "ain": ("anation",),
+    "ant": ("ance", "ancy"),
+    "ate": ("ation", "ator", "ative", "acy", "atory"),
+    "end": ("ension", "ention"),
+    "ent": ("ence", "ency"),
+    "ete": ("etitor", "etitive"),
+    "ibe": ("iption", "iptive"),
+    "ics": ("ical", "ician"),
+    "ide": ("ision", "isive"),
+    "ify": ("ification", "ity"),
+    "ine": ("inal",),
+    "ion": ("ious",),
+    "ise": ("ision", "isation"),
+    "ish": ("ication",),
+    "ism": ("istic",),
+    "ite": ("ition",),
+    "ize": ("ization", "ition"),
+    "mit": ("mission",),
+    "orb": ("orption", "orptive"),
+    "ous": ("osity", "ity"),
+    "sis": ("tic", "tical", "ticism"),
+    "uce": ("uction",),
+    "ume": ("umption",),
+    "ute": ("ution", "utive"),
+    "al": ("ally",),
+    "ce": ("tist", "tific", "tial"),
+    "de": ("sion", "sive"),
+    "er": ("ral", "ry", "rance", "rant", "rative", "ration"),
+    "ia": ("ial", "ic"),
+    "ic": ("ically", "ician"),
+    "ie": ("ying",),
+    "is": ("ize", "ise", "ic"),
+    "it": ("icial",),
+    "le": ("ly", "ility", "licity"),
+    "nd": ("nsion", "nsible"),
+    "hend": ("hensive",),
+    "fend": ("fensive",),
+    "se": ("sive", "sure"),
+    "ss": ("sion",),
+    "te": ("tion", "tition"),
+    "ue": ("uit",),
+    "um": ("ular", "ial"),
+    "ve": ("tion",),
+    "ze": ("sis", "st"),
+    "e": (
+        "ition",
+        "ial",
+        "atic",
+        "etic",
+        "al",
+        "ious",
+        "ary",
+        "ory",
+        "ative",
+        "ison",
+        "ible",
+    ),
+    "y": (
+        "ic",
+        "ical",
+        "ist",
+        "etic",
+        "etical",
+        "ication",
+        "ent",
+        "ial",
+        "ity",
+        "ize",
+        "icist",
+        "iable",
+        "ier",
+        "ify",
+        "icant",
+        "icable",
+        "ous",
+        "atic",
+        "atize",
+    ),
+}
+FAMILY_SUFFIXES = ("ing", "ed", "ent", "ant", "ency", "ancy", "y", "ian")
+
+
+def affix(root: str, word: str, relation: str, *, family: bool = False) -> str | None:
+    if relation not in RELATIONS or len(root) < 2 or root == word:
         return None
-    for prefix in (*NEGATIVE, "re"):
+    for prefix in (*NEGATIVE, *PREFIXES):
         if word in (prefix + root, prefix + "-" + root):
             if relation == "derivation" or (
                 prefix in NEGATIVE and relation == "antonym"
@@ -311,29 +501,35 @@ def affix(root: str, word: str, relation: str) -> str | None:
                 return prefix + "-"
     if relation == "antonym":
         return None
-    for suffix in SUFFIXES:
+    for old, endings in ALTERNATIONS.items():
+        if not root.endswith(old):
+            continue
+        base = root[: -len(old)]
+        if not base:
+            continue
+        for ending in endings:
+            if word == base + ending:
+                return {
+                    "ly": "-ly",
+                    "ility": "-ity",
+                    "ability": "-ity",
+                    "ibility": "-ity",
+                    "ision": "-sion",
+                }.get(ending, "-" + ending)
+    if len(word) < len(root):
+        return None
+    for suffix in SUFFIXES + (FAMILY_SUFFIXES if family else ()):
         if not word.endswith(suffix):
             continue
         stem = word[: -len(suffix)]
-        if stem == root:
-            return "-" + suffix
-        if root.endswith("y") and stem == root[:-1] + "i":
-            return "-" + suffix
-        if root.endswith("e") and stem == root[:-1]:
-            return "-" + suffix
         if (
-            re.search(r"[^aeiou][aeiou][b-df-hj-np-tv-z]$", root)
-            and stem == root + root[-1]
-        ):
-            return "-" + suffix
-        if suffix == "ly" and root.endswith("le") and stem == root[:-2]:
-            return "-ly"
-        if suffix == "ity" and root.endswith("le") and stem == root[:-2] + "il":
-            return "-ity"
-        if (
-            suffix in {"tion", "sion"}
-            and root.endswith(("de", "te", "ss"))
-            and stem == root[:-2]
+            stem == root
+            or (root.endswith("y") and stem == root[:-1] + "i")
+            or (root.endswith("e") and stem == root[:-1])
+            or (
+                stem == root + root[-1]
+                and re.search(r"[^aeiou][aeiou][b-df-hj-np-tv-z]$", root)
+            )
         ):
             return "-" + suffix
     return None
@@ -367,13 +563,14 @@ def derive(levels: dict[str, str], links, *, exclusions=EXCLUSIONS):
     """只读原表；派生结果不加入可用词根集合，防止链式降低等级。"""
     matches = {}
     for left, right, relation, source, target in links:
-        # simple → simply 等长，词尾 ly 标识派生方向。
-        root, word = sorted((left, right), key=lambda w: (len(w), w.endswith("ly")))
-        if root not in levels or root == word:
-            continue
-        if relation == "pertainym" and left != word:
-            continue
+        # 同长变化如 simple → simply、produce → product 也要用有向规则判别。
+        root, word = right, left
         marker = affix(root, word, relation)
+        if relation != "pertainym" and not marker:
+            root, word = left, right
+            marker = affix(root, word, relation)
+        if root not in levels:
+            continue
         if not marker or (word, root) in exclusions:
             continue
         level = levels[root]

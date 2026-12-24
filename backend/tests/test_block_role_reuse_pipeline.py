@@ -1,7 +1,7 @@
 """confirmed-block-fields-v2：真实隔离 Session 的创建/可用性/确认/字段阶段。
 
 外部 HTTP 全替身：MinerU 与模型网关都是本地替身，字段阶段不得出现任何文本或视觉调用。
-历史 v1 夹具显式保留 confirmed-spans-v1，保证旧行为回归不被静默升级。
+已退役的 confirmed-spans-v1 只保留配置解释（执行摘要）断言，执行入口统一拒绝。
 """
 import asyncio
 from copy import deepcopy
@@ -43,7 +43,6 @@ from tests.mineru_region_fixtures import (
     FakeMinerUClient,
     RecordingGateway,
     USER_ID,
-    _snapshot,
     confirm_kwargs,
     install_gateway,
     mineru_result,
@@ -84,7 +83,7 @@ class Gateway(RecordingGateway):
         return await super().chat(**kwargs)
 
 
-def seed(session, tmp_path, monkeypatch, *, version=BLOCK_FIELDS_VERSION, edition="student"):
+def seed(session, tmp_path, monkeypatch, *, edition="student"):
     """整卷 MinerU → 定位 → 裁剪确认；返回可继续断言的任务与替身。"""
     storage_root = tmp_path / "storage"
     monkeypatch.setattr(settings, "STORAGE_ROOT", storage_root)
@@ -95,7 +94,7 @@ def seed(session, tmp_path, monkeypatch, *, version=BLOCK_FIELDS_VERSION, editio
     install_gateway(monkeypatch, gateway)
     monkeypatch.setattr("app.services.imports.recognition_execution.get_model_http_gateway", lambda: gateway)
 
-    cache_key = (current_key, str(version), str(edition))
+    cache_key = (current_key, BLOCK_FIELDS_VERSION, str(edition))
     is_clean_default = (
         mineru_region_fixtures.standard_pdf is _DEFAULT_STANDARD_PDF
         and session.scalar(select(ImportJob.id).limit(1)) is None
@@ -115,13 +114,9 @@ def seed(session, tmp_path, monkeypatch, *, version=BLOCK_FIELDS_VERSION, editio
     seeded = seed_region_job(session, settings.STORAGE_ROOT)
     job = session.get(ImportJob, seeded["job_id"])
     inputs = dict(job.stage_inputs)
-    if version == BLOCK_FIELDS_VERSION:
-        inputs.pop("extract_binding", None)
-    else:
-        binding = session.get(ModelBinding, uuid.UUID(inputs["extract_binding"]["binding_id"]))
-        inputs["extract_binding"] = _snapshot(binding, operation="question_extract_text", images=False)
+    inputs.pop("extract_binding", None)
     inputs.update(recognition_mode="mineru_llm", reuse_policy=REUSE_POLICY,
-                  reuse_extraction_version=version, review_mode="manual", source_edition=edition)
+                  reuse_extraction_version=BLOCK_FIELDS_VERSION, review_mode="manual", source_edition=edition)
     job.stage_inputs = inputs
     previous = session.get(ImportJob, seeded["old_job_id"])
     previous.created_at = job.created_at - timedelta(seconds=1)
@@ -132,7 +127,7 @@ def seed(session, tmp_path, monkeypatch, *, version=BLOCK_FIELDS_VERSION, editio
     session.refresh(job)
     assert job.status == ImportJobStatus.awaiting_region_review
     detail = region_detail(session, job.id, ADMIN)
-    assert detail["reuse_extraction_version"] == version
+    assert detail["reuse_extraction_version"] == BLOCK_FIELDS_VERSION
     confirm_regions(session, job.id, detail["revision"], [], ADMIN, **confirm_kwargs(detail))
     session.refresh(job)
     if is_clean_default and cache_key not in _SEED_SNAPSHOT_CACHE:
@@ -159,7 +154,6 @@ def test_block_fields_confirm_and_extract_need_no_text_binding_and_no_model_call
     with sessions() as session:
         job, _, gateway, whole, _ = seed(session, tmp_path, monkeypatch)
         assert "extract_binding" not in job.stage_inputs
-        monkeypatch.setattr(reuse, "reparse_content", lambda *a, **k: pytest.fail("新策略不得回退单题 MinerU"))
         run_extracting_questions(session, job.id)
         rows = active(session, job)
         assert len(rows) == 2
@@ -316,20 +310,6 @@ def test_fingerprint_tracks_fine_roles_and_ignores_unused_text_binding(sessions,
         without_roles = {key: value for key, value in first.items() if key not in {"block_roles", "block_role_version"}}
         with pytest.raises(BusinessError):
             bundle_input_fingerprint(without_roles, inputs)
-
-
-def test_v1_history_keeps_text_model_path_and_version(sessions, tmp_path, monkeypatch):
-    with sessions() as session:
-        job, _, gateway, _, _ = seed(session, tmp_path, monkeypatch, version=REUSE_VERSION)
-        run_extracting_questions(session, job.id)
-        rows = active(session, job)
-        assert len(rows) == 2 and len(gateway.text_calls) == 2 and gateway.vision_calls == 0
-        for row in rows:
-            assert row.split_evidence["reuse"]["extraction_version"] == REUSE_VERSION
-            assert row.split_evidence["model"]["binding_id"] == job.stage_inputs["extract_binding"]["binding_id"]
-            assert "assembly" not in row.split_evidence
-        session.refresh(job)
-        assert job.stage_states["extracting_questions"]["model_calls"] == 2
 
 
 def test_cancelled_job_publishes_no_candidate(sessions, tmp_path, monkeypatch):

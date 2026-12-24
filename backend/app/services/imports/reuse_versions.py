@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from app.utils.errors import BusinessError, ErrorCode
 
 REUSE_POLICY = "whole-mineru-reuse-v1"
-REUSE_VERSION = "confirmed-spans-v1"  # 历史文本结构化及单题 MinerU 兜底
+REUSE_VERSION = "confirmed-spans-v1"  # 已退役：仅用于解释历史结果，执行入口统一拒绝
 BLOCK_FIELDS_VERSION = "confirmed-block-fields-v2"
 REUSE_VERSIONS = frozenset({REUSE_VERSION, BLOCK_FIELDS_VERSION})
 

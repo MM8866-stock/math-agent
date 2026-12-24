@@ -15,7 +15,7 @@ import uuid
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from app.clients.split_constants import TEXT_PURPOSE, VISION_PURPOSE
+from app.clients.split_constants import VISION_PURPOSE
 from app.models import (
     AuditEvent,
     CandidateStatus,
@@ -33,7 +33,6 @@ from app.services.imports.english_recognition import (
     ENGLISH_SUBJECT,
     GROUP_OR_NON_TOP_OPTION_KINDS,
     TOP_LEVEL_CHOICE_KINDS,
-    build_english_pdf_text_prompt,
     build_english_pdf_visual_prompt,
     bundle_english_meta,
     english_candidate_evidence,
@@ -51,7 +50,6 @@ from app.services.imports.physics_recognition import (
     PHYSICS_QUESTION_KINDS,
     PHYSICS_SUBJECT,
     TOP_LEVEL_CHOICE_PHYSICS_KINDS,
-    build_physics_pdf_text_prompt,
     build_physics_pdf_visual_prompt,
     bundle_physics_meta,
     is_physics_bundle,
@@ -66,6 +64,7 @@ from app.services.imports.question_crops import MAX_IMAGE_BYTES
 from app.services.imports.recognition_problems import closed_problem_codes, problems_prompt
 from app.services.imports.recognition import (
     MODE_VISION,
+    RETIRED_REGION_TEXT_MESSAGE,
     PIPELINE_MINERU_REGION,
     PIPELINE_REGION,
     load_frozen_model,
@@ -167,7 +166,7 @@ def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) 
         single_vision_enabled(current.stage_inputs)
     if current is not None and reuse_enabled(current.stage_inputs):
         from app.services.imports.mineru_reuse import run_reuse_extract
-        run_reuse_extract(db, job_id, extractor=extractor)
+        run_reuse_extract(db, job_id)
         return
     if current is not None and pipeline_version(current.stage_inputs) == PIPELINE_ZJW_QUESTION:
         from app.services.zjw.question_llm import run_zjw_question_extract
@@ -245,7 +244,8 @@ def _extract_one(db, job, question, regions, mode, extractor) -> dict:
     elif mode == MODE_VISION:
         result = _run_async(_vision_extract(db, job, question, images))
     else:
-        result = _mineru_extract(db, job, question, pdf)
+        # 旧区域流程的逐题 MinerU 文本识别已删除；库内无此类任务，仍按快照显式失败而不改走视觉识别。
+        raise ImportStageError("IMPORT_RECOGNITION_RETIRED", RETIRED_REGION_TEXT_MESSAGE, retryable=False)
     validated_kwargs = (
         {"subject": ENGLISH_SUBJECT}
         if is_english
@@ -394,78 +394,6 @@ async def _vision_extract(db, job, question, images: list[bytes]) -> dict:
         custom_headers=model.custom_headers,
         **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
         context=_model_context(model, VISION_PURPOSE, task_id=getattr(job, "id", None)),
-    )
-    return _json_content(payload)
-
-
-def _mineru_extract(db, job, question, pdf: bytes) -> dict:
-    """逐题 PDF 交给 MinerU，再让共用的文本模型整理成统一结构。"""
-
-    import tempfile
-    from pathlib import Path
-
-    from app.pipeline.mineru_client import MinerUClient, MinerUError
-
-    client = MinerUClient()
-    try:
-        with tempfile.TemporaryDirectory(prefix="mineru-question-") as temp_dir:
-            path = Path(temp_dir) / f"{question['question_key']}.pdf"
-            path.write_bytes(pdf)
-            batch_id = _run_async(client.submit_file(path))
-            result = _run_async(client.poll_result(batch_id, Path(temp_dir) / "result"))
-            markdown = result.full_md
-    except MinerUError as exc:
-        error = ImportStageError(exc.code, exc.message, retryable=exc.retryable)
-        raise error from exc
-    if not markdown.strip():
-        raise ImportStageError(
-            "MINERU_QUESTION_EMPTY",
-            f"题目 {question['question_key']} 的 MinerU 解析结果为空",
-            retryable=True,
-        )
-    model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), purpose=TEXT_PURPOSE, images=False)
-    stage_inputs = getattr(job, "stage_inputs", None)
-    is_english = is_english_subject(stage_inputs)
-    is_physics = is_physics_subject(stage_inputs)
-    structure_kwargs = (
-        {"subject": ENGLISH_SUBJECT}
-        if is_english
-        else ({"subject": PHYSICS_SUBJECT} if is_physics else {})
-    )
-    return _run_async(_structure_text(model, markdown, job_id=job.id, **structure_kwargs))
-
-
-async def _structure_text(model, markdown: str, *, job_id=None, subject: str | None = None) -> dict:
-    """只根据该题的 MinerU 文本整理字段，缺失内容留空。"""
-
-    if subject == ENGLISH_SUBJECT:
-        instruction = build_english_pdf_text_prompt(_EXTRACT_ENGLISH_SCHEMA)
-    elif subject == PHYSICS_SUBJECT:
-        instruction = build_physics_pdf_text_prompt(_EXTRACT_PHYSICS_SCHEMA)
-    else:
-        instruction = (
-            "下面是一道题的 MinerU 文本。只根据这段文本整理内容，缺失字段留空，"
-            "不要补写，也不要引用其他题。返回 JSON："
-            + _EXTRACT_SCHEMA
-        )
-    payload = await _chat_with_transient_retry(
-        api_url=model.api_url,
-        api_key=model.api_key,
-        model=model.model_name,
-        messages=[
-            {"role": "system", "content": instruction},
-            {"role": "user", "content": markdown[: model.max_input_chars]},
-        ],
-        temperature=0,
-        top_p=1,
-        max_output_tokens=model.max_output_tokens,
-        response_format="json_object",
-        api_path=model.api_path,
-        timeout_seconds=model.timeout_seconds,
-        api_style=model.api_style,
-        custom_headers=model.custom_headers,
-        **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
-        context=_model_context(model, TEXT_PURPOSE, task_id=job_id),
     )
     return _json_content(payload)
 

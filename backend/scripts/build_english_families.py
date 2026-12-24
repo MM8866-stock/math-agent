@@ -1,15 +1,25 @@
 """从题库原形快照、OEWN 与 Wiktionary 构建最多两层的词族。"""
 
 import argparse
+import csv
 from collections import Counter, defaultdict
 import gzip
+from graphlib import TopologicalSorter
 import json
 from pathlib import Path
 import random
 import re
 import sys
 
-from scripts.build_english_curriculum import EXCLUSIONS, ROOT, affix, lexical_links
+from scripts.build_english_curriculum import (
+    ALTERNATIONS,
+    NEGATIVE,
+    PREFIXES,
+    EXCLUSIONS,
+    ROOT,
+    affix,
+    lexical_links,
+)
 from app.services.questions.english_curriculum import LEVEL_LABELS, curriculum_level
 
 BLOCKED = {
@@ -111,101 +121,109 @@ TEMPLATES = {
     "prefix": "prefix",
     "con": "confix",
     "confix": "confix",
+    "surf": "surf",
 }
 
 
 def wiki_links(entry):
+    """保留模板原名与外层类型。仅消费英语词头，空参数不能由词缀补猜。"""
     word = entry["word"]
     for template in entry.get("etymology_templates", []):
         args = template.get("args", {})
-        if args.get("1") != "en":
-            continue
-        name = template["name"]
+        outer = template["name"]
+        name = outer
         start = 2
-        if name == "ety":
+        if outer == "surf" and args.get("1", "").startswith("+"):
+            if args.get("2") != "en":
+                continue
+            name = args["1"][1:]
+            start = 3
+        elif args.get("1") != "en":
+            continue
+        elif outer == "ety":
             name = args.get("2", "").removeprefix(":")
             start = 3
         parts = [
-            args[str(i)].split("<")[0]
+            args.get(str(i), "").split("<", 1)[0].strip()
             for i in range(start, start + 4)
-            if str(i) in args
         ]
-        if name in TEMPLATES and len(parts) >= 2:
+        if name in TEMPLATES:
             kind = TEMPLATES[name]
-            roots = {
-                "prefix": parts[1:2],
-                "suffix": parts[:1],
-                "confix": parts[1:2],
-            }.get(kind, parts)
-            for root in roots:
+            if not parts[0] or not parts[1]:
+                continue
+            roots = {"prefix": [1], "suffix": [0], "confix": [1]}.get(
+                kind, range(len(parts))
+            )
+            for i in roots:
+                root = parts[i]
+                if args.get(f"lang{i + 1}", "en") != "en":
+                    continue
                 if re.fullmatch("[a-z]+(?:-[a-z]+)*", root):
-                    yield word, root, TEMPLATES[name]
-        elif name in {"der", "derived"} and len(parts) == 2 and parts[0] == "en":
-            yield word, parts[1], "derived"
-    for sense in entry.get("senses", []):
-        for ref in sense.get("form_of", []):
+                    yield word, root, outer if outer == name else f"{outer}:{name}"
+        elif name in {"der", "derived"} and parts[0] == "en" and parts[1]:
+            yield word, parts[1], name
+    for section in [entry, *entry.get("senses", [])]:
+        for ref in section.get("form_of", []):
             yield word, ref["word"], "form-of"
-    for ref in entry.get("derived", []):
-        yield ref["word"], word, "derived"
+        for field in ("derived", "related"):
+            for ref in section.get(field, []):
+                yield ref["word"], word, field
 
 
 def wiki_stream(directory, words):
     for pos in ("adv", "adj", "verb", "noun"):
         with (directory / f"{pos}.jsonl").open("rb") as stream:
             for line in stream:
-                if (
-                    b'"etymology_templates"' not in line
-                    and b'"form_of"' not in line
-                    and b'"derived"' not in line
-                ):
-                    continue
                 entry = json.loads(line)
                 if entry["word"] in words:
                     yield from wiki_links(entry)
 
 
 def spelling(root, word, relation):
-    marker = affix(root, word, relation)
-    if marker or relation == "antonym":
-        return marker
-    for ending in ("ing", "ed", "ent", "ant", "ency", "ancy", "y", "ic", "ian", "ish"):
-        if not word.endswith(ending):
-            continue
-        stem = word[: -len(ending)]
-        if (
-            stem == root
-            or (root.endswith("e") and stem == root[:-1])
-            or (root.endswith("y") and stem == root[:-1] + "i")
-            or (
-                re.search(r"[^aeiou][aeiou][b-df-hj-np-tv-z]$", root)
-                and stem == root + root[-1]
-            )
-        ):
-            return "-" + ending
-    return None
+    return affix(root, word, relation, family=True)
 
 
-def candidates(words, wn, wiki):
+def related_alternation(root, word):
+    # 排除普通追加、任意去 e 等弱证据（例如 police / policy）。
+    for old in ("ant", "ent", "y", "ce"):
+        stem = root[: -len(old)]
+        if len(stem) >= 4 and root.endswith(old) and not root.endswith("ify"):
+            return any(word == stem + suffix for suffix in ALTERNATIONS[old])
+    return False
+
+
+def candidates(words, wn, wiki, observed=None):
     edges = defaultdict(lambda: defaultdict(dict))
-    for left, right, rel, source, target in wn:
-        if left not in words or right not in words or left == right:
-            continue
-        for word, root in ((left, right), (right, left)):
-            if rel == "pertainym" and word != left:
-                continue
-            marker = spelling(root, word, rel)
-            if marker:
-                evidence = (rel, marker, source, target)
-                pair = edges[word][root]
-                pair["wordnet"] = min(evidence, pair.get("wordnet", evidence))
-    for word, root, rel in wiki:
+
+    def priority(proof):
+        # 同源保留最具体的模板类型，词义 ID 作稳定决胜。
+        return (
+            proof[0] in ("related", "derived", "form-of"),
+            proof[0] == "related",
+            proof,
+        )
+
+    def consider(word, root, source, rel, ids=()):
         if root not in words or word not in words or word == root:
-            continue
-        marker = spelling(root, word, "derivation")
+            return
+        if observed is not None:
+            observed[tuple(sorted((word, root)))].add(source + ":" + rel)
+        marker = spelling(root, word, rel if source == "wordnet" else "derivation")
+        # related 本身不指定方向。仅接受具有专门词尾交替且保留长词干的关系。
+        if rel == "related" and not related_alternation(root, word):
+            return
         if marker:
-            evidence = (rel, marker)
+            proof = (rel, marker, *ids)
             pair = edges[word][root]
-            pair["wiktionary"] = min(evidence, pair.get("wiktionary", evidence))
+            if source not in pair or priority(proof) < priority(pair[source]):
+                pair[source] = proof
+
+    for left, right, rel, source, target in wn:
+        consider(left, right, "wordnet", rel, (source, target))
+        if rel != "pertainym":
+            consider(right, left, "wordnet", rel, (source, target))
+    for word, root, rel in wiki:
+        consider(word, root, "wiktionary", rel)
     return edges
 
 
@@ -215,13 +233,23 @@ def compile_families(words, edges):
     ambiguous = {}
     conflicts = {}
     capped = {}
-    # 等长变化只可能为 -le → -ly。先处理父节点，再确定子节点的深度。
-    for word in sorted(edges, key=lambda w: (len(w), w.endswith("ly"), w)):
+    # 等长词尾变化不能按长度或字母序推断亲缘；每个候选父节点均先定族。
+    dependencies = {
+        w: sorted(r for r in edges[w] if (w, r) not in BLOCKED) for w in sorted(edges)
+    }
+    for word in TopologicalSorter(dependencies).static_order():
+        if word not in edges:
+            continue
         options = edges[word]
         valid = []
         for root in sorted(options):
+            head = links.get(root, {}).get("head", root)
             if (word, root) in BLOCKED:
                 excluded[word + " ← " + root] = BLOCKED[word, root]
+            elif (word, head) in BLOCKED:
+                excluded[word + " ← " + root] = (
+                    f"经 {root} 将归到 {head}，" + BLOCKED[word, head]
+                )
             elif links.get(root, {}).get("depth") == 2:
                 capped.setdefault(word, []).append(root)
             else:
@@ -280,9 +308,119 @@ def compile_families(words, edges):
     return links, report
 
 
+GOLD = ROOT / "backend/tests/fixtures/english_family_gold.csv"
+
+
+def evaluate(words, links, path=GOLD):
+    """只在最终词族上评分，不把未收录端点计为反例命中成功。"""
+    report = {}
+    with path.open(encoding="utf-8") as f:
+        pairs = list(csv.DictReader(f))
+    for expected in ("positive", "negative"):
+        cases = [(p["word"], p["root"]) for p in pairs if p["expected"] == expected]
+        missing = [(w, r) for w, r in cases if not {w, r} <= words]
+        valid = [(w, r) for w, r in cases if {w, r} <= words]
+        matched = [
+            (w, r)
+            for w, r in valid
+            if links.get(w, {}).get("head", w) == links.get(r, {}).get("head", r)
+        ]
+        report[expected] = dict(
+            total=len(valid),
+            matched=len(matched),
+            missing=missing,
+            errors=[p for p in valid if (p in matched) != (expected == "positive")],
+        )
+    for key, group in (("recall", "positive"), ("false_link_rate", "negative")):
+        counts = report[group]
+        report[key] = counts["matched"] / counts["total"] if counts["total"] else None
+    return report
+
+
+def residuals(words, frequencies, observed, edges, links, report):
+    """审计不反向参与择根。双向词义证据按无序词对去重。"""
+    rejected = defaultdict(list)
+    for (a, b), proofs in sorted(observed.items()):
+        pair = None
+        for w, r in ((a, b), (b, a)):
+            if r in edges.get(w, {}):
+                pair = w, r
+                break
+        if pair:
+            w, r = pair
+            if links.get(w, {}).get("root") == r:
+                continue
+            if (key := f"{w} ← {r}") in report["excluded"]:
+                reason = "显式剔除"
+                conclusion = report["excluded"][key]
+            elif r in report["capped"].get(w, []):
+                reason = "超过两层"
+                conclusion = "保留词典关系，第三层不归并"
+            else:
+                reason = "多根择优"
+                conclusion = "直接根已选 " + links[w]["root"]
+        else:
+            w, r = sorted((a, b), key=lambda x: (-len(x), x))
+            if proofs == {"wiktionary:related"}:
+                reason = "仅相关词"
+                conclusion = "缺少合格的定向交替，不以宽泛相关词直接归并"
+            elif proofs - {"wiktionary:related"} == {"wordnet:antonym"}:
+                reason = "反义非否定派生"
+                conclusion = "不符合否定前缀，不建立派生边"
+            elif links.get(a, {}).get("head", a) == links.get(b, {}).get("head", b):
+                reason = "已间接同族"
+                conclusion = "已有路径，不另建直接边"
+            elif any(
+                w == r + other or w == other + r
+                for other in (w[len(r) :], w[: -len(r)])
+                if other in words and len(other) >= 2
+            ):
+                reason = "疑似复合词"
+                conclusion = "剩余部分也是独立词，无合格词缀，不拆复合词"
+            else:
+                reason = "无合格形态或方向"
+                conclusion = "词典关联未通过有向交替规则，不据此推断直接派生"
+        rejected[reason].append([w, r, ", ".join(sorted(proofs)), conclusion])
+    # 形态枚举与实际校验共用同一函数。枚举同首字母及去前缀后的根。
+    roots = defaultdict(list)
+    for root in words:
+        roots[root[0]].append(root)
+    no_evidence = []
+    if frequencies:
+        for word in sorted(words, key=lambda w: (-frequencies[w], w)):
+            possible = set(roots[word[0]])
+            for prefix in (*NEGATIVE, *PREFIXES):
+                if word.startswith(prefix):
+                    possible.add(word[len(prefix) :].lstrip("-"))
+            for root in sorted(possible, key=lambda r: (-frequencies.get(r, 0), r)):
+                if (
+                    root not in words
+                    or root == word
+                    or tuple(sorted((word, root))) in observed
+                ):
+                    continue
+                marker = spelling(root, word, "derivation")
+                if marker:
+                    no_evidence.append([word, root, frequencies[word], marker])
+                    if len(no_evidence) == 100:
+                        break
+            if len(no_evidence) == 100:
+                break
+    return dict(
+        rejected=rejected,
+        no_evidence=no_evidence,
+        rejection_counts={k: len(v) for k, v in rejected.items()},
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lemmas", type=Path, required=True)
+    parser.add_argument(
+        "--lemmas",
+        type=Path,
+        required=True,
+        help="每行 lemma 和总次数，省略次数时不输出高频无证据候选",
+    )
     parser.add_argument("--wordnet", type=Path, required=True)
     parser.add_argument(
         "--wiki", type=Path, default=ROOT / ".runtime/sources/english-families"
@@ -293,10 +431,24 @@ def main():
         default=ROOT / "backend/app/data/english/word_families.json",
     )
     args = parser.parse_args()
-    words = set(args.lemmas.read_text().splitlines())
+    words = set()
+    frequencies = {}
+    for line in args.lemmas.read_text(encoding="utf-8").splitlines():
+        word, *counts = line.split()
+        words.add(word)
+        if counts:
+            frequencies[word] = int(counts[0])
+    if frequencies and set(frequencies) != words:
+        raise ValueError("有频次时每个原形都必须提供频次")
+    observed = defaultdict(set)
     with gzip.open(args.wordnet, "rb") as stream:
-        edges = candidates(words, lexical_links(stream), wiki_stream(args.wiki, words))
+        edges = candidates(
+            words, lexical_links(stream), wiki_stream(args.wiki, words), observed
+        )
     data, report = compile_families(words, edges)
+    report["evaluation"] = evaluate(words, data)
+    report["observed_pairs"] = len(observed)
+    report.update(residuals(words, frequencies, observed, edges, data, report))
     if not data or not report["wiki_sample"]:
         raise ValueError("缺少可用词族证据")
     args.output.write_text(
