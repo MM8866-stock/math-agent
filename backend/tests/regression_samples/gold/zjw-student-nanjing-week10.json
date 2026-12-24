@@ -1,0 +1,288 @@
+[
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 1,
+    "question_type": "choice",
+    "solution_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "source_order": 1,
+    "stem_text": {
+      "head": "已知集合$A=\\{0,1,a^2\\}$，$B=\\{0,1,2",
+      "length": 52,
+      "sha256": "b5b6a2758ae14f9b8af7df1afccc8e29bde6c936bdb1ebb130cbb5eba6829bee"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 1,
+    "question_type": "choice",
+    "solution_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "source_order": 2,
+    "stem_text": {
+      "head": "已知$A=\\{0,1,2\\}$，$B=\\{0,1,\\sqrt",
+      "length": 66,
+      "sha256": "dcf80c74e14b8aba082296e01e18ba7ee08ef330c46e9c2d887758fe0aca0d9e"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 1,
+    "question_type": "choice",
+    "solution_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "source_order": 3,
+    "stem_text": {
+      "head": "若角$\\alpha$的终边经过函数$y=\\log_a(2x-",
+      "length": 90,
+      "sha256": "6b5b585e478f5753abef184600a4d5c1db8da935cad25b3998ef74e382047b07"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 1,
+    "question_type": "choice",
+    "solution_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "source_order": 4,
+    "stem_text": {
+      "head": "命题“$\\exists-1\\leqx\\leq3,x^2-a\\",
+      "length": 53,
+      "sha256": "8b09ca2a2ad392669f5341823faad6555bdfd6a60a417cb2c042f5539d83d28d"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 1,
+    "question_type": "choice",
+    "solution_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "source_order": 5,
+    "stem_text": {
+      "head": "设$a=0.2^{0.5}$，$b=0.5^{0.2}$，$",
+      "length": 49,
+      "sha256": "b04af8dbaa81afa2608ce9ebe1bc3deedb57c5e03dc3cb139cff226a2d1cfab1"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 1,
+    "question_type": "choice",
+    "solution_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "source_order": 6,
+    "stem_text": {
+      "head": "若定义在$\\mathbf{R}$的奇函数$f(x)$在$(0",
+      "length": 84,
+      "sha256": "2dc5e06f9a6772ce37fd99416254e612f0896cb37947dec78e8de2fbdbf0dc7b"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 1,
+    "question_type": "choice",
+    "solution_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "source_order": 7,
+    "stem_text": {
+      "head": "下列结论正确的是（）",
+      "length": 10,
+      "sha256": "4eaf8387c1dab477755e8bdb4404666506b9b59bf4dfc49c84c5e21511662571"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 1,
+    "question_type": "choice",
+    "solution_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "source_order": 8,
+    "stem_text": {
+      "head": "已知正数$a,b$满足$a+b=2$，则（）",
+      "length": 22,
+      "sha256": "f5576f71f31147d98f02b2ac376c7e8a0b9d0e816a787bcad4fa969dbe533a3d"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "source_order": 9,
+    "stem_text": {
+      "head": "求值：$2^{1+\\log_{\\sqrt{2}}\\sqrt{",
+      "length": 42,
+      "sha256": "97253e53a050b202c1b29afb0e68a3353b969cd42bea5f0ccc56c694e8ae973f"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "source_order": 10,
+    "stem_text": {
+      "head": "若方程$5-\\lnx=2x$的解所在区间为$(k-1,k)$",
+      "length": 66,
+      "sha256": "471847c9fd5cf9e76f6b315b6a5c511a43b913fea386dcf0a4c161c0447a63cf"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "source_order": 11,
+    "stem_text": {
+      "head": "已知函数$f(x)=\\left|\\ln\\left(\\sqrt",
+      "length": 84,
+      "sha256": "de7dae24829f35a9a5b20d1b0596501d548720a2ba7d807b93d576e68fd51ed0"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "source_order": 12,
+    "stem_text": {
+      "head": "（1）已知$\\sin(\\pi-\\alpha)+\\sin\\le",
+      "length": 253,
+      "sha256": "623db6763b7d573b41e60c0418c9e6124f20d7aa057220d6cc718afa40b3924a"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "source_order": 13,
+    "stem_text": {
+      "head": "已知函数$f(x)=\\frac{a\\cdot2^x-1}{2",
+      "length": 224,
+      "sha256": "f725891ff91fa81109d32e726df0cec96dc85b1c57a6d1ea7dc5a67aee336a08"
+    },
+    "verified": true
+  }
+]

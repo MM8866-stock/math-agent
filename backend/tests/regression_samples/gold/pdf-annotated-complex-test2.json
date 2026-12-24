@@ -1,0 +1,398 @@
+[
+  {
+    "answer_text": {
+      "head": "1",
+      "length": 1,
+      "sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "$z=\\frac{i^{2023}}{1-i}=\\frac{",
+      "length": 126,
+      "sha256": "d6ae3838b63e4797a8e2f7116e116df5af4a3ff93cfc694303c38a2d58cec68b"
+    },
+    "source_order": 1,
+    "stem_text": {
+      "head": "若$z=\\frac{\\mathrm{i}^{2023}}{1",
+      "length": 63,
+      "sha256": "5a5b4c94979c15908532fd107c330251cd61e8166d1b101a1664e2370c2f4814"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "2-i",
+      "length": 3,
+      "sha256": "7816a1bbbb7dac23d025aedd74a02ff2c76ad8b93abcbf014f5e5be04bdbc023"
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "由$\\frac{x}{1+i}=1-yi$，得$\\frac{",
+      "length": 225,
+      "sha256": "e38648ae096ee916395ebd994c9872916dd3c8460d68f2138821493b11d8e98f"
+    },
+    "source_order": 2,
+    "stem_text": {
+      "head": "已知$\\frac{x}{1+\\mathrm{i}}=1-y\\",
+      "length": 85,
+      "sha256": "e2a07302b9ed9515adfaaff01b5b8c68da11820f9ff0c8742e830844b5bf263a"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "$\\sqrt{5}$",
+      "length": 10,
+      "sha256": "16210e1060b043152b1f9b6e103340d1ceb80bddda8fcdeb6de6038aff384467"
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "$\\becausez=1-3i,\\therefore\\ove",
+      "length": 190,
+      "sha256": "bdebad45f8485083906964c1d7628e1c543828fa946a01f06c7b6ae105778ef9"
+    },
+    "source_order": 3,
+    "stem_text": {
+      "head": "已知z=1-3i，则$|\\overline{z}-i|=$_",
+      "length": 34,
+      "sha256": "aff8ed225170ae478c97507622d740464a74e8de5c54f3139e482fb2cea14339"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "$6+2\\mathrm{i}$",
+      "length": 15,
+      "sha256": "604c562c6793da0178ab3b48f08ed1c2945056aab8ffa73e4933d7827eadaecc"
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "因为z=2-i，所以$z(\\overline{z}+i)=(",
+      "length": 47,
+      "sha256": "268c5017d93ae256e1e91a7ecca25502e447b42a97ef35e46ec483aa8159bba9"
+    },
+    "source_order": 4,
+    "stem_text": {
+      "head": "已知z=2-i，则$z(\\overline{z}+i)$等于",
+      "length": 34,
+      "sha256": "d62a7dc2b920c1793acec34ed6b1daa5cce6d8153822b464f15c9405228ea361"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "$\\frac{3}{5}$;",
+      "length": 14,
+      "sha256": "f4b2e0573be412de7203c91c049e1b4a5c99eb32ec2a72af4f0cd42091762f6d"
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "$\\overline{z}\\cdot(1+2i)=1-i,$",
+      "length": 309,
+      "sha256": "d06f5722b3c70828955a1a8a5a8b1e7c969545ad54c167b2d6f5d2303bea329b"
+    },
+    "source_order": 5,
+    "stem_text": {
+      "head": "若复数$z$的共轭复数为$\\overline{z}$且满足$",
+      "length": 73,
+      "sha256": "e1117dee45d9c20796e1455cd04545b3468c207d8cac53723c41948764e437b6"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "-i",
+      "length": 2,
+      "sha256": "444c8974fcf3d4d990db382d0a6ed1d69ffc4caa10da28afd7ab561fd7f27ced"
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "∵z为纯虚数，∴$\\left\\{\\begin{aligned",
+      "length": 339,
+      "sha256": "cd64745c6c755490c5ef82b1d93888b9aae14680e2352274801d49c9f8089ecd"
+    },
+    "source_order": 6,
+    "stem_text": {
+      "head": "若$z=(a-\\sqrt{2})+ai$为纯虚数，其中$a\\",
+      "length": 64,
+      "sha256": "845797c22ae515b97f77e878454a04edbbee44fde811ad57d06a1870e6dc2056"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "13",
+      "length": 2,
+      "sha256": "3fdba35f04dc8c462986c992bcf875546257113072a909c162f7e470e581e278"
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "设方程的另外一根为x，则$x+2-3i=4$，故$x=2+3",
+      "length": 56,
+      "sha256": "eb72c194d31cf6c3070572b11f27f04e15e0d4ae939f5b9095ba9ef4cd285722"
+    },
+    "source_order": 7,
+    "stem_text": {
+      "head": "若2-3i是方程$x^{2}-4x+a=0(a\\in\\mat",
+      "length": 51,
+      "sha256": "73531009df6a73973288ea65cb3bda883051579c8a123f14444e783870c91766"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "$6\\sqrt{2}$",
+      "length": 11,
+      "sha256": "afbcdc7d2071528165e414d05ec5593ff2ef17aedfe627797f4fa2a4730e9830"
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "$z=\\mathrm{i}+\\mathrm{i}^{2022",
+      "length": 134,
+      "sha256": "b17cbd8a1b7598b77433be5644dd41df8fab90546387b4034c69b70428f8f5e6"
+    },
+    "source_order": 8,
+    "stem_text": {
+      "head": "若复数$z=\\mathrm{i}+\\mathrm{i}^{2",
+      "length": 68,
+      "sha256": "1f25f4dfe658e882a252c8fba191d073498d0457aacdd2e775b4558daf201e48"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "5－5i",
+      "length": 4,
+      "sha256": "12e15ecea7ee52479ce9c1e7e0bda71196fade4debb1cab252668dfa0121a8d5"
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "∵向量$\\overrightarrow{OA}$，$\\ove",
+      "length": 236,
+      "sha256": "5d90fa57831acb5025b3f3d2de1f8c14d41508215a88b1bd642151908c57f8ce"
+    },
+    "source_order": 9,
+    "stem_text": {
+      "head": "设O是坐标原点，向量$\\overrightarrow{OA}",
+      "length": 110,
+      "sha256": "c3dace934dd2cff27951b9a33690d9a61fa46171194c9b25162ab3e9e226f452"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "①③④；",
+      "length": 4,
+      "sha256": "21c1b349745fbeacb3abacf85a068b30734d41ed8b79899afe7f9015a2765abb"
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "对于①，设$z=a+b\\mathrm{i}(a,b\\in\\m",
+      "length": 499,
+      "sha256": "2e548747ce6b7c11798b70df3b454f400c9737d8ea7aa884ba30aaea042af1c3"
+    },
+    "source_order": 10,
+    "stem_text": {
+      "head": "设z为复数，则下列命题中正确的序号是____①$|z|^{2",
+      "length": 114,
+      "sha256": "bd84bcb96713b954539a4a63dab4b249a1f2dabfa98c642aec8be2b6a78f38a6"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "A",
+      "length": 1,
+      "sha256": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd"
+    },
+    "figures": 0,
+    "options": 1,
+    "question_type": "choice",
+    "solution_text": {
+      "head": "$\\frac{2-\\mathrm{i}}{1-3\\mathr",
+      "length": 188,
+      "sha256": "176c5d6b764ec3ca83f173f510509630360955f543e4ced667902d2bbdc116fa"
+    },
+    "source_order": 11,
+    "stem_text": {
+      "head": "复数$\\frac{2-i}{1-3i}$在复平面内对应的点所",
+      "length": 37,
+      "sha256": "e279e258fca80b8041cb4d4d1aaa74fd229e69f9e2322fedd49cae933af6498c"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "A",
+      "length": 1,
+      "sha256": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd"
+    },
+    "figures": 0,
+    "options": 1,
+    "question_type": "choice",
+    "solution_text": {
+      "head": "i是虚数单位，则$i^{2}=-1$，“a=i”是“$a^{",
+      "length": 119,
+      "sha256": "63969f208519b77dbb14d99857975cf694444143cd85e270a5a960e36f0d94d4"
+    },
+    "source_order": 12,
+    "stem_text": {
+      "head": "已知i是虚数单位，则“a=i”是“$a^{2}=-1$”的(",
+      "length": 31,
+      "sha256": "648adec1fe28ad165c64908ca97face2f05be1a18e355fe828e38f19dee8953d"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "A",
+      "length": 1,
+      "sha256": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd"
+    },
+    "figures": 0,
+    "options": 1,
+    "question_type": "choice",
+    "solution_text": {
+      "head": "$\\becausez_{1}=3-\\mathrm{i},z_",
+      "length": 119,
+      "sha256": "1944a9a2cecef4c0ff461c9df4712bb8dcb45b10b93f377ecb02df5a36c236b5"
+    },
+    "source_order": 13,
+    "stem_text": {
+      "head": "设复数$z_{1}$，$z_{2}$在复平面内的对应点关于虚",
+      "length": 72,
+      "sha256": "71411a7e8f2d5a7251a9751eb3080c52f6842d121f93b1b9462c8cf8c10bdb8f"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "B",
+      "length": 1,
+      "sha256": "df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c"
+    },
+    "figures": 0,
+    "options": 1,
+    "question_type": "choice",
+    "solution_text": {
+      "head": "令$z=x+yi(x,y\\inR)$,则由题意有$(x-1)",
+      "length": 117,
+      "sha256": "c9fb5397cedad574a8a452669f01b248c4a1fca55b5c337406c866d136c94894"
+    },
+    "source_order": 14,
+    "stem_text": {
+      "head": "已知复数z满足$|z-1-i|\\leq1$，则$|z|$的最",
+      "length": 35,
+      "sha256": "2feb9f9fe9ba41dfa906db916d1a01ff25e99140170c9fe434d4acc098627c0b"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "（1）∵(1+i)z=3+i，∴$z=\\frac{3+i}{",
+      "length": 202,
+      "sha256": "43a4f28fd40f863e9aed3147947628756122c912f18ef2e07185531022882a0d"
+    },
+    "source_order": 15,
+    "stem_text": {
+      "head": "（本题8分）已知复数z满足$(1+i)z=3+i$.（1）求",
+      "length": 75,
+      "sha256": "e761dd6ccdf7742fbe495ca406a67afb20bfc29561f12061245a56eb752bb180"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "由题意，得$(a+3)+(b^2-1)\\mathrm{i}=",
+      "length": 217,
+      "sha256": "e64f71b797029e8bcffa4c502c855038eec28f652449fefb098e558a9bf62dfb"
+    },
+    "source_order": 16,
+    "stem_text": {
+      "head": "（本题10分）已知集合$M=\\{(a+3)+(b^2-1)\\",
+      "length": 125,
+      "sha256": "96cd3e2e7cf30291b1c2689a46cccfd5afb6ba2a3710024de45898058f7e2fe2"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "（1）$z_{1}z_{2}=11+2i,\\quad\\ove",
+      "length": 141,
+      "sha256": "84916bb9bb84792ff012cdcd17520312ba6a09d5a833d92332d1bf48be8cd857"
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "【解析】（1）根据$z_{1}=1+2\\mathrm{i},",
+      "length": 1123,
+      "sha256": "856e5e4cd2824d64334196b229de870ca275447aec3ae559403e4c6c7fe3aded"
+    },
+    "source_order": 17,
+    "stem_text": {
+      "head": "（本题满分12分）在复平面内复数$z_{1},z_{2}$所",
+      "length": 377,
+      "sha256": "cdf480e1878eb763a977a3aaa58a51089eb1f10ef7a5d932335567bb2b65dd63"
+    },
+    "verified": true
+  },
+  {
+    "answer_text": {
+      "head": "",
+      "length": 0,
+      "sha256": ""
+    },
+    "figures": 0,
+    "options": 0,
+    "question_type": "subjective",
+    "solution_text": {
+      "head": "【提示】（1）取复平面上的圆$\\{z\\|z-2|=2\\}$，",
+      "length": 1719,
+      "sha256": "0a2245df63a43e2d2eefd1c51667b20c5e4fef1b3be288294ad70d5fdc077bf1"
+    },
+    "source_order": 18,
+    "stem_text": {
+      "head": "（本题满分14分）设M是由复数组成的集合，对M的一个子集A，",
+      "length": 361,
+      "sha256": "6615af278dfe689792a918e97e5a477595327de56b39bc6d25d3dc779a18123e"
+    },
+    "verified": false
+  }
+]

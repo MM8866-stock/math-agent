@@ -1,0 +1,32 @@
+[
+  {
+    "id": "zjw-student-nanjing-week10",
+    "kind": "zjw", "edition": "student", "subject": "math",
+    "url": "https://zujuan.xkw.com/11p2913712.html",
+    "expected_questions": 13,
+    "covers": "组卷网不带解析：选择与解答混合，含公式，无配图"
+  },
+  {
+    "id": "zjw-annotated-xiamen-week4",
+    "kind": "zjw", "edition": "annotated", "subject": "math",
+    "url": "https://zujuan.xkw.com/11p2954382.html",
+    "expected_questions": 13,
+    "covers": "组卷网带解析：解析配图定位、答案与解析分界（第 11 题）"
+  },
+  {
+    "id": "pdf-student-vectors-test1",
+    "kind": "pdf", "edition": "student", "subject": "math",
+    "path": "高中讲义/学生版/必修二/平面向量/3、平面向量的综合应用/自测（1）《第8章 平面向量》章节测试（60分钟）（原卷版）.pdf",
+    "sha256": "d13d15ccdfaebc18bb4f2512d750c8ca9b77d1054a2105273321a337f45736db",
+    "expected_questions": 18,
+    "covers": "PDF 原卷版：向量符号、题干配图"
+  },
+  {
+    "id": "pdf-annotated-complex-test2",
+    "kind": "pdf", "edition": "annotated", "subject": "math",
+    "path": "高中讲义/教师版/必修二/复数/自测（2）《第9章 复数》章节测试（60分钟）（解析版）.pdf",
+    "sha256": "ed4b15972dd9c930eddb7849a860adbe1ace7864e2ec272e0dbc307fd314769f",
+    "expected_questions": 18,
+    "covers": "PDF 解析版：共轭上划线常被 MinerU 丢失、末题跨页（第 18 题待人工）"
+  }
+]
