@@ -12,7 +12,14 @@ from app.models.english_vocabulary import (
     EnglishWordOccurrence,
 )
 from app.services.questions.english_families import family_index
-from scripts.build_english_families import candidates, compile_families, wiki_links
+from scripts.build_english_families import (
+    candidates,
+    compile_families,
+    wiki_links,
+    evaluate,
+    GOLD,
+    residuals,
+)
 from tests.test_english_ranking import BASE, get, ranked  # noqa: F401
 
 
@@ -32,7 +39,7 @@ def test_wiki_evidence_and_two_hops():
     wiki = list(wiki_links({"word": "sustainably", "etymology_templates": templates}))
     assert wiki == [
         ("sustainably", "sustainable", "suffix"),
-        ("sustainably", "sustainable", "affix"),
+        ("sustainably", "sustainable", "ety:af"),
     ]
     words = {
         "sustainably",
@@ -219,3 +226,115 @@ async def test_single_member_families_equal_cli_and_page_order(client, capsys):
             "curriculum_level",
         ):
             assert family[field] == word[field]
+
+
+@pytest.mark.parametrize(
+    ("name", "parts", "root", "label"),
+    [
+        ("af", ["en", "strength", "-en"], "strength", "af"),
+        ("affix", ["en", "un-", "happy"], "happy", "affix"),
+        ("pre", ["en", "un", "happy"], "happy", "pre"),
+        ("prefix", ["en", "un", "happy"], "happy", "prefix"),
+        ("con", ["en", "en", "light", "en"], "light", "con"),
+        ("confix", ["en", "en", "light", "en"], "light", "confix"),
+        ("surf", ["en", "history", "-ical"], "history", "surf"),
+        ("surf", ["+suf", "en", "nature", "al"], "nature", "surf:suf"),
+        (
+            "ety",
+            ["en", ":af", "psychology<alt:psycholog(y)>", "-ist"],
+            "psychology",
+            "ety:af",
+        ),
+        ("ety", ["en", ":pre", "dis-", "agree"], "agree", "ety:pre"),
+        ("ety", ["en", ":suf", "weak", "-en<id:inchoative>"], "weak", "ety:suf"),
+        ("suf", ["en", "science", "-ist"], "science", "suf"),
+    ],
+)
+def test_template_direction(name, parts, root, label):
+    args = {str(i): v for i, v in enumerate(parts, 1)}
+    entry = {"word": "example", "etymology_templates": [{"name": name, "args": args}]}
+    assert list(wiki_links(entry)) == [("example", root, label)]
+
+
+def test_no_reconstructed_empty_root_or_foreign_borrowing():
+    entry = {
+        "word": "scientist",
+        "etymology_templates": [
+            {"name": "suf", "args": {"1": "en", "2": "", "3": "-ist"}},
+            {"name": "ety", "args": {"1": "en", "2": ":bor", "3": "la:scientia"}},
+            {
+                "name": "suf",
+                "args": {"1": "en", "2": "science", "3": "ist", "lang1": "la"},
+            },
+            {"name": "af", "args": {"1": "la", "2": "science", "3": "ist"}},
+        ],
+    }
+    assert not list(wiki_links(entry))
+    reverse = {"word": "science", "senses": [{"derived": [{"word": "scientist"}]}]}
+    assert list(wiki_links(reverse)) == [("scientist", "science", "derived")]
+
+
+def test_audit_and_spelling_never_create_edges():
+    from collections import defaultdict
+
+    words = {"study", "stud", "policy", "police", "natural", "nature", "flower", "flow"}
+    observed = defaultdict(set)
+    edges = candidates(
+        words,
+        [],
+        [
+            ("policy", "police", "related"),
+            ("flower", "flow", "af"),
+            ("natural", "nature", "surf"),
+        ],
+        observed,
+    )
+    links, report = compile_families(words, edges)
+    assert set(links) == {"natural"}
+    audit = residuals(words, {w: 1 for w in words}, observed, edges, links, report)
+    assert audit["rejection_counts"] == {"显式剔除": 1, "仅相关词": 1}
+    assert ["study", "stud", 1, "-y"] in audit["no_evidence"]
+    assert len(links) + sum(audit["rejection_counts"].values()) == len(observed)
+
+
+def test_same_length_parent_must_be_processed_first():
+    edges = {
+        "specialist": {"specialize": {"wordnet": ("derivation", "-st")}},
+        "specialize": {"special": {"wiktionary": ("af", "-ize")}},
+    }
+    links, _ = compile_families({"specialist", "specialize", "special"}, edges)
+    assert links["specialist"]["head"] == "special"
+    assert links["specialist"]["depth"] == 2
+
+
+def test_benchmark_and_required_family_roots():
+    links = family_index()[0]
+    with GOLD.open(encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == len({(r["word"], r["root"]) for r in rows})
+    words = {r[k] for r in rows for k in ("word", "root")}
+    result = evaluate(words, links)
+    assert result["positive"]["total"] >= 200 and result["negative"]["total"] >= 50
+    assert result["recall"] >= 0.95 and result["false_link_rate"] == 0
+    assert evaluate(set(), links)["false_link_rate"] is None
+    for root, members in {
+        "nature": ["natural"],
+        "important": ["importance"],
+        "economy": ["economic"],
+        "intelligent": ["intelligence"],
+        "distant": ["distance"],
+        "psychology": ["psychological", "psychologist"],
+        "technology": ["technological"],
+        "history": ["historical"],
+        "strength": ["strengthen"],
+        "weak": ["weaken"],
+        "academy": ["academic"],
+        "expense": ["expensive"],
+        "evident": ["evidence"],
+        "science": ["scientist", "scientific"],
+    }.items():
+        for word in members:
+            assert links[word]["root"] == root
+    assert links["natural"]["evidence"]["wiktionary"][0] == "surf:suf"
+    assert links["psychologist"]["evidence"]["wiktionary"][0] == "ety:af"
+    assert links["scientific"]["evidence"]["wiktionary"][0] == "derived"

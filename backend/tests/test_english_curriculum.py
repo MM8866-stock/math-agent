@@ -213,3 +213,33 @@ def test_negative_prefix_exceptions_and_direct_level_priority():
     result = derive(levels, links)
     assert set(result) == {"reader", "teacher"}
     assert result["reader"]["level"] == "primary"
+
+
+@pytest.mark.parametrize(
+    ("root", "word"),
+    [
+        ("important", "importance"),
+        ("intelligent", "intelligence"),
+        ("distant", "distance"),
+        ("evident", "evidence"),
+        ("economy", "economic"),
+        ("technology", "technological"),
+        ("psychology", "psychologist"),
+        ("science", "scientist"),
+        ("science", "scientific"),
+        ("strength", "strengthen"),
+        ("sustainable", "sustainability"),
+        ("possible", "possibility"),
+        ("educate", "education"),
+        ("identify", "identification"),
+        ("organize", "organization"),
+        ("curious", "curiosity"),
+        ("basic", "basically"),
+        ("natural", "naturally"),
+        ("history", "historical"),
+        ("weaken", "weakening"),
+    ],
+)
+def test_directed_alternations(root, word):
+    assert affix(root, word, "derivation", family=True)
+    assert not affix(root, word, "antonym")
