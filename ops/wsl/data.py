@@ -550,50 +550,16 @@ def subset(manifest, pids):
     return {p: manifest.get(p, {}) for p in pids}
 
 
-def adjacency(links):
-    out = {}
-    incoming = {}
-    for a, b in links:
-        out.setdefault(a, set()).add(b)
-        incoming.setdefault(b, set()).add(a)
-    return out, incoming
-
-
-def absorb(remote, local, manifests, pids, remote_adj=None):
+def absorb(remote, local, manifests, pids):
     for pid in pids:
         remote["papers"][pid] = manifests[pid]
     remote["final"] = sorted(set(remote.get("final", [])) | set(pids))
     known = set(manifests)
     edges = {tuple(edge) for edge in remote["links"]}
     for a, b in local["links"]:
-        if a in known and b in known and (a, b) not in edges:
+        if a in known and b in known:
             edges.add((a, b))
-            if remote_adj is not None:
-                remote_adj[0].setdefault(a, set()).add(b)
-                remote_adj[1].setdefault(b, set()).add(a)
     remote["links"] = [list(edge) for edge in sorted(edges)]
-
-
-def expected_edges(local_adj, remote, remote_adj, affected, group, fresh):
-    after = fresh | set(group)
-    local_out, local_in = local_adj
-    remote_out, remote_in = remote_adj
-    edges = set()
-    for pid in affected:
-        for nxt in remote_out.get(pid, ()):
-            if nxt in remote["papers"]:
-                edges.add((pid, nxt))
-        for prev in remote_in.get(pid, ()):
-            if prev in remote["papers"]:
-                edges.add((prev, pid))
-        for nxt in local_out.get(pid, ()):
-            if nxt in after:
-                edges.add((pid, nxt))
-        for prev in local_in.get(pid, ()):
-            if prev in after:
-                edges.add((prev, pid))
-    return sorted([list(edge) for edge in edges])
-
 
 def shared_edges(edges, group):
     group = set(group)
@@ -1019,9 +985,7 @@ def client(mode):
     conn, root = connect(source)
     with contextlib.closing(conn), receiver(mode) as (src, dst):
         spec, local = inventory(conn, root, mode == "audit")
-        local_adj = adjacency(local["links"])
         remote = receive(src)
-        remote_adj = adjacency(remote["links"])
         require(
             remote["schema"] == local["schema"] == SCHEMA_DIGEST,
             "unreviewed schema",
@@ -1045,7 +1009,7 @@ def client(mode):
                     state["owned"] = sorted(
                         set(state.get("owned", [])) | set(pending["group"])
                     )
-                absorb(remote, local, result, pending["group"], remote_adj)
+                absorb(remote, local, result, pending["group"])
             del state["inflight"]
             atomic(path, canonical(state))
         groups, conflicts, blocked = plan(local, remote, state, bool(approval))
@@ -1165,9 +1129,7 @@ def client(mode):
                 old=old,
                 new=new,
                 assets=assets,
-                edges=expected_edges(
-                    local_adj, remote, remote_adj, affected, group, fresh
-                ),
+                edges=shared_edges(remote["links"], affected),
                 receipt=sha(canonical([started, group, new])),
             )
             state["inflight"] = dict(
@@ -1195,7 +1157,7 @@ def client(mode):
                     state["baseline"][pid] = sha(canonical(new[pid]))
                 if TARGET == "oracle":
                     state["owned"] = sorted(set(state.get("owned", [])) | set(group))
-                absorb(remote, local, new, group, remote_adj)
+                absorb(remote, local, new, group)
                 pending_papers -= set(group)
                 fresh |= set(group)
                 summary["committed"] += len(group)

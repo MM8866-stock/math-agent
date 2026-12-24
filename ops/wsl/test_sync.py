@@ -813,7 +813,7 @@ def test_data_plan_orders_owners_before_referencers_and_groups_cycles() -> None:
         data.TARGET = previous
 
 
-def test_data_expected_edges_and_absorb_keep_pending_dependents_out() -> None:
+def test_data_absorb_keeps_pending_dependents_out() -> None:
     owner = "00000000-0000-0000-0000-000000000201"
     ref = "00000000-0000-0000-0000-000000000202"
     other = "00000000-0000-0000-0000-000000000203"
@@ -826,17 +826,10 @@ def test_data_expected_edges_and_absorb_keep_pending_dependents_out() -> None:
         "papers": {owner: {"p": "1"}, other: {"p": "1"}},
         "links": [[other, owner]],
     }
-    local_adj = data.adjacency(local["links"])
-    remote_adj = data.adjacency(remote["links"])
-    edges = data.expected_edges(
-        local_adj, remote, remote_adj, {owner, ref, other}, [ref], {owner, other}
-    )
-    assert edges == sorted([[other, owner], [ref, other], [ref, owner]])
-    data.absorb(remote, local, {owner: {"p": "1"}, ref: {"p": "1"}}, [ref], remote_adj)
+    data.absorb(remote, local, {owner: {"p": "1"}, ref: {"p": "1"}}, [ref])
     assert remote["papers"][ref] == {"p": "1"}
     assert [ref, owner] in remote["links"]
     assert [future, ref] not in remote["links"]
-    assert owner in remote_adj[0][ref]
 
 
 # ---------------------------------------------------------------------------
