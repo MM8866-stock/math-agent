@@ -749,15 +749,72 @@ def test_data_next_groups_five_paper_cap_and_rotation() -> None:
     oversized = (["08", "09", "10", "11", "12", "13"], ["08", "09", "10", "11", "12", "13"])
 
     groups = [g1, g2, g3, g4, oversized]
-    # Cursor "" -> takes g1 (2) + g2 (2) = 4; stops before g3 (2) because 4 + 2 > 5
-    picked = list(data.next_groups(groups, ""))
-    assert picked == [g1, g2]
+    picked = list(data.next_groups(groups, 5, lambda group, affected: True))
+    assert picked == [g1, g2, g4]
+    assert sum(len(g) for g, _ in picked) <= 5
 
-    # Cursor "04" -> g3 ("05" > "04") and g4 ("07" > "04") come first (2 + 1 = 3),
-    # then wraps around to g1 ("01" <= "04") (3 + 2 = 5)
-    rotated = list(data.next_groups(groups, "04"))
-    assert rotated == [g3, g4, g1]
-    assert sum(len(g) for g, _ in rotated) <= data.PAPERS_PER_RUN
+    filtered = list(data.next_groups(groups, 5, lambda group, affected: group != g2[0]))
+    assert filtered == [g1, g3, g4]
+
+
+def test_data_plan_orders_owners_before_referencers_and_groups_cycles() -> None:
+    previous = data.TARGET
+    data.TARGET = "oracle"
+    try:
+        owner = "00000000-0000-0000-0000-000000000101"
+        ref1 = "00000000-0000-0000-0000-000000000102"
+        ref2 = "00000000-0000-0000-0000-000000000103"
+        cycle_a = "00000000-0000-0000-0000-000000000104"
+        cycle_b = "00000000-0000-0000-0000-000000000105"
+        papers = {
+            pid: {"papers": "v1"}
+            for pid in (owner, ref1, ref2, cycle_a, cycle_b)
+        }
+        local = {
+            "papers": papers,
+            "final": sorted(papers),
+            "blocked": [],
+            "links": [
+                [ref1, owner],
+                [ref2, owner],
+                [cycle_a, cycle_b],
+                [cycle_b, cycle_a],
+            ],
+        }
+        remote = {"papers": {}, "final": [], "blocked": [], "links": []}
+        state = {"initialized": True, "baseline": {}, "unresolved": []}
+        groups, conflicts, blocked = data.plan(local, remote, state, adopt=False)
+        assert conflicts == {} and blocked == []
+        order = [group for group, _ in groups]
+        assert order.index([owner]) < order.index([ref1])
+        assert order.index([owner]) < order.index([ref2])
+        cycle = next(group for group in order if set(group) == {cycle_a, cycle_b})
+        assert len(cycle) == 2
+        affected = next(aff for group, aff in groups if ref1 in group)
+        assert owner in affected
+    finally:
+        data.TARGET = previous
+
+
+def test_data_expected_edges_and_absorb_keep_pending_dependents_out() -> None:
+    owner = "00000000-0000-0000-0000-000000000201"
+    ref = "00000000-0000-0000-0000-000000000202"
+    other = "00000000-0000-0000-0000-000000000203"
+    future = "00000000-0000-0000-0000-000000000204"
+    local = {
+        "papers": {owner: {"p": "1"}, ref: {"p": "1"}},
+        "links": [[ref, owner], [ref, other], [future, ref]],
+    }
+    remote = {
+        "papers": {owner: {"p": "1"}, other: {"p": "1"}},
+        "links": [[other, owner]],
+    }
+    edges = data.expected_edges(local, remote, {owner, ref, other}, [ref], {owner, other})
+    assert edges == sorted([[other, owner], [ref, other], [ref, owner]])
+    data.absorb(remote, local, {owner: {"p": "1"}, ref: {"p": "1"}}, [ref])
+    assert remote["papers"][ref] == {"p": "1"}
+    assert [ref, owner] in remote["links"]
+    assert [future, ref] not in remote["links"]
 
 
 # ---------------------------------------------------------------------------

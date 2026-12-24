@@ -8,6 +8,7 @@ import base64
 import contextlib
 import fcntl
 import hashlib
+import heapq
 import io
 import json
 import os
@@ -548,6 +549,34 @@ def subset(manifest, pids):
     return {p: manifest.get(p, {}) for p in pids}
 
 
+def absorb(remote, local, manifests, pids):
+    for pid in pids:
+        remote["papers"][pid] = manifests[pid]
+    remote["final"] = sorted(set(remote.get("final", [])) | set(pids))
+    known = set(manifests)
+    edges = {tuple(edge) for edge in remote["links"]}
+    for a, b in local["links"]:
+        if a in known and b in known:
+            edges.add((a, b))
+    remote["links"] = [list(edge) for edge in sorted(edges)]
+
+
+def expected_edges(local, remote, affected, group, fresh):
+    after = fresh | set(group)
+    edges = set()
+    for a, b in remote["links"]:
+        if (
+            (a in affected or b in affected)
+            and a in remote["papers"]
+            and b in remote["papers"]
+        ):
+            edges.add((a, b))
+    for a, b in local["links"]:
+        if (a in affected or b in affected) and a in after and b in after:
+            edges.add((a, b))
+    return sorted([list(edge) for edge in edges])
+
+
 def shared_edges(edges, group):
     group = set(group)
     return sorted([list(e) for e in edges if e[0] in group or e[1] in group])
@@ -805,6 +834,49 @@ def alias_conflicts(local, remote):
     }
 
 
+def _components(nodes, links):
+    adj = {node: set() for node in nodes}
+    reverse = {node: set() for node in nodes}
+    for a, b in links:
+        if a in adj and b in adj:
+            adj[a].add(b)
+            reverse[b].add(a)
+    seen = set()
+    order = []
+    for start in sorted(nodes):
+        if start in seen:
+            continue
+        seen.add(start)
+        stack = [(start, iter(adj[start]))]
+        while stack:
+            node, children = stack[-1]
+            for child in children:
+                if child not in seen:
+                    seen.add(child)
+                    stack.append((child, iter(adj[child])))
+                    break
+            else:
+                stack.pop()
+                order.append(node)
+    assigned = set()
+    components = []
+    for start in reversed(order):
+        if start in assigned:
+            continue
+        assigned.add(start)
+        component = []
+        todo = [start]
+        while todo:
+            node = todo.pop()
+            component.append(node)
+            for child in reverse[node]:
+                if child not in assigned:
+                    assigned.add(child)
+                    todo.append(child)
+        components.append(sorted(component))
+    return components
+
+
 def plan(local, remote, state, adopt):
     source = local["papers"]
     target = remote["papers"]
@@ -842,48 +914,62 @@ def plan(local, remote, state, adopt):
             changes.add(pid)
         else:
             conflicts[pid] = "initial_difference"
-    # Connect changed owners only. Unchanged referenced owners must agree on
-    # both sides and are rechecked inside the target transaction.
-    graph = {p: set() for p in changes}
-    guards = {p: set() for p in changes}
-    for a, b in local["links"] + remote["links"]:
-        if a in changes and b in changes:
-            graph[a].add(b)
-            graph[b].add(a)
-        elif a in changes:
-            guards[a].add(b)
-        elif b in changes:
-            guards[b].add(a)
+    # Questions are owned by their creating paper. A referencing paper must be
+    # synced after its owners, and cycles must commit atomically.
+    links = local["links"] + remote["links"]
+    components = _components(changes, links)
+    owner = {pid: index for index, group in enumerate(components) for pid in group}
+    dependencies = {index: set() for index in range(len(components))}
+    dependents = {index: set() for index in range(len(components))}
+    for a, b in links:
+        if a in owner and b in owner:
+            ca, cb = owner[a], owner[b]
+            if ca != cb:
+                dependencies[ca].add(cb)
+                dependents[cb].add(ca)
+    ready = [
+        (components[index][0], index)
+        for index in range(len(components))
+        if not dependencies[index]
+    ]
+    heapq.heapify(ready)
+    ordered = []
+    while ready:
+        _, index = heapq.heappop(ready)
+        ordered.append(index)
+        for child in sorted(dependents[index]):
+            dependencies[child].discard(index)
+            if not dependencies[child]:
+                heapq.heappush(ready, (components[child][0], child))
     groups = []
-    while graph:
-        group = set()
-        todo = [next(iter(graph))]
-        while todo:
-            pid = todo.pop()
-            if pid not in group:
-                group.add(pid)
-                todo.extend(graph.pop(pid) - group)
-        affected = group.union(*(guards[p] for p in group))
+    for index in ordered:
+        group = components[index]
+        if any(pid in conflicts or pid in blocked for pid in group):
+            continue
+        required = {b for a, b in links if a in group and b not in group}
+        neighbours = {
+            pid
+            for a, b in remote["links"]
+            if a in group or b in group
+            for pid in (a, b)
+            if pid not in group
+        }
+        affected = set(group) | required | neighbours
         if affected & conflicts.keys():
             conflicts.update(dict.fromkeys(group, "related_conflict"))
         elif affected & blocked:
             blocked.update(group)
         else:
-            groups.append((sorted(group), sorted(affected)))
-    return sorted(groups, key=lambda g: len(g[0])), conflicts, sorted(blocked)
+            groups.append((group, sorted(affected)))
+    return groups, conflicts, sorted(blocked)
 
-
-def next_groups(groups, cursor):
-    # Stable order survives changes in the pending set. Never split an atomic
-    # group or let smaller items jump past one that needs a fresh allowance.
-    eligible = (g for g in groups if len(g[0]) <= PAPERS_PER_RUN)
-    remaining = PAPERS_PER_RUN
-    for group, affected in sorted(eligible, key=lambda g: (g[0][0] <= cursor, g[0][0])):
-        if len(group) > remaining:
-            break
+def next_groups(groups, remaining, ready):
+    # Keep dependency order and never split an atomic group.
+    for group, affected in groups:
+        if len(group) > remaining or not ready(group, affected):
+            continue
         remaining -= len(group)
         yield group, affected
-
 
 def client(mode):
     path = STATE / "baseline.json"
@@ -921,6 +1007,7 @@ def client(mode):
                     state["owned"] = sorted(
                         set(state.get("owned", [])) | set(pending["group"])
                     )
+                absorb(remote, local, result, pending["group"])
             del state["inflight"]
             atomic(path, canonical(state))
         groups, conflicts, blocked = plan(local, remote, state, bool(approval))
@@ -979,7 +1066,19 @@ def client(mode):
         atomic(path, canonical(state))
         if os.environ.get("MATH_SYNC_BASELINE_ONLY") == "1":
             return
-        for group, affected in next_groups(groups, state.get("cursor", "")):
+        pending_papers = {pid for group, _ in groups for pid in group}
+        fresh = {
+            pid
+            for pid, manifest in remote["papers"].items()
+            if local["papers"].get(pid) == manifest
+        }
+
+        def ready(group, affected):
+            return not any(
+                pid in conflicts or pid in blocked for pid in affected
+            ) and all(pid in remote["papers"] for pid in affected if pid not in group)
+
+        for group, affected in next_groups(groups, PAPERS_PER_RUN, ready):
             if (BASE / "paused").exists():
                 break
             # Advance before network or database work, including failed attempts.
@@ -1012,7 +1111,7 @@ def client(mode):
                 old=old,
                 new=new,
                 assets=assets,
-                edges=shared_edges(remote["links"], affected),
+                edges=expected_edges(local, remote, affected, group, fresh),
                 receipt=sha(canonical([started, group, new])),
             )
             state["inflight"] = dict(
@@ -1040,6 +1139,9 @@ def client(mode):
                     state["baseline"][pid] = sha(canonical(new[pid]))
                 if TARGET == "oracle":
                     state["owned"] = sorted(set(state.get("owned", [])) | set(group))
+                absorb(remote, local, new, group)
+                pending_papers -= set(group)
+                fresh |= set(group)
                 summary["committed"] += len(group)
                 summary["pending"] -= len(group)
                 report["pending"].remove(group)
