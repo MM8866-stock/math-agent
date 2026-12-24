@@ -1,0 +1,48 @@
+{
+  "version": "difficulty_ranges_v1",
+  "first_subjective_part": ["简单", "中等"],
+  "topics": {
+    "集合": {"grades": ["简单", "中等"]},
+    "复数": {"grades": ["简单", "中等"]},
+    "不等式基础": {"grades": ["简单", "中等"]},
+    "函数概念": {"grades": ["简单", "中等"]},
+    "三角求值": {"grades": ["简单", "中等"]},
+    "向量基础": {"grades": ["简单", "中等"]},
+    "计数与二项式": {"grades": ["简单", "中等"]},
+    "统计概率基础": {"grades": ["简单", "中等"]},
+    "三角函数与解三角形": {"grades": ["中等", "较难"]},
+    "立体几何": {"grades": ["中等", "较难"]},
+    "概率统计": {"kinds": ["subjective"], "grades": ["中等", "较难"]},
+    "数列": {"grades": ["中等", "较难"]},
+    "数列新定义": {"grades": ["中等", "极难"]},
+    "函数性质综合": {
+      "kinds": ["fill_blank", "choice"],
+      "requires_final_position": true,
+      "grades": ["较难", "极难"]
+    },
+    "圆锥曲线": {
+      "kinds": ["subjective"],
+      "parts": {"1": ["简单", "简单"], "2": ["中等", "中等"], "3": ["极难", "极难"]}
+    },
+    "导数": {"kinds": ["subjective"], "after_first": ["较难", "极难"]},
+    "新定义": {"requires_final_position": true, "grades": ["较难", "极难"]}
+  },
+  "positions": [
+    {"start": 1, "end": 6, "kind": "fill_blank", "grades": ["简单", "简单"]},
+    {"start": 7, "end": 10, "kind": "fill_blank", "grades": ["中等", "中等"]},
+    {"start": 11, "end": 12, "kind": "fill_blank", "grades": ["较难", "极难"], "final_position": true},
+    {"start": 13, "end": 14, "kind": "choice", "grades": ["简单", "中等"]},
+    {"start": 15, "end": 15, "kind": "choice", "grades": ["中等", "中等"]},
+    {"start": 16, "end": 16, "kind": "choice", "grades": ["较难", "极难"], "final_position": true},
+    {"start": 17, "end": 18, "kind": "subjective", "grades": ["中等", "中等"]},
+    {"start": 19, "end": 19, "kind": "subjective", "grades": ["中等", "较难"]},
+    {
+      "start": 20,
+      "end": 20,
+      "kind": "subjective",
+      "grades": ["较难", "较难"],
+      "last_part": ["较难", "极难"]
+    },
+    {"start": 21, "end": 21, "kind": "subjective", "grades": ["较难", "极难"], "final_position": true}
+  ]
+}
