@@ -79,7 +79,7 @@ it('同形多词性须选择，搭配按键查询，无结果时显示提示', a
 })
 
 const counts = { paper_count: 2, question_count: 3, total_count: 7, tested_count: 2 }
-const word = { ...counts, lemma: 'go', pos: 'VERB', surface_forms: ['go', 'went', 'goes'] }
+const word = { ...counts, curriculum_level: 'primary', lemma: 'go', pos: 'VERB', surface_forms: ['go', 'went', 'goes'] }
 const collocation = { ...counts, collocation_key: 'accord to', display: 'according to', category: 'prep_phrase', gloss: '根据' }
 
 function rankingHandlers() {
@@ -97,8 +97,12 @@ function rankingHandlers() {
       })
       if (url.searchParams.get('format') === 'csv') return new HttpResponse('原形,词性\r\ngo,动词')
       const empty = url.searchParams.get('prefix') === 'zzz'
+      const exclude = url.searchParams.get('exclude_level')
+      const filteredWord = exclude === 'junior' || exclude === 'primary'
+        ? { ...word, lemma: 'researcher', surface_forms: ['researcher', 'researchers'], curriculum_level: 'unlisted' } : word
       return HttpResponse.json({
-        items: empty ? [] : [params.resource === 'words' ? word : collocation],
+        items: empty ? [] : [params.resource === 'words' ? filteredWord : collocation],
+        excluded_count: exclude === 'junior' ? 2496 : exclude === 'primary' ? 788 : 0,
         total: empty ? 0 : 32, page_size: 20, page: Number(url.searchParams.get('page')),
       })
     }),
@@ -162,4 +166,43 @@ it('搭配默认全部，按类别与分级导出，展示写法点击后按键�
   await user.click(screen.getByRole('button', { name: /查看 according to 介词短语/ }))
   await screen.findByRole('link', { name: /查看题目/ })
   expect(requests.at(-1)!.searchParams.get('collocation_key')).toBe('accord to')
+})
+
+it('仅单词按课标排除并同步导出，切换搭配不带单词筛选', async () => {
+  const requests = rankingHandlers()
+  const user = userEvent.setup()
+  render(<EnglishVocabularyPage />)
+  expect(await screen.findByRole('cell', { name: '小学' })).toBeVisible()
+  expect(screen.getByText(/可推导的派生词/)).toBeVisible()
+  const filter = screen.getByLabelText('排除基础词汇')
+  expect(filter).toHaveValue('none')
+  await user.click(screen.getByRole('button', { name: '下一页' }))
+  await screen.findByText('21')
+  await user.selectOptions(filter, 'primary')
+  expect(await screen.findByText(/已排除 788 条/)).toBeVisible()
+  expect(requests.at(-1)!.searchParams.get('page')).toBe('1')
+  await user.selectOptions(filter, 'junior')
+  expect(await screen.findByText(/已排除 2,496 条/)).toBeVisible()
+  expect(screen.getByRole('cell', { name: '未收录' })).toBeVisible()
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:words')
+  try {
+    await user.click(screen.getByRole('button', { name: '导出 CSV' }))
+    await waitFor(() => expect(click).toHaveBeenCalled())
+    expect(Object.fromEntries(requests.at(-1)!.searchParams)).toMatchObject({ format: 'csv', exclude_level: 'junior' })
+  } finally {
+    click.mockRestore()
+    create.mockRestore()
+  }
+  await user.click(screen.getByRole('button', { name: '固定搭配' }))
+  await screen.findByText('根据')
+  expect(requests.at(-1)!.searchParams.has('exclude_level')).toBe(false)
+  expect(screen.queryByLabelText('排除基础词汇')).not.toBeInTheDocument()
+  expect(screen.queryByText('课标等级')).not.toBeInTheDocument()
+  expect(screen.queryByText(/已排除/)).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: '单词' }))
+  await screen.findByText(/已排除 2,496 条/)
+  await user.click(screen.getByRole('button', { name: '重置筛选' }))
+  expect(await screen.findByRole('cell', { name: '小学' })).toBeVisible()
+  expect(screen.getByLabelText('排除基础词汇')).toHaveValue('none')
 })

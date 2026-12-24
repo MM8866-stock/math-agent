@@ -59,7 +59,11 @@ export interface RankingScope {
   english_question_kind: string
 }
 
+export type ExcludeLevel = 'none' | 'primary' | 'junior'
+export type CurriculumLevel = 'primary' | 'junior' | 'senior_required' | 'senior_elective' | 'unlisted'
+
 export interface RankingFilters extends RankingScope {
+  exclude_level: ExcludeLevel
   sort_by: string
   prefix: string
   tested_only: boolean
@@ -70,6 +74,7 @@ export interface RankingFilters extends RankingScope {
 }
 
 export interface RankingSummary {
+  excluded_count: number
   paper_count: number
   question_count: number
   analyzer_version: number
@@ -84,7 +89,7 @@ export type RankingRow = {
   total_count: number
   tested_count: number
 } & (
-  { lemma: string; pos: NonNullable<Candidate['pos']>; surface_forms: string[] }
+  { lemma: string; curriculum_level: CurriculumLevel; pos: NonNullable<Candidate['pos']>; surface_forms: string[] }
   | { collocation_key: string; display: string; category: string; gloss: string }
 )
 
@@ -93,12 +98,14 @@ export function getScope(scope: RankingScope, signal: AbortSignal) {
 }
 
 function rankingParams(kind: DictionaryKind, filters: RankingFilters) {
-  const { pos, category, include, ...common } = filters
-  return definedParams({ ...common, ...(kind === 'words' ? { pos } : { category, include }) })
+  const { pos, category, include, exclude_level, ...common } = filters
+  return definedParams({ ...common, ...(kind === 'words' ? { pos, exclude_level } : { category, include }) })
 }
 
+export type RankingPage = PaginatedResponse<RankingRow> & { excluded_count?: number }
+
 export function getRanking(kind: DictionaryKind, filters: RankingFilters, signal: AbortSignal) {
-  return api.get<PaginatedResponse<RankingRow>>('/english-vocabulary/' + kind, {
+  return api.get<RankingPage>('/english-vocabulary/' + kind, {
     params: rankingParams(kind, filters), signal,
   })
 }

@@ -6,15 +6,17 @@ import { useEffect, useState } from 'react'
 import { Pagination } from '@/components/Pagination'
 import {
   exportRanking, getRanking, getScope, type Candidate, type DictionaryKind, type RankingFilters,
-  type RankingRow, type RankingSummary,
+  type RankingRow, type RankingSummary, type RankingPage, type CurriculumLevel, type ExcludeLevel,
 } from '@/lib/api/englishVocabulary'
-import type { PaginatedResponse } from '@/lib/api/types'
 import { ENGLISH_QUESTION_KIND_OPTIONS } from '@/lib/subjects'
 import { VocabularyLookup, posLabels } from './VocabularyLookup'
 
 const defaults: RankingFilters = {
   year_from: '', year_to: '', english_question_kind: '', sort_by: 'papers', prefix: '', tested_only: false,
-  pos: '', category: '', include: 'all', page: 1,
+  exclude_level: 'none', pos: '', category: '', include: 'all', page: 1,
+}
+const levelLabels: Record<CurriculumLevel, string> = {
+  primary: '小学', junior: '初中', senior_required: '高中必修', senior_elective: '高中选修', unlisted: '未收录',
 }
 const field = 'h-9 max-w-full rounded-lg border border-slate-200 bg-white px-2.5 text-sm'
 const tab = 'inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium aria-pressed:bg-blue-700 aria-pressed:text-white hover:bg-blue-50'
@@ -29,7 +31,7 @@ function candidate(row: RankingRow): Candidate {
 
 function FrequencyTable({ words, rows, categories, onChoose }: {
   words: boolean
-  rows: PaginatedResponse<RankingRow>
+  rows: RankingPage
   categories: Record<string, string>
   onChoose: (term: Candidate) => void
 }) {
@@ -40,6 +42,7 @@ function FrequencyTable({ words, rows, categories, onChoose }: {
           <th className="pl-4">排名</th>
           <th className="px-3">{words ? '原形' : '展示写法'}</th>
           <th className="px-3">{words ? '词性' : '类别'}</th>
+          {words && <th className="px-3">课标等级</th>}
           <th className="px-3">{words ? '常见原文写法' : '中文释义'}</th>
           {['出现卷数', '题数', '总次数', '考查次数'].map(title => <th className={numberCell} key={title}>{title}</th>)}
         </tr>
@@ -55,6 +58,7 @@ function FrequencyTable({ words, rows, categories, onChoose }: {
                 className="text-left text-base font-semibold text-blue-700 hover:underline">{term.display}</button>
             </td>
             <td className="whitespace-nowrap px-3 text-slate-600">{group}</td>
+            {'lemma' in row && <td className="whitespace-nowrap px-3 text-slate-600">{levelLabels[row.curriculum_level]}</td>}
             <td className="max-w-xs break-words px-3 py-2 leading-6 text-slate-600">
               {'lemma' in row ? row.surface_forms.slice(0, 5).join(', ') : row.gloss || '—'}
             </td>
@@ -74,7 +78,7 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
   const [filters, setFilters] = useState(defaults)
   const [summary, setSummary] = useState<RankingSummary>()
   const [years, setYears] = useState<number[]>([])
-  const [rows, setRows] = useState<PaginatedResponse<RankingRow>>()
+  const [rows, setRows] = useState<RankingPage>()
   const [error, setError] = useState('')
   const [scopeError, setScopeError] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -131,6 +135,9 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
         ? <span>统计范围 · <strong>{summary.paper_count}</strong> 份试卷 · <strong>{summary.question_count}</strong> 道题 · 分析版本 {summary.versions.join('、') || summary.analyzer_version}</span>
         : <span>正在统计试卷范围…</span>}
       <span>汉译英、作文不计入</span>
+      {words && rows && filters.exclude_level !== 'none' && <span className="text-blue-700">
+        已排除 {rows.excluded_count?.toLocaleString('zh-CN')} 条基础词汇（按原形和词性计）
+      </span>}
     </div>
     <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -147,9 +154,20 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
         </select>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {words ? <select aria-label="词性" className={field} value={filters.pos} onChange={e => update({ pos: e.target.value })}>
+        {words ? <>
+          <label className="inline-flex items-center gap-2 text-sm">
+            排除基础词汇
+            <select aria-label="排除基础词汇" className={field} value={filters.exclude_level}
+              onChange={e => update({ exclude_level: e.target.value as ExcludeLevel })}>
+              <option value="none">不排除</option>
+              <option value="primary">排除小学词汇</option>
+              <option value="junior">排除小学和初中词汇</option>
+            </select>
+          </label>
+          <select aria-label="词性" className={field} value={filters.pos} onChange={e => update({ pos: e.target.value })}>
           <option value="">全部词性</option>{Object.entries(posLabels).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
-        </select> : <>
+          </select>
+        </> : <>
           <select aria-label="搭配类别" className={field} value={filters.category} onChange={e => update({ category: e.target.value })}>
             <option value="">全部类别</option>{Object.entries(summary?.categories ?? {}).map(([k, title]) => <option key={k} value={k}>{title}</option>)}
           </select>
@@ -174,6 +192,9 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
         </label>
         <button type="button" className="text-sm text-blue-700 hover:underline" onClick={() => update(defaults)}>重置筛选</button>
       </div>
+      {words && <p className="text-xs leading-5 text-slate-500">
+        课标等级按单词原形和课标列出的别名匹配，不区分词性。课标未逐一列出可推导的派生词，未匹配的词（如 happily、unhappy）标为“未收录”，排除基础词汇时仍保留。
+      </p>}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <p className="text-sm text-slate-500">{rows && '共 ' + rows.total.toLocaleString('zh-CN') + ' 条 · '}点击词条查看例句。选项、词框和提示词计入考查。</p>
