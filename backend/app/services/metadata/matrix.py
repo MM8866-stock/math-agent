@@ -12,6 +12,7 @@ from app.services.metadata.catalog import (
 )
 
 MATRIX_VERSION = "hs_math_matrix_v2"
+MATRIX_VERSION_V2_1 = "hs_math_matrix_v2_1"
 MATRIX_SCHEME = "matrix_v2"
 MATRIX_KEYS = ("knowledge", "computation", "thinking")
 _LABELS = ("简单", "中等", "较难", "极难")
@@ -34,6 +35,31 @@ _DIMENSIONS = (
     )),
 )
 
+# v2.1 仅供离线对照。保留 v2 原文及其内容摘要，两版共用查表逻辑。
+_V2_1_LEVELS = {
+    ("knowledge", "L2"): "联合运用多个相关知识点，常规代数整理、条件改写、逻辑问法不另计知识领域",
+    ("knowledge", "L3"): "必须跨章节综合，其他章节须提供不可替代的独立结论，并与原有条件共同约束解答",
+    ("computation", "L1"): "得出结论只需简单代入或一步化简，不计额外验算或其他解法的运算",
+    ("computation", "L2"): "得出结论必须完成多步常规运算，只计所选解法中不可省略的运算",
+    ("thinking", "L1"): "识别常规题型、套用熟悉判据、直接排除或举常规反例即可判断",
+    ("thinking", "L2"): "需要整合多条条件并完成常规转化，已有明确的推理路径",
+    ("thinking", "L3"): "需要自主发现隐含关系、构造非常规例子或建立递推关系才能推进",
+}
+
+
+def _dimensions(version: str) -> tuple:
+    if version == MATRIX_VERSION:
+        return _DIMENSIONS
+    if version != MATRIX_VERSION_V2_1:
+        raise catalog_error("未知的高中数学三维难度版本", version=version)
+    return tuple(
+        (name, focus, tuple(
+            _V2_1_LEVELS.get((key, level), description)
+            for level, description in zip(LEVEL_ORDER, levels, strict=True)
+        ))
+        for key, (name, focus, levels) in zip(MATRIX_KEYS, _DIMENSIONS, strict=True)
+    )
+
 
 def matrix_label(knowledge: str, computation: str, thinking: str) -> str:
     try:
@@ -44,14 +70,15 @@ def matrix_label(knowledge: str, computation: str, thinking: str) -> str:
     return _LABELS[int(_ADJUST[base][k])]
 
 
-def matrix_snapshot() -> dict:
+def matrix_snapshot(*, version: str = MATRIX_VERSION) -> dict:
     return {
         key: {"name": name, "levels": dict(zip(LEVEL_ORDER, levels, strict=True))}
-        for key, (name, _, levels) in zip(MATRIX_KEYS, _DIMENSIONS, strict=True)
+        for key, (name, _, levels) in zip(MATRIX_KEYS, _dimensions(version), strict=True)
     }
 
 
-def load_matrix_seed() -> RubricSeed:
+def load_matrix_seed(*, version: str = MATRIX_VERSION) -> RubricSeed:
+    definitions = _dimensions(version)
     manifest = {
         "scheme": MATRIX_SCHEME, "labels": list(_LABELS), "keys": list(MATRIX_KEYS),
         "thinking_by_computation": list(_BASE), "base_by_knowledge": list(_ADJUST),
@@ -65,12 +92,12 @@ def load_matrix_seed() -> RubricSeed:
                 for value, description in zip(LEVEL_ORDER, levels, strict=True)
             ),
         )
-        for index, (key, (name, focus, levels)) in enumerate(zip(MATRIX_KEYS, _DIMENSIONS, strict=True))
+        for index, (key, (name, focus, levels)) in enumerate(zip(MATRIX_KEYS, definitions, strict=True))
     )
     return RubricSeed(
-        version_key=MATRIX_VERSION, subject="math", name="高中数学三维难度",
+        version_key=version, subject="math", name="高中数学三维难度",
         description="先按数学思维和运算复杂度查表，再按知识广度调整等级。",
         total_score=0, calibration_status="uncalibrated", grade_mapping_status="uncalibrated",
         level_ratio={}, level_order=LEVEL_ORDER, source_manifest=manifest, dimensions=dimensions,
-        content_hash=_canonical_hash([MATRIX_VERSION, manifest, LEVEL_ORDER, _DIMENSIONS]),
+        content_hash=_canonical_hash([version, manifest, LEVEL_ORDER, definitions]),
     )

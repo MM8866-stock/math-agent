@@ -73,6 +73,16 @@ def build_catalog_context(seed: CatalogSeed, *, limit_chars: int) -> CatalogCont
     )
 
 
+def _rubric_levels(rubric: dict) -> str:
+    """使用调用方冻结的等级说明。离线比较 v2 和 v2.1 时只替换量规快照。"""
+    return "\n".join(
+        f"{key}（{row['name']}）：" + "；".join(
+            f"{level}={row['levels'][level]}" for level in DIFFICULTY_LEVELS
+        )
+        for key, row in rubric.items()
+    )
+
+
 def analysis_system_prompt(
     *, rubric: dict, source_refs: Sequence[str], use_anchors: bool | Literal["thinking"] = False
 ) -> str:
@@ -98,10 +108,6 @@ def analysis_system_prompt(
         "每维必须填写具体的 note，确定等级时还需给出 evidence_type 和有效 evidence_refs。\n"
         if rubric.keys() == set(MATRIX_KEYS) else ""
     )
-    levels = "\n".join(
-        f"{key}（{row['name']}）：" + "；".join(f"{level}={row['levels'][level]}" for level in DIFFICULTY_LEVELS)
-        for key, row in rubric.items()
-    )
     return (
         "你是高中数学题库的元数据分析器，只输出一个 JSON 对象（不要 Markdown 代码块、"
         "不要解释文字）。\n"
@@ -111,7 +117,7 @@ def analysis_system_prompt(
         "知识点、方法、易错点必须使用目录里给出的 stable_id；找不到匹配就写入 "
         "unmapped_concepts，禁止编造 ID。\n"
         "难度只给出各维度等级或 uncertain，不要输出总分或难度标签（由后端按规则计算）。"
-        f"\n{guidance}逐项按以下量规判断，使用括号前的键：\n{levels}\n"
+        f"\n{guidance}逐项按以下量规判断，使用括号前的键：\n{_rubric_levels(rubric)}\n"
         f"{anchors}"
         f"确定时 uncertain=false，level 为 {'/'.join(DIFFICULTY_LEVELS)} 之一；"
         "不确定时 uncertain=true，level=null。各维 note 简述具体依据，不复述整段解法。\n"
