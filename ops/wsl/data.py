@@ -1117,7 +1117,7 @@ def client(mode):
         def ready(group, affected):
             return not any(
                 pid in conflicts or pid in blocked for pid in affected
-            ) and all(pid in remote["papers"] for pid in affected if pid not in group)
+            ) and all(pid in fresh for pid in affected if pid not in group)
 
         def compatible(group, affected, pids):
             return not (set(affected) & pids)
