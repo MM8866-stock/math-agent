@@ -741,7 +741,7 @@ def test_data_oracle_ownership_and_alias_conflicts(monkeypatch: pytest.MonkeyPat
     assert conflicts == {}
 
 
-def test_data_next_groups_five_paper_cap_and_rotation() -> None:
+def test_data_next_batch_cap_and_independence() -> None:
     g1 = (["01", "02"], ["01", "02"])
     g2 = (["03", "04"], ["03", "04"])
     g3 = (["05", "06"], ["05", "06"])
@@ -749,12 +749,29 @@ def test_data_next_groups_five_paper_cap_and_rotation() -> None:
     oversized = (["08", "09", "10", "11", "12", "13"], ["08", "09", "10", "11", "12", "13"])
 
     groups = [g1, g2, g3, g4, oversized]
-    picked = list(data.next_groups(groups, 5, lambda group, affected: True))
-    assert picked == [g1, g2, g4]
-    assert sum(len(g) for g, _ in picked) <= 5
+    batch, deferred = data.next_batch(
+        groups, 5, 5, lambda group, affected: True, lambda group, affected, pids: True
+    )
+    assert batch == [g1, g2, g4]
+    assert deferred == [g3, oversized]
 
-    filtered = list(data.next_groups(groups, 5, lambda group, affected: group != g2[0]))
-    assert filtered == [g1, g3, g4]
+    batch, deferred = data.next_batch(
+        groups,
+        5,
+        5,
+        lambda group, affected: group != g2[0],
+        lambda group, affected, pids: True,
+    )
+    assert batch == [g1, g3, g4]
+
+    batch, deferred = data.next_batch(
+        [g1, g2],
+        5,
+        5,
+        lambda group, affected: True,
+        lambda group, affected, pids: not (set(affected) & pids),
+    )
+    assert batch == [g1, g2]
 
 
 def test_data_plan_orders_owners_before_referencers_and_groups_cycles() -> None:

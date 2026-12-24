@@ -35,6 +35,7 @@ SYSTEM = {
 REV = "0096_english_rank_counts"
 SCHEMA_DIGEST = "141f248422b6ada6debb05169123894bd75719a774d55cf3f08481f518fc834b"
 PAPERS_PER_RUN = int(os.environ.get("MATH_SYNC_PAPERS_PER_RUN", "5"))
+BATCH_SIZE = int(os.environ.get("MATH_SYNC_BATCH_SIZE", "1"))
 ASSET = re.compile(r"uploads/[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 SSH = [
     "ssh",
@@ -788,7 +789,7 @@ def remote_command(mode):
     bootstrap = f''' -B -c 'import zlib,base64;exec(zlib.decompress(base64.b64decode("{encoded}")))' receive {mode}'''
     if TARGET == "wsl":
         return "cd ~/projects/math-agent/backend && exec .venv/bin/python" + bootstrap
-    if os.environ.get("MATH_SYNC_ROUTE") == "phoenix-node":
+    if os.environ.get("MATH_SYNC_ROUTE") in ("phoenix-node", "public"):
         return (
             'cd "$HOME/mathagent-migration/deployment" && test -f production.lock && '
             "exec flock -w 600 production.lock sudo -n docker exec -i -e MATH_SYNC_TARGET=oracle "
@@ -800,10 +801,13 @@ def remote_command(mode):
 @contextlib.contextmanager
 def receiver(mode):
     command = remote_command(mode)
+    route = os.environ.get("MATH_SYNC_ROUTE")
     if TARGET == "oracle":
         routes = (
             [["phoenix-node"]]
-            if os.environ.get("MATH_SYNC_ROUTE") == "phoenix-node"
+            if route == "phoenix-node"
+            else [["-oHostName=141.148.171.229", "phoenix-node"]]
+            if route == "public"
             else [
                 [
                     "-oIdentitiesOnly=yes",
@@ -984,13 +988,24 @@ def plan(local, remote, state, adopt):
             groups.append((group, sorted(affected)))
     return groups, conflicts, sorted(blocked)
 
-def next_groups(groups, remaining, ready):
-    # Keep dependency order and never split an atomic group.
+def next_batch(groups, remaining, batch_size, ready, compatible):
+    # Keep dependency order, never split an atomic group, and merge only
+    # independent ready groups into one commit.
+    batch = []
+    deferred = []
+    pids = set()
+    budget = remaining
     for group, affected in groups:
-        if len(group) > remaining or not ready(group, affected):
+        if len(group) > budget or len(pids) >= batch_size:
+            deferred.append((group, affected))
             continue
-        remaining -= len(group)
-        yield group, affected
+        if not ready(group, affected) or not compatible(group, affected, pids):
+            deferred.append((group, affected))
+            continue
+        batch.append((group, affected))
+        pids |= set(group)
+        budget -= len(group)
+    return batch, deferred
 
 def client(mode):
     path = STATE / "baseline.json"
@@ -1096,12 +1111,27 @@ def client(mode):
             if local["papers"].get(pid) == manifest
         }
 
+        with conn, conn.cursor() as c:
+            source_ineligible = ineligible(c)
+
         def ready(group, affected):
             return not any(
                 pid in conflicts or pid in blocked for pid in affected
             ) and all(pid in remote["papers"] for pid in affected if pid not in group)
 
-        for group, affected in next_groups(groups, PAPERS_PER_RUN, ready):
+        def compatible(group, affected, pids):
+            return not (set(affected) & pids)
+
+        remaining = PAPERS_PER_RUN
+        pending_groups = groups
+        while remaining > 0 and pending_groups:
+            batch, pending_groups = next_batch(
+                pending_groups, remaining, BATCH_SIZE, ready, compatible
+            )
+            if not batch:
+                break
+            group = sorted({pid for item, _ in batch for pid in item})
+            affected = sorted({pid for _, item in batch for pid in item})
             if (BASE / "paused").exists():
                 break
             # Advance before network or database work, including failed attempts.
@@ -1121,12 +1151,13 @@ def client(mode):
             new = subset(local["papers"], affected)
             with conn, conn.cursor() as c:
                 if (
-                    ineligible(c) & set(affected)
+                    source_ineligible & set(affected)
                     or subset(fingerprints(c, spec, affected), affected) != new
                 ):
                     conflicts.update(dict.fromkeys(group, "source_changed"))
                     summary["conflicts"] = len(conflicts)
                     atomic(STATE / "run.json", canonical(report))
+                    remaining -= len(group)
                     continue
                 payload, assets = export(c, spec, changes)
             req = dict(
@@ -1169,11 +1200,13 @@ def client(mode):
                 fresh |= set(group)
                 summary["committed"] += len(group)
                 summary["pending"] -= len(group)
-                report["pending"].remove(group)
+                for item, _ in batch:
+                    report["pending"].remove(item)
             del state["inflight"]
             atomic(path, canonical(state))
             summary["conflicts"] = len(conflicts)
             atomic(STATE / "run.json", canonical(report))
+            remaining -= len(group)
         print(json.dumps(summary), flush=True)
         require(not conflicts, "unresolved papers")
 
