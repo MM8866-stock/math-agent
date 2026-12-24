@@ -57,10 +57,10 @@ def test_optional_comparison_preserves_default_and_evidence(monkeypatch, tmp_pat
     assert enhanced.count(section) == 1
     assert "逐维" in section and "相邻" in section
     assert "不得写入 evidence_refs" in section
-    for row in anchors.load_anchors():
+    for row in anchors.load_anchors(confirmed=True):
         assert section.count(row.reason) == 1
         assert str(row.question_id) not in enhanced
-    monkeypatch.setattr(anchors, "ANCHOR_PATH", tmp_path / "missing.json")
+    monkeypatch.setattr(anchors, "CONFIRMED_PATH", tmp_path / "missing.json")
     original = analysis_system_prompt(**args)
     assert original == analysis_system_prompt(**args, use_anchors=False)
     assert original == enhanced.replace(section, "")
@@ -99,3 +99,24 @@ def test_review_embeds_data_without_allowing_script_injection(monkeypatch, tmp_p
         assert key not in html
     for dim in matrix_snapshot().values():
         assert all(level in html for level in dim["levels"].values())
+
+
+def test_confirmation_moves_only_the_reviewed_question_and_replaces_its_rationale():
+    draft = {a.question_id: a for a in anchors.load_anchors()}
+    confirmed = {a.question_id: a for a in anchors.load_anchors(confirmed=True)}
+    assert draft.keys() == confirmed.keys()
+    changed = [key for key in draft if draft[key] != confirmed[key]]
+    assert [str(key) for key in changed] == ["d4495dc8-9890-4ef1-a00b-cd6dd5b5efb6"]
+    old, new = draft[changed[0]], confirmed[changed[0]]
+    assert (old.dimension, old.level) == ("knowledge", "L1")
+    assert (new.dimension, new.level) == ("knowledge", "L2")
+    prompt = anchors.anchor_guidance(matrix_snapshot())
+    assert old.reason not in prompt
+    assert new.reason in next(
+        line for line in prompt.splitlines() if line.startswith("L2 ")
+    )
+    assert "01ddb4c4-2312-4d99-8c64-b58d1c7afe43" not in {str(key) for key in confirmed}
+    with pytest.raises(ValidationError, match="标尺版本"):
+        anchors.DifficultyAnchors.model_validate_json(
+            anchors.ANCHOR_PATH.read_bytes(), context={"confirmed": True}
+        )

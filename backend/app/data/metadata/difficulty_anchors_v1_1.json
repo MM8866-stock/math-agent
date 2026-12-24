@@ -1,0 +1,272 @@
+[
+  {
+    "question_id": "72494caa-2706-40e3-8d25-38e6fe44f0f7",
+    "dimension": "knowledge",
+    "level": "L0",
+    "reason": "分段函数求正数处的值，只要读出对应分支，无须另用一条函数性质。"
+  },
+  {
+    "question_id": "b806dc49-1655-4d19-9854-a12ee9e12d7f",
+    "dimension": "knowledge",
+    "level": "L0",
+    "reason": "从列举的整数里挑出大于给定数的公共元素，逐个比较就够了，无须另解集合条件。"
+  },
+  {
+    "question_id": "c1745c91-174d-40c2-857d-8e5cfa0ddf29",
+    "dimension": "knowledge",
+    "level": "L0",
+    "reason": "恒等式求两个系数之和，取零就能直接读出结果，无须掌握待定系数法。"
+  },
+  {
+    "question_id": "cd791fb0-26a7-41c0-9af9-84b75ee9c5c0",
+    "dimension": "knowledge",
+    "level": "L1",
+    "reason": "分段一次函数求参，只用奇函数定义对照两侧系数，无须再引入单调性等性质。"
+  },
+  {
+    "question_id": "d4495dc8-9890-4ef1-a00b-cd6dd5b5efb6",
+    "dimension": "knowledge",
+    "level": "L2",
+    "reason": "第1问，三次式全域非增求参，须把导数非正与二次式在全实轴的最大值联用，两个环节仍属函数性质。"
+  },
+  {
+    "question_id": "c449aed3-4e9f-44fe-9106-4919978c049c",
+    "dimension": "knowledge",
+    "level": "L1",
+    "reason": "由两支图像辨认幂指数，只调用幂函数的图像特征，无须另解方程或求导。"
+  },
+  {
+    "question_id": "b1194fc2-86c1-4aea-947e-5327e4b7f6db",
+    "dimension": "knowledge",
+    "level": "L2",
+    "reason": "第1问，血药浓度求峰值与峰时，要把指数函数的取值和二次函数顶点结合起来，仍在函数性质内部。"
+  },
+  {
+    "question_id": "32bb666b-e514-430f-a526-109aaa6b52f7",
+    "dimension": "knowledge",
+    "level": "L2",
+    "reason": "正方体外接球求体积，既要由体对角线确定半径又要用球体积公式，均属立体几何。"
+  },
+  {
+    "question_id": "1235388e-1eac-4ec9-a5ad-92f6344eaa8b",
+    "dimension": "knowledge",
+    "level": "L2",
+    "reason": "由三边比求最大角正弦，须联用余弦定理和同角关系，两个环节仍属解三角形。"
+  },
+  {
+    "question_id": "5c80c155-c30d-4459-ae56-11c39a60df4b",
+    "dimension": "knowledge",
+    "level": "L3",
+    "reason": "指数与对数条件限定的集合求交，须跨章解不等式再取补交，各环节可依次完成。"
+  },
+  {
+    "question_id": "0bb4c8b8-a3cb-44a2-bd72-415aa11e0fc0",
+    "dimension": "knowledge",
+    "level": "L3",
+    "reason": "参数曲线求最长弦，先将交点坐标化成三角式再用振幅判可取性，几何与三角可分步处理。"
+  },
+  {
+    "question_id": "92e8c05e-e370-4b25-8148-937c0c82d3b7",
+    "dimension": "knowledge",
+    "level": "L3",
+    "reason": "正方体内求锥体体积范围，须将空间角化成距离和再用椭圆求高，跨章步骤可顺次拆开。"
+  },
+  {
+    "question_id": "e018868d-d99d-4fdb-9cbf-5e57803bdb76",
+    "dimension": "knowledge",
+    "level": "L4",
+    "reason": "投篮先领先三分才结束，未结束的分差状态决定概率递推，递推又必须排除提前终局的路径。"
+  },
+  {
+    "question_id": "605a23c5-85c1-40d2-b078-ce071cc57b33",
+    "dimension": "knowledge",
+    "level": "L4",
+    "reason": "指对方程根集并成等差数列，根的对应、重合与间距互相限制，不能各自求根后简单拼接。"
+  },
+  {
+    "question_id": "3cae3c34-8257-4a5a-883f-9080d9314f3e",
+    "dimension": "knowledge",
+    "level": "L4",
+    "reason": "旋转函数求区间上限，每点的旋转选向须同时满足函数单值性和两处满值域，构造与界限相互制约。"
+  },
+  {
+    "question_id": "cabd3a67-55af-4b9f-a8b9-184f870ad105",
+    "dimension": "computation",
+    "level": "L0",
+    "reason": "从常见函数中辨认全域递减的奇函数，按图像性质排除即可，连一次代值也不需要。"
+  },
+  {
+    "question_id": "4edda582-1a7f-4939-9337-3e842eb29c49",
+    "dimension": "computation",
+    "level": "L0",
+    "reason": "两个列举集合求并，只需合并去重，无须作数值计算或代数化简。"
+  },
+  {
+    "question_id": "27cf7ef7-6de1-4ddc-8edb-011f985f9692",
+    "dimension": "computation",
+    "level": "L0",
+    "reason": "写全称命题的否定，只换量词和关系符号，无须计算原式或解不等式。"
+  },
+  {
+    "question_id": "bba4050c-236a-416a-81f6-87b6c7f76121",
+    "dimension": "computation",
+    "level": "L1",
+    "reason": "第2问，指数分式判单调，分离常数一次就能看出增减，无须连续通分作差。"
+  },
+  {
+    "question_id": "25508202-b6f4-4d55-9f7c-1848e43f8e8a",
+    "dimension": "computation",
+    "level": "L1",
+    "reason": "由准线写抛物线标准式，只要将准线距离代入系数，无须联立求交。"
+  },
+  {
+    "question_id": "dc2bc8ee-a2d2-4e7e-b63b-023a222c0605",
+    "dimension": "computation",
+    "level": "L1",
+    "reason": "第3问，根式函数能否全域单调，平移一次即消去参数，可直接比较局部函数值，无须分段求根。"
+  },
+  {
+    "question_id": "a5e25b97-681e-4511-8019-64fc6bd6a3da",
+    "dimension": "computation",
+    "level": "L2",
+    "reason": "第2问，含参对数函数求单调区间，求导、通分、因式分解后排根即可，无须长链消元。"
+  },
+  {
+    "question_id": "0fc05ee5-b50a-4d4c-8046-260c131ee65f",
+    "dimension": "computation",
+    "level": "L2",
+    "reason": "两系学生均分到四班，先算全部排法和合格排法再约分，多步计数但没有复杂中间式。"
+  },
+  {
+    "question_id": "46b92255-5d60-4e23-b9dd-2c5b022608e0",
+    "dimension": "computation",
+    "level": "L2",
+    "reason": "从离心率反求双曲线渐近线，平方换元、解二次方程再代回，都是常规步骤。"
+  },
+  {
+    "question_id": "07750440-79bd-4fcf-ada0-9443a2ef3e5c",
+    "dimension": "computation",
+    "level": "L3",
+    "reason": "椭圆切点数列须连续化简带参数的重根、坐标比与求和式，链条较长但可逐式推进。"
+  },
+  {
+    "question_id": "1d856640-c387-48c9-811d-da2d9ad81f60",
+    "dimension": "computation",
+    "level": "L3",
+    "reason": "近整数函数求公比，须逐段联立一次和平方区间、处理负支反向，分支虽多但运算套路固定。"
+  },
+  {
+    "question_id": "197845d9-177e-42b4-84a9-fd90395f0422",
+    "dimension": "computation",
+    "level": "L3",
+    "reason": "四次曲线求最远距离的最小值，须展开重因式并匹配一次项系数，关键化简集中在一处。"
+  },
+  {
+    "question_id": "51b3cd85-d9fd-497a-abc8-1c9019f2f497",
+    "dimension": "computation",
+    "level": "L4",
+    "reason": "双曲线重心约束下面积比取极值，须持续控制两弦分点符号、消去坐标并反解验证等号可达。"
+  },
+  {
+    "question_id": "91a11642-d06a-4b32-9ae1-6e3fddc6ec94",
+    "dimension": "computation",
+    "level": "L4",
+    "reason": "椭圆内接四边形求面积范围，须分解斜率积、保留非退化因子并用归一化关系控制面积可达性。"
+  },
+  {
+    "question_id": "f0ecc2ff-2e12-4add-81bb-0989664784b4",
+    "dimension": "computation",
+    "level": "L4",
+    "reason": "双曲线同支弦求张角范围，须在根和根积、右支约束和半角式间连续消元，始终保留符号限制。"
+  },
+  {
+    "question_id": "130df781-1f52-4bee-91f3-16712ba5206b",
+    "dimension": "thinking",
+    "level": "L0",
+    "reason": "列举集合先并后补，运算对象和先后次序均已写明，无须另选解题方法。"
+  },
+  {
+    "question_id": "8b6f97c6-fcdc-4457-9ed3-e1a2d84ce369",
+    "dimension": "thinking",
+    "level": "L0",
+    "reason": "已给圆柱底面半径和高，所求体积可直接代公式，无须先识别隐含几何关系。"
+  },
+  {
+    "question_id": "0d238110-db24-4c4b-9b7a-9b72301a2b01",
+    "dimension": "thinking",
+    "level": "L0",
+    "reason": "单个常用对数求定义域，直接要求真数为正即可，无须识别复合限制。"
+  },
+  {
+    "question_id": "c52dd1d6-8f34-4f1f-81d1-2af95cf8d636",
+    "dimension": "thinking",
+    "level": "L1",
+    "reason": "五人选三人要求两人都入选，识别固定两人再选一人的常规计数法即可，无须分情况合并。"
+  },
+  {
+    "question_id": "4741cda6-fd47-44c8-82f0-1c69c97b2490",
+    "dimension": "thinking",
+    "level": "L1",
+    "reason": "含底数参数的指数图像求定点，识别令指数为零的常规做法即可，无须联立多个条件。"
+  },
+  {
+    "question_id": "1848c240-c428-4878-80dd-b0a26a4fbe18",
+    "dimension": "thinking",
+    "level": "L1",
+    "reason": "由交集反求元素中的参数，识别公共元素必须出现在哪一项即可，无须分类讨论。"
+  },
+  {
+    "question_id": "8a97588b-612e-48e1-bdf5-67775b39f054",
+    "dimension": "thinking",
+    "level": "L2",
+    "reason": "第2问，建筑层数取最优值，要先求连续极小点再比较相邻整数，模型已给出，无须自行发现约束。"
+  },
+  {
+    "question_id": "2a5f6b3b-2fb5-48dc-92cc-aabc85c03924",
+    "dimension": "thinking",
+    "level": "L2",
+    "reason": "含两处绝对值的正弦式判性质，须合并符号条件后分段判断，按定义转化即可。"
+  },
+  {
+    "question_id": "a7ba1b41-7088-4e20-846a-96998c9b2d56",
+    "dimension": "thinking",
+    "level": "L2",
+    "reason": "由交叉乘积差商解不等式，先除以正因子还原比值单调性，再利用已知点，转化路径由差商给出。"
+  },
+  {
+    "question_id": "b063026e-6acb-4ec7-8bea-678d16fa74e1",
+    "dimension": "thinking",
+    "level": "L3",
+    "reason": "判断分支递增与零点，须发现定义域断点两侧的跳变，分支内求导不够，但无须新建模型。"
+  },
+  {
+    "question_id": "f244c9af-6775-48f3-a046-15ea2984033f",
+    "dimension": "thinking",
+    "level": "L3",
+    "reason": "指数对数不等式恒成立，须发现两边隐藏着同一递增函数，识别后可按常规最值法处理。"
+  },
+  {
+    "question_id": "55408593-6ae0-4fd9-984b-671982436b0e",
+    "dimension": "thinking",
+    "level": "L3",
+    "reason": "折线与圆恰交两点，须发现正根对应一对交点而零根只算一个，此后可直接判根。"
+  },
+  {
+    "question_id": "40707ccb-f796-47e3-91bd-e6e01181c6a9",
+    "dimension": "thinking",
+    "level": "L4",
+    "reason": "首尾相等且二阶差有界，须自行构造区间内外差分的双重求和并给出取等数列，局部估计不足。"
+  },
+  {
+    "question_id": "64191cae-b9a9-4391-bd55-804c6d931475",
+    "dimension": "thinking",
+    "level": "L4",
+    "reason": "有限函数图像旋转不变，须从一点构造完整旋转轨道，并反向验证横坐标无冲突才定义了函数。"
+  },
+  {
+    "question_id": "17dc02f6-e76b-44b6-b4fc-7ed3f80ccf05",
+    "dimension": "thinking",
+    "level": "L4",
+    "reason": "含任意相位的三角式求最小上界，须自行选取对称区间建立统一下界，再构造达到下界的相位。"
+  }
+]
