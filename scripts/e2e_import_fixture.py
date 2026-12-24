@@ -40,7 +40,7 @@ def _sha(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
-def _visual_prefix() -> str:
+def visual_request_builder():
     """Execute only the actual extract definitions, not its worker/DB imports.
 
     Parsing the repository source avoids importing the extract stage, whose
@@ -61,9 +61,25 @@ def _visual_prefix() -> str:
     if found != {"_MINERU_EXTRACT_SCHEMA", "build_extract_schema", "build_visual_request"} or len(selected) != 3:
         raise RuntimeError("fixture extract definitions changed")
     module = ast.Module(body=selected, type_ignores=[])
-    namespace = {"json": json}
+    from app.services.imports.english_recognition import is_english_bundle
+    from app.services.imports.physics_recognition import is_physics_bundle
+    from app.services.imports.recognition_problems import problems_prompt
+    from app.services.subjects import ENGLISH_SUBJECT, PHYSICS_SUBJECT
+
+    namespace = {
+        "json": json,
+        "ENGLISH_SUBJECT": ENGLISH_SUBJECT,
+        "PHYSICS_SUBJECT": PHYSICS_SUBJECT,
+        "is_english_bundle": is_english_bundle,
+        "is_physics_bundle": is_physics_bundle,
+        "problems_prompt": problems_prompt,
+    }
     exec(compile(module, str(source_path), "exec"), namespace)
-    messages = namespace["build_visual_request"]({"question_key": "q0001", "question_no": "1", "parts": []}, [])
+    return namespace["build_visual_request"]
+
+
+def _visual_prefix() -> str:
+    messages = visual_request_builder()({"question_key": "q0001", "question_no": "1", "parts": []}, [])
     text = messages[0]["content"][0]["text"]
     marker = "返回 JSON（已填本题身份，其余空字段按可见原文填写）："
     if text.count(marker) != 1:

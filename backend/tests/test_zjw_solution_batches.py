@@ -56,7 +56,7 @@ def db(setup_database, sync_session_factory, request, monkeypatch, tmp_path, no_
             raise
 
 
-def _setup(db, monkeypatch, count=1, version=6, *, flat_blocks=None):
+def _setup(db, monkeypatch, count=1, version=6, *, flat_blocks=None, distinct_stems=False):
     job, _ = make_job(db)
     edition = "student" if version == 3 else "annotated"
     inputs = {**job.stage_inputs, "source_edition": edition, "extract_prompt_version": f"zjw-question-vision-v{version}"}
@@ -92,7 +92,7 @@ def _setup(db, monkeypatch, count=1, version=6, *, flat_blocks=None):
 
     class Fetcher:
         def fetch_html(self, *_):
-            return "<html>fixture</html>"
+            return '<html><div class="zjw-question">1. 测试题</div></html>'
 
         def fetch_answer(self, url, *_):
             assert edition == "annotated"
@@ -101,6 +101,8 @@ def _setup(db, monkeypatch, count=1, version=6, *, flat_blocks=None):
     def extractor(bundle, images):
         calls["extract"].append(bundle["question_key"])
         raw = {**_response(), "question_key": bundle["question_key"], "question_no": bundle["question_no"]}
+        if distinct_stems:
+            raw["stem_markdown"] = f"求函数 f(x) = x + {bundle['question_no']} 的零点。"
         if edition == "student":
             raw.update(answer="", solution="", source_refs={"stem_markdown": ["stem"], "answer": [], "solution": []})
         if version == 5:

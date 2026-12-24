@@ -279,7 +279,7 @@ async def test_v6_reframe_publish_and_edit_keep_original(client, db_session, syn
         with sync_session_factory() as db:
             blocks = [_block("image", i, [0, 0, 500, 500]) for i in range(4)]
             blocks += [_block("image", 4, rect) for rect in figures.RECTS[:4]]
-            job, calls, run = _setup(db, monkeypatch, count=5, flat_blocks=blocks)
+            job, calls, run = _setup(db, monkeypatch, count=5, flat_blocks=blocks, distinct_stems=True)
             _seed_embedding_binding(db)
             _seed_review_binding(db, job)
             job.stage_inputs = {

@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import base64
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
 import hashlib
@@ -52,13 +53,12 @@ def _image(data: bytes) -> dict:
     return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(data).decode("ascii")}}
 
 
-def _protocols() -> tuple[str, str, dict]:
+def _protocols() -> tuple[str, str, Callable]:
     layout = _source_definitions(IMPORTS / "layout_labels.py", {"LABEL_ROLES", "V4_INSTRUCTION"})
     from app.services.imports.ai_review_transcription_v7 import SYSTEM_PROMPT
-    extract = _source_definitions(IMPORTS / "stages/extract.py", {
-        "_MINERU_EXTRACT_SCHEMA", "build_extract_schema", "build_visual_request",
-    }, {"json": json})
-    return layout["V4_INSTRUCTION"], SYSTEM_PROMPT, extract
+    from e2e_import_fixture import visual_request_builder
+
+    return layout["V4_INSTRUCTION"], SYSTEM_PROMPT, visual_request_builder()
 
 
 class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
@@ -78,7 +78,7 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
     def _visual(self, key: str, image: bytes) -> list:
         bundle = {"question_key": key, "question_no": "1" if key == "q0001" else "2", "figure_assets": [],
                   "parts": [{"part_id": "part_" + key, "role": "question", "page_no": 1, "rect": [100, 100, 500, 200]}]}
-        return self.extract["build_visual_request"](bundle, [image])
+        return self.extract(bundle, [image])
 
     def _layout(self, *, compact: bool = False, system_list: bool = False) -> list:
         rows = [{"id": "block_" + str(index), "page_no": 1, "kind": "text", "reading_order": index, "column": 0,
@@ -502,7 +502,7 @@ class EmbeddingFailureBudgetTests(unittest.IsolatedAsyncioTestCase):
             guard.start()
             self.addCleanup(guard.stop)
         layout_instruction, review_instruction, extract = _protocols()
-        self.visual = extract["build_visual_request"](
+        self.visual = extract(
             {"question_key": "q0001", "question_no": "1", "figure_assets": [],
              "parts": [{"part_id": "part_q0001", "role": "question", "page_no": 1, "rect": [100, 100, 500, 200]}]},
             [Q1])

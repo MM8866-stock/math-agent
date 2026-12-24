@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import inspect
 import io
 import json
 import os
@@ -1947,7 +1948,7 @@ def _provenance():
             "recovery_shared": (
                 embed_module.assert_recovery_current_sync
                 is ai_review_recovery_module.assert_recovery_current_sync
-                is dispatcher.assert_recovery_current_sync
+                is inspect.getclosurevars(dispatcher.lock_embedding_failure_job).globals["assert_recovery_current_sync"]
             ),
             "lock_helper_shared": (
                 dispatcher.lock_embedding_failure_job

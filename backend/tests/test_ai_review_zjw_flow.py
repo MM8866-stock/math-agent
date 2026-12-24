@@ -281,7 +281,7 @@ def _extract_zjw(
 
     class Fetcher:
         def fetch_html(self, url, header):
-            return "<html>mock</html>"
+            return '<html><div class="zjw-question">1. 测试题</div></html>'
 
         def fetch_image(self, url, header):
             return png({"alpha.png": 20, "editor.png": 30}.get(url.rsplit("/", 1)[-1], 40))
@@ -1245,7 +1245,7 @@ def test_zjw_finalized_reentry_reuses_exact_question_and_preserves_original_sour
 
     class Fetcher:
         def fetch_html(self, url, header):
-            return "<html>mock</html>"
+            return '<html><div class="zjw-question">1. 测试题</div></html>'
 
         def fetch_image(self, url, header):
             return png(40)

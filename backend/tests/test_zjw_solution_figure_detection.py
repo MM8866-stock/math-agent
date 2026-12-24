@@ -298,7 +298,7 @@ def test_annotated_import_crops_within_review_budget_and_keeps_human_gate(
 
     class Fetcher:
         def fetch_html(self, *_):
-            return "<html>mock</html>"
+            return '<html><div class="zjw-question">1. 测试题</div></html>'
 
         def fetch_answer(self, *_):
             return png

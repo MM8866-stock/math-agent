@@ -12,6 +12,7 @@ from app.services.imports.stages.route import DuplicateDecision
 from app.services.questions.automatic_review import approve_automatically, automatic_candidate_problem, valid_system_decision
 from app.services.questions.source_review import finalize_reviewed_import
 from app.utils.errors import BusinessError
+from tests.test_ai_review_engine import _verify_ok
 from tests.test_ai_review_zjw_flow import _embed_and_route, _zjw_v7_response
 from tests.test_zjw_reference_review import POLICY, _extract, _gate, _observation, _verified, frozen as frozen
 from tests.test_zjw_solution_batches import db as db
@@ -46,7 +47,7 @@ def mixed(db, frozen, monkeypatch):
                 fields = _observation("answer_text", problem="ambiguous")
         return _zjw_v7_response(request, **fields)
 
-    ai_review.run_ai_review(db, job.id, reviewer=review)
+    ai_review.run_ai_review(db, job.id, reviewer=review, post_repair_verifier=_verify_ok)
     _embed_and_route(db, job.id)
     db.expire_all()
     assert valid_system_decision(sibling, job)

@@ -94,6 +94,13 @@ def context_supplier():
     return copy.deepcopy(_GRANT)
 backend.require_backend_context = context_supplier
 backend._settings = lambda supplied: dict(VALUES)
+def offline_gateway():
+    from app.services.settings import model_providers
+    gateway = model_providers.get_model_http_gateway()
+    # 安装的是全局 HTTP 工厂，网关无法据此判断是模拟请求。离线用例不写用量库。
+    gateway._call_record_session_factory = None
+    return gateway
+
 def rejected(call):
     try:
         call()
@@ -211,7 +218,7 @@ from app.services.settings import model_providers
 from e2e_fake_model_app import CHAT_MODEL, EMBEDDING_MODEL
 factory = model_providers.PinnedAsyncHTTPTransport
 assert factory.__name__ == 'ModelTransport'
-gateway = model_providers.get_model_http_gateway()
+gateway = offline_gateway()
 import ast
 import io
 import zipfile
@@ -495,7 +502,7 @@ client = EmbeddingClient(config=EmbeddingClientConfig(
     api_url=_GRANT['fake_url'], api_key=secrets.model_key, model_name=EMBEDDING_MODEL,
     api_path='/embeddings', max_input_tokens=4096, batch_token_budget=4096, batch_size=8,
     max_concurrency=1, timeout_seconds=5.0, max_attempts=1),
-    gateway=model_providers.get_model_http_gateway())
+    gateway=offline_gateway())
 async def exercise():
     try:
         await client.embed(['owned retry unit input'])
@@ -526,7 +533,7 @@ client = EmbeddingClient(config=EmbeddingClientConfig(
     api_url=_GRANT['fake_url'], api_key=secrets.model_key, model_name=EMBEDDING_MODEL,
     api_path='/embeddings', max_input_tokens=4096, batch_token_budget=4096, batch_size=8,
     max_concurrency=1, timeout_seconds=5.0, max_attempts=1),
-    gateway=model_providers.get_model_http_gateway())
+    gateway=offline_gateway())
 async def exercise():
     try:
         vectors = await client.embed(['owned api unit input'])

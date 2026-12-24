@@ -44,7 +44,10 @@ class RoutingSession:
         self.pending_refresh = None
 
     def get(self, model, ident, **_kwargs):
-        """断言只按主键查询导入任务并返回该任务，其他查询视为非法。"""
+        """仅允许读取本次任务及其所属试卷。"""
+        if model is Paper:
+            assert ident == self.job.paper_id
+            return Paper(id=ident, subject="math")
         assert model is ImportJob
         assert ident == self.job.id
         return self.job

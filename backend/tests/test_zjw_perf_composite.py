@@ -90,7 +90,7 @@ def test_performance_through_real_extract_entry(db, monkeypatch, ready, overlap,
 
     class Source:
         def fetch_html(self, *_):
-            return "<html>fixture</html>"
+            return '<html><div class="zjw-question">1. 测试题</div></html>'
 
         def prefetch_answers(self, urls, *_args, **_kwargs):
             if ready:
