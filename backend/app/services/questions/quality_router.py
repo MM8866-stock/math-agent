@@ -76,13 +76,14 @@ def route_quality(candidate: QuestionCandidate, snapshot: ReviewPolicySnapshot) 
     if (
         snapshot.auto_approve_enabled
         and confidence >= snapshot.auto_approve_min_confidence
-        and not _sampled(candidate, snapshot.random_sample_rate)
+        and not is_sampled(candidate, snapshot.random_sample_rate)
     ):
         return QualityDecision("active", "auto_approved", snapshot.version)
     return QualityDecision("provisional", "provisional_review", snapshot.version)
 
 
-def _sampled(candidate: QuestionCandidate, rate: Decimal) -> bool:
+def is_sampled(candidate: QuestionCandidate, rate: Decimal) -> bool:
+    """按候选 ID 确定性抽样：同一题永远得到同一结论，重复分流不会改变抽中名单。"""
     if rate <= 0:
         return False
     if rate >= 1:

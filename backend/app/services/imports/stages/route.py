@@ -32,6 +32,7 @@ from app.services.questions.embeddings import (
 from app.services.questions.import_identity import lock_import_identity
 from app.services.questions.publishing import PublishingError, publish_candidate
 from app.services.questions.automatic_review import approve_automatically, automatic_candidate_problem, valid_system_decision
+from app.services.questions.quality_audit import record_sample
 from app.services.questions.source_review import _routing_counts, finalize_reviewed_import, manual_content_missing
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.questions.quality_router import ReviewPolicySnapshot, route_quality
@@ -186,6 +187,8 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
                             raise
                         problem = "source_requires_review"
                     else:
+                        # 自动通过没有人看过：按冻结策略抽一部分事后核对，不影响发布。
+                        record_sample(db, job, candidate, attempt.policy.random_sample_rate)
                         continue
                 evidence["automatic_review"] = {"status": "needs_review", "reason": problem}
             publication = publish_candidate(
