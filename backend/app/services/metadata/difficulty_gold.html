@@ -1,0 +1,2582 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
+  <title>难度金标 · v1</title>
+  <style id="katex-styles">
+__KATEX_CSS__
+  </style>
+  <style id="app-styles">
+    :root {
+      --bg: #f4f6f8;
+      --surface: #ffffff;
+      --surface-soft: #f8fafb;
+      --surface-tint: #f0f4f7;
+      --bd: #dde4eb;
+      --bd-strong: #c2ceda;
+      --ink: #13202c;
+      --ink-2: #3d5061;
+      --ink-3: #687a8b;
+      --accent: #0f6b5c;
+      --accent-hover: #0b564a;
+      --accent-soft: #e9f6f2;
+      --accent-bd: #8ec9ba;
+      --dim-active: #2e4860;
+      --dim-active-bg: #eef3f8;
+      --dim-active-bd: #8ea5bc;
+      --warn-bg: #fff8eb;
+      --warn-bd: #f3cf82;
+      --warn-ink: #8a5100;
+      --err-bg: #fef3f2;
+      --err-bd: #f8b4b4;
+      --err-ink: #b42318;
+      --ok-dot: #12805c;
+      --radius-lg: 12px;
+      --radius-md: 8px;
+      --radius-sm: 6px;
+      --shadow-card: 0 1px 3px rgba(19, 32, 44, .05), 0 4px 14px rgba(19, 32, 44, .03);
+      --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: auto; }
+    body {
+      margin: 0;
+      font: 14px/1.65 var(--sans);
+      color: var(--ink);
+      background: var(--bg);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: .45; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    [hidden] { display: none !important; }
+
+    /* Top bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(255, 255, 255, .96);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--bd);
+    }
+    .topbar-inner {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: .3px;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+    .save-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--ink-3);
+      white-space: nowrap;
+    }
+    .save-status .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok-dot);
+      flex-shrink: 0;
+    }
+    .save-status.is-warn { color: var(--warn-ink); font-weight: 600; }
+    .save-status.is-warn .dot { background: #d97706; }
+    .save-status.is-err { color: var(--err-ink); font-weight: 600; }
+    .save-status.is-err .dot { background: var(--err-ink); }
+
+    .progress-wrap {
+      flex: 1 1 220px;
+      max-width: 360px;
+      min-width: 180px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .progress-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink-2);
+    }
+    .progress-meta strong { color: var(--ink); font-weight: 700; }
+    .progress-unlabeled { color: var(--ink-3); }
+    .progress-track {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--surface-tint);
+      border: 1px solid var(--bd);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      border-radius: 999px;
+      transition: width .18s ease;
+    }
+
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 34px;
+      padding: 5px 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--bd-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+      transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+    }
+    .btn:hover:not(:disabled) {
+      background: var(--surface-soft);
+      border-color: #93a5b8;
+    }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    .btn-subtle {
+      background: var(--surface-soft);
+      border-color: var(--bd);
+      color: var(--ink-2);
+    }
+    .btn-toggle[aria-expanded="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent-bd);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .btn-sm {
+      min-height: 28px;
+      padding: 3px 9px;
+      font-size: 12px;
+      border-radius: var(--radius-sm);
+    }
+    .btn-ghost {
+      min-height: 24px;
+      padding: 2px 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-3);
+      font-size: 12px;
+      border-radius: var(--radius-sm);
+    }
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--surface-tint);
+      color: var(--ink);
+      border-color: var(--bd);
+    }
+    .badge-mini {
+      display: inline-flex;
+      align-items: center;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: var(--surface-tint);
+      color: var(--ink-2);
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .btn-toggle[aria-expanded="true"] .badge-mini {
+      background: #d3eee6;
+      color: var(--accent);
+    }
+
+    /* Notices */
+    .notices {
+      max-width: 1400px;
+      margin: 10px auto 0;
+      padding: 0 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .notices:empty { display: none; }
+    .notice {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      border-radius: var(--radius-md);
+      font-size: 13px;
+      border: 1px solid var(--warn-bd);
+      background: var(--warn-bg);
+      color: var(--warn-ink);
+    }
+    .notice.is-err {
+      border-color: var(--err-bd);
+      background: var(--err-bg);
+      color: var(--err-ink);
+    }
+    .notice.is-ok {
+      border-color: var(--accent-bd);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    /* Collapsible Reference Drawer (Rubric + 45 Confirmed Anchors) */
+    .ref-wrap {
+      max-width: 1400px;
+      margin: 12px auto 0;
+      padding: 0 20px;
+    }
+    .ref-panel {
+      background: var(--surface);
+      border: 1px solid var(--bd);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+    }
+    .ref-head {
+      padding: 10px 16px;
+      background: var(--surface-soft);
+      border-bottom: 1px solid var(--bd);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .ref-head-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .ref-tabs {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .ref-tab {
+      min-height: 28px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--bd);
+      background: var(--surface);
+      color: var(--ink-2);
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .ref-tab[aria-pressed="true"] {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }
+    .ref-body {
+      padding: 14px 16px;
+      max-height: 58vh;
+      overflow-y: auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 14px;
+    }
+    .ref-dim-card {
+      border: 1px solid var(--bd);
+      border-radius: var(--radius-md);
+      background: var(--surface-soft);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .ref-dim-hd {
+      padding: 9px 12px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--bd);
+    }
+    .ref-dim-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ref-dim-name {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .ref-dim-focus {
+      margin: 4px 0 0;
+      font-size: 12px;
+      color: var(--ink-3);
+      line-height: 1.5;
+    }
+    .ref-levels {
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .ref-level {
+      background: var(--surface);
+      border: 1px solid var(--bd);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+    }
+    .ref-level-rule {
+      display: flex;
+      align-items: baseline;
+      gap: 7px;
+      font-size: 12.5px;
+      color: var(--ink);
+      line-height: 1.55;
+    }
+    .ref-lv-tag {
+      font: 700 11.5px var(--mono);
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-bd);
+      border-radius: 4px;
+      padding: 0 5px;
+      flex-shrink: 0;
+    }
+    .ref-anchor-list {
+      margin: 6px 0 0;
+      padding: 6px 0 0 16px;
+      border-top: 1px dashed var(--bd);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--ink-2);
+      line-height: 1.55;
+    }
+    .ref-anchor-empty {
+      margin: 5px 0 0;
+      padding-top: 5px;
+      border-top: 1px dashed var(--bd);
+      font-size: 11.5px;
+      color: var(--ink-3);
+    }
+
+    /* Main Workspace */
+    .workspace {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 16px 20px 44px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.5fr) 396px;
+      gap: 18px;
+      align-items: start;
+    }
+
+    /* Question Sheet */
+    .q-sheet {
+      min-width: 0;
+      background: var(--surface);
+      border: 1px solid var(--bd);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+      scroll-margin-top: 72px;
+    }
+    .q-header {
+      padding: 12px 20px;
+      background: var(--surface-soft);
+      border-bottom: 1px solid var(--bd);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .q-header-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .q-index {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+    .q-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--bd-strong);
+      background: var(--surface);
+      color: var(--ink-3);
+    }
+    .q-pill.is-done {
+      border-color: var(--accent-bd);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .q-jump-select {
+      min-height: 30px;
+      padding: 3px 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--bd-strong);
+      background: var(--surface);
+      font-size: 12.5px;
+      color: var(--ink-2);
+      max-width: 190px;
+    }
+
+    .q-body {
+      padding: 22px 24px 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      min-width: 0;
+    }
+    .q-body > * { min-width: 0; }
+    .sec-label {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: .4px;
+      color: var(--ink-3);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .rich {
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+    .rich-flow {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+    .md-table-wrap {
+      width: 100%;
+      max-width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      border: 1px solid var(--bd);
+      border-radius: var(--radius-md);
+      background: var(--surface);
+    }
+    .md-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--ink);
+    }
+    .md-table th,
+    .md-table td {
+      padding: 7px 11px;
+      border-bottom: 1px solid var(--bd);
+      border-right: 1px solid var(--bd);
+      text-align: left;
+      vertical-align: middle;
+      min-width: 56px;
+    }
+    .md-table thead th {
+      background: var(--surface-soft);
+      font-weight: 700;
+      color: var(--ink-2);
+    }
+    .md-table tr:last-child td { border-bottom: 0; }
+    .md-table th:last-child,
+    .md-table td:last-child { border-right: 0; }
+    .stem-text {
+      font-size: 16px;
+      line-height: 1.9;
+      color: var(--ink);
+    }
+    .q-body .katex { font-size: 1.06em; }
+    .katex-display {
+      margin: .6em 0 !important;
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 2px 0;
+    }
+
+    .opt-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .opt-item {
+      padding: 10px 12px;
+      background: var(--surface-soft);
+      border: 1px solid var(--bd);
+      border-radius: var(--radius-md);
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      min-width: 0;
+      font-size: 15px;
+      line-height: 1.75;
+    }
+    .opt-item.has-img {
+      align-items: flex-start;
+    }
+    .opt-label {
+      font-weight: 700;
+      color: var(--ink-2);
+      flex-shrink: 0;
+    }
+    .opt-content {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .opt-img-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+      padding: 6px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--bd);
+      background: #fff;
+      max-width: 100%;
+      width: fit-content;
+      transition: border-color .14s ease, box-shadow .14s ease;
+    }
+    .opt-img-btn:hover {
+      border-color: var(--accent-bd);
+      box-shadow: 0 2px 8px rgba(15, 107, 92, .1);
+    }
+    .opt-img-btn img {
+      display: block;
+      max-width: 100%;
+      max-height: 220px;
+      object-fit: contain;
+      border-radius: 3px;
+      cursor: zoom-in;
+    }
+
+    /* Ordered zoomable images */
+    .img-fold {
+      border: 1px solid var(--bd);
+      border-radius: var(--radius-md);
+      background: var(--surface-soft);
+      overflow: hidden;
+    }
+    .img-fold-summary {
+      padding: 9px 12px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--accent);
+      user-select: none;
+    }
+    .img-fold[open] .img-fold-summary {
+      border-bottom: 1px solid var(--bd);
+      background: var(--surface);
+    }
+    .img-fold .img-gallery {
+      padding: 12px;
+    }
+    .img-gallery {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .img-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      padding: 8px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--bd);
+      background: #fff;
+      max-width: 100%;
+      transition: border-color .14s ease, box-shadow .14s ease;
+    }
+    .img-card:hover {
+      border-color: var(--accent-bd);
+      box-shadow: 0 2px 10px rgba(15, 107, 92, .1);
+    }
+    .img-card img {
+      display: block;
+      max-width: min(100%, 420px);
+      max-height: 300px;
+      object-fit: contain;
+      border-radius: 4px;
+      cursor: zoom-in;
+    }
+    .img-cap {
+      font-size: 11.5px;
+      color: var(--ink-3);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .img-invalid {
+      padding: 14px 16px;
+      border: 1px dashed var(--bd-strong);
+      border-radius: var(--radius-md);
+      background: var(--surface-soft);
+      color: var(--ink-3);
+      font-size: 12.5px;
+    }
+
+    /* Answer & Solution */
+    .sol-section {
+      padding: 16px 18px;
+      background: var(--surface-soft);
+      border: 1px solid var(--bd);
+      border-radius: var(--radius-md);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .ans-block {
+      padding: 10px 14px;
+      background: var(--surface);
+      border: 1px solid var(--bd);
+      border-radius: var(--radius-sm);
+      font-size: 15px;
+      line-height: 1.75;
+    }
+    .sol-text {
+      font-size: 15px;
+      line-height: 1.85;
+      color: var(--ink);
+    }
+    .empty-txt {
+      color: var(--ink-3);
+      font-size: 13px;
+    }
+
+    /* Right Side Column: Grading + Question Index */
+    .side-col {
+      position: sticky;
+      top: 66px;
+      max-height: calc(100vh - 76px);
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+      padding-bottom: 6px;
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--bd);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .panel-hd {
+      padding: 9px 15px;
+      background: var(--surface-soft);
+      border-bottom: 1px solid var(--bd);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .panel-bd {
+      padding: 12px 15px;
+    }
+
+    /* Grading controls */
+    .form-section + .form-section {
+      margin-top: 12px;
+      padding-top: 11px;
+      border-top: 1px solid var(--bd);
+    }
+    .field-hd {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .field-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .req-tag {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--accent-bd);
+    }
+    .opt-tag {
+      font-size: 11px;
+      font-weight: 500;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--surface-tint);
+      color: var(--ink-3);
+    }
+    .field-hint {
+      margin: 0 0 10px;
+      font-size: 12px;
+      color: var(--ink-3);
+      line-height: 1.5;
+    }
+
+    .grade-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .grade-btn {
+      min-height: 44px;
+      padding: 8px 12px;
+      border-radius: var(--radius-md);
+      border: 1.5px solid var(--bd-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 14.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      transition: background-color .12s ease, border-color .12s ease, color .12s ease, box-shadow .12s ease;
+    }
+    .grade-btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .grade-btn[aria-checked="true"] {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      box-shadow: 0 2px 8px rgba(15, 107, 92, .22);
+    }
+    .grade-key {
+      font: 600 11px var(--mono);
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--surface-tint);
+      color: var(--ink-3);
+    }
+    .grade-btn[aria-checked="true"] .grade-key {
+      background: rgba(255, 255, 255, .22);
+      color: #fff;
+    }
+
+    /* Optional 3D levels */
+    .dim-group {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .dim-row {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .dim-row-hd {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .dim-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-2);
+    }
+    .dim-levels {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 5px;
+    }
+    .dim-btn {
+      min-height: 31px;
+      padding: 3px 0;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--bd-strong);
+      background: var(--surface);
+      color: var(--ink-2);
+      font: 600 12px var(--mono);
+      transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+    }
+    .dim-btn:hover:not(:disabled) {
+      background: var(--dim-active-bg);
+      border-color: var(--dim-active-bd);
+      color: var(--dim-active);
+    }
+    .dim-btn[aria-pressed="true"] {
+      background: var(--dim-active);
+      border-color: var(--dim-active);
+      color: #fff;
+    }
+    .dim-desc {
+      font-size: 11.5px;
+      color: var(--ink-3);
+      line-height: 1.45;
+      padding: 4px 8px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-soft);
+      border: 1px solid var(--bd);
+    }
+
+    /* Note input */
+    .note-input {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--bd-strong);
+      background: var(--surface);
+      font-size: 13px;
+      line-height: 1.5;
+      resize: vertical;
+      min-height: 48px;
+    }
+    .note-input:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(15, 107, 92, .14);
+    }
+
+    /* Nav actions inside grading panel */
+    .nav-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+      margin-top: 11px;
+      padding-top: 11px;
+      border-top: 1px solid var(--bd);
+    }
+    .nav-actions .btn-wide {
+      grid-column: 1 / -1;
+    }
+    .kbd-hint {
+      margin-top: 10px;
+      font-size: 11.5px;
+      color: var(--ink-3);
+      line-height: 1.5;
+    }
+
+    /* Question number grid */
+    .idx-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
+      gap: 5px;
+      max-height: 215px;
+      overflow-y: auto;
+      padding: 2px;
+    }
+    .idx-btn {
+      position: relative;
+      height: 30px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--bd);
+      background: var(--surface);
+      color: var(--ink-2);
+      font: 600 11.5px var(--mono);
+      padding: 0;
+      transition: background-color .1s ease, border-color .1s ease;
+    }
+    .idx-btn:hover {
+      border-color: var(--accent-bd);
+      background: var(--surface-soft);
+    }
+    .idx-btn.is-done {
+      background: var(--accent-soft);
+      border-color: var(--accent-bd);
+      color: var(--accent);
+    }
+    .idx-btn.is-cur {
+      border-color: var(--ink);
+      box-shadow: 0 0 0 2px var(--ink);
+      z-index: 1;
+    }
+    .idx-btn.is-done.is-cur {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      box-shadow: 0 0 0 2px rgba(15, 107, 92, .35);
+    }
+    .idx-legend {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--ink-3);
+    }
+    .leg-dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 3px;
+      border: 1px solid var(--bd-strong);
+      background: var(--surface);
+      margin-right: 4px;
+      vertical-align: -1px;
+    }
+    .leg-dot.done {
+      background: var(--accent-soft);
+      border-color: var(--accent-bd);
+    }
+
+    /* Error / Empty state */
+    .state-box {
+      padding: 44px 24px;
+      text-align: center;
+    }
+    .state-box h2 {
+      margin: 0 0 8px;
+      font-size: 16px;
+      color: var(--ink);
+    }
+    .state-box p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--ink-3);
+    }
+    .state-box.is-err h2 { color: var(--err-ink); }
+
+    /* Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(15, 23, 32, .86);
+      display: flex;
+      flex-direction: column;
+    }
+    .lb-bar {
+      flex-shrink: 0;
+      padding: 10px 16px;
+      background: rgba(15, 23, 32, .92);
+      border-bottom: 1px solid rgba(255, 255, 255, .14);
+      color: #f1f5f9;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .lb-title { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .lb-btn {
+      min-height: 30px;
+      padding: 4px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid rgba(255, 255, 255, .26);
+      background: rgba(255, 255, 255, .1);
+      color: #fff;
+      font-size: 12.5px;
+    }
+    .lb-btn:hover:not(:disabled) { background: rgba(255, 255, 255, .2); }
+    .lb-stage {
+      flex: 1;
+      overflow: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .lb-stage.is-zoomed {
+      align-items: flex-start;
+      justify-content: flex-start;
+    }
+    .lb-stage img {
+      max-width: 94vw;
+      max-height: calc(100vh - 96px);
+      object-fit: contain;
+      background: #fff;
+      padding: 8px;
+      border-radius: 8px;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, .45);
+      cursor: zoom-in;
+    }
+    .lb-stage.is-zoomed img {
+      max-width: none;
+      max-height: none;
+      margin: auto;
+      cursor: zoom-out;
+    }
+
+    /* Mobile bottom bar */
+    .mobile-bar {
+      display: none;
+    }
+
+    @media (max-width: 1023px) {
+      .topbar { position: static; }
+      .topbar-inner { padding: 10px 14px; gap: 10px; }
+      .notices, .ref-wrap { padding: 0 14px; }
+      .ref-body { grid-template-columns: 1fr; max-height: 62vh; }
+      .workspace {
+        grid-template-columns: minmax(0, 1fr);
+        padding: 12px 14px 86px;
+        gap: 14px;
+      }
+      .q-sheet { scroll-margin-top: 12px; }
+      .q-header { padding: 10px 14px; }
+      .q-body { padding: 16px 14px 20px; gap: 16px; }
+      .stem-text { font-size: 15.5px; }
+      .opt-list { grid-template-columns: 1fr; }
+      .side-col { position: static; max-height: none; overflow: visible; padding-bottom: 0; }
+      .kbd-hint, .grade-key { display: none; }
+      .mobile-bar {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 25;
+        background: rgba(255, 255, 255, .97);
+        backdrop-filter: blur(8px);
+        border-top: 1px solid var(--bd);
+        padding: 8px 12px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .mobile-bar .btn { flex: 1; min-height: 38px; padding: 6px 8px; font-size: 13px; }
+      .mobile-pos {
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--ink-2);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        padding: 0 4px;
+      }
+    }
+
+    @media (max-width: 520px) {
+      .progress-wrap { flex-basis: 100%; max-width: none; }
+      .toolbar { width: 100%; }
+      .toolbar .btn { flex: 1; padding: 5px 8px; font-size: 12.5px; }
+      .grade-btn { min-height: 42px; font-size: 14px; }
+      .idx-grid { grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1>难度金标 · v1</h1>
+        <span class="save-status" id="saveStatus" role="status" aria-live="polite">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="saveStatusText">准备中</span>
+        </span>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-meta">
+          <strong id="progDone">已标 0 / 0</strong>
+          <span class="progress-unlabeled" id="progLeft">未标 0</span>
+        </div>
+        <div class="progress-track" role="progressbar" id="progBar" aria-label="标注进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="progress-fill" id="progFill"></div>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <button type="button" class="btn btn-toggle" id="btnToggleRef" aria-expanded="false" aria-controls="refWrap">
+          <span>三维规则与锚题</span>
+          <span class="badge-mini" id="refCountBadge">0</span>
+        </button>
+        <input type="file" id="importFile" accept=".json,application/json" hidden>
+        <button type="button" class="btn btn-subtle" id="btnImport" disabled>导入备份</button>
+        <button type="button" class="btn btn-primary" id="btnExport" disabled>导出 JSON</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="notices" id="notices" aria-live="polite"></div>
+
+  <section class="ref-wrap" id="refWrap" aria-label="三维规则与已确认锚题摘要" hidden>
+    <div class="ref-panel">
+      <div class="ref-head">
+        <div class="ref-head-title">
+          <span>三维评分规则与已确认锚题摘要</span>
+          <span class="badge-mini" id="refSummaryMeta"></span>
+        </div>
+        <div class="ref-tabs" id="refTabs" role="group" aria-label="按维度筛选"></div>
+      </div>
+      <div class="ref-body" id="refBody"></div>
+    </div>
+  </section>
+
+  <div class="workspace">
+    <main class="q-sheet" id="questionContainer" aria-label="当前题目">
+      <div class="q-header" id="qHeader" hidden>
+        <div class="q-header-left">
+          <span class="q-index" id="qPosLabel">第 0 / 0 题</span>
+          <span class="q-pill" id="qStatusPill">未标</span>
+        </div>
+        <select class="q-jump-select" id="qJumpSelect" aria-label="按题号跳转"></select>
+      </div>
+      <div class="q-body" id="qBody"></div>
+    </main>
+
+    <aside class="side-col" aria-label="标注面板与题号导航">
+      <section class="panel" id="gradingPanel">
+        <div class="panel-hd">
+          <span>本题盲标</span>
+          <button type="button" class="btn-ghost" id="btnClearAll" disabled>清空本题</button>
+        </div>
+        <div class="panel-bd">
+          <div class="form-section">
+            <div class="field-hd">
+              <span class="field-title">总体难度 <span class="req-tag">必填 · 单选</span></span>
+              <button type="button" class="btn-ghost" id="btnClearGrade" hidden>清除</button>
+            </div>
+            <div class="grade-grid" id="gradeGroup" role="radiogroup" aria-label="总体难度四档单选"></div>
+          </div>
+
+          <div class="form-section">
+            <div class="field-hd">
+              <span class="field-title">三维分项 <span class="opt-tag">选填 · 可清除</span></span>
+            </div>
+            <p class="field-hint">各维度独立判断，与总体难度互不联动；再次点击已选等级即可清除。</p>
+            <div class="dim-group" id="dimsGroup"></div>
+          </div>
+
+          <div class="form-section">
+            <div class="field-hd">
+              <label class="field-title" for="noteInput">一句备注 <span class="opt-tag">选填</span></label>
+            </div>
+            <textarea class="note-input" id="noteInput" rows="2" placeholder="可选，简要记录判断依据或题目注意点"></textarea>
+          </div>
+
+          <div class="nav-actions">
+            <button type="button" class="btn" id="btnPrev" disabled>上一题</button>
+            <button type="button" class="btn btn-primary" id="btnNext" disabled>下一题</button>
+            <button type="button" class="btn btn-subtle btn-wide" id="btnNextUnlabeled" disabled>跳至下一道未标</button>
+          </div>
+
+          <div class="kbd-hint">快捷键：←/→ 或 K/J 切题 · 1–4 选四档 · N 下一道未标 · R 规则与锚题</div>
+        </div>
+      </section>
+
+      <section class="panel" aria-label="题号导航">
+        <div class="panel-hd">
+          <span>题号跳转</span>
+          <span class="idx-legend">
+            <span><i class="leg-dot done" aria-hidden="true"></i>已标</span>
+            <span><i class="leg-dot" aria-hidden="true"></i>未标</span>
+          </span>
+        </div>
+        <div class="panel-bd">
+          <div class="idx-grid" id="idxGrid"></div>
+        </div>
+      </section>
+    </aside>
+  </div>
+
+  <nav class="mobile-bar" aria-label="移动端快捷切题">
+    <button type="button" class="btn" id="mBtnPrev" disabled>上一题</button>
+    <span class="mobile-pos" id="mPosLabel">0/0</span>
+    <button type="button" class="btn btn-subtle" id="mBtnUnlabeled" disabled>下一未标</button>
+    <button type="button" class="btn btn-primary" id="mBtnNext" disabled>下一题</button>
+  </nav>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="配图放大预览" hidden>
+    <div class="lb-bar">
+      <span class="lb-title" id="lbTitle">配图</span>
+      <div class="toolbar">
+        <button type="button" class="lb-btn" id="lbPrev" hidden>上一张</button>
+        <button type="button" class="lb-btn" id="lbNext" hidden>下一张</button>
+        <button type="button" class="lb-btn" id="lbZoom">放大 / 原图</button>
+        <button type="button" class="lb-btn" id="lbClose">关闭 (Esc)</button>
+      </div>
+    </div>
+    <div class="lb-stage" id="lbStage">
+      <img id="lbImg" alt="放大配图">
+    </div>
+  </div>
+
+  <script id="rows-data" type="application/json">__ROWS_JSON__</script>
+  <script id="rubric-data" type="application/json">__RUBRIC_JSON__</script>
+  <script id="anchors-data" type="application/json">__ANCHORS_JSON__</script>
+  <script id="katex-script">
+__KATEX_JS__
+  </script>
+  <script id="app-script">
+    (() => {
+      "use strict";
+
+      const VERSION = "difficulty_gold_v1";
+      const GRADES = ["简单", "中等", "较难", "极难"];
+      const DIMS = ["knowledge", "computation", "thinking"];
+      const LEVELS = ["L0", "L1", "L2", "L3", "L4"];
+      const DIM_FALLBACK_NAMES = {
+        knowledge: "知识维度",
+        computation: "运算维度",
+        thinking: "思维维度"
+      };
+      const SAFE_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i;
+      const MATH_DELIMS = [
+        { left: "$$", right: "$$", display: true },
+        { left: "\\[", right: "\\]", display: true },
+        { left: "$", right: "$", display: false },
+        { left: "\\(", right: "\\)", display: false }
+      ];
+
+      const $ = (id) => document.getElementById(id);
+      const h = (tag, props = {}, ...kids) => {
+        const node = document.createElement(tag);
+        for (const [k, v] of Object.entries(props)) {
+          if (v === undefined || v === null || v === false) continue;
+          if (k === "cls") node.className = v;
+          else if (k === "on") Object.entries(v).forEach(([ev, fn]) => node.addEventListener(ev, fn));
+          else if (k in node && !k.includes("-")) node[k] = v;
+          else node.setAttribute(k, String(v));
+        }
+        kids.flat().forEach((c) => {
+          if (c !== null && c !== undefined && c !== false) {
+            node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+          }
+        });
+        return node;
+      };
+
+      const HAS_MATH = typeof window.renderMathInElement === "function";
+      const renderMath = (node) => {
+        if (!HAS_MATH || !node) return;
+        try {
+          window.renderMathInElement(node, {
+            delimiters: MATH_DELIMS,
+            preProcess: (tex) => tex.replace(/_\\(min|max)\b/g, "_{\\$1}"),
+            throwOnError: false,
+            strict: "ignore",
+            trust: false
+          });
+        } catch {
+          /* Keep safe plain text on formula parser error */
+        }
+      };
+
+      const parseJsonScript = (id, label) => {
+        const el = $(id);
+        if (!el) throw new Error(`缺少 ${label} 数据块`);
+        return JSON.parse(el.textContent);
+      };
+
+      let loadError = null;
+      let rows = [];
+      let rubric = {};
+      let anchors = [];
+
+      try {
+        const parsedRows = parseJsonScript("rows-data", "题目");
+        const parsedRubric = parseJsonScript("rubric-data", "三维规则");
+        const parsedAnchors = parseJsonScript("anchors-data", "锚题摘要");
+
+        if (!Array.isArray(parsedRows)) throw new Error("题目数据格式异常，应为数组。");
+        if (!parsedRubric || typeof parsedRubric !== "object" || Array.isArray(parsedRubric)) {
+          throw new Error("三维规则数据格式异常，应为对象。");
+        }
+        if (!Array.isArray(parsedAnchors)) throw new Error("锚题摘要数据格式异常，应为数组。");
+
+        const seenIds = new Set();
+        rows = parsedRows.map((raw, idx) => {
+          if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || !raw.id.trim()) {
+            throw new Error(`第 ${idx + 1} 题缺少有效 ID。`);
+          }
+          if (seenIds.has(raw.id)) {
+            throw new Error(`题目 ID 重复：${raw.id}`);
+          }
+          seenIds.add(raw.id);
+          return {
+            id: raw.id,
+            stem: raw.stem == null ? "" : String(raw.stem),
+            options: Array.isArray(raw.options)
+              ? raw.options.map((opt, oi) => {
+                  if (opt && typeof opt === "object") {
+                    const imgIdx = Number.isInteger(opt.imageIndex) && opt.imageIndex >= 0 ? opt.imageIndex : null;
+                    return {
+                      label: opt.label == null ? String.fromCharCode(65 + oi) : String(opt.label),
+                      text: opt.text == null ? "" : String(opt.text),
+                      imageIndex: imgIdx
+                    };
+                  }
+                  return {
+                    label: String.fromCharCode(65 + oi),
+                    text: opt == null ? "" : String(opt),
+                    imageIndex: null
+                  };
+                })
+              : [],
+            images: Array.isArray(raw.images) ? raw.images.map((u) => (typeof u === "string" ? u : "")) : [],
+            foldImages: raw.foldImages === true,
+            answer: raw.answer == null ? "" : String(raw.answer),
+            solution: raw.solution == null ? "" : String(raw.solution)
+          };
+        });
+        rubric = parsedRubric;
+        anchors = parsedAnchors.filter((a) => a && typeof a === "object");
+      } catch (err) {
+        loadError = err && err.message ? err.message : String(err);
+      }
+
+      const rubricOf = (dim) => {
+        const entry = rubric && rubric[dim] && typeof rubric[dim] === "object" ? rubric[dim] : {};
+        return {
+          name: typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : (DIM_FALLBACK_NAMES[dim] || dim),
+          focus: typeof entry.focus === "string" ? entry.focus.trim() : "",
+          levels: entry.levels && typeof entry.levels === "object" ? entry.levels : {}
+        };
+      };
+
+      const makeBlankRecord = () => ({
+        grade: null,
+        dims: { knowledge: null, computation: null, thinking: null },
+        note: ""
+      });
+
+      const sanitizeRecord = (raw) => {
+        if (!raw || typeof raw !== "object") return makeBlankRecord();
+        const grade = GRADES.includes(raw.grade) ? raw.grade : null;
+        const srcDims = raw.dims && typeof raw.dims === "object" ? raw.dims : {};
+        const dims = {
+          knowledge: LEVELS.includes(srcDims.knowledge) ? srcDims.knowledge : null,
+          computation: LEVELS.includes(srcDims.computation) ? srcDims.computation : null,
+          thinking: LEVELS.includes(srcDims.thinking) ? srcDims.thinking : null
+        };
+        const note = typeof raw.note === "string" ? raw.note : "";
+        return { grade, dims, note };
+      };
+
+      const fingerprintRows = (list) => {
+        let h1 = 0x811c9dc5;
+        let h2 = 0x01000193;
+        const text = `${list.length}\n${list.map((r) => r.id).join("\n")}`;
+        for (let i = 0; i < text.length; i += 1) {
+          const ch = text.charCodeAt(i);
+          h1 = Math.imul(h1 ^ ch, 16777619) >>> 0;
+          h2 = Math.imul(h2 ^ ((ch + i) & 0xffff), 2246822519) >>> 0;
+        }
+        return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+      };
+
+      const STORAGE_KEY = `difficulty_gold_v1::${fingerprintRows(rows)}`;
+      const records = Object.create(null);
+      rows.forEach((r) => { records[r.id] = makeBlankRecord(); });
+
+      let curIdx = 0;
+      let storageOk = false;
+      let storageFailureMsg = "";
+      let dirtySinceExport = false;
+      let refOpen = false;
+      let refMathDone = false;
+      let refActiveDim = "all";
+      let toastMessage = null;
+
+      // Lightbox state
+      let lbImages = [];
+      let lbIndex = 0;
+      let lbTriggerEl = null;
+
+      const persistentWarnings = [];
+      const setSaveStatus = (text, mode = "ok") => {
+        const wrap = $("saveStatus");
+        wrap.classList.remove("is-warn", "is-err");
+        if (mode === "warn") wrap.classList.add("is-warn");
+        else if (mode === "err") wrap.classList.add("is-err");
+        $("saveStatusText").textContent = text;
+      };
+
+      const renderNotices = () => {
+        const box = $("notices");
+        const nodes = [];
+        if (!HAS_MATH) {
+          nodes.push(h("div", { cls: "notice" }, "数学公式离线渲染未加载，当前以纯文本展示源码，不影响标注与导出。"));
+        }
+        if (storageFailureMsg) {
+          nodes.push(h("div", { cls: "notice is-err", role: "alert" }, storageFailureMsg));
+        }
+        persistentWarnings.forEach((w) => {
+          nodes.push(h("div", { cls: `notice ${w.cls || ""}`.trim(), role: "alert" }, w.text));
+        });
+        if (toastMessage) {
+          const closeBtn = h("button", {
+            type: "button",
+            cls: "btn-ghost",
+            on: { click: () => { toastMessage = null; renderNotices(); } }
+          }, "知道了");
+          nodes.push(h("div", { cls: `notice ${toastMessage.cls || ""}`.trim(), role: "status" },
+            h("span", {}, toastMessage.text),
+            closeBtn
+          ));
+        }
+        box.replaceChildren(...nodes);
+      };
+
+      const showToast = (text, cls = "is-ok") => {
+        toastMessage = { text, cls };
+        renderNotices();
+      };
+
+      // Probe independent localStorage
+      const probeStorage = () => {
+        try {
+          const probeKey = "_difficulty_gold_v1_probe";
+          window.localStorage.setItem(probeKey, "1");
+          window.localStorage.removeItem(probeKey);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      const loadSavedProgress = () => {
+        if (loadError || !rows.length) {
+          setSaveStatus(loadError ? "数据异常" : "暂无题目", loadError ? "err" : "warn");
+          return;
+        }
+        storageOk = probeStorage();
+        if (!storageOk) {
+          storageFailureMsg = "浏览器本地存储不可用，刷新或关闭页面将丢失进度，请随时点击右上角“导出 JSON”备份。";
+          setSaveStatus("本地存储不可用", "err");
+          return;
+        }
+        try {
+          const raw = window.localStorage.getItem(STORAGE_KEY);
+          if (!raw) {
+            setSaveStatus("自动保存就绪", "ok");
+            return;
+          }
+          const parsed = JSON.parse(raw);
+          if (!parsed || parsed.version !== VERSION || !parsed.records || typeof parsed.records !== "object") {
+            throw new Error("本地缓存结构不匹配");
+          }
+          let restoredCount = 0;
+          rows.forEach((row) => {
+            if (Object.prototype.hasOwnProperty.call(parsed.records, row.id)) {
+              const clean = sanitizeRecord(parsed.records[row.id]);
+              records[row.id] = clean;
+              if (clean.grade !== null || DIMS.some((d) => clean.dims[d] !== null) || clean.note !== "") {
+                restoredCount += 1;
+              }
+            }
+          });
+          if (Number.isInteger(parsed.pos) && parsed.pos >= 0 && parsed.pos < rows.length) {
+            curIdx = parsed.pos;
+          }
+          setSaveStatus(restoredCount ? `已恢复本地进度（${restoredCount} 题有记录）` : "自动保存就绪", "ok");
+        } catch {
+          storageFailureMsg = "读取本地缓存失败，已按空白状态开始；若曾导出备份，可点击“导入备份”恢复。";
+          setSaveStatus("读取缓存失败", "err");
+        }
+      };
+
+      const persistProgress = () => {
+        if (loadError || !rows.length) return;
+        dirtySinceExport = true;
+        if (!storageOk) {
+          setSaveStatus("未自动保存 · 请导出备份", "err");
+          return;
+        }
+        try {
+          const payload = {
+            version: VERSION,
+            pos: curIdx,
+            records
+          };
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+          storageFailureMsg = "";
+          const now = new Date();
+          const hh = String(now.getHours()).padStart(2, "0");
+          const mm = String(now.getMinutes()).padStart(2, "0");
+          const ss = String(now.getSeconds()).padStart(2, "0");
+          setSaveStatus(`已自动保存 ${hh}:${mm}:${ss}`, "ok");
+          renderNotices();
+        } catch {
+          storageOk = false;
+          storageFailureMsg = "本地自动保存失败（存储空间不足或权限受限），请立即点击“导出 JSON”防止数据丢失！";
+          setSaveStatus("自动保存失败", "err");
+          renderNotices();
+        }
+      };
+
+      const isLabeled = (id) => records[id] && records[id].grade !== null;
+      const hasAnyInput = (id) => {
+        const rec = records[id];
+        if (!rec) return false;
+        return rec.grade !== null || DIMS.some((d) => rec.dims[d] !== null) || rec.note !== "";
+      };
+
+      const getProgressStats = () => {
+        const total = rows.length;
+        let done = 0;
+        for (let i = 0; i < total; i += 1) {
+          if (isLabeled(rows[i].id)) done += 1;
+        }
+        return { total, done, left: total - done };
+      };
+
+      const buildExportPayload = () => ({
+        version: VERSION,
+        items: rows.map((row) => {
+          const rec = records[row.id] || makeBlankRecord();
+          return {
+            id: row.id,
+            grade: GRADES.includes(rec.grade) ? rec.grade : null,
+            dims: {
+              knowledge: LEVELS.includes(rec.dims.knowledge) ? rec.dims.knowledge : null,
+              computation: LEVELS.includes(rec.dims.computation) ? rec.dims.computation : null,
+              thinking: LEVELS.includes(rec.dims.thinking) ? rec.dims.thinking : null
+            },
+            note: typeof rec.note === "string" ? rec.note : ""
+          };
+        })
+      });
+
+      const exportJson = () => {
+        if (loadError || !rows.length) return;
+        const stats = getProgressStats();
+        const payload = buildExportPayload();
+        const jsonText = JSON.stringify(payload, null, 2);
+        const blob = new Blob([jsonText], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+        const a = h("a", { href: url, download: `difficulty-gold-v1-${stamp}.json` });
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        dirtySinceExport = false;
+
+        if (stats.left > 0) {
+          showToast(`已导出 JSON：已完成 ${stats.done} / ${stats.total} 题，其余 ${stats.left} 题已按未标导出。`, "is-ok");
+        } else {
+          showToast(`已导出 JSON：全部 ${stats.total} / ${stats.total} 题均已完成标注。`, "is-ok");
+        }
+      };
+
+      const isPlainObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+      const hasExactKeys = (obj, expected) => {
+        const keys = Object.keys(obj);
+        return keys.length === expected.length && expected.every((k) => Object.prototype.hasOwnProperty.call(obj, k));
+      };
+      const recordsDiffer = (a, b) => (
+        a.grade !== b.grade
+        || a.note !== b.note
+        || DIMS.some((d) => a.dims[d] !== b.dims[d])
+      );
+
+      const validateImportPayload = (parsed) => {
+        if (!isPlainObject(parsed) || !hasExactKeys(parsed, ["version", "items"])) {
+          throw new Error("顶层字段必须且仅包含 version 与 items");
+        }
+        if (parsed.version !== VERSION) {
+          throw new Error(`版本不匹配（期望 ${VERSION}）`);
+        }
+        if (!Array.isArray(parsed.items)) {
+          throw new Error("items 必须为数组");
+        }
+        if (parsed.items.length !== rows.length) {
+          throw new Error(`题目数量不匹配（文件为 ${parsed.items.length} 题，本页为 ${rows.length} 题）`);
+        }
+        const byId = new Map();
+        for (let i = 0; i < parsed.items.length; i += 1) {
+          const item = parsed.items[i];
+          if (!isPlainObject(item) || !hasExactKeys(item, ["id", "grade", "dims", "note"])) {
+            throw new Error(`第 ${i + 1} 条记录字段缺失或存在多余字段`);
+          }
+          if (typeof item.id !== "string" || !Object.prototype.hasOwnProperty.call(records, item.id)) {
+            throw new Error(`第 ${i + 1} 条记录的题目 ID 不属于本页题集`);
+          }
+          if (byId.has(item.id)) {
+            throw new Error(`存在重复的题目 ID（${item.id}）`);
+          }
+          if (item.grade !== null && !GRADES.includes(item.grade)) {
+            throw new Error(`第 ${i + 1} 条记录的 grade 枚举值无效`);
+          }
+          if (!isPlainObject(item.dims) || !hasExactKeys(item.dims, DIMS)) {
+            throw new Error(`第 ${i + 1} 条记录的 dims 字段不合法`);
+          }
+          for (const d of DIMS) {
+            if (item.dims[d] !== null && !LEVELS.includes(item.dims[d])) {
+              throw new Error(`第 ${i + 1} 条记录的 dims.${d} 枚举值无效`);
+            }
+          }
+          if (typeof item.note !== "string") {
+            throw new Error(`第 ${i + 1} 条记录的 note 必须为字符串`);
+          }
+          byId.set(item.id, {
+            grade: item.grade,
+            dims: {
+              knowledge: item.dims.knowledge,
+              computation: item.dims.computation,
+              thinking: item.dims.thinking
+            },
+            note: item.note
+          });
+        }
+        if (byId.size !== rows.length) {
+          throw new Error("备份文件未覆盖全部题目 ID 集");
+        }
+        return byId;
+      };
+
+      const importBackupJson = async (file) => {
+        if (!file || !rows.length) return;
+        let parsed;
+        try {
+          const text = await file.text();
+          parsed = JSON.parse(text);
+        } catch {
+          showToast("导入失败：JSON 解析出错，原有标注已保留。", "is-err");
+          return;
+        }
+        let byId;
+        try {
+          byId = validateImportPayload(parsed);
+        } catch (err) {
+          showToast(`导入失败：${err && err.message ? err.message : "格式校验未通过"}，原有标注已保留。`, "is-err");
+          return;
+        }
+
+        let overwriteCount = 0;
+        let nextDone = 0;
+        for (const row of rows) {
+          const nextRec = byId.get(row.id);
+          if (nextRec.grade !== null) nextDone += 1;
+          if (hasAnyInput(row.id) && recordsDiffer(records[row.id], nextRec)) {
+            overwriteCount += 1;
+          }
+        }
+        if (overwriteCount > 0) {
+          const curStats = getProgressStats();
+          const ok = window.confirm(
+            `导入该备份将覆盖当前已填写的 ${overwriteCount} 道非空记录（当前已标 ${curStats.done} / ${rows.length} 题，备份已标 ${nextDone} / ${rows.length} 题）。\n确定继续覆盖吗？`
+          );
+          if (!ok) {
+            showToast("已取消导入，原有标注已保留。", "is-ok");
+            return;
+          }
+        }
+
+        byId.forEach((rec, id) => { records[id] = rec; });
+        persistProgress();
+        syncGradingUI(true);
+        syncProgressUI();
+        syncQuestionHeader();
+        const stats = getProgressStats();
+        showToast(`已导入备份（校验通过全量 ${rows.length} 题）：当前已完成 ${stats.done} / ${stats.total} 题。`, "is-ok");
+      };
+
+      // Build persistent Reference Panel
+      const buildReferencePanel = () => {
+        $("refCountBadge").textContent = `${anchors.length} 锚题`;
+        $("refSummaryMeta").textContent = `3 维度 · ${anchors.length} 条已确认锚题摘要`;
+
+        const tabs = $("refTabs");
+        const tabDefs = [
+          { key: "all", label: "全部维度" },
+          ...DIMS.map((d) => ({ key: d, label: rubricOf(d).name }))
+        ];
+        tabs.replaceChildren(
+          ...tabDefs.map((t) =>
+            h("button", {
+              type: "button",
+              cls: "ref-tab",
+              "aria-pressed": String(refActiveDim === t.key),
+              on: {
+                click: () => {
+                  refActiveDim = t.key;
+                  renderReferenceBody();
+                  tabs.querySelectorAll(".ref-tab").forEach((btn, i) => {
+                    btn.setAttribute("aria-pressed", String(tabDefs[i].key === refActiveDim));
+                  });
+                }
+              }
+            }, t.label)
+          )
+        );
+        renderReferenceBody();
+      };
+
+      const renderReferenceBody = () => {
+        const body = $("refBody");
+        const grouped = Object.create(null);
+        DIMS.forEach((d) => {
+          grouped[d] = Object.create(null);
+          LEVELS.forEach((lv) => { grouped[d][lv] = []; });
+        });
+        anchors.forEach((a) => {
+          const d = typeof a.dimension === "string" ? a.dimension : "";
+          const lv = typeof a.level === "string" ? a.level : "";
+          const reason = typeof a.reason === "string" ? a.reason.trim() : "";
+          if (!d || !lv || !reason) return;
+          if (!grouped[d]) grouped[d] = Object.create(null);
+          if (!grouped[d][lv]) grouped[d][lv] = [];
+          grouped[d][lv].push(reason);
+        });
+
+        const dimsToShow = refActiveDim === "all" ? DIMS : [refActiveDim];
+        body.replaceChildren(
+          ...dimsToShow.map((dim) => {
+            const r = rubricOf(dim);
+            const dimCount = LEVELS.reduce((acc, lv) => acc + ((grouped[dim] && grouped[dim][lv]) ? grouped[dim][lv].length : 0), 0);
+            return h("section", { cls: "ref-dim-card" },
+              h("div", { cls: "ref-dim-hd" },
+                h("div", { cls: "ref-dim-title-row" },
+                  h("span", { cls: "ref-dim-name" }, r.name),
+                  h("span", { cls: "badge-mini" }, `${dimCount} 条`)
+                ),
+                r.focus ? h("p", { cls: "ref-dim-focus" }, r.focus) : null
+              ),
+              h("div", { cls: "ref-levels" },
+                LEVELS.map((lv) => {
+                  const list = (grouped[dim] && grouped[dim][lv]) ? grouped[dim][lv] : [];
+                  return h("div", { cls: "ref-level" },
+                    h("div", { cls: "ref-level-rule" },
+                      h("span", { cls: "ref-lv-tag" }, lv),
+                      h("span", { cls: "rich" }, typeof r.levels[lv] === "string" && r.levels[lv].trim() ? r.levels[lv] : "—")
+                    ),
+                    list.length
+                      ? h("ul", { cls: "ref-anchor-list" }, list.map((reason) => h("li", { cls: "rich" }, reason)))
+                      : h("div", { cls: "ref-anchor-empty" }, "暂无锚题摘要")
+                  );
+                })
+              )
+            );
+          })
+        );
+        if (refOpen) {
+          renderMath(body);
+          refMathDone = true;
+        } else {
+          refMathDone = false;
+        }
+      };
+
+      const toggleReferencePanel = (forceState) => {
+        refOpen = typeof forceState === "boolean" ? forceState : !refOpen;
+        $("refWrap").hidden = !refOpen;
+        $("btnToggleRef").setAttribute("aria-expanded", String(refOpen));
+        if (refOpen && !refMathDone) {
+          renderMath($("refBody"));
+          refMathDone = true;
+        }
+      };
+
+      // Lightbox controls
+      const updateLightboxView = () => {
+        const total = lbImages.length;
+        const cur = lbImages[lbIndex] || { src: "", label: "配图预览" };
+        const baseLabel = cur.label || `配图 ${lbIndex + 1}`;
+        $("lbTitle").textContent = total > 1 ? `${baseLabel}（${lbIndex + 1} / ${total}）` : baseLabel;
+        $("lbImg").src = cur.src;
+        $("lbImg").alt = baseLabel;
+        $("lbPrev").hidden = total <= 1;
+        $("lbNext").hidden = total <= 1;
+        $("lbPrev").disabled = lbIndex <= 0;
+        $("lbNext").disabled = lbIndex >= total - 1;
+        const stage = $("lbStage");
+        stage.classList.remove("is-zoomed");
+        $("lbImg").style.width = "";
+        $("lbZoom").textContent = "放大 / 原图";
+      };
+
+      const openLightbox = (validImages, index, triggerEl) => {
+        lbImages = validImages;
+        lbIndex = index;
+        lbTriggerEl = triggerEl || null;
+        updateLightboxView();
+        $("lightbox").hidden = false;
+        document.body.style.overflow = "hidden";
+        $("lbClose").focus();
+      };
+
+      const closeLightbox = () => {
+        if ($("lightbox").hidden) return;
+        $("lightbox").hidden = true;
+        document.body.style.overflow = "";
+        if (lbTriggerEl && typeof lbTriggerEl.focus === "function") {
+          lbTriggerEl.focus();
+        }
+        lbTriggerEl = null;
+      };
+
+      // Build persistent Grading Controls DOM
+      const gradeButtons = new Map();
+      const dimButtons = new Map();
+      const dimClearButtons = new Map();
+      const dimDescBoxes = new Map();
+      const idxButtons = [];
+
+      const buildGradingControls = () => {
+        const gGroup = $("gradeGroup");
+        gGroup.replaceChildren(
+          ...GRADES.map((g, gi) => {
+            const btn = h("button", {
+              type: "button",
+              cls: "grade-btn",
+              role: "radio",
+              "aria-checked": "false",
+              on: { click: () => setGrade(g) }
+            },
+              h("span", { cls: "grade-key", "aria-hidden": "true" }, String(gi + 1)),
+              h("span", {}, g)
+            );
+            gradeButtons.set(g, btn);
+            return btn;
+          })
+        );
+
+        const dGroup = $("dimsGroup");
+        dGroup.replaceChildren(
+          ...DIMS.map((dim) => {
+            const r = rubricOf(dim);
+            const clearBtn = h("button", {
+              type: "button",
+              cls: "btn-ghost",
+              hidden: true,
+              on: { click: () => setDimLevel(dim, null) }
+            }, "清除");
+            dimClearButtons.set(dim, clearBtn);
+
+            const lvMap = new Map();
+            dimButtons.set(dim, lvMap);
+
+            const descBox = h("div", { cls: "dim-desc", hidden: true });
+            dimDescBoxes.set(dim, descBox);
+
+            return h("div", { cls: "dim-row" },
+              h("div", { cls: "dim-row-hd" },
+                h("span", { cls: "dim-name", title: r.focus || r.name }, r.name),
+                clearBtn
+              ),
+              h("div", { cls: "dim-levels", role: "group", "aria-label": `${r.name}分级（选填，可清除）` },
+                LEVELS.map((lv) => {
+                  const ruleText = typeof r.levels[lv] === "string" ? r.levels[lv] : "";
+                  const btn = h("button", {
+                    type: "button",
+                    cls: "dim-btn",
+                    "aria-pressed": "false",
+                    title: ruleText ? `${lv}：${ruleText}` : lv,
+                    on: { click: () => toggleDimLevel(dim, lv) }
+                  }, lv);
+                  lvMap.set(lv, btn);
+                  return btn;
+                })
+              ),
+              descBox
+            );
+          })
+        );
+
+        // Question jump grid & select
+        const sel = $("qJumpSelect");
+        sel.replaceChildren();
+        const grid = $("idxGrid");
+        idxButtons.length = 0;
+        const gridNodes = rows.map((row, i) => {
+          sel.add(new Option(`第 ${i + 1} 题 · 未标`, String(i)));
+          const btn = h("button", {
+            type: "button",
+            cls: "idx-btn",
+            "aria-label": `跳至第 ${i + 1} 题`,
+            on: { click: () => goTo(i) }
+          }, String(i + 1));
+          idxButtons.push(btn);
+          return btn;
+        });
+        grid.replaceChildren(...gridNodes);
+      };
+
+      const setGrade = (grade) => {
+        const row = rows[curIdx];
+        if (!row) return;
+        records[row.id].grade = grade;
+        persistProgress();
+        syncGradingUI();
+        syncProgressUI();
+        syncQuestionHeader();
+      };
+
+      const setDimLevel = (dim, lv) => {
+        const row = rows[curIdx];
+        if (!row) return;
+        records[row.id].dims[dim] = lv;
+        persistProgress();
+        syncGradingUI();
+      };
+
+      const toggleDimLevel = (dim, lv) => {
+        const row = rows[curIdx];
+        if (!row) return;
+        const cur = records[row.id].dims[dim];
+        records[row.id].dims[dim] = cur === lv ? null : lv;
+        persistProgress();
+        syncGradingUI();
+      };
+
+      const clearCurrentQuestion = () => {
+        const row = rows[curIdx];
+        if (!row) return;
+        records[row.id] = makeBlankRecord();
+        $("noteInput").value = "";
+        persistProgress();
+        syncGradingUI();
+        syncProgressUI();
+        syncQuestionHeader();
+      };
+
+      const syncQuestionHeader = () => {
+        const row = rows[curIdx];
+        if (!row) return;
+        const rec = records[row.id];
+        $("qPosLabel").textContent = `第 ${curIdx + 1} / ${rows.length} 题`;
+        const pill = $("qStatusPill");
+        if (rec.grade !== null) {
+          pill.textContent = `已标 · ${rec.grade}`;
+          pill.classList.add("is-done");
+        } else {
+          pill.textContent = "未标";
+          pill.classList.remove("is-done");
+        }
+        $("qJumpSelect").value = String(curIdx);
+        $("mPosLabel").textContent = `${curIdx + 1}/${rows.length}`;
+      };
+
+      const syncGradingUI = (updateNoteInput = false) => {
+        const row = rows[curIdx];
+        const disabled = !row;
+        const rec = row ? records[row.id] : makeBlankRecord();
+
+        gradeButtons.forEach((btn, g) => {
+          btn.disabled = disabled;
+          btn.setAttribute("aria-checked", String(rec.grade === g));
+        });
+        $("btnClearGrade").hidden = disabled || rec.grade === null;
+
+        DIMS.forEach((dim) => {
+          const selected = rec.dims[dim];
+          const lvMap = dimButtons.get(dim);
+          lvMap.forEach((btn, lv) => {
+            btn.disabled = disabled;
+            btn.setAttribute("aria-pressed", String(selected === lv));
+          });
+          dimClearButtons.get(dim).hidden = disabled || selected === null;
+          const descBox = dimDescBoxes.get(dim);
+          if (!disabled && selected !== null) {
+            const ruleText = rubricOf(dim).levels[selected];
+            if (typeof ruleText === "string" && ruleText.trim()) {
+              descBox.textContent = `${selected}：${ruleText}`;
+              descBox.hidden = false;
+            } else {
+              descBox.hidden = true;
+            }
+          } else {
+            descBox.hidden = true;
+          }
+        });
+
+        $("noteInput").disabled = disabled;
+        if (updateNoteInput) {
+          $("noteInput").value = rec.note;
+        }
+        $("btnClearAll").disabled = disabled || !hasAnyInput(row.id);
+      };
+
+      const syncProgressUI = () => {
+        const stats = getProgressStats();
+        const pct = stats.total ? Math.round((stats.done / stats.total) * 100) : 0;
+        $("progDone").textContent = `已标 ${stats.done} / ${stats.total}`;
+        $("progLeft").textContent = `未标 ${stats.left}`;
+        $("progBar").setAttribute("aria-valuenow", String(pct));
+        $("progFill").style.width = `${pct}%`;
+
+        const noRows = stats.total === 0;
+        $("btnExport").disabled = noRows;
+        $("btnImport").disabled = noRows;
+        $("btnPrev").disabled = noRows || curIdx <= 0;
+        $("btnNext").disabled = noRows || curIdx >= stats.total - 1;
+        $("btnNextUnlabeled").disabled = noRows || stats.left === 0;
+        $("mBtnPrev").disabled = $("btnPrev").disabled;
+        $("mBtnNext").disabled = $("btnNext").disabled;
+        $("mBtnUnlabeled").disabled = $("btnNextUnlabeled").disabled;
+
+        const sel = $("qJumpSelect");
+        for (let i = 0; i < rows.length; i += 1) {
+          const rec = records[rows[i].id];
+          const done = rec.grade !== null;
+          const btn = idxButtons[i];
+          btn.classList.toggle("is-done", done);
+          btn.classList.toggle("is-cur", i === curIdx);
+          btn.setAttribute("aria-current", i === curIdx ? "true" : "false");
+          btn.title = done ? `第 ${i + 1} 题 · 已标：${rec.grade}` : `第 ${i + 1} 题 · 未标`;
+          if (sel.options[i]) {
+            sel.options[i].text = `第 ${i + 1} 题 · ${done ? `✓ ${rec.grade}` : "未标"}`;
+          }
+        }
+      };
+
+      const splitTableRow = (line) => {
+        let s = line.trim();
+        if (s.startsWith("|")) s = s.slice(1);
+        if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+        const cells = [];
+        let buf = "";
+        for (let i = 0; i < s.length; i += 1) {
+          const ch = s[i];
+          if (ch === "\\" && i + 1 < s.length) {
+            const nx = s[i + 1];
+            if (nx === "|") {
+              buf += "|";
+              i += 1;
+              continue;
+            }
+            if (nx === "(" || nx === "[") {
+              const closeToken = nx === "(" ? "\\)" : "\\]";
+              const end = s.indexOf(closeToken, i + 2);
+              if (end !== -1) {
+                buf += s.slice(i, end + 2);
+                i = end + 1;
+                continue;
+              }
+            }
+            buf += ch + nx;
+            i += 1;
+            continue;
+          }
+          if (ch === "$") {
+            const isDisplay = s[i + 1] === "$";
+            if (isDisplay) {
+              const end = s.indexOf("$$", i + 2);
+              if (end !== -1) {
+                buf += s.slice(i, end + 2);
+                i = end + 1;
+                continue;
+              }
+            } else {
+              let end = -1;
+              for (let j = i + 1; j < s.length; j += 1) {
+                if (s[j] === "\\" && j + 1 < s.length) { j += 1; continue; }
+                if (s[j] === "$") { end = j; break; }
+              }
+              if (end !== -1) {
+                buf += s.slice(i, end + 1);
+                i = end;
+                continue;
+              }
+            }
+          }
+          if (ch === "|") {
+            cells.push(buf.trim());
+            buf = "";
+          } else {
+            buf += ch;
+          }
+        }
+        cells.push(buf.trim());
+        return cells;
+      };
+
+      const parseTableSep = (line) => {
+        const trimmed = line.trim();
+        if (!trimmed.includes("|") || !trimmed.includes("-")) return null;
+        const cells = splitTableRow(trimmed);
+        if (!cells.length) return null;
+        if (cells.length === 1 && !(trimmed.startsWith("|") && trimmed.endsWith("|"))) return null;
+        const aligns = [];
+        for (const c of cells) {
+          if (!/^:?-{1,}:?$/.test(c)) return null;
+          const left = c.startsWith(":");
+          const right = c.endsWith(":");
+          aligns.push(left && right ? "center" : right ? "right" : "left");
+        }
+        return aligns;
+      };
+
+      const buildGfmTableNode = (headerCells, aligns, bodyRows) => {
+        const colCount = Math.max(headerCells.length, ...bodyRows.map((r) => r.length));
+        const theadRow = h("tr", {},
+          Array.from({ length: colCount }, (_, ci) => {
+            const th = h("th", {}, headerCells[ci] || "");
+            if (aligns[ci] && aligns[ci] !== "left") th.style.textAlign = aligns[ci];
+            return th;
+          })
+        );
+        const tbodyRows = bodyRows.map((cells) =>
+          h("tr", {},
+            Array.from({ length: colCount }, (_, ci) => {
+              const td = h("td", {}, cells[ci] || "");
+              if (aligns[ci] && aligns[ci] !== "left") td.style.textAlign = aligns[ci];
+              return td;
+            })
+          )
+        );
+        return h("div", { cls: "md-table-wrap" },
+          h("table", { cls: "md-table" },
+            h("thead", {}, theadRow),
+            tbodyRows.length ? h("tbody", {}, tbodyRows) : null
+          )
+        );
+      };
+
+      const richBlock = (text, emptyLabel, cls = "") => {
+        if (typeof text !== "string" || !text.trim()) {
+          return h("div", { cls: "empty-txt" }, emptyLabel);
+        }
+        if (!text.includes("|")) {
+          return h("div", { cls: `rich ${cls}`.trim() }, text);
+        }
+        const lines = text.split(/\r?\n/);
+        const blocks = [];
+        let textBuf = [];
+        let foundTable = false;
+
+        const flushText = () => {
+          if (!textBuf.length) return;
+          const joined = textBuf.join("\n");
+          if (joined.trim()) {
+            blocks.push(h("div", { cls: "rich" }, joined.replace(/^\n+|\n+$/g, "")));
+          }
+          textBuf = [];
+        };
+
+        let i = 0;
+        while (i < lines.length) {
+          if (i + 1 < lines.length && lines[i].includes("|")) {
+            const aligns = parseTableSep(lines[i + 1]);
+            if (aligns) {
+              const headerCells = splitTableRow(lines[i]);
+              if (headerCells.length === aligns.length) {
+                foundTable = true;
+                flushText();
+                const bodyRows = [];
+                let j = i + 2;
+                while (j < lines.length && lines[j].trim() !== "" && lines[j].includes("|")) {
+                  bodyRows.push(splitTableRow(lines[j]));
+                  j += 1;
+                }
+                blocks.push(buildGfmTableNode(headerCells, aligns, bodyRows));
+                i = j;
+                continue;
+              }
+            }
+          }
+          textBuf.push(lines[i]);
+          i += 1;
+        }
+        flushText();
+
+        if (!foundTable) {
+          return h("div", { cls: `rich ${cls}`.trim() }, text);
+        }
+        return h("div", { cls: `rich-flow ${cls}`.trim() }, blocks);
+      };
+
+      const renderQuestion = (shouldScrollTop = false) => {
+        const container = $("questionContainer");
+        const header = $("qHeader");
+        const body = $("qBody");
+
+        if (loadError) {
+          container.removeAttribute("data-id");
+          header.hidden = true;
+          body.replaceChildren(
+            h("div", { cls: "state-box is-err" },
+              h("h2", {}, "无法加载盲标数据"),
+              h("p", {}, loadError)
+            )
+          );
+          return;
+        }
+
+        const row = rows[curIdx];
+        if (!row) {
+          container.removeAttribute("data-id");
+          header.hidden = true;
+          body.replaceChildren(
+            h("div", { cls: "state-box" },
+              h("h2", {}, "暂无待标注题目"),
+              h("p", {}, "注入的题目列表为空。")
+            )
+          );
+          return;
+        }
+
+        container.setAttribute("data-id", row.id);
+        header.hidden = false;
+        syncQuestionHeader();
+
+        const sections = [];
+
+        // Partition images between option-bound (via option.imageIndex) and standalone gallery
+        const validOptImgIdx = (opt) => (
+          Number.isInteger(opt.imageIndex) && opt.imageIndex >= 0 && opt.imageIndex < row.images.length
+            ? opt.imageIndex
+            : null
+        );
+        const optionImgIndices = new Set();
+        row.options.forEach((opt) => {
+          const idx = validOptImgIdx(opt);
+          if (idx !== null) optionImgIndices.add(idx);
+        });
+
+        const standaloneImages = [];
+        row.images.forEach((src, origIdx) => {
+          if (!optionImgIndices.has(origIdx)) {
+            standaloneImages.push({ src, origIdx });
+          }
+        });
+
+        // Build unified lightbox list so both standalone & option images can be zoomed seamlessly
+        const lightboxItems = [];
+        const standaloneLbPos = new Map();
+        standaloneImages.forEach((entry, k) => {
+          if (typeof entry.src === "string" && SAFE_IMAGE_RE.test(entry.src)) {
+            const label = standaloneImages.length > 1 ? `配图 ${k + 1} / ${standaloneImages.length}` : "配图";
+            standaloneLbPos.set(k, lightboxItems.length);
+            lightboxItems.push({ src: entry.src, label });
+          }
+        });
+        const optionLbPos = new Map();
+        row.options.forEach((opt, oi) => {
+          const idx = validOptImgIdx(opt);
+          if (idx !== null) {
+            const src = row.images[idx];
+            if (typeof src === "string" && SAFE_IMAGE_RE.test(src)) {
+              optionLbPos.set(oi, lightboxItems.length);
+              lightboxItems.push({ src, label: `选项 ${opt.label || String.fromCharCode(65 + oi)} 配图` });
+            }
+          }
+        });
+
+        // 1. Stem
+        sections.push(
+          h("section", {},
+            h("div", { cls: "sec-label" }, "题干"),
+            richBlock(row.stem, "（无题干内容）", "stem-text")
+          )
+        );
+
+        // 2. Options (supports text, option.imageIndex, or both; skips completely empty options)
+        const renderedOptions = [];
+        row.options.forEach((opt, oi) => {
+          const hasText = typeof opt.text === "string" && opt.text.trim().length > 0;
+          const imgIdx = validOptImgIdx(opt);
+          if (!hasText && imgIdx === null) return;
+
+          const contentKids = [];
+          if (hasText) {
+            contentKids.push(richBlock(opt.text, ""));
+          }
+          if (imgIdx !== null) {
+            const src = row.images[imgIdx];
+            const lbIdx = optionLbPos.get(oi);
+            if (lbIdx !== undefined) {
+              contentKids.push(
+                h("button", {
+                  type: "button",
+                  cls: "opt-img-btn",
+                  "aria-label": `放大查看选项 ${opt.label} 配图`,
+                  on: {
+                    click: (ev) => openLightbox(lightboxItems, lbIdx, ev.currentTarget)
+                  }
+                },
+                  h("img", { src, alt: `第 ${curIdx + 1} 题选项 ${opt.label} 配图` }),
+                  h("span", { cls: "img-cap" }, "点击放大")
+                )
+              );
+            } else {
+              contentKids.push(h("div", { cls: "img-invalid" }, `选项 ${opt.label} 配图格式不受离线模式支持`));
+            }
+          }
+
+          renderedOptions.push(
+            h("li", { cls: `opt-item${imgIdx !== null ? " has-img" : ""}` },
+              opt.label ? h("span", { cls: "opt-label" }, `${opt.label}.`) : null,
+              h("div", { cls: "opt-content" }, contentKids)
+            )
+          );
+        });
+        if (renderedOptions.length > 0) {
+          sections.push(
+            h("section", {},
+              h("div", { cls: "sec-label" }, "选项"),
+              h("ul", { cls: "opt-list" }, renderedOptions)
+            )
+          );
+        }
+
+        // 3. Standalone images in order (excludes images bound to options; folds via <details> when row.foldImages === true)
+        if (standaloneImages.length > 0) {
+          const galleryNodes = standaloneImages.map((entry, k) => {
+            const lbIdx = standaloneLbPos.get(k);
+            if (lbIdx !== undefined) {
+              return h("button", {
+                type: "button",
+                cls: "img-card",
+                "aria-label": `放大查看配图 ${k + 1}`,
+                on: {
+                  click: (ev) => openLightbox(lightboxItems, lbIdx, ev.currentTarget)
+                }
+              },
+                h("img", { src: entry.src, alt: `第 ${curIdx + 1} 题配图 ${k + 1}` }),
+                h("span", { cls: "img-cap" }, `配图 ${k + 1}${standaloneImages.length > 1 ? ` / ${standaloneImages.length}` : ""} · 点击放大`)
+              );
+            }
+            return h("div", { cls: "img-invalid" }, `配图 ${k + 1} 格式不受离线模式支持`);
+          });
+
+          if (row.foldImages === true) {
+            sections.push(
+              h("section", {},
+                h("details", { cls: "img-fold" },
+                  h("summary", { cls: "img-fold-summary" }, `展开配图（共 ${standaloneImages.length} 张，按序展示 · 点击图片可放大）`),
+                  h("div", { cls: "img-gallery" }, galleryNodes)
+                )
+              )
+            );
+          } else {
+            sections.push(
+              h("section", {},
+                h("div", { cls: "sec-label" },
+                  h("span", {}, `配图（共 ${standaloneImages.length} 张，按序展示）`),
+                  h("span", {}, "点击图片可放大查看")
+                ),
+                h("div", { cls: "img-gallery" }, galleryNodes)
+              )
+            );
+          }
+        }
+
+        // 4. Answer & Solution
+        sections.push(
+          h("section", { cls: "sol-section" },
+            h("div", {},
+              h("div", { cls: "sec-label" }, "参考答案"),
+              h("div", { cls: "ans-block" }, richBlock(row.answer, "（无参考答案）"))
+            ),
+            h("div", {},
+              h("div", { cls: "sec-label" }, "参考解析"),
+              richBlock(row.solution, "（无参考解析）", "sol-text")
+            )
+          )
+        );
+
+        body.replaceChildren(...sections);
+        renderMath(body);
+
+        if (shouldScrollTop) {
+          container.scrollTop = 0;
+          if (refOpen) {
+            container.scrollIntoView({ block: "start" });
+          } else {
+            window.scrollTo(0, 0);
+          }
+        }
+      };
+
+      const goTo = (nextIdx) => {
+        if (nextIdx < 0 || nextIdx >= rows.length) return;
+        const changed = nextIdx !== curIdx;
+        curIdx = nextIdx;
+        if (changed) {
+          persistProgress();
+        }
+        renderQuestion(true);
+        syncGradingUI(true);
+        syncProgressUI();
+      };
+
+      const jumpNextUnlabeled = () => {
+        const total = rows.length;
+        if (!total) return;
+        for (let step = 1; step <= total; step += 1) {
+          const cand = (curIdx + step) % total;
+          if (!isLabeled(rows[cand].id)) {
+            goTo(cand);
+            return;
+          }
+        }
+      };
+
+      // Wire events
+      $("btnToggleRef").addEventListener("click", () => toggleReferencePanel());
+      $("btnExport").addEventListener("click", exportJson);
+      $("btnImport").addEventListener("click", () => $("importFile").click());
+      $("importFile").addEventListener("change", (ev) => {
+        const file = ev.target.files && ev.target.files[0];
+        ev.target.value = "";
+        if (file) importBackupJson(file);
+      });
+
+      $("btnClearGrade").addEventListener("click", () => setGrade(null));
+      $("btnClearAll").addEventListener("click", clearCurrentQuestion);
+      $("noteInput").addEventListener("input", (ev) => {
+        const row = rows[curIdx];
+        if (!row) return;
+        records[row.id].note = ev.target.value;
+        persistProgress();
+        $("btnClearAll").disabled = !hasAnyInput(row.id);
+      });
+
+      $("qJumpSelect").addEventListener("change", (ev) => {
+        const idx = Number(ev.target.value);
+        if (Number.isInteger(idx)) goTo(idx);
+      });
+
+      $("btnPrev").addEventListener("click", () => goTo(curIdx - 1));
+      $("btnNext").addEventListener("click", () => goTo(curIdx + 1));
+      $("btnNextUnlabeled").addEventListener("click", jumpNextUnlabeled);
+      $("mBtnPrev").addEventListener("click", () => goTo(curIdx - 1));
+      $("mBtnNext").addEventListener("click", () => goTo(curIdx + 1));
+      $("mBtnUnlabeled").addEventListener("click", jumpNextUnlabeled);
+
+      // Lightbox events
+      $("lbClose").addEventListener("click", closeLightbox);
+      $("lbPrev").addEventListener("click", () => {
+        if (lbIndex > 0) { lbIndex -= 1; updateLightboxView(); }
+      });
+      $("lbNext").addEventListener("click", () => {
+        if (lbIndex < lbImages.length - 1) { lbIndex += 1; updateLightboxView(); }
+      });
+      const toggleLbZoom = () => {
+        const stage = $("lbStage");
+        const img = $("lbImg");
+        const zoomed = stage.classList.toggle("is-zoomed");
+        if (zoomed && img.naturalWidth > 0 && img.naturalWidth < 600) {
+          img.style.width = `${Math.min(img.naturalWidth * 2, 1200)}px`;
+        } else {
+          img.style.width = "";
+        }
+        $("lbZoom").textContent = zoomed ? "适应窗口" : "放大 / 原图";
+      };
+      $("lbZoom").addEventListener("click", toggleLbZoom);
+      $("lbImg").addEventListener("click", (ev) => { ev.stopPropagation(); toggleLbZoom(); });
+      $("lbStage").addEventListener("click", (ev) => {
+        if (ev.target === $("lbStage")) closeLightbox();
+      });
+
+      // Keyboard navigation & shortcuts
+      document.addEventListener("keydown", (ev) => {
+        if (ev.isComposing) return;
+
+        // Lightbox keyboard mode
+        if (!$("lightbox").hidden) {
+          if (ev.key === "Escape") { ev.preventDefault(); closeLightbox(); }
+          else if (ev.key === "ArrowLeft" && lbIndex > 0) { ev.preventDefault(); lbIndex -= 1; updateLightboxView(); }
+          else if (ev.key === "ArrowRight" && lbIndex < lbImages.length - 1) { ev.preventDefault(); lbIndex += 1; updateLightboxView(); }
+          return;
+        }
+
+        const tag = ev.target && ev.target.tagName ? ev.target.tagName.toUpperCase() : "";
+        const inEditable = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (ev.target && ev.target.isContentEditable);
+        if (inEditable) {
+          if (ev.key === "Escape" && typeof ev.target.blur === "function") {
+            ev.target.blur();
+          }
+          return;
+        }
+
+        if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+
+        const key = ev.key.toLowerCase();
+        if (key === "r") {
+          ev.preventDefault();
+          toggleReferencePanel();
+          return;
+        }
+        if (loadError || !rows.length) return;
+
+        if (ev.key === "ArrowLeft" || key === "k") {
+          if (curIdx > 0) { ev.preventDefault(); goTo(curIdx - 1); }
+        } else if (ev.key === "ArrowRight" || key === "j") {
+          if (curIdx < rows.length - 1) { ev.preventDefault(); goTo(curIdx + 1); }
+        } else if (key === "n") {
+          ev.preventDefault();
+          jumpNextUnlabeled();
+        } else if (/^[1-4]$/.test(ev.key)) {
+          ev.preventDefault();
+          setGrade(GRADES[Number(ev.key) - 1]);
+        }
+      });
+
+      // Warn before unload only when localStorage failed and user has unexported changes
+      window.addEventListener("beforeunload", (ev) => {
+        if (!storageOk && dirtySinceExport) {
+          ev.preventDefault();
+          ev.returnValue = "";
+        }
+      });
+
+      // Initialize
+      buildReferencePanel();
+      buildGradingControls();
+      loadSavedProgress();
+      renderNotices();
+      renderQuestion(false);
+      syncGradingUI(true);
+      syncProgressUI();
+    })();
+  </script>
+</body>
+</html>
