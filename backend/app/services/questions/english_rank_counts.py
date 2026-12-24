@@ -31,6 +31,14 @@ from app.services.questions import (
 )
 
 
+# 原形不含控制字符。按成员边界匹配前缀，不允许词中子串命中。
+_SEPARATOR = "\x1f"
+
+
+def member_prefix(members, prefix):
+    return members.op("~")("(^|" + _SEPARATOR + ")" + prefix)
+
+
 def clear(db, question_id):
     for table in (Family, Phrase):
         db.execute(delete(table).where(table.question_id == question_id))
@@ -139,9 +147,9 @@ def family_stats(scope, filters, pos):
             func.count().label("question_count"),
             func.sum(total).label("total_count"),
             func.sum(f.tested).label("tested_count"),
-            func.string_agg(func.array_to_string(members, "\x1f"), "\x1f").label(
-                "members"
-            ),
+            func.string_agg(
+                func.array_to_string(members, _SEPARATOR), _SEPARATOR
+            ).label("members"),
         )
         .join_from(f, scope, scope.c.qid == f.question_id)
         .group_by(f.headword)
@@ -155,8 +163,8 @@ def family_stats(scope, filters, pos):
             or_(
                 f.headword.startswith(filters.prefix, autoescape=True),
                 func.bool_or(
-                    func.array_to_string(members, "\x1f").op("~")(
-                        "(^|\x1f)" + filters.prefix
+                    member_prefix(
+                        func.array_to_string(members, _SEPARATOR), filters.prefix
                     )
                 ),
             )
@@ -252,12 +260,12 @@ def refresh_snapshot(db, *, force=False):
     p = phrase_stats(scope, filters, None, "all").subquery().c
     # 同一条 SQL 读取同一 MVCC 快照，避免把另一个时点的题卷签名写入。
     members = (
-        func.unnest(func.string_to_array(f.members, ""))
+        func.unnest(func.string_to_array(f.members, _SEPARATOR))
         .table_valued("lemma")
         .render_derived()
     )
     unique = (
-        select(func.string_agg(func.distinct(members.c.lemma), ""))
+        select(func.string_agg(func.distinct(members.c.lemma), _SEPARATOR))
         .select_from(members)
         .correlate(f.headword.table)
         .scalar_subquery()
@@ -299,7 +307,7 @@ def refresh_snapshot(db, *, force=False):
     )
 
 
-def snapshot_stats(phrases, category, include):
+def snapshot_stats(phrases, category, include, prefix):
     t = Snapshot
     keys = (
         (t.term.label("collocation_key"), t.category, t.detail.label("display"))
@@ -309,6 +317,13 @@ def snapshot_stats(phrases, category, include):
     stmt = select(
         *keys, t.paper_count, t.question_count, t.total_count, t.tested_count
     ).where(t.kind == ("phrase" if phrases else "family"))
+    if prefix:
+        detail_match = (
+            t.detail.startswith(prefix, autoescape=True)
+            if phrases
+            else member_prefix(t.detail, prefix)
+        )
+        stmt = stmt.where(or_(t.term.startswith(prefix, autoescape=True), detail_match))
     if category:
         stmt = stmt.where(t.category == category)
     if include != "all":
@@ -341,9 +356,9 @@ def ranking(
     category=None,
     include="all",
 ):
-    use_snapshot = not pos and filters == store.RankingFilters()
+    use_snapshot = not pos and filters == store.RankingFilters(prefix=filters.prefix)
     if use_snapshot:
-        stmt = snapshot_stats(phrases, category, include)
+        stmt = snapshot_stats(phrases, category, include, filters.prefix)
         valid = (
             select(Snapshot.detail == signature(store._scope(filters)))
             .where(Snapshot.kind == "scope")
@@ -447,7 +462,7 @@ def _page(
         item = dict(row)
         del item["valid"], item["total"], item["excluded_count"]
         if not phrases:
-            unique = set(row.members.split("\x1f"))
+            unique = set(row.members.split(_SEPARATOR))
             item.update(
                 members=sorted(unique, key=lambda w: (w != row.headword, w)),
                 derived_count=len(unique - {row.headword}),

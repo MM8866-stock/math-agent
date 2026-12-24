@@ -474,3 +474,46 @@ async def test_table_ranges_sort_and_coverage(route, client, ranked):
         == "66.7%"
     )
     assert (await get(client, "families/depend", year_from=2024))["paper_total"] == 2
+
+
+async def test_snapshot_weights_variants_after_filtering(
+    client, ranked, sync_session_factory
+):
+    from sqlalchemy import select
+
+    from app.models import Question
+    from app.services.questions.english_rank_counts import rebuild
+
+    with sync_session_factory() as db:
+        q = db.scalar(select(Question).where(Question.english_question_kind == "cloze"))
+        # 两卷共用一道题。保留展示候选频数，避免按题内众数再求众数。
+        for index, spelling in enumerate(["year ago", "year ago"], 10):
+            loc = dict(question_id=q.id, sentence_index=index, segment_role="passage")
+            db.add(EnglishQuestionSentence(**loc, text=spelling))
+            db.flush()
+            db.add(
+                EnglishCollocationOccurrence(
+                    **loc,
+                    char_start=0,
+                    char_end=len(spelling),
+                    matched_text=spelling,
+                    collocation_key="year ago",
+                    category="quantity_time",
+                    display="year ago",
+                    sources=["test"],
+                )
+            )
+        rebuild(db)
+        db.commit()
+    (row,) = (await get(client, "collocations", category="quantity_time"))["items"]
+    assert (
+        row["display"],
+        row["paper_count"],
+        row["question_count"],
+        row["total_count"],
+        row["tested_count"],
+    ) == ("year ago", 2, 1, 3, 1)
+    assert (await get(client, "collocations", prefix="years"))["total"] == 0
+    assert (await get(client, "collocations", prefix="years", tested_only=True))[
+        "items"
+    ][0]["display"] == "years ago"
