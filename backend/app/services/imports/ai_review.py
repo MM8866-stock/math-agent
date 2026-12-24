@@ -2397,6 +2397,28 @@ def _format_stage_failure_message(
     return message, reason_code, phase, retryable
 
 
+# 失败题数不超过总数一半时，只把失败题留给人工，任务整体继续；超过一半说明模型服务或来源出了系统性问题，
+# 仍整任务失败并保持可观察，避免把整卷服务中断悄悄变成一整卷待人工。
+ISOLATED_FAILURE_MAX_RATIO = 0.5
+
+
+def _isolate_minor_failures(run: _Run, questions: dict, failed_items: list, now_iso: str) -> list[dict]:
+    """把少数题的审核失败降级为待人工，保留错误供重审使用；不重发任何请求。
+
+    只作用于普通流水线运行：恢复与重审运行仍按原语义失败，调用方才能看到本次重试的真实结果。
+    返回被隔离题的 {candidate_id, code}，空列表表示不隔离。
+    """
+    if not failed_items or run.recovery_operation_id is not None:
+        return []
+    if len(failed_items) > len(run.candidate_ids) * ISOLATED_FAILURE_MAX_RATIO:
+        return []
+    isolated = []
+    for candidate_id, entry in failed_items:
+        questions[str(candidate_id)] = {**entry, "status": "needs_review", "isolated_failure": True, "finished_at": now_iso}
+        isolated.append({"candidate_id": str(candidate_id), "code": _mapping(entry.get("error")).get("code")})
+    return isolated
+
+
 def _finish(db, run: _Run) -> None:
     job, state = _lock_run(db, run)
     questions = _mapping(state.get("questions"))
@@ -2411,6 +2433,16 @@ def _finish(db, run: _Run) -> None:
     ]
     now = _now()
     now_iso = now.isoformat()
+    isolated = _isolate_minor_failures(run, questions, failed_items, now_iso)
+    if isolated:
+        state["questions"] = questions
+        state["isolated_failed_count"] = len(isolated)
+        db.add(AuditEvent(
+            entity_type="import_job", entity_id=job.id, action="import.ai_review_failure_isolated",
+            actor_role="system", import_job_id=job.id, paper_id=job.paper_id,
+            evidence={"count": len(isolated), "question_count": len(run.candidate_ids), "failures": isolated},
+        ))
+        failed_items = []
     if failed_items:
         completed_statuses = [
             _mapping(questions.get(str(candidate_id))).get("status")

@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.models import (
+    AuditEvent,
     CandidateStatus,
     File,
     ImportJob,
@@ -653,9 +654,59 @@ def test_invalid_or_truncated_response_fails_closed(sessions, tmp_path, monkeypa
             assert current_ai_review_passed(row, session.get(ImportJob, job_id)) is False
 
 
+def _timeout_reviewer(broken_ids):
+    def reviewer(request):
+        if request["candidate_id"] in broken_ids:
+            raise TimeoutError("simulated timeout")
+        return _review_response(request, generated_answer="1", generated_solution="2")
+
+    return reviewer
+
+
+def test_minor_review_failure_is_isolated_and_job_continues(sessions, tmp_path, monkeypatch):
+    """少数题审核报错：该题留待人工且可重审，任务整体成功并可进入向量化，不拖住同卷已通过的题。"""
+    from app.services.imports.ai_review import is_ai_review_retryable
+
+    with sessions() as session:
+        _seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        broken = candidates[0].id
+
+        run_ai_review(session, job_id, reviewer=_timeout_reviewer({str(broken)}))
+        session.expire_all()
+        job = session.get(ImportJob, job_id)
+        state = job.stage_states["ai_review"]
+        assert job.status is not ImportJobStatus.failed and job.error_code is None
+        assert state["status"] == "succeeded"
+        assert (state["isolated_failed_count"], state["failed_count"], state["passed_count"]) == (1, 0, 1)
+        failed = session.get(QuestionCandidate, broken)
+        assert failed.status is CandidateStatus.review_required
+        assert failed.split_evidence["ai_review"]["status"] == "failed"
+        assert is_ai_review_retryable(failed, job)
+        assert session.get(QuestionCandidate, candidates[1].id).split_evidence["ai_review"]["status"] == "passed"
+        audit = session.scalar(select(AuditEvent).where(
+            AuditEvent.import_job_id == job_id, AuditEvent.action == "import.ai_review_failure_isolated"))
+        assert audit.evidence["failures"] == [{"candidate_id": str(broken), "code": "ai_review_timeout"}]
+
+
+def test_majority_review_failure_still_fails_the_job(sessions, tmp_path, monkeypatch):
+    """超过一半的题报错视为系统性故障，任务仍整体失败，不把整卷服务中断变成一整卷待人工。"""
+    with sessions() as session:
+        _seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+
+        run_ai_review(session, job_id, reviewer=_timeout_reviewer({str(row.id) for row in candidates}))
+        session.expire_all()
+        job = session.get(ImportJob, job_id)
+        assert job.status is ImportJobStatus.failed and job.error_code == "AI_REVIEW_FAILED"
+        assert "isolated_failed_count" not in job.stage_states["ai_review"]
+
+
 def test_reviewer_exception_is_isolated_per_candidate(sessions, tmp_path, monkeypatch):
-    """单题调用报错保留同卷已通过题进度，但直接阻断任务进入后续向量化并支持重试续跑。"""
+    """关闭隔离后，单题调用报错保留同卷已通过题进度，直接阻断任务进入向量化并支持重试续跑。"""
     import asyncio
+
+    monkeypatch.setattr("app.services.imports.ai_review.ISOLATED_FAILURE_MAX_RATIO", 0)
 
     from app.services.imports.control import retry_job
     from app.services.imports.stages.embed import run_embedding
