@@ -74,3 +74,28 @@ def test_anchor_requires_exact_matrix():
     rubric["knowledge"]["levels"]["L0"] = "另一口径"
     with pytest.raises(ValueError, match="三维量规"):
         analysis_system_prompt(rubric=rubric, source_refs=["stem"], use_anchors=True)
+
+
+def test_review_embeds_data_without_allowing_script_injection(monkeypatch, tmp_path):
+    from app.services.metadata import anchor_review
+
+    monkeypatch.setattr(
+        anchor_review, "katex_assets", lambda _: ("CSS_STUB", "JS_STUB", "LICENSE_STUB")
+    )
+    row = anchors.load_anchors()[0].model_dump(mode="json")
+    row.update(stem="</script><script>untrusted()</script>", answer="x", solution="y")
+    html = anchor_review.render_page([row], tmp_path)
+    assert "<script>untrusted()" not in html
+    assert r"\u003c/script>" in html
+    for key in (
+        "CSS_STUB",
+        "JS_STUB",
+        "LICENSE_STUB",
+        row["question_id"],
+        row["reason"],
+    ):
+        assert key in html
+    for key in ("__KATEX_CSS__", "__KATEX_JS__", "__RUBRIC_JSON__", "__ROWS_JSON__"):
+        assert key not in html
+    for dim in matrix_snapshot().values():
+        assert all(level in html for level in dim["levels"].values())

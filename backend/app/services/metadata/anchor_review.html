@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>三维难度锚题确认（标尺草案）</title>
+  <style id="katex-styles">
+__KATEX_CSS__
+  </style>
+  <style id="app-styles">
+    :root {
+      --bg: #f6f8fb; --card: #fff; --muted: #f8fafc; --subtle: #f1f5f9;
+      --bd: #dfe6ef; --bd2: #c6d1df; --ink: #0f172a; --ink2: #334155; --ink3: #64748b;
+      --accent: #1d4ed8; --accent-bg: #eff6ff; --accent-bd: #bfdbfe;
+      --draft-bg: #fffbeb; --draft-bd: #f59e0b; --draft-ink: #92400e;
+      --agree: #047857; --agree-bg: #ecfdf5; --agree-bd: #a7f3d0;
+      --change: #4338ca; --change-bg: #eef2ff; --change-bd: #c7d2fe;
+      --reject: #be123c; --reject-bg: #fff1f2; --reject-bd: #fecdd3;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; font: 14px/1.65 var(--sans); color: var(--ink); background: var(--bg); }
+    button { font: inherit; color: inherit; cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: .45; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    .draft-bar { background: var(--draft-bg); border-bottom: 1px solid #fde68a; color: var(--draft-ink); padding: 7px 16px; font-size: 12.5px; display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
+    .draft-pill { background: #fef3c7; border: 1px solid var(--draft-bd); border-radius: 999px; padding: 1px 8px; font: 700 11.5px var(--sans); }
+    .topbar { position: sticky; top: 0; z-index: 20; background: rgba(255,255,255,.96); backdrop-filter: blur(6px); border-bottom: 1px solid var(--bd); }
+    .topbar-in { max-width: 1320px; margin: 0 auto; padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+    .topbar h1 { margin: 0; font-size: 16px; }
+    .sub-meta { font-size: 12px; color: var(--ink3); display: flex; gap: 10px; flex-wrap: wrap; }
+    .prog-col { flex: 1 1 240px; max-width: 420px; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+    .prog-row { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .track { height: 7px; border-radius: 999px; background: var(--subtle); border: 1px solid var(--bd); overflow: hidden; display: flex; }
+    .seg { height: 100%; transition: width .18s ease; }
+    .seg.agree { background: var(--agree); } .seg.change { background: var(--change); } .seg.reject { background: var(--reject); }
+    .c-agree { color: var(--agree); } .c-change { color: var(--change); } .c-reject { color: var(--reject); }
+    .row-gap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; padding: 6px 12px; border-radius: 7px; border: 1px solid var(--bd2); background: var(--card); font: 500 13px var(--sans); white-space: nowrap; }
+    .btn:hover:not(:disabled) { background: var(--muted); border-color: #94a3b8; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: #1e40af; border-color: #1e40af; }
+    .btn-sm { padding: 4px 9px; font-size: 12px; }
+    .notices { max-width: 1320px; margin: 10px auto 0; padding: 0 16px; display: flex; flex-direction: column; gap: 6px; }
+    .notices:empty { display: none; }
+    .notice { padding: 8px 12px; border-radius: 8px; font-size: 12.5px; border: 1px solid #fcd34d; background: var(--draft-bg); color: var(--draft-ink); }
+    .layout { max-width: 1320px; margin: 0 auto; padding: 14px 16px 40px; display: grid; grid-template-columns: 310px minmax(0, 1fr); gap: 18px; align-items: start; }
+    .side { display: flex; flex-direction: column; gap: 12px; position: sticky; top: 74px; }
+    .panel { background: var(--card); border: 1px solid var(--bd); border-radius: 10px; overflow: hidden; }
+    .panel-hd { padding: 8px 12px; background: var(--muted); border-bottom: 1px solid var(--bd); font: 700 12.5px var(--sans); display: flex; justify-content: space-between; gap: 8px; }
+    .panel-bd { padding: 10px 12px; }
+
+    .matrix { width: 100%; border-collapse: separate; border-spacing: 4px; font-size: 11.5px; }
+    .matrix th { color: var(--ink3); font: 600 11.5px var(--mono); text-align: center; }
+    .matrix th.dim-th { text-align: left; font-family: var(--sans); color: var(--ink2); white-space: nowrap; padding-right: 4px; }
+    .m-cell { width: 100%; min-height: 28px; border-radius: 6px; border: 1px solid var(--bd); background: var(--muted); color: var(--ink2); font: 600 11px var(--mono); padding: 2px; }
+    .m-cell.partial { background: var(--accent-bg); border-color: var(--accent-bd); color: #1e40af; }
+    .m-cell.done, .idx-btn.agree, .pill.agree { background: var(--agree-bg); border-color: var(--agree-bd); color: var(--agree); }
+    .idx-btn.change, .pill.change { background: var(--change-bg); border-color: var(--change-bd); color: var(--change); }
+    .idx-btn.reject, .pill.reject { background: var(--reject-bg); border-color: var(--reject-bd); color: var(--reject); }
+    .m-cell.cur, .idx-btn.cur { box-shadow: 0 0 0 2px var(--accent); border-color: var(--accent); }
+    .idx-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(36px, 1fr)); gap: 5px; }
+    .idx-btn { height: 27px; border-radius: 5px; border: 1px solid var(--bd); background: var(--card); color: var(--ink2); font: 600 11px var(--mono); padding: 0; }
+
+    .rubric-focus { margin: 0 0 6px; font-size: 12px; color: var(--ink3); }
+    .rubric-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+    .rubric-list li { display: flex; gap: 6px; padding: 3px 6px; border-radius: 5px; color: var(--ink2); }
+    .rubric-list li.is-prop { background: var(--draft-bg); color: var(--draft-ink); font-weight: 600; }
+    .rubric-lv { font: 700 12px var(--mono); color: var(--accent); flex-shrink: 0; }
+
+    .main { min-width: 0; scroll-margin-top: 86px; }
+    .card { background: var(--card); border: 1px solid var(--bd); border-radius: 12px; overflow: hidden; box-shadow: 0 2px 10px rgba(15,23,42,.04); }
+    .card.st-agree { border-left: 4px solid var(--agree); } .card.st-change { border-left: 4px solid var(--change); }
+    .card.st-reject { border-left: 4px solid var(--reject); } .card.st-pending { border-left: 4px solid #cbd5e1; }
+    .card-hd { padding: 12px 16px; background: var(--muted); border-bottom: 1px solid var(--bd); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .qid { font: 700 13px var(--mono); background: #fff; border: 1px solid var(--bd2); border-radius: 5px; padding: 2px 8px; }
+    .tag { font: 600 12px var(--sans); padding: 2px 8px; border-radius: 999px; border: 1px solid var(--bd); background: var(--subtle); color: var(--ink2); }
+    .tag-draft { background: var(--draft-bg); border-color: #fcd34d; color: var(--draft-ink); }
+    .pill { font: 700 12px var(--sans); padding: 3px 10px; border-radius: 999px; border: 1px solid var(--bd2); background: var(--subtle); color: var(--ink2); }
+
+    .card-bd { padding: 16px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+    .card-bd > * { min-width: 0; }
+    .kicker { font: 700 11.5px var(--sans); color: var(--ink3); margin-bottom: 4px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .reason-box { padding: 10px 12px; border-radius: 8px; background: #fffdf5; border: 1px solid #f3e0a3; }
+    .reason-box .kicker { color: var(--draft-ink); }
+    .rich { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+    .stem-text { font-size: 15px; line-height: 1.75; }
+    .katex-display { margin: .5em 0 !important; overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+    .img-grid { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 10px; }
+    .img-grid img { max-width: 100%; max-height: 360px; border-radius: 8px; border: 1px solid var(--bd); background: #fff; padding: 4px; object-fit: contain; }
+    .opts { margin: 10px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+    .opts li { padding: 7px 10px; background: var(--muted); border: 1px solid var(--bd); border-radius: 7px; display: flex; gap: 6px; min-width: 0; }
+    .opt-lbl { font-weight: 700; color: var(--ink2); flex-shrink: 0; }
+    .sol-box { padding: 12px 14px; background: var(--muted); border: 1px solid var(--bd); border-radius: 8px; display: flex; flex-direction: column; gap: 10px; }
+    .ans-box { padding: 8px 10px; background: #fff; border: 1px solid var(--bd); border-radius: 6px; }
+    .empty-txt { color: var(--ink3); font-style: italic; }
+
+    .decision-bar { padding: 12px 16px; background: #fbfcfe; border-top: 1px solid var(--bd); display: flex; flex-direction: column; gap: 10px; }
+    .dec-row, .foot-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .dec-btn { min-height: 36px; padding: 6px 12px; border-radius: 7px; border: 1px solid var(--bd2); background: #fff; font: 600 13px var(--sans); }
+    .dec-btn.agree[aria-pressed="true"] { background: var(--agree); border-color: var(--agree); color: #fff; }
+    .dec-btn.reject[aria-pressed="true"] { background: var(--reject); border-color: var(--reject); color: #fff; }
+    .lvl-wrap { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 3px 6px; border-radius: 7px; background: var(--subtle); border: 1px solid var(--bd); }
+    .lvl-wrap .lbl { font: 600 12px var(--sans); color: var(--ink3); padding: 0 4px; }
+    .lvl-btn { min-height: 29px; padding: 3px 9px; border-radius: 5px; border: 1px solid var(--bd2); background: #fff; font: 700 12px var(--mono); display: inline-flex; align-items: center; gap: 4px; }
+    .lvl-btn[aria-pressed="true"] { background: var(--change); border-color: var(--change); color: #fff; }
+    .adj { font: 600 10px var(--sans); padding: 0 4px; border-radius: 3px; background: #e2e8f0; color: var(--ink2); }
+    .lvl-btn[aria-pressed="true"] .adj { background: rgba(255,255,255,.22); color: #fff; }
+    .foot-bar { font-size: 12px; color: var(--ink3); }
+    .state-box { background: var(--card); border: 1px solid var(--bd); border-radius: 12px; padding: 40px 20px; text-align: center; }
+    .state-box.err { border-color: #fecaca; background: #fffbfb; color: #b91c1c; }
+    .state-box h2 { margin: 0 0 8px; font-size: 16px; }
+    .state-box p { margin: 0; font-size: 13px; color: var(--ink3); }
+
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: minmax(0, 1fr); padding: 12px 12px 32px; gap: 12px; }
+      .side { position: static; order: 2; } .main { order: 1; scroll-margin-top: 0; } .topbar { position: static; }
+      .topbar-in { padding: 10px 12px; } .card-hd, .card-bd, .decision-bar { padding: 12px; }
+      .opts { grid-template-columns: 1fr; } .kbd-tip { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="draft-bar" role="note">
+    <span class="draft-pill">标尺草案 · 待用户确认</span>
+    <span>请按指定维度逐题确认、改级或剔除，完成后导出 JSON。未确认的题会保留为待确认。</span>
+  </div>
+  <header class="topbar">
+    <div class="topbar-in">
+      <div><h1>三维难度锚题确认</h1><div class="sub-meta"><span id="countMeta">0 题</span><span id="saveMeta" aria-live="polite">本地保存就绪</span></div></div>
+      <div class="prog-col">
+        <div class="prog-row">
+          <strong id="progText">已确认 0 / 0（0%）</strong>
+          <span><span class="c-agree">同意 <b id="cAgree">0</b></span> · <span class="c-change">改判 <b id="cChange">0</b></span> · <span class="c-reject">不适合 <b id="cReject">0</b></span> · 待确认 <b id="cPending">0</b></span>
+        </div>
+        <div class="track" role="progressbar" id="progBar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="seg agree" id="sAgree"></div><div class="seg change" id="sChange"></div><div class="seg reject" id="sReject"></div>
+        </div>
+      </div>
+      <div class="row-gap">
+        <button type="button" class="btn" id="btnNextPending" disabled>下一道待确认</button>
+        <button type="button" class="btn btn-primary" id="btnExport" disabled>导出 JSON</button>
+      </div>
+    </div>
+  </header>
+  <div class="notices" id="notices" aria-live="polite"></div>
+  <div class="layout">
+    <aside class="side" aria-label="锚题导航与标尺草案">
+      <section class="panel"><div class="panel-hd"><span>维度 × 等级矩阵</span><span id="matStat">0 / 0</span></div><div class="panel-bd"><table class="matrix"><thead><tr><th class="dim-th">维度</th><th>L0</th><th>L1</th><th>L2</th><th>L3</th><th>L4</th></tr></thead><tbody id="matrixBody"></tbody></table></div></section>
+      <section class="panel"><div class="panel-hd"><span>当前维度标尺草案</span><span id="rubricDimTag">—</span></div><div class="panel-bd" id="rubricBox"></div></section>
+      <section class="panel"><div class="panel-hd"><span>按题号跳转</span><span id="idxPos">—</span></div><div class="panel-bd"><div class="idx-grid" id="idxGrid"></div></div></section>
+    </aside>
+    <main class="main" id="mainArea" aria-label="当前锚题"></main>
+  </div>
+  <script id="katex-script">
+__KATEX_JS__
+  </script>
+  <script id="app-script">
+    (() => {
+      "use strict";
+      const DIMS = ["knowledge", "computation", "thinking"];
+      const LEVELS = ["L0", "L1", "L2", "L3", "L4"];
+      const MATH_DELIMS = [
+        { left: "$$", right: "$$", display: true }, { left: "\\[", right: "\\]", display: true },
+        { left: "$", right: "$", display: false }, { left: "\\(", right: "\\)", display: false }
+      ];
+      const $ = (id) => document.getElementById(id);
+      const h = (tag, props = {}, ...kids) => {
+        const n = document.createElement(tag);
+        for (const [k, v] of Object.entries(props)) {
+          if (v === undefined || v === null || v === false) continue;
+          if (k === "cls") n.className = v;
+          else if (k === "on") Object.entries(v).forEach(([ev, fn]) => n.addEventListener(ev, fn));
+          else if (k in n && !k.includes("-")) n[k] = v;
+          else n.setAttribute(k, String(v));
+        }
+        kids.flat().forEach((c) => {
+          if (c !== null && c !== undefined && c !== false) n.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+        });
+        return n;
+      };
+
+      let RAW_ROWS = null, RUBRIC = null, LOAD_ERR = null;
+      try { RAW_ROWS = __ROWS_JSON__; RUBRIC = __RUBRIC_JSON__; }
+      catch (e) { LOAD_ERR = `数据或标尺尚未注入：${e?.message || e}`; }
+      if (!LOAD_ERR && !Array.isArray(RAW_ROWS)) LOAD_ERR = "锚题数据格式异常，应为数组。";
+      if (!LOAD_ERR && (!RUBRIC || typeof RUBRIC !== "object")) LOAD_ERR = "标尺草案数据格式异常。";
+
+      const HAS_MATH = typeof window.renderMathInElement === "function";
+      const rubricOf = (dim) => ({ name: RUBRIC?.[dim]?.name || dim, focus: RUBRIC?.[dim]?.focus || "", levels: RUBRIC?.[dim]?.levels || {} });
+
+      const items = LOAD_ERR ? [] : RAW_ROWS.map(r => ({ ...r, key: r.question_id }))
+        .sort((a, b) => DIMS.indexOf(a.dimension) - DIMS.indexOf(b.dimension)
+          || LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level));
+
+      let storageOk = (() => { try { localStorage.setItem("_ar_t", "1"); localStorage.removeItem("_ar_t"); return true; } catch { return false; } })();
+      const storageKey = "anchor_review_v1_" + items.reduce((acc, it) => { for (const c of `${it.key}|${it.dimension}|${it.level}|${it.reason};`) acc = Math.imul(acc ^ c.charCodeAt(0), 16777619); return acc >>> 0; }, 2166136261).toString(16);
+      const decisions = Object.create(null);
+      let curIdx = 0, statusNote = storageOk ? "本地自动保存已就绪" : "本地存储受限，请手动导出";
+      const normalizeDec = (it, action, lv) => action === "agree" ? { decision: "agree", final_level: it.level } : action === "reject" ? { decision: "reject", final_level: null } : action === "change" && LEVELS.includes(lv) ? (lv === it.level ? { decision: "agree", final_level: it.level } : { decision: "change", final_level: lv }) : null;
+
+      if (storageOk && items.length) {
+        try {
+          const saved = JSON.parse(localStorage.getItem(storageKey) || "null")?.decisions || {};
+          items.forEach((it) => { const d = normalizeDec(it, saved[it.key]?.decision, saved[it.key]?.final_level); if (d) decisions[it.key] = d; });
+          if (Object.keys(decisions).length) statusNote = "已恢复上次本地进度";
+        } catch { statusNote = "无法读取上次进度，请核对后再导出"; }
+      }
+
+      const getDec = (it) => decisions[it.key] || { decision: "pending", final_level: null };
+      const getStats = () => {
+        const s = { total: items.length, decided: 0, undecided: 0, agree: 0, change: 0, reject: 0 };
+        items.forEach((it) => { const d = getDec(it).decision; if (d === "pending") s.undecided += 1; else { s[d] += 1; s.decided += 1; } });
+        return { ...s, all_decided: s.total > 0 && s.undecided === 0 };
+      };
+
+      const setDecision = (idx, action, lv) => {
+        const it = items[idx];
+        if (!it) return;
+        const next = normalizeDec(it, action, lv);
+        if (next) decisions[it.key] = next; else delete decisions[it.key];
+        if (storageOk) {
+          try { localStorage.setItem(storageKey, JSON.stringify({ updated_at: new Date().toISOString(), decisions })); statusNote = `本地已保存 ${new Date().toTimeString().slice(0, 8)}`; }
+          catch { storageOk = false; statusNote = "本地存储失败，请导出 JSON"; }
+        }
+        render();
+      };
+
+      const jumpNextPending = () => {
+        for (let step = 1; step <= items.length; step += 1) {
+          const cand = (curIdx + step) % items.length;
+          if (getDec(items[cand]).decision === "pending") { curIdx = cand; render(); return; }
+        }
+      };
+
+      const exportJson = () => {
+        if (!items.length) return;
+        const summary = getStats();
+        const payload = {
+          schema_version: "anchor_review_v1", rubric_status: "draft_pending_user_confirmation", exported_at: new Date().toISOString(), summary,
+          items: items.map((it) => { const d = getDec(it); return { question_id: it.question_id, dimension: it.dimension, proposed_level: it.level, decision: d.decision, final_level: d.decision === "agree" ? it.level : (d.decision === "change" ? d.final_level : null) }; })
+        };
+        const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" }));
+        const a = h("a", { href: url, download: `anchor-review-${new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14)}.json` });
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        statusNote = summary.undecided ? `已导出 JSON（${summary.undecided} 题保持待确认）` : `已导出全部 ${summary.total} 题确认结果`;
+        $("saveMeta").textContent = statusNote;
+      };
+
+      const richNode = (txt, empty, cls = "") => String(txt || "").trim() ? h("div", { cls: `rich ${cls}`.trim() }, String(txt)) : h("div", { cls: "empty-txt" }, empty);
+      const imgNode = (urls, label) => {
+        const list = (urls || []).filter((u) => typeof u === "string" && /^data:image\/(png|jpeg|webp);base64,/.test(u));
+        return list.length ? h("div", { cls: "img-grid" }, list.map((src, i) => h("img", { src, alt: `${label}附图 ${i + 1}`, loading: "lazy" }))) : null;
+      };
+
+      const renderSidebar = (cur) => {
+        $("matrixBody").replaceChildren(...DIMS.map((dim) => h("tr", {},
+          h("th", { cls: "dim-th" }, rubricOf(dim).name),
+          ...LEVELS.map((lv) => {
+            const idxs = items.reduce((a, it, i) => (it.dimension === dim && it.level === lv ? (a.push(i), a) : a), []);
+            const dec = idxs.filter((i) => getDec(items[i]).decision !== "pending").length;
+            const cls = ["m-cell", idxs.length && dec === idxs.length ? "done" : dec > 0 ? "partial" : "", cur?.dimension === dim && cur?.level === lv ? "cur" : ""].filter(Boolean).join(" ");
+            return h("td", {}, h("button", { type: "button", cls, disabled: !idxs.length, on: { click: () => { curIdx = idxs.find((i) => getDec(items[i]).decision === "pending") ?? idxs[0]; render(); } } }, idxs.length ? `${dec}/${idxs.length}` : "—"));
+          })
+        )));
+
+        const rBox = $("rubricBox");
+        if (cur) {
+          const r = rubricOf(cur.dimension);
+          $("rubricDimTag").textContent = r.name;
+          rBox.replaceChildren(...[
+            r.focus ? h("p", { cls: "rubric-focus" }, r.focus) : null,
+            h("ul", { cls: "rubric-list" }, LEVELS.map((lv) => h("li", { cls: lv === cur.level ? "is-prop" : "" }, h("span", { cls: "rubric-lv" }, lv), h("span", {}, r.levels[lv] || "—"))))
+          ].filter(Boolean));
+        } else {
+          $("rubricDimTag").textContent = "—";
+          rBox.replaceChildren(h("div", { cls: "empty-txt" }, "暂无当前维度"));
+        }
+
+        $("idxPos").textContent = items.length ? `${curIdx + 1} / ${items.length}` : "0 题";
+        $("idxGrid").replaceChildren(...items.map((it, i) => {
+          const d = getDec(it).decision;
+          return h("button", { type: "button", cls: ["idx-btn", d !== "pending" ? d : "", i === curIdx ? "cur" : ""].filter(Boolean).join(" "), title: `${rubricOf(it.dimension).name} ${it.level} · ${it.question_id}`, on: { click: () => { curIdx = i; render(); } } }, String(i + 1).padStart(2, "0"));
+        }));
+      };
+
+      const renderCard = (it) => {
+        const main = $("mainArea");
+        if (LOAD_ERR) return main.replaceChildren(h("div", { cls: "state-box err" }, h("h2", {}, "无法加载锚题数据"), h("p", {}, LOAD_ERR)));
+        if (!it) return main.replaceChildren(h("div", { cls: "state-box" }, h("h2", {}, "当前没有待确认锚题"), h("p", {}, "注入的锚题列表为空（0 题）。")));
+
+        const dec = getDec(it), r = rubricOf(it.dimension), propIdx = LEVELS.indexOf(it.level);
+        const pillMap = { agree: `已同意 · ${it.level}`, change: `已改判 · ${it.level} → ${dec.final_level}`, reject: "不适合作锚题", pending: "待确认" };
+        const body = h("div", { cls: "card-bd" },
+          h("div", { cls: "reason-box" },
+            h("div", { cls: "kicker" }, h("span", {}, "拟定判别说明（标尺草案）"), r.levels[it.level] ? h("span", {}, `${it.level}：${r.levels[it.level]}`) : null),
+            richNode(it.reason, "（无判别说明）")
+          ),
+          h("div", {},
+            h("div", { cls: "kicker" }, "题面"),
+            richNode(it.stem, "（无题面）", "stem-text"),
+            imgNode(it.stem_images, "题面"),
+            it.options?.length ? h("ul", { cls: "opts" }, it.options.map((o, oi) => {
+              const t = String(o ?? "");
+              return h("li", {}, !/^[\(\（]?[A-Ha-h][\.\、\)\）\s]/.test(t.trim()) ? h("span", { cls: "opt-lbl" }, `${String.fromCharCode(65 + oi)}.`) : null, richNode(t, ""));
+            })) : null
+          ),
+          h("div", { cls: "sol-box" },
+            h("div", { cls: "ans-box" }, h("div", { cls: "kicker" }, "参考答案"), richNode(it.answer, "（无参考答案）")),
+            h("div", {}, h("div", { cls: "kicker" }, "参考解析"), richNode(it.solution, "（无参考解析）"), imgNode(it.solution_images, "解析"))
+          )
+        );
+
+        main.replaceChildren(h("article", { cls: `card st-${dec.decision}` },
+          h("div", { cls: "card-hd" },
+            h("div", { cls: "row-gap" }, h("span", { cls: "tag" }, `#${String(curIdx + 1).padStart(2, "0")} / ${items.length}`), h("span", { cls: "qid" }, `ID ${it.question_id}`), h("span", { cls: "tag" }, r.name), h("span", { cls: "tag tag-draft" }, `拟定 ${it.level}（草案）`)),
+            h("span", { cls: `pill ${dec.decision !== "pending" ? dec.decision : ""}`.trim() }, pillMap[dec.decision])
+          ),
+          body,
+          h("div", { cls: "decision-bar" },
+            h("div", { cls: "dec-row" },
+              h("div", { cls: "row-gap" },
+                h("button", { type: "button", cls: "dec-btn agree", "aria-pressed": String(dec.decision === "agree"), on: { click: () => setDecision(curIdx, "agree") } }, `同意拟定 ${it.level}`),
+                h("div", { cls: "lvl-wrap" }, h("span", { cls: "lbl" }, "改判为"), ...LEVELS.map((lv, li) => lv === it.level ? null : h("button", { type: "button", cls: "lvl-btn", title: r.levels[lv] ? `${lv}：${r.levels[lv]}` : lv, "aria-pressed": String(dec.decision === "change" && dec.final_level === lv), on: { click: () => setDecision(curIdx, "change", lv) } }, lv, Math.abs(li - propIdx) === 1 ? h("span", { cls: "adj" }, "相邻") : null))),
+                h("button", { type: "button", cls: "dec-btn reject", "aria-pressed": String(dec.decision === "reject"), on: { click: () => setDecision(curIdx, "reject") } }, "不适合作锚题")
+              ),
+              h("button", { type: "button", cls: "btn btn-sm", disabled: dec.decision === "pending", on: { click: () => setDecision(curIdx, "clear") } }, "撤销决定")
+            ),
+            h("div", { cls: "foot-bar" },
+              h("div", { cls: "row-gap" },
+                h("button", { type: "button", cls: "btn btn-sm", disabled: curIdx <= 0, on: { click: () => { curIdx -= 1; render(); } } }, "上一题"),
+                h("button", { type: "button", cls: "btn btn-sm", disabled: curIdx >= items.length - 1, on: { click: () => { curIdx += 1; render(); } } }, "下一题")
+              ),
+              h("span", { cls: "kbd-tip" }, "快捷键：←/→ 或 K/J 切题 · N 下一道待确认 · A 同意 · 0–4 定级 · X 不适合 · U 撤销决定")
+            )
+          )
+        ));
+        if (HAS_MATH) window.renderMathInElement(body, { delimiters: MATH_DELIMS, throwOnError: false, strict: "ignore", trust: false });
+      };
+
+      let lastIndex = 0;
+      const render = () => {
+        const s = getStats(), pct = s.total ? Math.round((s.decided / s.total) * 100) : 0, d = s.total || 1;
+        $("countMeta").textContent = LOAD_ERR ? "数据异常" : `共 ${s.total} 道锚题`;
+        $("saveMeta").textContent = statusNote;
+        $("progText").textContent = `已确认 ${s.decided} / ${s.total}（${pct}%）`;
+        $("progBar").setAttribute("aria-valuenow", String(pct));
+        [["cAgree", s.agree], ["cChange", s.change], ["cReject", s.reject], ["cPending", s.undecided]].forEach(([id, v]) => { $(id).textContent = String(v); });
+        [["sAgree", s.agree], ["sChange", s.change], ["sReject", s.reject]].forEach(([id, v]) => { $(id).style.width = `${(v / d) * 100}%`; });
+        $("matStat").textContent = `${s.decided} / ${s.total}`;
+        $("btnNextPending").disabled = s.undecided === 0;
+        $("btnExport").disabled = s.total === 0;
+        renderSidebar(items[curIdx] || null);
+        renderCard(items[curIdx] || null);
+        if (lastIndex !== curIdx) {
+          $("mainArea").scrollIntoView({block: "start"});
+          lastIndex = curIdx;
+        }
+      };
+
+      const notices = [
+        !HAS_MATH && h("div", { cls: "notice" }, "数学公式自动渲染未加载，当前以安全纯文本展示公式源码，不影响审核与导出。"),
+        !storageOk && items.length && h("div", { cls: "notice" }, "浏览器本地存储不可用，刷新页面会丢失进度，请及时点击右上角“导出 JSON”保存。")
+      ].filter(Boolean);
+      $("notices").replaceChildren(...notices);
+      $("btnNextPending").addEventListener("click", jumpNextPending);
+      $("btnExport").addEventListener("click", exportJson);
+      document.addEventListener("keydown", (ev) => {
+        if (!items.length || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        const k = ev.key.toLowerCase();
+        const go = (delta) => { const nx = curIdx + delta; if (nx >= 0 && nx < items.length) { ev.preventDefault(); curIdx = nx; render(); } };
+        if (k === "j" || ev.key === "ArrowRight") go(1);
+        else if (k === "k" || ev.key === "ArrowLeft") go(-1);
+        else if (k === "n") { ev.preventDefault(); jumpNextPending(); }
+        else if (k === "a") { ev.preventDefault(); setDecision(curIdx, "agree"); }
+        else if (k === "x") { ev.preventDefault(); setDecision(curIdx, "reject"); }
+        else if (k === "u" || ev.key === "Backspace") { ev.preventDefault(); setDecision(curIdx, "clear"); }
+        else if (/^[0-4]$/.test(ev.key)) { ev.preventDefault(); setDecision(curIdx, "change", `L${ev.key}`); }
+      });
+      render();
+    })();
+  </script>
+</body>
+</html>
