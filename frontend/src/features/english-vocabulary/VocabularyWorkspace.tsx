@@ -2,9 +2,10 @@
 
 import { BookOpenText, Download, Search } from 'lucide-react'
 import Link from 'next/link'
-import { useEffect, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
+import { Suspense, useEffect, useState } from 'react'
 
-import { Pagination } from '@/components/Pagination'
+import { coverage, metrics, rangeError, Ranges, RankingPager, SortHeader } from './RankingControls'
 import {
   exportRanking, getRanking, getScope, type Candidate, type DictionaryKind, type RankingFilters,
   type RankingSummary, type RankingPage, type ExcludeLevel,
@@ -13,7 +14,7 @@ import { ScopeFields, levelLabels, field } from './ScopeFields'
 import { VocabularyLookup, posLabels } from './VocabularyLookup'
 
 const defaults: RankingFilters = {
-  year_from: '', year_to: '', english_question_kind: '', sort_by: 'papers', prefix: '', tested_only: false,
+  year_from: '', year_to: '', english_question_kind: '', sort_by: 'papers', sort_dir: 'desc', page_size: 20, prefix: '', tested_only: false,
   exclude_level: 'none', pos: '', category: '', include: 'all', page: 1,
 }
 const tab = 'inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium aria-pressed:bg-blue-700 aria-pressed:text-white hover:bg-blue-50'
@@ -28,7 +29,9 @@ function familyHref(head: string, { year_from, year_to, english_question_kind, t
   return '/english-vocabulary/words/' + encodeURIComponent(head) + (query.size ? '?' + query : '')
 }
 
-function FrequencyTable({ words, rows, categories, onChoose, filters }: {
+function FrequencyTable({ words, rows, categories, onChoose, filters, update, paperTotal }: {
+  update: (change: Partial<RankingFilters>) => void
+  paperTotal?: number
   words: boolean
   rows: RankingPage
   categories: Record<string, string>
@@ -40,11 +43,11 @@ function FrequencyTable({ words, rows, categories, onChoose, filters }: {
       <thead className="whitespace-nowrap bg-slate-50 text-slate-600">
         <tr>
           <th className="pl-4">排名</th>
-          <th className="px-3">{words ? '词头' : '展示写法'}</th>
+          <SortHeader column="alphabetical" label={words ? '词头' : '展示写法'} sort={filters} change={update} />
           <th className="px-3">{words ? '派生词数' : '类别'}</th>
           {words && <th className="px-3">课标等级</th>}
           <th className="px-3">{words ? '词族成员' : '中文释义'}</th>
-          {['出现卷数', '题数', '总次数', '考查次数'].map(title => <th className={numberCell} key={title}>{title}</th>)}
+          {metrics.map(([key, title]) => <SortHeader key={key} column={key} label={title} sort={filters} change={update} />)}
         </tr>
       </thead>
       <tbody className="divide-y divide-slate-100">
@@ -67,7 +70,7 @@ function FrequencyTable({ words, rows, categories, onChoose, filters }: {
             <td className="max-w-xs break-words px-3 py-2 leading-6 text-slate-600">
               {family ? row.members.join(' · ') : row.gloss || '—'}
             </td>
-            <td className={numberCell}>{row.paper_count}</td>
+            <td className={numberCell + ' whitespace-nowrap'}>{coverage(row.paper_count, paperTotal)}</td>
             <td className={numberCell}>{row.question_count}</td>
             <td className={numberCell}>{row.total_count}</td>
             <td className={numberCell + ' font-medium text-blue-800'}>{row.tested_count}</td>
@@ -79,8 +82,14 @@ function FrequencyTable({ words, rows, categories, onChoose, filters }: {
 }
 
 function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
-  const [kind, setKind] = useState<DictionaryKind>('words')
-  const [filters, setFilters] = useState(defaults)
+  const query = useSearchParams()
+  const [kind, setKind] = useState<DictionaryKind>(query.get('kind') === 'collocations' ? 'collocations' : 'words')
+  const [filters, setFilters] = useState<RankingFilters>(() => {
+    const key = query.get('sort_by')
+    const sort_by = key === 'alphabetical' ? key : metrics.find(([name]) => name === key)?.[0] ?? 'papers'
+    const dir = query.get('sort_dir')
+    return { ...defaults, sort_by, sort_dir: dir === 'asc' || dir === 'desc' ? dir : sort_by === 'alphabetical' ? 'asc' : 'desc' }
+  })
   const [summary, setSummary] = useState<RankingSummary>()
   const [years, setYears] = useState<number[]>([])
   const [rows, setRows] = useState<RankingPage>()
@@ -91,6 +100,7 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
   const [exportError, setExportError] = useState(false)
   const words = kind === 'words'
   const { year_from, year_to, english_question_kind, prefix } = filters
+  const invalidRange = rangeError(filters)
   const valid = !prefix.trim() || (/^[a-zA-Z ’'-]+$/.test(prefix) && /[a-zA-Z]/.test(prefix))
 
   useEffect(() => {
@@ -105,7 +115,7 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
   }, [year_from, year_to, english_question_kind, retry])
 
   useEffect(() => {
-    if (!valid) return
+    if (!valid || invalidRange) return
     const controller = new AbortController()
     const timer = setTimeout(() => {
       getRanking(kind, { ...filters, prefix: prefix.trim() }, controller.signal).then(({ data }) => {
@@ -113,13 +123,21 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
       }).catch(() => { if (!controller.signal.aborted) setError('词频加载失败') })
     }, prefix ? 250 : 0)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [filters, kind, valid, prefix, retry])
+  }, [filters, kind, valid, invalidRange, prefix, retry])
 
-  function update(change: Partial<RankingFilters>) {
+  function update(change: Partial<RankingFilters>, nextKind = kind, reset = false) {
+    const next = reset ? defaults : { ...filters, page: 1, ...change }
+    const url = new URL(window.location.href)
+    url.searchParams.set('sort_by', next.sort_by)
+    url.searchParams.set('sort_dir', next.sort_dir)
+    url.searchParams.set('kind', nextKind)
+    window.history.replaceState(null, '', url)
+    if (next.year_from !== year_from || next.year_to !== year_to || next.english_question_kind !== english_question_kind) setSummary(undefined)
+    setKind(nextKind)
     setRows(undefined)
     setError('')
     setExportError(false)
-    setFilters({ ...filters, page: 1, ...change })
+    setFilters(next)
   }
 
   async function download() {
@@ -146,17 +164,13 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
     </div>
     <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className={tab} aria-pressed={words} onClick={() => { setKind('words'); update({}) }}>单词</button>
-        <button type="button" className={tab} aria-pressed={!words} onClick={() => { setKind('collocations'); update({}) }}>固定搭配</button>
+        <button type="button" className={tab} aria-pressed={words} onClick={() => update({}, 'words')}>单词</button>
+        <button type="button" className={tab} aria-pressed={!words} onClick={() => update({}, 'collocations')}>固定搭配</button>
         <label className="flex h-9 min-w-44 flex-1 items-center gap-2 rounded-lg border border-slate-200 px-3 focus-within:border-blue-500">
           <Search size={16} className="text-slate-400" />
           <input type="search" maxLength={100} aria-label="前缀搜索" className="min-w-0 flex-1 text-sm outline-none"
             placeholder={words ? '按词头或成员前缀搜索' : '按搭配键或展示写法搜索'} value={prefix} onChange={e => update({ prefix: e.target.value })} />
         </label>
-        <select className={field} aria-label="排行排序" value={filters.sort_by} onChange={e => update({ sort_by: e.target.value })}>
-          <option value="papers">按卷数排序</option><option value="questions">按题数排序</option>
-          <option value="occurrences">按总次数排序</option><option value="tested">按考查次数排序</option>
-        </select>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {words ? <>
@@ -181,8 +195,9 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
           </select>
         </>}
         <ScopeFields filters={filters} years={years} ready={!!summary} update={update} />
-        <button type="button" className="text-sm text-blue-700 hover:underline" onClick={() => update(defaults)}>重置筛选</button>
+        <button type="button" className="text-sm text-blue-700 hover:underline" onClick={() => update({}, kind, true)}>重置筛选</button>
       </div>
+      <Ranges filters={filters} update={update} />
       {words && <p className="text-xs leading-5 text-slate-500">
         每行合并词头的各词性和最多两层派生词。词性和前缀用于筛选词族，次数仍按整族统计。按词头等级排除整族，词头未收录时取成员最低等级。
       </p>}
@@ -195,10 +210,11 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
     {exportError && <p role="alert">导出失败，请重试。</p>}
     {(error || scopeError) && <p role="alert">{error} <button type="button" className="text-blue-700" onClick={() => { update({}); setRetry(n => n + 1) }}>重新加载</button></p>}
     {!valid ? <p role="alert">请输入英文字母、空格、连字符或撇号。</p>
+      : invalidRange ? <p role="alert">{invalidRange}</p>
       : !rows ? !error && <p role="status" className="py-8 text-center text-slate-500">正在统计词频…</p>
         : !rows.total ? <p className="py-8 text-center">当前筛选条件下没有词条。</p> : <>
-          <FrequencyTable filters={filters} words={words} rows={rows} categories={summary?.categories ?? {}} onChoose={onChoose} />
-          <Pagination page={rows.page} pageSize={rows.page_size} total={rows.total} onPageChange={page => update({ page })} />
+          <FrequencyTable update={update} paperTotal={summary?.paper_count} filters={filters} words={words} rows={rows} categories={summary?.categories ?? {}} onChoose={onChoose} />
+          <RankingPager rows={rows} update={update} />
         </>}
   </section>
 }
@@ -219,7 +235,7 @@ export function VocabularyWorkspace() {
         <button type="button" className={tab} aria-pressed={lookup} onClick={() => showExamples()}><Search size={16} />例句检索</button>
       </div>
     </header>
-    <div hidden={lookup}><Dictionary onChoose={showExamples} /></div>
+    <div hidden={lookup}><Suspense fallback={<p>正在加载词典…</p>}><Dictionary onChoose={showExamples} /></Suspense></div>
     {lookup && <VocabularyLookup initialTerm={selected} />}
   </div>
 }

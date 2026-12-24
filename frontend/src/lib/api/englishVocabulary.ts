@@ -62,9 +62,13 @@ export interface RankingScope {
 export type ExcludeLevel = 'none' | 'primary' | 'junior'
 export type CurriculumLevel = 'primary' | 'junior' | 'senior_required' | 'senior_elective' | 'unlisted'
 
-export interface RankingFilters extends RankingScope {
+export type Metric = 'papers' | 'questions' | 'occurrences' | 'tested'
+export type SortState = { sort_by: Metric | 'alphabetical'; sort_dir: 'asc' | 'desc' }
+type Ranges = Partial<Record<`${'min' | 'max'}_${Metric}`, string>>
+
+export interface RankingFilters extends RankingScope, SortState, Ranges {
   exclude_level: ExcludeLevel
-  sort_by: string
+  page_size: number
   prefix: string
   tested_only: boolean
   pos: string

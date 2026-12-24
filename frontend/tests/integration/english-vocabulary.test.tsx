@@ -1,12 +1,14 @@
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { expect, it, vi } from 'vitest'
+import { beforeEach, expect, it, vi } from 'vitest'
 
 import { VocabularyLookup } from '@/features/english-vocabulary/VocabularyLookup'
 import EnglishVocabularyPage from '@/app/english-vocabulary/page'
 import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import { server } from '../msw/server'
+
+beforeEach(() => { window.history.replaceState(null, '', '/english-vocabulary') })
 
 const base = 'http://localhost:3000/api/v1/english-vocabulary'
 const term = { key: 'go', display: 'go', pos: 'VERB', kind: 'word', exact: true, question_count: 2 }
@@ -105,7 +107,7 @@ function rankingHandlers() {
       return HttpResponse.json({
         items: empty ? [] : [params.resource === 'families' ? filteredWord : collocation],
         excluded_count: exclude === 'junior' ? 2496 : exclude === 'primary' ? 788 : 0,
-        total: empty ? 0 : 32, page_size: 20, page: Number(url.searchParams.get('page')),
+        total: empty ? 0 : 32, page_size: Number(url.searchParams.get('page_size')), page: Number(url.searchParams.get('page')),
       })
     }),
   )
@@ -124,7 +126,7 @@ it('默认按卷数展示词族，详情链接只携带统计范围', async () =
   await user.selectOptions(screen.getByLabelText('起始年份'), '2024')
   await user.selectOptions(screen.getByLabelText('结束年份'), '2025')
   await user.selectOptions(screen.getByLabelText('英语题型'), 'cloze')
-  await user.selectOptions(screen.getByLabelText('排行排序'), 'tested')
+  await user.click(await screen.findByRole('button', { name: '考查次数' }))
   await user.click(screen.getByLabelText('只看考查位置'))
   await user.click(await screen.findByRole('button', { name: '下一页' }))
   await screen.findByText('21')
@@ -208,4 +210,40 @@ it('仅单词按课标排除并同步导出，切换搭配不带单词筛选', a
   await user.click(screen.getByRole('button', { name: '重置筛选' }))
   expect(await screen.findByRole('cell', { name: '小学' })).toBeVisible()
   expect(screen.getByLabelText('排除基础词汇')).toHaveValue('none')
+})
+
+it('词族和搭配表头切换方向，校验区间、页码及每页条数，刷新保留排序', async () => {
+  const requests = rankingHandlers()
+  const user = userEvent.setup()
+  const view = render(<EnglishVocabularyPage />)
+  expect(await screen.findByText('2 / 168（1.2%）')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: '词头' }))
+  expect(await screen.findByRole('columnheader', { name: '词头' })).toHaveAttribute('aria-sort', 'ascending')
+  await user.click(screen.getByRole('button', { name: '词头' }))
+  expect(await screen.findByRole('columnheader', { name: '词头' })).toHaveAttribute('aria-sort', 'descending')
+  await user.click(screen.getByRole('button', { name: '末页' }))
+  await screen.findByText('21')
+  const jump = screen.getByLabelText('跳转页码')
+  await user.type(jump, '3')
+  expect(jump).toBeInvalid()
+  await user.clear(jump)
+  await user.type(jump, '1{Enter}')
+  expect(await screen.findByRole('button', { name: '首页' })).toBeDisabled()
+  await user.selectOptions(screen.getByLabelText('每页条数'), '50')
+  await screen.findByText('go · going')
+  expect(requests.at(-1)!.searchParams.get('page_size')).toBe('50')
+  await user.type(screen.getByLabelText('总次数最小值'), '101')
+  await user.type(screen.getByLabelText('总次数最大值'), '99')
+  expect(await screen.findByRole('alert')).toHaveTextContent('最小值不能超过最大值')
+  await user.clear(screen.getByLabelText('总次数最大值'))
+  await user.click(screen.getByRole('button', { name: '固定搭配' }))
+  await user.click(await screen.findByRole('button', { name: '题数' }))
+  await screen.findByText('根据')
+  expect(Object.fromEntries(requests.at(-1)!.searchParams)).toMatchObject({
+    min_occurrences: '101', sort_by: 'questions', sort_dir: 'desc',
+  })
+  view.unmount()
+  render(<EnglishVocabularyPage />)
+  expect(await screen.findByRole('columnheader', { name: '题数' })).toHaveAttribute('aria-sort', 'descending')
+  expect(screen.getByText('根据')).toBeVisible()
 })
