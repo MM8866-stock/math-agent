@@ -57,9 +57,9 @@ class RecognizedItem(BaseModel):
 
     @model_validator(mode="after")
     def validate_cause(self) -> Self:
-        # 模型协议：只有判为错或部分对的题给错因和易错点，自相矛盾的输出整份拒收。
-        if self.status not in ("incorrect", "partial") and (self.error_cause or self.pitfall_ids):
-            raise ValueError("只有失分的题可以给出错因与易错点")
+        # 判对或空白却给错因是自相矛盾，整份拒收；待复核的题可带模型建议的错因，交老师参考。
+        if self.status not in CAUSE_STATUSES and (self.error_cause or self.pitfall_ids):
+            raise ValueError("只有失分或待复核的题可以给出错因与易错点")
         return self
 
 
@@ -88,10 +88,7 @@ class GradeItem(RecognizedItem):
         return self
 
     @model_validator(mode="after")
-    def validate_cause(self) -> Self:
-        # 覆盖模型协议的同名校验：交复核的题保留模型建议的错因，供老师参考。
-        if self.status not in CAUSE_STATUSES and (self.error_cause or self.pitfall_ids):
-            raise ValueError("只有失分或待复核的题可以有错因与易错点")
+    def validate_pitfall_names(self) -> Self:
         if len(self.pitfalls) != len(self.pitfall_ids):
             raise ValueError("易错点名称与编号不一致")
         return self
