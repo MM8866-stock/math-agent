@@ -38,3 +38,14 @@
 - `c`：八分类归属（`phrasal_verb` / `verb_prep` / `verb_nonfinite` / `adj_prep` / `verb_noun` / `linking` / `prep_phrase` / `other`）。
 - `s`：来源数组（`["wiktionary"]`、`["ecdict"]` 或 `["ecdict", "wiktionary"]`）。
 - `z`（可选）：ECDICT 首行简明中文释义（最长 60 字符）。
+
+## 4. 英语课标最低等级表（内部教学科研使用）
+
+`curriculum_levels.json` 由下列两份本地资料编译，仅用于本项目内部教学科研，不对外分发。原始 PDF 不进版本库。本节资料不适用上文 Wiktionary 或 ECDICT 的许可。
+
+- 英国文化协会发布的《义务教育英语课程标准（2022 年版）》英文翻译版，Appendix III 的 Level 2、Level 3 及数字、月份、星期、地理名称和不规则动词附表。译本首页声明仅供教师和研究人员内部教学科研参考，不得出版、发行或用于其他商业活动。
+- 《普通高中英语课程标准（2017 年版 2020 年修订）》附录 2 词汇表。无星号、单星号、双星号分别表示义务教育、高中必修和高中选择性必修。仅取主词表，末尾国家名称参考表不重复导入。
+
+重建需安装 Poppler。在仓库根目录的 `.runtime/sources/english-curriculum/` 放置 `compulsory_2022_cnec_en.pdf` 和 `senior_high_2020_vocab.pdf`，然后在 `backend` 目录运行 `.venv/bin/python scripts/build_english_curriculum.py`。可用 `--source-dir` 和 `--output` 指定输入目录与输出文件。标准输出为 JSON 构建报告，含声明数差异、三级标星差异、高中无星号补入初中的完整清单及未解析行。未解析行非空时不覆盖原词表。
+
+`levels` 是小写词头和明示别名到最低等级的索引，`aliases` 保留变体关系，`geographical` 单独标记义教地名附表写法。多词词条整条保留。数字、月份、星期为二三级共用附表，按最低适用等级计入小学。动词变化随原形，地名附表补入初中，义教主表更低等级优先。不根据派生规则补词。级别仅用于单词统计展示和基础词排除，不影响搭配、识别、分级或例句记录。
