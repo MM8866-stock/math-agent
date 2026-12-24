@@ -938,7 +938,12 @@ def plan(local, remote, state, adopt):
     groups = []
     for index in ordered:
         group = components[index]
-        if any(pid in conflicts or pid in blocked for pid in group):
+        if any(pid in conflicts for pid in group):
+            for pid in group:
+                conflicts.setdefault(pid, "related_conflict")
+            continue
+        if any(pid in blocked for pid in group):
+            blocked.update(group)
             continue
         members = set(group)
         required = set().union(*(outgoing.get(pid, ()) for pid in group)) - members
