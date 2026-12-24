@@ -61,16 +61,15 @@ def rebuild(db, question_id=None):
 
     links = families.family_index()[0]
     words = select(Word.lemma, Word.question_id, Word.segment_role, Word.pos)
+    keys = select(Word.lemma).distinct()
     if question_id is not None:
         words = words.where(Word.question_id == question_id)
-        # 增量只传当前题用到的映射。
-        lemmas = db.scalars(
-            select(Word.lemma).where(Word.question_id == question_id).distinct()
-        )
-        links = {w: links[w] for w in lemmas if w in links}
-    mapping = func.jsonb_each_text(
-        literal({w: e["head"] for w, e in links.items()}, type_=JSONB)
-    ).table_valued("key", "value")
+        keys = keys.where(Word.question_id == question_id)
+    # 映射覆盖全词典，数据库只接收本次实际命中的原形。
+    heads = {w: links.heads[w] for w in db.scalars(keys) if w in links}
+    mapping = func.jsonb_each_text(literal(heads, type_=JSONB)).table_valued(
+        "key", "value"
+    )
     w = words.subquery()
     head = func.coalesce(mapping.c.value, w.c.lemma).collate("C")
     tested = w.c.segment_role.in_(store.TESTED_ROLES)

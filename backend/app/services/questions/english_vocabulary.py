@@ -5,7 +5,11 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from functools import cache
+import gzip
 import hashlib
+import json
+from pathlib import Path
 import re
 import threading
 from typing import TYPE_CHECKING, Literal
@@ -23,7 +27,7 @@ if TYPE_CHECKING:
     from spacy.tokens import Token
 
 # 清洗规则、题面角色划分、词性过滤、显式修正表或固定搭配规则变化时必须递增，驱动幂等重算。
-ANALYZER_VERSION = 8
+ANALYZER_VERSION = 9
 
 SegmentRole = Literal[
     "passage",
@@ -1084,14 +1088,35 @@ def compute_vocabulary_text_hash(
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+@cache
+def _inflections():
+    path = (
+        Path(__file__).resolve().parents[2] / "data/english/english_inflections.json.gz"
+    )
+    with gzip.open(path, "rb") as stream:
+        data = json.load(stream)
+    return data["ie"], data["comparatives"], frozenset(data["unambiguous"])
+
+
 def _resolve_token_lemma(pos: str, tag: str, surface: str, raw_lemma: str) -> str:
     override = LEMMA_OVERRIDES.get((pos, surface))
     if override is not None:
         return override
+    lemma = raw_lemma.lower().strip()
+    if (
+        tag in {"VBZ", "NNS", "VBD", "VBN"}
+        and surface.endswith(("ies", "ied"))
+        and lemma == surface[:-1]
+    ):
+        # NNS 与 VBZ 在孤立词项上可能互相误标，保留句中词性，仅纠正有词典依据的原形。
+        return _inflections()[0].get(lemma, lemma)
+    if surface.endswith(("er", "est")) and (not lemma or lemma == surface):
+        _, degrees, unambiguous = _inflections()
+        if tag in {"JJR", "JJS", "RBR", "RBS"} or surface in unambiguous:
+            return degrees.get(surface, lemma or surface)
     # 被标为原级形容词（JJ）的分词形容词（如 interested / surprising）保持原词形，不回退到动词。
     if pos == "ADJ" and tag not in {"JJR", "JJS"}:
         return surface
-    lemma = raw_lemma.lower().strip()
     return lemma or surface
 
 

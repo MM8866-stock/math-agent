@@ -23,7 +23,7 @@ from scripts.build_english_families import (
 from tests.test_english_ranking import BASE, get, ranked  # noqa: F401
 
 
-def test_wiki_evidence_and_two_hops():
+def test_wiki_evidence_and_unlimited_hops():
     templates = [
         {"name": "suffix", "args": {"1": "en", "2": "sustainable", "3": "ly"}},
         {
@@ -62,11 +62,17 @@ def test_wiki_evidence_and_two_hops():
         ("homework", "home", "derived"),
     ]
     links, report = compile_families(words, candidates(words, wn, wiki))
-    assert set(links) == {"sustainable", "sustainability", "sustainably"}
+    assert set(links) == {
+        "sustainable",
+        "sustainability",
+        "sustainably",
+        "unsustainably",
+    }
     assert links["sustainably"]["head"] == "sustain"
     assert links["sustainability"]["depth"] == 2
     assert "skipper ← skip" in report["excluded"]
-    assert report["capped"] == {"unsustainably": ["sustainably"]}
+    assert links["unsustainably"]["head"] == "sustain"
+    assert links["unsustainably"]["depth"] == 3
     compiled = family_index()[0]
     assert compiled["sustainably"]["root"] == "sustainable"
     assert compiled["sustainably"]["head"] == "sustain"
@@ -197,9 +203,10 @@ def test_compiled_forest_invariants_and_grade_fallback():
     for lemma, link in links.items():
         assert link["head"] not in links
         assert lemma in groups[link["head"]]
-        assert link["evidence"] and link["depth"] in (1, 2)
-        if link["depth"] == 2:
-            assert links[link["root"]]["root"] == link["head"]
+        assert link["evidence"] and link["depth"] >= 1
+        if link["depth"] > 1:
+            assert links[link["root"]]["head"] == link["head"]
+            assert links[link["root"]]["depth"] == link["depth"] - 1
         else:
             assert link["head"] == link["root"]
     assert curriculum_level("compute") == "unlisted"
@@ -356,3 +363,77 @@ def test_blocked_head_cannot_be_reached_via_intermediate():
     for word, link in family_index()[0].items():
         assert (word, link["root"]) not in BLOCKED
         assert (word, link["head"]) not in BLOCKED
+
+
+def test_guideline_families_and_opaque_boundaries():
+    links = family_index()[0]
+    for root, words in {
+        "significant": "significance significantly insignificant",
+        "produce": "product production productive productivity producer",
+        "health": "healthy unhealthy healthily",
+        "depend": "dependent independent independence dependence independently",
+        "diverse": "diversity diversify",
+        "satisfy": "satisfaction satisfied satisfying dissatisfied",
+        "add": "addition additional additionally",
+        "fortune": "fortunate unfortunate unfortunately",
+        "enforce": "enforcement",
+    }.items():
+        assert root not in links
+        for word in words.split():
+            assert links[word]["head"] == root, word
+    for word in "signify understate business realize responsible classroom homework emergency".split():
+        assert word not in links
+    assert links.heads.get("biodiversity") != "diverse"
+
+
+def test_semantic_gate_directed_evidence_and_independent_root():
+    words = {"strong", "strongly", "strongness", "strongish", "strongest"}
+    rejected = {}
+    edges = candidates(
+        words,
+        [("strongly", "strong", "pertainym", "a", "b", 4, 1)],
+        [
+            ("strongish", "strong", "af"),
+            ("strongness", "strong", "related"),
+            ("strongest", "stronge", "af"),
+        ],
+        roots=words,
+        glosses={"strongish": "Somewhat strong."},
+        synonyms={},
+        rejected=rejected,
+    )
+    assert set(edges) == {"strongish"}
+    assert rejected["strongly", "strong"] == "非前三义项且无释义支持"
+    assert not candidates(
+        words, [], [("strongish", "strong", "af")], glosses={}, synonyms={}
+    )
+    assert not candidates(
+        words,
+        [],
+        [("strongish", "strong", "af")],
+        roots=words - {"strong"},
+        glosses={"strongish": "strong"},
+        synonyms={},
+    )
+
+
+def test_independent_accuracy_and_pairs():
+    from scripts.evaluate_english_families import evaluate_heads
+
+    rows = [
+        dict(lemma=w, expected_headword=h, confidence=c, note="")
+        for w, h, c in [
+            ("a", "a", "high"),
+            ("b", "a", "high"),
+            ("c", "a", "low"),
+            ("d", "d", "high"),
+        ]
+    ]
+    result = evaluate_heads(rows, {"b": {"head": "a"}, "c": {"head": "d"}})
+    assert result["high"]["accuracy"] == 1
+    assert result["all"]["accuracy"] == 0.75
+    assert result["all"]["pair_precision"] == 0.5
+    assert result["all"]["pair_recall"] == 1 / 3
+    assert [item["lemma"] for item in result["errors"]] == ["c"]
+    with pytest.raises(ValueError):
+        evaluate_heads(rows + rows, {})

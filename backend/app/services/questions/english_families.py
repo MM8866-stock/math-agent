@@ -2,6 +2,8 @@
 
 from collections import defaultdict
 from functools import cache
+import gzip
+from collections.abc import Mapping
 import json
 from pathlib import Path
 
@@ -18,13 +20,36 @@ from app.services.questions.english_curriculum import (
 )
 
 
+class FamilyLinks(Mapping):
+    """只常驻词头和压缩前的行记录，详情按需解码证据。"""
+
+    def __init__(self, stream):
+        self.heads = {}
+        self.records = {}
+        for line in stream:
+            word, _, head, _, _ = json.loads(line)
+            self.heads[word] = head
+            self.records[word] = line
+
+    def __len__(self):
+        return len(self.heads)
+
+    def __iter__(self):
+        return iter(self.heads)
+
+    def __getitem__(self, word):
+        _, root, head, depth, evidence = json.loads(self.records[word])
+        return dict(root=root, head=head, depth=depth, evidence=evidence)
+
+
 @cache
 def family_index():
-    path = Path(__file__).resolve().parents[2] / "data/english/word_families.json"
-    links = json.loads(path.read_text(encoding="utf-8"))
+    path = Path(__file__).resolve().parents[2] / "data/english/word_families.jsonl.gz"
+    with gzip.open(path, "rb") as stream:
+        links = FamilyLinks(stream)
     groups = defaultdict(list)
-    for lemma, link in links.items():
-        groups[link["head"]].append(lemma)
+    for lemma, head in links.heads.items():
+        groups[head].append(lemma)
     levels = {}
     for head, children in groups.items():
         level = curriculum_level(head)
@@ -62,9 +87,9 @@ def counts(scope, word=Word):
 
 def ranking(db: Session, *, filters, sort_by, limit, offset, pos, exclude_level):
     links, _, _ = family_index()
-    mapping = func.jsonb_each_text(
-        literal({w: e["head"] for w, e in links.items()}, type_=JSONB)
-    ).table_valued("key", "value")
+    mapping = func.jsonb_each_text(literal(links.heads, type_=JSONB)).table_valued(
+        "key", "value"
+    )
     head = func.coalesce(mapping.c.value, Word.lemma).collate("C").label("headword")
     scope = store._scope(filters)
     stmt = (

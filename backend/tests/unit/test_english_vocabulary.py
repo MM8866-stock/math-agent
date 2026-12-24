@@ -581,3 +581,28 @@ def test_markdown_images_are_not_counted_as_words():
     stem = f"62. Which picture?\nA. ![]({path})\nB. ![](q0018-f0003)\nC. ![seal photo](<{path}>)"
     words = {lemma for lemma, *_ in analyze_english_text(stem, english_question_kind="reading_comprehension")}
     assert words == {"picture"}
+
+
+@pytest.mark.parametrize(
+    ("pos", "tag", "surface", "raw", "expected"),
+    [
+        ("VERB", "VBZ", "satisfies", "satisfie", "satisfy"),
+        ("NOUN", "NNS", "intensifies", "intensifie", "intensify"),
+        ("VERB", "VBD", "reburied", "reburie", "rebury"),
+        ("VERB", "VBN", "misidentified", "misidentifie", "misidentify"),
+        ("NOUN", "NNS", "dictionaries", "dictionarie", "dictionary"),
+        ("NOUN", "NNS", "cookies", "cookie", "cookie"),
+        ("VERB", "VBD", "died", "die", "die"),
+        ("NOUN", "NNS", "movies", "movie", "movie"),
+        ("NOUN", "NN", "healthier", "healthier", "healthy"),
+        ("VERB", "VB", "healthier", "healthier", "healthy"),
+        ("ADJ", "JJR", "healthier", "healthier", "healthy"),
+        ("ADJ", "JJS", "healthiest", "healthiest", "healthy"),
+        ("NOUN", "NN", "number", "number", "number"),
+        ("NOUN", "NN", "teacher", "teacher", "teacher"),
+    ],
+)
+def test_dictionary_inflections(pos, tag, surface, raw, expected):
+    from app.services.questions.english_vocabulary import _resolve_token_lemma
+
+    assert _resolve_token_lemma(pos, tag, surface, raw) == expected

@@ -1,4 +1,4 @@
-"""从题库原形快照、OEWN 与 Wiktionary 构建最多两层的词族。"""
+"""从完整 OEWN 与 Wiktionary 构建逐边核验的透明词族。"""
 
 import argparse
 import csv
@@ -10,108 +10,59 @@ from pathlib import Path
 import random
 import re
 import sys
+import xml.etree.ElementTree as ET
 
 from scripts.build_english_curriculum import (
-    ALTERNATIONS,
     NEGATIVE,
     PREFIXES,
-    EXCLUSIONS,
+    RELATIONS,
     ROOT,
     affix,
-    lexical_links,
 )
 from app.services.questions.english_curriculum import LEVEL_LABELS, curriculum_level
 
+# 教学常用义优先于字典中的罕用同形义。排除同时检查直接根和最终词头。
 BLOCKED = {
-    **EXCLUSIONS,
-    ("tender", "tend"): "温柔、柔软的常见形容词不同于照管者。",
-    ("emergency", "emerge"): "紧急事件不能按出现、浮现理解。",
-    ("copious", "copy"): "大量的与复制的常用义不同。",
-    ("apartment", "apart"): "住宅与分开的构词关系不透明。",
-    ("flagship", "flag"): "旗舰中的 ship 是独立名词，属于复合词。",
-    ("appliance", "apply"): "电器与申请、应用的常用义不同。",
-    ("affection", "affect"): "喜爱与影响的常用义不同。",
-    ("infamous", "famous"): "臭名昭著不表示不出名。",
-    ("feed", "fee"): "喂养与支付费用的罕见过去式同形。",
-    ("seed", "see"): "种子与see的非标准过去式同形。",
-    ("bitter", "bit"): "苦味与咬或小块的词义不同。",
-    ("offer", "off"): "提供不是关闭或离开的人。",
-    ("apply", "apple"): "申请或应用不是苹果味的形容词。",
-    ("flower", "flow"): "花朵不是流动者。",
-    ("number", "numb"): "数字不同于更麻木。",
-    ("steady", "stead"): "稳定与位置、代替义不透明。",
-    ("army", "arm"): "军队不是手臂的性质。",
-    ("archer", "arch"): "弓箭手不按拱门义归类。",
-    ("banner", "ban"): "横幅不是禁止者。",
-    ("beer", "be"): "啤酒与存在者同形。",
-    ("corner", "corn"): "角落不是种植玉米者。",
-    ("factory", "factor"): "工厂与因素的构词关系不透明。",
-    ("important", "import"): "重要与进口的常用义不同。",
-    ("irony", "iron"): "讽刺不同于铁质的。",
-    ("letter", "let"): "字母或信件不是出租者。",
-    ("better", "bet"): "比较级不同于投注者。",
-    ("manner", "man"): "方式不同于人的派生义。",
-    ("litter", "lit"): "垃圾不同于点燃者。",
-    ("summer", "sum"): "夏天不同于求和者。",
-    ("shower", "show"): "淋浴或阵雨不同于展示者。",
-    ("tally", "tall"): "计数不同于高的性质。",
-    ("tidy", "tide"): "整洁与潮汐无直接关系。",
-    ("wary", "ware"): "谨慎不是商品的性质。",
-    ("witness", "wit"): "见证者不能从机智推断。",
-    ("rubber", "rub"): "橡胶与摩擦者常见义不同。",
-    ("rugged", "rug"): "崎岖与地毯义不同。",
-    ("dying", "dye"): "死亡与染色的非标准写法同形。",
-    ("evening", "even"): "晚间不同于使平整的动作。",
-    ("likely", "like"): "可能与喜欢的常见义不同。",
-    ("hardly", "hard"): "几乎不与努力地意思相反。",
-    ("barely", "bare"): "几乎不与裸露的常用义不同。",
-    ("income", "come"): "收入不同于进来。",
-    ("indeed", "deed"): "确实与行为或契据不同。",
-    ("indoor", "door"): "室内是空间复合义而非否定门。",
-    ("inbox", "box"): "收件箱为复合词。",
-    ("input", "put"): "输入为复合义而非否定放置。",
-    ("infield", "field"): "内场的in是方位成分。",
-    ("inflow", "flow"): "流入的in是方向成分。",
-    ("inland", "land"): "内陆的in是方位成分。",
-    ("inside", "side"): "内部为方位复合义。",
-    ("insight", "sight"): "洞察力不同于视力或景象。",
-    ("instead", "stead"): "代替是凝固表达。",
-    ("intake", "take"): "摄入为方向复合义。",
-    ("inward", "ward"): "向内与病房义无关。",
-    ("inform", "form"): "告知不是否定形式。",
-    ("impress", "press"): "留下印象与按压义不同。",
-    ("discard", "card"): "丢弃不局限于弃牌。",
-    ("discover", "cover"): "发现不同于去掉遮盖物。",
-    ("disclose", "close"): "披露不同于打开或不关闭。",
-    ("refuse", "fuse"): "拒绝与再次熔合不同。",
-    ("repair", "pair"): "修理不同于重新配对。",
-    ("remember", "member"): "记住不同于重新成为会员。",
-    ("retire", "tire"): "退休不同于再次疲惫。",
-    ("refine", "fine"): "提炼不同于再次罚款。",
-    ("remove", "move"): "移除与再次移动不同。",
-    ("recover", "cover"): "恢复不是重新遮盖。",
-    ("relay", "lay"): "接力不同于重新铺设。",
-    ("repetition", "petition"): "重复不是再次请愿。",
-    ("resort", "sort"): "度假地或求助不同于重新排序。",
-    ("resign", "sign"): "辞职与再次签约不同。",
-    ("restore", "store"): "修复不同于再次存储。",
-    ("resource", "source"): "资源不是再次采购的动作。",
-    ("retreat", "treat"): "撤退不同于再次治疗。",
-    ("remark", "mark"): "评论不同于重新标记。",
-    ("reproof", "proof"): "责备不同于再次校对。",
-    ("repose", "pose"): "休息不同于重新摆姿势。",
-    ("represent", "present"): "代表不同于再次呈现。",
-    ("recite", "cite"): "背诵不同于再次引用。",
-    ("recall", "call"): "回忆不同于再次打电话。",
-    ("recognition", "cognition"): "认可与认知的重复动作不同。",
-    ("recollection", "collection"): "回忆不同于再次收集。",
-    ("recount", "count"): "叙述不能统一按重新计数处理。",
-    ("awful", "awe"): "糟糕与敬畏的常用义不同。",
-    ("mummy", "mum"): "木乃伊与妈妈同形。",
-    ("sneaker", "sneak"): "运动鞋不是潜行者。",
-    ("slipper", "slip"): "拖鞋不是滑倒者。",
-    ("kitty", "kit"): "小猫不能按套件推断。",
+    ("better", "bet"): "更好的常用比较级不同于下注者。",
+    ("health", "heal"): "健康状况不等于治愈。",
+    ("business", "busy"): "商业不是忙碌的程度。",
+    ("emergency", "emerge"): "紧急事件不是浮现。",
+    ("signify", "sign"): "表示不等于作标记。",
+    ("significant", "signify"): "重要的不能从表示直接推出。",
+    ("realize", "real"): "意识到不等于使真实。",
+    ("understate", "state"): "轻描淡写的语用义已固化。",
+    ("responsible", "response"): "负责与回答的主要义不同。",
+    ("responsible", "respond"): "负责与回应的主要义不同。",
+    ("important", "import"): "重要并非进口的性质。",
+    ("skipper", "skip"): "船长与跳跃者同形。",
+    ("letter", "let"): "信件不是出租者。",
+    ("flower", "flow"): "花与流动者同形。",
+    ("offer", "off"): "提供不是关闭者。",
+    ("tender", "tend"): "温柔与照管者同形。",
+    ("likely", "like"): "可能不能从喜欢推出。",
+    ("hardly", "hard"): "几乎不与努力地义不同。",
+    ("barely", "bare"): "几乎不与裸露义不同。",
+    ("actual", "act"): "实际的与动作义不同。",
+    ("research", "search"): "研究不是再次搜索。",
 }
+TRANSPARENT_PREFIXES = set(NEGATIVE) | {
+    "re",
+    "mis",
+    "over",
+    "under",
+    "pre",
+    "anti",
+    "inter",
+    "multi",
+    "self",
+    "co",
+    "out",
+}
+# -ate、-duct、-faction 对应准则示例中的词尾交替，分词与比较级另验词形证据。
+SUFFIX = tuple(
+    "able ible al ally ation tion ion sion ance ence ancy ency ant ent er or ee ist ism ity ty ive ize ise less ful ly ment ness ous ship hood ic ical ify ification y en ward wards ery ry ary ory age th ish ate duct faction ed ing est".split()
+)
+WORD = re.compile(r"[a-z]{2,}(?:-[a-z]+)*")
 TEMPLATES = {
     "af": "affix",
     "affix": "affix",
@@ -170,60 +121,371 @@ def wiki_links(entry):
                 yield ref["word"], word, field
 
 
-def wiki_stream(directory, words):
-    for pos in ("adv", "adj", "verb", "noun"):
+def wiki_entries(directory):
+    for pos in ("adv", "verb", "adj", "noun"):
         with (directory / f"{pos}.jsonl").open("rb") as stream:
             for line in stream:
                 entry = json.loads(line)
-                if entry["word"] in words:
-                    yield from wiki_links(entry)
+                word = entry["word"]
+                if not WORD.fullmatch(word):
+                    continue
+                senses = entry.get("senses", [])
+                gloss = next(
+                    (
+                        " ".join(x.get("glosses", []))
+                        for x in senses
+                        if not set(x.get("tags", []))
+                        & {
+                            "obsolete",
+                            "archaic",
+                            "rare",
+                            "nonstandard",
+                            "dialectal",
+                            "misspelling",
+                        }
+                    ),
+                    "",
+                )
+                forms = [
+                    (r["form"], r["tags"])
+                    for r in entry.get("forms", [])
+                    if "tags" in r
+                    and set(r["tags"]) & {"comparative", "superlative"}
+                    and WORD.fullmatch(r["form"])
+                ]
+                yield (
+                    pos,
+                    word,
+                    gloss,
+                    wiki_links(entry),
+                    forms,
+                    any("form-of" not in x.get("tags", []) for x in senses),
+                )
 
 
 def spelling(root, word, relation):
-    return affix(root, word, relation, family=True)
+    if len(root) < 2 or word == root:
+        return None
+    if relation == "derivation":
+        if root.endswith("y") and word == root[:-1] + "ier":
+            return "-ier"
+        if root.endswith("y") and word == root[:-1] + "etical":
+            return "-etical"
+        if root.endswith("ism") and word == root[:-3] + "ist":
+            return "-ist"
+        for prefix in ("anti", "multi", "self", "out"):
+            if word in (prefix + root, prefix + "-" + root):
+                return prefix + "-"
+        if word == root + "wards":
+            return "-wards"
+        if root.endswith("fy") and word == root[:-1] + "action":
+            return "-faction"
+        if root.endswith("y") and word == root[:-1] + "iest":
+            return "-est"
+    marker = affix(root, word, relation, family=True)
+    if not marker:
+        return None
+    if marker.endswith("-"):
+        return marker if marker[:-1] in TRANSPARENT_PREFIXES else None
+    if marker in {"-ling", "-acy", "-dom", "-ern", "-let", "-ure"}:
+        return None
+    if marker[1:].endswith(SUFFIX) or marker in {
+        "-etic",
+        "-tific",
+        "-tist",
+        "-osity",
+        "-ically",
+        "-ician",
+        "-ier",
+        "-ying",
+    }:
+        return marker
+    return None
 
 
-def related_alternation(root, word):
-    # 排除普通追加、任意去 e 等弱证据（例如 police / policy）。
-    for old in ("ant", "ent", "y", "ce"):
-        stem = root[: -len(old)]
-        if len(stem) >= 4 and root.endswith(old) and not root.endswith("ify"):
-            return any(word == stem + suffix for suffix in ALTERNATIONS[old])
-    return False
+def wordnet(stream, roots, synonyms, glosses, positions):
+    """保留词条内的义项次序。义项 ID 只作引用，不解读其中的数字。"""
+    senses = {}
+    edges = []
+    by_synset = defaultdict(set)
+    for _, node in ET.iterparse(stream, events=("end",)):
+        if node.tag == "Synset":
+            definition = node.findtext("Definition") or ""
+            for w in by_synset.get(node.attrib["id"], ()):
+                glosses[w] = glosses.get(w, "") + " " + definition
+            node.clear()
+            continue
+        if node.tag != "LexicalEntry":
+            continue
+        word = node.find("Lemma").attrib["writtenForm"]
+        if WORD.fullmatch(word):
+            roots.add(word)
+            positions[word].add(
+                {"a": "adj", "s": "adj", "n": "noun", "v": "verb", "r": "adv"}[
+                    node.find("Lemma").attrib["partOfSpeech"]
+                ]
+            )
+            for rank, sense in enumerate(node.findall("Sense"), 1):
+                source = sense.attrib["id"]
+                senses[source] = (word, rank)
+                if rank <= 3:
+                    by_synset[sense.attrib["synset"]].add(word)
+                for link in sense.findall("SenseRelation"):
+                    rel = link.attrib["relType"]
+                    if rel in RELATIONS:
+                        edges.append((source, link.attrib["target"], rel))
+        node.clear()
+    for group in by_synset.values():
+        if len(group) > 1:
+            for word in group:
+                synonyms[word].update(group - {word})
+    for source, target, rel in edges:
+        if target in senses:
+            a, i = senses[source]
+            b, j = senses[target]
+            yield a, b, rel, source, target, i, j
 
 
-def candidates(words, wn, wiki, observed=None):
+def gloss_evidence(word, root, glosses, synonyms, marker):
+
+    definition = glosses.get(word, "").lower()
+    tokens = set(re.findall(r"[a-z]+(?:-[a-z]+)*", definition))
+    # 释义可使用动词、名词或形容词的规则屈折形式。
+    tokens.discard(word)
+    variants = {
+        root,
+        root + "s",
+        root + "es",
+        root + "ed",
+        root + "ing",
+        root + "er",
+        root + "est",
+    }
+    if root.endswith("e"):
+        variants.update([root + "d", root[:-1] + "ing"])
+    if root.endswith("fy"):
+        variants.add(root[:-1] + "action")
+    if root.endswith("y"):
+        variants.update(root[:-1] + x for x in ("ies", "ied", "ier", "iest"))
+    if marker in {"in-", "il-", "im-", "ir-"} and not tokens & {
+        "not",
+        "without",
+        "lacking",
+        "unable",
+        "lack",
+        "opposite",
+        "free",
+        "no",
+    }:
+        return None
+    if marker == "re-" and not tokens & {
+        "again",
+        "anew",
+        "afresh",
+        "back",
+        "repeat",
+        "second",
+        "repeatedly",
+    }:
+        return None
+    if tokens & variants:
+        return "gloss"
+    if tokens & (synonyms.get(root, set()) - {word}):
+        return "synonym"
+    if marker in ("-ed", "-ing") and (
+        root + "ment" in tokens or root.rstrip("e") + "ing" in tokens
+    ):
+        return "gloss-stem"
+    if marker in ("-er", "-ier", "-ed", "-ing"):
+        return None
+    if marker.startswith("-") and len(root) >= 4:
+        # 同一词干的其他规则屈折或派生（如 product 的定义关联 producing）。
+        stem = root.rstrip("e")
+        if root.endswith(("tion", "sion")):
+            stem = root[:-4]
+        elif root.endswith("duct"):
+            stem = root[:-1]
+        elif root.endswith("al"):
+            stem = root[:-2]
+        elif root.endswith(("ant", "ent")):
+            stem = root[:-3]
+        if len(stem) >= 3 and any(
+            t != word
+            and t.startswith(stem)
+            and t[len(stem) :]
+            in {
+                "",
+                "e",
+                "s",
+                "ed",
+                "ing",
+                "tion",
+                "ion",
+                "ive",
+                "ize",
+                "ise",
+                "ised",
+                "ized",
+                "ly",
+                "ful",
+                "al",
+                "ity",
+                "er",
+                "ate",
+                "ating",
+                "ation",
+                "ic",
+                "ism",
+            }
+            for t in tokens
+        ):
+            return "gloss-stem"
+        # 首义有共同实义词，限制词长并忽略释义格式词。
+        overlap = tokens & set(re.findall(r"[a-z]{4,}", glosses.get(root, "").lower()))
+        overlap -= {
+            word,
+            root,
+            "with",
+            "that",
+            "from",
+            "have",
+            "form",
+            "other",
+            "this",
+            "especially",
+            "something",
+            "which",
+            "someone",
+            "person",
+            "thing",
+            "state",
+            "quality",
+            "being",
+            "used",
+            "having",
+            "more",
+            "than",
+            "into",
+            "such",
+            "when",
+            "relating",
+            "usually",
+            "like",
+            "action",
+            "make",
+            "act",
+            "often",
+            "making",
+            "through",
+            "about",
+            "without",
+            "some",
+            "part",
+            "their",
+            "between",
+            "also",
+            "what",
+            "doing",
+            "made",
+            "particular",
+            "pertaining",
+            "relating",
+            "using",
+            "generally",
+            "called",
+            "each",
+            "given",
+            "become",
+            "very",
+            "time",
+            "means",
+            "another",
+            "kind",
+            "over",
+            "people",
+        }
+        if overlap:
+            return "shared-gloss"
+    return None
+
+
+def candidates(
+    words,
+    wn,
+    wiki,
+    observed=None,
+    *,
+    roots=None,
+    glosses=None,
+    synonyms=None,
+    rejected=None,
+):
     edges = defaultdict(lambda: defaultdict(dict))
+    roots = words if roots is None else roots
+    rejected = {} if rejected is None else rejected
 
-    def priority(proof):
-        # 同源保留最具体的模板类型，词义 ID 作稳定决胜。
-        return (
-            proof[0] in ("related", "derived", "form-of"),
-            proof[0] == "related",
-            proof,
-        )
-
-    def consider(word, root, source, rel, ids=()):
-        if root not in words or word not in words or word == root:
+    def consider(word, root, source, rel, ids=(), common=False):
+        if word not in words or word == root:
             return
-        if observed is not None:
+        if observed is not None and root in words:
             observed[tuple(sorted((word, root)))].add(source + ":" + rel)
-        marker = spelling(root, word, rel if source == "wordnet" else "derivation")
-        # related 本身不指定方向。仅接受具有专门词尾交替且保留长词干的关系。
-        if rel == "related" and not related_alternation(root, word):
+        if rel == "related":
             return
-        if marker:
-            proof = (rel, marker, *ids)
-            pair = edges[word][root]
-            if source not in pair or priority(proof) < priority(pair[source]):
-                pair[source] = proof
+        marker = spelling(root, word, rel if source == "wordnet" else "derivation")
+        if not marker:
+            if (
+                source == "wiktionary"
+                and rel not in ("form-of", "derived")
+                or source == "wordnet"
+                and len(word) >= len(root)
+            ):
+                rejected.setdefault((word, root), "无透明直接词缀")
+            return
+        if root not in roots:
+            rejected[word, root] = "缺少独立英语词根"
+            return
+        if source == "wordnet" and not common and glosses is not None:
+            if not gloss_evidence(word, root, glosses, synonyms, marker):
+                rejected[word, root] = "非前三义项且无释义支持"
+                return
+        pair = edges[word][root]
+        proof = (rel, marker, *ids)
 
-    for left, right, rel, source, target in wn:
-        consider(left, right, "wordnet", rel, (source, target))
+        def priority(p):
+            return (p[0] in ("derived", "form-of"), p)
+
+        if source not in pair or priority(proof) < priority(pair[source]):
+            pair[source] = proof
+
+    for left, right, rel, source, target, *ranks in wn:
+        consider(
+            left, right, "wordnet", rel, (source, target), not ranks or ranks[0] <= 3
+        )
         if rel != "pertainym":
-            consider(right, left, "wordnet", rel, (source, target))
+            consider(
+                right,
+                left,
+                "wordnet",
+                rel,
+                (target, source),
+                not ranks or ranks[1] <= 3,
+            )
     for word, root, rel in wiki:
         consider(word, root, "wiktionary", rel)
+    for word, options in list(edges.items()):
+        for root, proofs in list(options.items()):
+            if glosses is not None and "wordnet" not in proofs:
+                reason = gloss_evidence(
+                    word, root, glosses, synonyms, proofs["wiktionary"][1]
+                )
+                if not reason:
+                    rejected[word, root] = "首义未解释直接根"
+                    del options[root]
+                    continue
+                proofs["wiktionary"] += (reason,)
+            rejected.pop((word, root), None)
+        if not options:
+            del edges[word]
     return edges
 
 
@@ -232,7 +494,7 @@ def compile_families(words, edges):
     excluded = {}
     ambiguous = {}
     conflicts = {}
-    capped = {}
+
     # 等长词尾变化不能按长度或字母序推断亲缘；每个候选父节点均先定族。
     dependencies = {
         w: sorted(r for r in edges[w] if (w, r) not in BLOCKED) for w in sorted(edges)
@@ -250,8 +512,6 @@ def compile_families(words, edges):
                 excluded[word + " ← " + root] = (
                     f"经 {root} 将归到 {head}，" + BLOCKED[word, head]
                 )
-            elif links.get(root, {}).get("depth") == 2:
-                capped.setdefault(word, []).append(root)
             else:
                 valid.append(root)
         if not valid:
@@ -300,7 +560,7 @@ def compile_families(words, edges):
         ambiguities=ambiguous,
         conflicts=conflicts,
         excluded=excluded,
-        capped=capped,
+        depths=Counter(e["depth"] for e in links.values()),
         fallback=fallback,
         wiki_sample=sample(only, 50),
         chain_sample=sample(chains, 20),
@@ -353,9 +613,6 @@ def residuals(words, frequencies, observed, edges, links, report):
             if (key := f"{w} ← {r}") in report["excluded"]:
                 reason = "显式剔除"
                 conclusion = report["excluded"][key]
-            elif r in report["capped"].get(w, []):
-                reason = "超过两层"
-                conclusion = "保留词典关系，第三层不归并"
             else:
                 reason = "多根择优"
                 conclusion = "直接根已选 " + links[w]["root"]
@@ -413,49 +670,169 @@ def residuals(words, frequencies, observed, edges, links, report):
     )
 
 
+def build(entries, stream, output):
+    words = set()
+    roots = set()
+    first = {}
+    wiki = set()
+    comparisons = defaultdict(set)
+    for pos, w, definition, relations, forms, independent in entries:
+        words.add(w)
+        if independent:
+            roots.add(w)
+        if definition and independent:
+            first.setdefault((w, pos), definition)
+        if not independent and pos == "adj":
+            for a, b, kind in list(relations):
+                if kind == "form-of" and definition.startswith(
+                    ("comparative form", "superlative form")
+                ):
+                    comparisons[w].add(b)
+            continue
+        for a, b, rel in relations:
+            if (
+                rel != "related"
+                and WORD.fullmatch(a)
+                and WORD.fullmatch(b)
+                and (rel != "derived" or a.startswith(b[:2]) or a.endswith(b))
+            ):
+                wiki.add((a, b, rel))
+        if pos == "adj":
+            for form, tags in forms:
+                if form != w:
+                    comparisons[form].add(w)
+    glosses = {}
+    positions = defaultdict(set)
+    synonyms = defaultdict(set)
+    wn = list(wordnet(stream, roots, synonyms, glosses, positions))
+    primary = dict(glosses)
+    wiki_first = {}
+    for (w, pos), definition in first.items():
+        wiki_first[w] = wiki_first.get(w, "") + " " + definition
+        if w not in positions or pos in positions[w]:
+            glosses[w] = definition + " " + glosses.get(w, "")
+    competing = {w for w, pos in first if pos != "adj"}
+    # 不让无现代释义的历史拼写（如 satisfie）阻断 -y 屈折。
+    nominal_verbal = {w for w, pos in first if pos in {"noun", "verb"}}
+    nominal_verbal.update(
+        w for w, kinds in positions.items() if kinds & {"noun", "verb"}
+    )
+    del first
+    words.update(roots)
+    rejected = {}
+    for w, opts in comparisons.items():
+        if len(opts) == 1 and (w not in positions or "adj" in positions[w]):
+            root = next(iter(opts))
+            if w in words:
+                glosses[w] = glosses.get(w, "") + " " + root
+                wiki.add((w, root, "form-of"))
+    edges = candidates(
+        words,
+        wn,
+        sorted((w, r, k) for w, r, k in wiki if w in roots or w in comparisons),
+        roots=roots,
+        glosses=glosses,
+        synonyms=synonyms,
+        rejected=rejected,
+    )
+    # 同形异义风险高的后缀及 re- 不采纳与 OEWN 常用义冲突的罕见解释。
+    for w, options in list(edges.items()):
+        for r, proofs in list(options.items()):
+            if "wordnet" in proofs:
+                continue
+            marker = proofs["wiktionary"][1]
+            if comparisons.get(w) == {r} and (
+                w not in positions or "adj" in positions[w]
+            ):
+                continue
+            if (
+                marker == "-ed"
+                and w.endswith("ied")
+                and r.endswith("y")
+                and "verb" in positions.get(r, ())
+                and proofs["wiktionary"][0] == "form-of"
+            ):
+                # 已通过释义检查的规则 y → ied 分词有明确动词词条，无需再按同形名词义复核。
+                continue
+            if marker == "-ed" and r.endswith("ee") and w == r + "d":
+                rejected[w, r] = "不符合规则分词"
+                del options[r]
+            elif (
+                marker in ("-er", "-ier", "-ed", "-ing", "re-")
+                and w in primary
+                and not gloss_evidence(w, r, wiki_first, {}, marker)
+            ):
+                rejected[w, r] = "高歧义词形缺少常用义解释"
+                del options[r]
+    links, report = compile_families(words, edges)
+    report["independent"] = len(roots)
+    report["rejections"] = Counter(rejected.values())
+    report["rejected"] = [(w, r, reason) for (w, r), reason in sorted(rejected.items())]
+    report["evaluation"] = evaluate(words, links)
+    fixes = {
+        w: next(iter(options))
+        for w, options in comparisons.items()
+        if len(options) == 1 and w.endswith(("er", "est"))
+    }
+    ie = {
+        w[:-1] + "ie": w
+        for w in roots
+        if w.endswith("y")
+        and w[:-1] + "ie" not in nominal_verbal
+        and w in nominal_verbal
+    }
+    with (
+        output.open("wb") as raw,
+        gzip.GzipFile(fileobj=raw, filename="", mode="wb", mtime=0) as f,
+    ):
+        for word, e in sorted(links.items()):
+            f.write(
+                (
+                    json.dumps(
+                        [word, e["root"], e["head"], e["depth"], e["evidence"]],
+                        separators=(",", ":"),
+                        sort_keys=True,
+                    )
+                    + "\n"
+                ).encode()
+            )
+    data = {
+        "ie": ie,
+        "comparatives": fixes,
+        "unambiguous": sorted(
+            w
+            for w in fixes
+            if w not in competing and not (positions.get(w, set()) - {"adj", "adv"})
+        ),
+    }
+    output.with_name("english_inflections.json.gz").write_bytes(
+        gzip.compress(
+            json.dumps(data, sort_keys=True, separators=(",", ":")).encode(), mtime=0
+        )
+    )
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--lemmas",
+        "--wordnet",
         type=Path,
-        required=True,
-        help="每行 lemma 和总次数，省略次数时不输出高频无证据候选",
+        default=ROOT
+        / ".runtime/sources/english-curriculum/english-wordnet-2026.xml.gz",
     )
-    parser.add_argument("--wordnet", type=Path, required=True)
     parser.add_argument(
         "--wiki", type=Path, default=ROOT / ".runtime/sources/english-families"
     )
     parser.add_argument(
         "--output",
         type=Path,
-        default=ROOT / "backend/app/data/english/word_families.json",
+        default=ROOT / "backend/app/data/english/word_families.jsonl.gz",
     )
     args = parser.parse_args()
-    words = set()
-    frequencies = {}
-    for line in args.lemmas.read_text(encoding="utf-8").splitlines():
-        word, *counts = line.split()
-        words.add(word)
-        if counts:
-            frequencies[word] = int(counts[0])
-    if frequencies and set(frequencies) != words:
-        raise ValueError("有频次时每个原形都必须提供频次")
-    observed = defaultdict(set)
     with gzip.open(args.wordnet, "rb") as stream:
-        edges = candidates(
-            words, lexical_links(stream), wiki_stream(args.wiki, words), observed
-        )
-    data, report = compile_families(words, edges)
-    report["evaluation"] = evaluate(words, data)
-    report["observed_pairs"] = len(observed)
-    report.update(residuals(words, frequencies, observed, edges, data, report))
-    if not data or not report["wiki_sample"]:
-        raise ValueError("缺少可用词族证据")
-    args.output.write_text(
-        json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    json.dump(report, sys.stdout, ensure_ascii=False, sort_keys=True, indent=2)
+        report = build(wiki_entries(args.wiki), stream, args.output)
+    json.dump(report, sys.stdout, ensure_ascii=False, sort_keys=True)
 
 
 if __name__ == "__main__":
