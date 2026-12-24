@@ -428,6 +428,10 @@ async def test_projection_matches_occurrences_and_rebuild(
 
 @pytest.mark.parametrize("route", ["families", "collocations"])
 async def test_table_ranges_sort_and_coverage(route, client, ranked):
+    from app.services.questions.english_dictionary import coverage
+
+    assert coverage(1, 16) == ["6.3%"]
+    assert coverage(0, 0) == ["—"]
     for name in ("papers", "questions", "occurrences", "tested"):
         for invalid in (
             {f"min_{name}": -1},

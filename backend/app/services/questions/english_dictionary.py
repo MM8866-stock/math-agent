@@ -1,6 +1,7 @@
 """排行展示及导出，仅使用独立的中文释义文件。"""
 
 import csv
+from decimal import Decimal, ROUND_HALF_UP
 from functools import cache
 import gzip
 import io
@@ -54,7 +55,13 @@ def _safe_cell(value: str) -> str:
 def coverage(count, total):
     if total is None:
         return []
-    return [f"{count * 100 / total:.1f}%" if total else "—"]
+    if not total:
+        return ["—"]
+    # 与页面 Number.toFixed(1) 对同一个浮点数的中点取舍一致。
+    percent = Decimal.from_float(count * 100 / total).quantize(
+        Decimal("0.1"), rounding=ROUND_HALF_UP
+    )
+    return [f"{percent}%"]
 
 
 def ranking_csv(
