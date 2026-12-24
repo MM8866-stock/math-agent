@@ -113,6 +113,17 @@ def test_code_scan_secrets_and_exclusions(git_repo: Path) -> None:
     clean = _commit_file(git_repo, "src/a.py", b"print('ok')\n", "clean commit")
     code.scan(base, clean)
 
+    # 标识符、函数调用与明显的占位文本不算密钥。
+    safe = _commit_file(
+        git_repo,
+        "src/placeholder.py",
+        b'api_key = "sk-provider-sensitive-1234"\n'
+        b'api_key = decrypt_secret_with_rotation(value)\n'
+        b'WEAK_JWT_SECRET = "dev-secret-change-in-production"\n',
+        "placeholder values",
+    )
+    code.scan(clean, safe)
+
     # Secret in blob (runtime-concatenated to avoid triggering code.SECRET on this test file)
     bad_blob = _commit_file(
         git_repo,
@@ -133,6 +144,10 @@ def test_code_scan_secrets_and_exclusions(git_repo: Path) -> None:
     )
     with pytest.raises(RuntimeError, match="sensitive_commit"):
         code.scan(clean, bad_msg)
+
+    _git(git_repo, "reset", "--hard", clean)
+    template = _commit_file(git_repo, ".env.example", b"FOO=bar\n", "env template")
+    code.scan(clean, template)
 
     _git(git_repo, "reset", "--hard", clean)
     excl = _commit_file(git_repo, ".env.prod", b"FOO=bar\n", "env file")

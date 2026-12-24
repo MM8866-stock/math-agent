@@ -45,11 +45,17 @@ ROUTES = [
 ]
 HELPER = "python3 -I ~/.local/share/mathagent-wsl-sync/code.py receive"
 EXCLUDE = re.compile(
-    r"(^|/)(?:\.env(?:\..*)?|\.runtime|\.venv|node_modules|\.next|\.ssh|\.aws|\.npmrc|\.netrc|id_rsa|id_ed25519|credentials\.json|.*\.(?:pem|p12|pfx|key|sqlite3?|dump))(/|$)|^backend/storage/",
+    r"(^|/)(?:\.env(?!(?:\.example|\.sample|\.template)(?:/|$))(?:\..*)?|\.runtime|\.venv|node_modules|\.next|\.ssh|\.aws|\.npmrc|\.netrc|id_rsa|id_ed25519|credentials\.json|.*\.(?:pem|p12|pfx|key|sqlite3?|dump))(/|$)|^backend/storage/",
     re.I,
 )
 SECRET = re.compile(
-    rb"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|sk-(?:proj-)?)[a-zA-Z0-9_-]{24,}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?im:^\s*(?:[\w-]*(?:password|secret|api_key|access_token))\s*[:=]\s*[\'\"]?[A-Za-z0-9+/_-]{20,})"
+    rb"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|sk-(?:proj-)?)[a-zA-Z0-9_-]{24,}|(?:AKIA|ASIA)[0-9A-Z]{16}"
+)
+ASSIGN = re.compile(
+    rb"(?im)^\s*[\w-]*(?:password|secret|api_key|access_token)\s*[:=]\s*['\"]?([A-Za-z0-9+/_-]{20,})"
+)
+PLACEHOLDER = re.compile(
+    rb"(?i)dev-secret|change-in-production|synthetic|sensitive|example|placeholder|dummy|fake|changeme"
 )
 MANUAL = re.compile(
     r"(^|/)(?:\.githooks|\.github|alembic|migrations|requirements[^/]*|.*\.lock|.*lock\.json|pnpm-lock\.yaml|package\.json|pyproject\.toml|alembic\.ini|\.gitattributes|\.gitmodules|\.env[^/]*|Dockerfile[^/]*|(?:docker-)?compose[^/]*\.ya?ml|next\.config\..*)(/|$)|^backend/app/config(?:\.py|/)|^scripts/(?:app|dev)-services\.sh$"
@@ -59,6 +65,19 @@ MANUAL = re.compile(
 def require(ok, reason):
     if not ok:
         raise RuntimeError(reason)
+
+
+def sensitive(data):
+    for match in SECRET.finditer(data):
+        if not PLACEHOLDER.search(match.group(0)):
+            return True
+    for match in ASSIGN.finditer(data):
+        if PLACEHOLDER.search(match.group(1)):
+            continue
+        if data[match.end() : match.end() + 1] == b"(":
+            continue
+        return True
+    return False
 
 
 def save(path, value):
@@ -192,7 +211,7 @@ def scan(base, source):
     seen = set()
     for rev in revisions:
         sha = rev.decode()
-        require(not SECRET.search(git("cat-file", "commit", sha)), "sensitive_commit")
+        require(not sensitive(git("cat-file", "commit", sha)), "sensitive_commit")
         diff = (
             git(
                 "diff-tree",
@@ -217,7 +236,7 @@ def scan(base, source):
             require(mode in (b"100755", b"100644"), "unsupported_file")
             if oid not in seen:
                 require(
-                    not SECRET.search(git("cat-file", "blob", oid.decode())),
+                    not sensitive(git("cat-file", "blob", oid.decode())),
                     "sensitive_blob",
                 )
                 seen.add(oid)
