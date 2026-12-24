@@ -50,3 +50,70 @@ export async function examples(term: Candidate, filters: {
     params: definedParams({ ...query, ...filters }), signal,
   })).data
 }
+
+export type DictionaryKind = 'words' | 'collocations'
+
+export interface RankingScope {
+  year_from: string
+  year_to: string
+  english_question_kind: string
+}
+
+export interface RankingFilters extends RankingScope {
+  sort_by: string
+  prefix: string
+  tested_only: boolean
+  pos: string
+  category: string
+  include: string
+  page: number
+}
+
+export interface RankingSummary {
+  paper_count: number
+  question_count: number
+  analyzer_version: number
+  versions: number[]
+  years: number[]
+  categories: Record<string, string>
+}
+
+export type RankingRow = {
+  paper_count: number
+  question_count: number
+  total_count: number
+  tested_count: number
+} & (
+  { lemma: string; pos: NonNullable<Candidate['pos']>; surface_forms: string[] }
+  | { collocation_key: string; display: string; category: string; gloss: string }
+)
+
+export function getScope(scope: RankingScope, signal: AbortSignal) {
+  return api.get<RankingSummary>('/english-vocabulary/summary', { params: definedParams({ ...scope }), signal })
+}
+
+function rankingParams(kind: DictionaryKind, filters: RankingFilters) {
+  const { pos, category, include, ...common } = filters
+  return definedParams({ ...common, ...(kind === 'words' ? { pos } : { category, include }) })
+}
+
+export function getRanking(kind: DictionaryKind, filters: RankingFilters, signal: AbortSignal) {
+  return api.get<PaginatedResponse<RankingRow>>('/english-vocabulary/' + kind, {
+    params: rankingParams(kind, filters), signal,
+  })
+}
+
+export async function exportRanking(kind: DictionaryKind, filters: RankingFilters) {
+  const { data } = await api.get<Blob>('/english-vocabulary/' + kind, {
+    params: { ...rankingParams(kind, filters), format: 'csv' }, responseType: 'blob',
+  })
+  const url = URL.createObjectURL(data)
+  try {
+    const link = document.createElement('a')
+    link.href = url
+    link.download = kind === 'words' ? '英语单词词频.csv' : '英语固定搭配词频.csv'
+    link.click()
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+}

@@ -8,7 +8,7 @@ import { Pagination } from '@/components/Pagination'
 import { examples, suggest, type Candidate, type Example, type Results } from '@/lib/api/englishVocabulary'
 import { ENGLISH_QUESTION_KIND_OPTIONS, englishQuestionKindLabel } from '@/lib/subjects'
 
-const posLabels = { NOUN: '名词', ADV: '副词', VERB: '动词', ADJ: '形容词' }
+export const posLabels = { NOUN: '名词', ADV: '副词', VERB: '动词', ADJ: '形容词' }
 const roleLabels: Record<string, string> = {
   passage: '文章', item_stem: '题干', option: '选项', given_word: '提示词', word_bank: '词框', unclassified: '未分类',
 }
@@ -121,9 +121,9 @@ function ExampleList({ term }: { term: Candidate }) {
   </section>
 }
 
-export function VocabularyLookup() {
-  const [text, setText] = useState('')
-  const [term, setTerm] = useState<Candidate>()
+export function VocabularyLookup({ initialTerm }: { initialTerm?: Candidate }) {
+  const [text, setText] = useState(initialTerm?.display ?? '')
+  const [term, setTerm] = useState<Candidate | undefined>(initialTerm)
   const [options, setOptions] = useState<Candidate[]>([])
   const [active, setActive] = useState(-1)
   const [open, setOpen] = useState(false)
@@ -170,7 +170,6 @@ export function VocabularyLookup() {
 
   return <div className="mx-auto max-w-5xl space-y-6">
     <header className="space-y-2">
-      <h1 className="text-2xl font-semibold tracking-tight">英语词汇</h1>
       <p className="text-sm text-slate-500">查找单词和固定搭配在真题中的用法与出处，支持输入原文词形。</p>
     </header>
     <form className="relative flex gap-2" onSubmit={event => {

@@ -1,8 +1,9 @@
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
+import { VocabularyLookup } from '@/features/english-vocabulary/VocabularyLookup'
 import EnglishVocabularyPage from '@/app/english-vocabulary/page'
 import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import { server } from '../msw/server'
@@ -31,7 +32,7 @@ it('反查词形，按码点高亮并保留原卷链接，翻页后筛选回到�
     }),
   )
   const user = userEvent.setup()
-  const { container } = render(<EnglishVocabularyPage />)
+  const { container } = render(<VocabularyLookup />)
   await user.type(screen.getByRole('combobox', { name: '单词或固定搭配' }), 'went')
   await screen.findByRole('option', { name: /go 动词/ })
   await user.keyboard('{ArrowDown}{Enter}')
@@ -62,7 +63,7 @@ it('同形多词性须选择，搭配按键查询，无结果时显示提示', a
       return HttpResponse.json({ items: [], years: [], total: 0, page: 1, page_size: 20 })
     }),
   )
-  render(<EnglishVocabularyPage />)
+  render(<VocabularyLookup />)
   const user = userEvent.setup()
   const input = screen.getByLabelText('单词或固定搭配')
   await user.type(input, 'go{Enter}')
@@ -75,4 +76,90 @@ it('同形多词性须选择，搭配按键查询，无结果时显示提示', a
   await user.type(input, 'years ago{Enter}')
   await waitFor(() => expect(query?.get('collocation_key')).toBe('year ago'))
   expect(query?.has('lemma')).toBe(false)
+})
+
+const counts = { paper_count: 2, question_count: 3, total_count: 7, tested_count: 2 }
+const word = { ...counts, lemma: 'go', pos: 'VERB', surface_forms: ['go', 'went', 'goes'] }
+const collocation = { ...counts, collocation_key: 'accord to', display: 'according to', category: 'prep_phrase', gloss: '根据' }
+
+function rankingHandlers() {
+  const requests: URL[] = []
+  server.use(
+    http.get(base + '/summary', () => HttpResponse.json({
+      paper_count: 168, question_count: 1456, analyzer_version: 6, versions: [6],
+      years: [2025, 2024], categories: { prep_phrase: '介词短语' },
+    })),
+    http.get(base + '/:resource', ({ request, params }) => {
+      const url = new URL(request.url)
+      requests.push(url)
+      if (params.resource === 'examples') return HttpResponse.json({
+        items: [item], years: [2025], ...counts, occurrence_count: 7, context_count: 5, total: 1, page: 1, page_size: 20,
+      })
+      if (url.searchParams.get('format') === 'csv') return new HttpResponse('原形,词性\r\ngo,动词')
+      const empty = url.searchParams.get('prefix') === 'zzz'
+      return HttpResponse.json({
+        items: empty ? [] : [params.resource === 'words' ? word : collocation],
+        total: empty ? 0 : 32, page_size: 20, page: Number(url.searchParams.get('page')),
+      })
+    }),
+  )
+  return requests
+}
+
+it('默认按卷数展示词频，切换筛选后跳到对应词性例句并保留原页', async () => {
+  const requests = rankingHandlers()
+  const user = userEvent.setup()
+  render(<EnglishVocabularyPage />)
+  expect(await screen.findByText('go, went, goes')).toBeVisible()
+  expect(await screen.findByText('168')).toBeVisible()
+  expect(screen.getByText('汉译英、作文不计入')).toBeVisible()
+  expect(requests[0].searchParams.get('sort_by')).toBe('papers')
+  await user.selectOptions(screen.getByLabelText('词性'), 'VERB')
+  await user.selectOptions(screen.getByLabelText('起始年份'), '2024')
+  await user.selectOptions(screen.getByLabelText('结束年份'), '2025')
+  await user.selectOptions(screen.getByLabelText('英语题型'), 'cloze')
+  await user.selectOptions(screen.getByLabelText('排行排序'), 'tested')
+  await user.click(screen.getByLabelText('只看考查位置'))
+  await user.click(await screen.findByRole('button', { name: '下一页' }))
+  await screen.findByText('21')
+  expect(Object.fromEntries(requests.at(-1)!.searchParams)).toMatchObject({
+    pos: 'VERB', year_from: '2024', year_to: '2025', english_question_kind: 'cloze', tested_only: 'true', sort_by: 'tested', page: '2',
+  })
+  await user.click(screen.getByText('go, went, goes'))
+  await screen.findByRole('link', { name: /查看题目/ })
+  expect(Object.fromEntries(requests.at(-1)!.searchParams)).toMatchObject({ lemma: 'go', pos: 'VERB' })
+  await user.click(screen.getByRole('button', { name: '词频词典' }))
+  expect(screen.getByText('21')).toBeVisible()
+  expect(screen.getByLabelText('词性')).toHaveValue('VERB')
+  await user.type(screen.getByLabelText('前缀搜索'), 'zzz')
+  expect(await screen.findByText('当前筛选条件下没有词条。')).toBeVisible()
+  expect(requests.at(-1)!.searchParams.get('page')).toBe('1')
+})
+
+it('搭配默认全部，按类别与分级导出，展示写法点击后按键查例句', async () => {
+  const requests = rankingHandlers()
+  const user = userEvent.setup()
+  render(<EnglishVocabularyPage />)
+  await screen.findByText('go, went, goes')
+  await user.click(screen.getByRole('button', { name: '固定搭配' }))
+  expect(await screen.findByText('根据')).toBeVisible()
+  expect(requests.at(-1)!.searchParams.get('include')).toBe('all')
+  await user.selectOptions(screen.getByLabelText('搭配类别'), 'prep_phrase')
+  await user.selectOptions(screen.getByLabelText('搭配分级'), 'rare')
+  await screen.findByText('根据')
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:dictionary')
+  try {
+    await user.click(screen.getByRole('button', { name: '导出 CSV' }))
+    await waitFor(() => expect(click).toHaveBeenCalled())
+    expect(Object.fromEntries(requests.at(-1)!.searchParams)).toMatchObject({
+      format: 'csv', include: 'rare', category: 'prep_phrase',
+    })
+  } finally {
+    click.mockRestore()
+    create.mockRestore()
+  }
+  await user.click(screen.getByRole('button', { name: /查看 according to 介词短语/ }))
+  await screen.findByRole('link', { name: /查看题目/ })
+  expect(requests.at(-1)!.searchParams.get('collocation_key')).toBe('accord to')
 })
