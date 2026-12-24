@@ -257,3 +257,44 @@ def test_svg_above_normalization_pixel_limit_is_rejected():
 
     with pytest.raises(ImportStageError, match="题目图片无效或过大"):
         normalize_png(svg)
+
+
+def test_inline_figure_ids_are_bound_to_candidate_paths_only_when_registered():
+    from app.services.zjw.question_figures import bind_inline_figure_paths
+
+    paths = {"q0018-f0002": "/api/v1/question-candidates/c1/figures/a2"}
+    stem = "A. ![](q0018-f0002)\nB. ![图](q0018-f0003)"
+    assert bind_inline_figure_paths(stem, paths) == (
+        "A. ![](/api/v1/question-candidates/c1/figures/a2)\nB. ![图](q0018-f0003)"
+    )
+
+
+def _stem_refs(*ids, role="stem"):
+    return [{"figure_id": i, "source_part_id": "stem", "role": role} for i in ids]
+
+
+@pytest.mark.parametrize("target", ["q0018-f0009", "fda737d1-6c7f-45fe-832b-59b8dd028b02", "/api/v1/x/figures/y"])
+def test_inline_figure_ref_must_be_registered_stem_figure(target):
+    from app.services.zjw.question_figures import validate_inline_figure_refs
+
+    with pytest.raises(ImportStageError) as exc:
+        validate_inline_figure_refs(f"62. Which?\nA. ![]({target})", _stem_refs("q0018-f0002"))
+    assert exc.value.code == "QUESTION_EXTRACT_INVALID"
+
+
+def test_inline_figure_ref_rejects_solution_role_and_duplicates():
+    from app.services.zjw.question_figures import validate_inline_figure_refs
+
+    with pytest.raises(ImportStageError):
+        validate_inline_figure_refs("A. ![](q1-f0001)", _stem_refs("q1-f0001", role="solution"))
+    with pytest.raises(ImportStageError):
+        validate_inline_figure_refs("A. ![](q1-f0001)\nB. ![](<q1-f0001>)", _stem_refs("q1-f0001"))
+
+
+def test_inline_figure_ref_accepts_partial_inline_and_plain_stems():
+    from app.services.zjw.question_figures import validate_inline_figure_refs
+
+    refs = _stem_refs(*(f"q0018-f000{i}" for i in range(1, 6)))
+    stem = "\n".join(f"{label}. ![](q0018-f000{i})" for label, i in zip("ABCD", range(2, 6)))
+    validate_inline_figure_refs(stem, refs)
+    validate_inline_figure_refs("Choose the best answer.", refs)

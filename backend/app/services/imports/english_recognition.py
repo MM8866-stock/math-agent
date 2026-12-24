@@ -26,7 +26,7 @@ from app.services.subjects import ENGLISH_SUBJECT, is_english_subject as _is_eng
 
 ENGLISH_LAYOUT_PROMPT_VERSION = "english-layout-v6-shanghai-v2"
 ENGLISH_PDF_EXTRACT_PROMPT_VERSION = "english-pdf-extract-shanghai-v4"
-ENGLISH_ZJW_EXTRACT_PROMPT_VERSION = "english-zjw-extract-shanghai-v4"
+ENGLISH_ZJW_EXTRACT_PROMPT_VERSION = "english-zjw-extract-shanghai-v5"
 
 TOP_LEVEL_CHOICE_KINDS: frozenset[str] = frozenset({
     "single_choice",
@@ -604,6 +604,9 @@ def build_english_zjw_vision_prompt(
         "必须将整篇语篇/对话/图表文字、共享词库（如 A—K，务必完整保留 A 至 K 全部标签与单词，严禁在 H 处截断！可用 Markdown 表格或带标签列表原样保留）、"
         "共享句子库（A—F）、有序小题或空位以及各小题各自的局部选项（如每题或每空的 A/B/C/D），按原图顺序完整保留在 stem_markdown 中！"
         "上述题型的顶层 options 必须返回空数组 []，且 figure_refs 中禁止填写 option_label。"
+        "题组内某小题的选项是纯图片时，在 stem_markdown 该选项原位置写成 \"A. ![](<figure_id>)\"（figure_id 为下方清单真实 ID，不写路径或 URL）；"
+        "语篇中位置有意义的配图也可在原位置写 ![](<figure_id>)。每个 figure_id 至多内联一次，且必须同时列入 figure_refs（role=\"stem\"，不填 option_label）；"
+        "必须将每张单独附带的图片画面与整题渲染图中该选项标签旁的图形逐一视觉比对，严禁按图片顺序或数量猜测；无法确定对应关系时不要内联，并在 problems 写入 \"figure_binding_unresolved\"。"
         "2) 独立普通单选（single_choice）或独立单题听力选择（listening_choice）：仅当整道题只有唯一一问、无多小题且只有唯一一组顶层选项（A—H）时，"
         "将该组选项填入顶层 options（每项含 label 与 text，label 为原文实际 A—H），不要在 stem_markdown 中重复该选项表；"
         "纯图片选项在 options 保留实际标签且 text 可为空，同时在对应 figure_refs 条目填写 role=\"stem\" 与 option_label（逐图视觉比对整题渲染图 A—H 标签旁图形，严禁按数组顺序猜测）。"

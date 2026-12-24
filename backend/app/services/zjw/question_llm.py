@@ -116,7 +116,14 @@ from app.services.zjw.question_options import (
     has_duplicate_option_table,
     physics_option_scope_error,
 )
-from app.services.zjw.question_figures import FIGURE_CONTRACT, source_image_kind, validate_asset_decisions, vision_content
+from app.services.zjw.question_figures import (
+    FIGURE_CONTRACT,
+    bind_inline_figure_paths,
+    source_image_kind,
+    validate_asset_decisions,
+    validate_inline_figure_refs,
+    vision_content,
+)
 from app.services.zjw.restrictions import page_restriction
 from app.services.zjw.url_rules import UnsupportedSourceUrl, extract_source_external_id
 from app.services.zjw.solution_figure_detection import (
@@ -1351,6 +1358,7 @@ def _validate_parsed_response(
             scope_err = english_option_scope_error(raw)
             if scope_err:
                 raise ImportStageError("QUESTION_EXTRACT_INVALID", scope_err, retryable=True)
+            validate_inline_figure_refs(raw.get("stem_markdown"), raw.get("figure_refs"))
         elif is_physics:
             scope_err = physics_option_scope_error(raw)
             if scope_err:
@@ -2349,6 +2357,7 @@ def _insert_candidate(db, job, result: dict, *, created_uploads: list[StoredUplo
     db.add(candidate)
     db.flush()
     figures = []
+    inline_paths: dict[str, str] = {}
     for ref in result["figure_refs"]:
         if ref.get("artifact_id") and ref.get("kind") != "question_render":
             if result.get("recognition_failure") or ("role" in ref and ref["role"] is None):
@@ -2359,6 +2368,9 @@ def _insert_candidate(db, job, result: dict, *, created_uploads: list[StoredUplo
             if role == "stem" and isinstance(ref.get("option_label"), str) and ref["option_label"]:
                 figure["option_label"] = ref["option_label"]
             figures.append(figure)
+            if role == "stem" and isinstance(ref.get("figure_id"), str):
+                inline_paths[ref["figure_id"]] = figure["path"]
+    candidate.stem_text = bind_inline_figure_paths(stem, inline_paths)
     refs = list(result["figure_refs"])
     # 以已保存且实际绑定到选项的题干图为准，也覆盖旧识别缓存里的缺图标记。
     problems = [problem for problem in result["problems"] if problem != "option_figure_missing"]
@@ -2382,7 +2394,7 @@ def _insert_candidate(db, job, result: dict, *, created_uploads: list[StoredUplo
         "source_type": "zjw_question",
         "question_key": result["question_key"],
         "bundle_hash": result["bundle_hash"],
-        "content_hash": candidate_content_hash(question_type=question_type, stem_text=stem, options_json=options_json, answer_text=candidate.answer_text, solution_text=candidate.solution_text,
+        "content_hash": candidate_content_hash(question_type=question_type, stem_text=candidate.stem_text, options_json=options_json, answer_text=candidate.answer_text, solution_text=candidate.solution_text,
                                                analysis_text=candidate.analysis_text, key_point_text=candidate.key_point_text,
                                                notes_text=candidate.notes_text, formulas=formulas, figures=figures),
         "input_fingerprint": result["input_fingerprint"],

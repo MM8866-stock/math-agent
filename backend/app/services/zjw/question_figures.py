@@ -1,6 +1,7 @@
 """逐题图片身份、来源语义及完整性校验；不以尺寸猜测图片用途。"""
 from __future__ import annotations
 
+import re
 from urllib.parse import urlsplit
 
 import fitz
@@ -8,6 +9,7 @@ import fitz
 from app.services.imports.stages.prepare_pdf import ImportStageError
 
 FIGURE_CONTRACT = "zjw-assets-v1"
+INLINE_FIGURE_RE = re.compile(r"!\[([^\]]*)\]\(<?([^)<>\s]+)>?\)")
 
 
 def source_image_kind(url: str) -> str:
@@ -121,3 +123,37 @@ def vision_content(prepared: dict, prompt: str) -> list[dict]:
                 _opaque_vision_asset(asset["image"]),
             )
     return content
+
+
+def validate_inline_figure_refs(stem_markdown: object, figure_refs: object) -> None:
+    """题干内联图片只能指向本题已登记的题干图 figure_id，且每张图至多内联一次。
+
+    题组小题的纯图片选项靠这一显式声明绑定位置；未内联的图片照常进入题图网格，不做推断。
+    """
+    if not isinstance(stem_markdown, str):
+        return
+    stem_ids = {
+        ref["figure_id"] for ref in figure_refs or []
+        if isinstance(ref, dict) and isinstance(ref.get("figure_id"), str) and ref.get("role") == "stem"
+    }
+    seen: set[str] = set()
+    for match in INLINE_FIGURE_RE.finditer(stem_markdown):
+        target = match[2]
+        if target not in stem_ids:
+            raise ImportStageError(
+                "QUESTION_EXTRACT_INVALID",
+                f"stem_markdown 内联图片 {target} 不是本题 figure_refs 中 role=stem 的 figure_id；"
+                "只能写 ![](<figure_id>)，不能写路径、URL 或其他标识",
+                retryable=True,
+            )
+        if target in seen:
+            raise ImportStageError(
+                "QUESTION_EXTRACT_INVALID", f"stem_markdown 重复内联同一图片 {target}；每张图至多内联一次", retryable=True,
+            )
+        seen.add(target)
+
+
+def bind_inline_figure_paths(stem: str, paths: dict[str, str]) -> str:
+    """把题干内联图片的 figure_id 精确替换为候选图片受控路径；未登记的引用保持原样，由审核页如实提示。"""
+    return INLINE_FIGURE_RE.sub(
+        lambda match: f"![{match[1]}]({paths[match[2]]})" if match[2] in paths else match[0], stem)
