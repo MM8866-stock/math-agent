@@ -12,6 +12,7 @@ from app.api.dependencies import Identity, get_current_identity, require_admin
 from app.database import (get_async_session, get_source_material_session, finish_source_material_read, source_material_context)
 from app.models import ImportBatch, ImportJob
 from app.services.imports.batch_execution import start_batch_execution, resume_batch_execution, cancel_batch_execution, retry_batch_item
+from app.services.imports.batch_preflight import run_preflight
 from app.tasks.batch_tasks import try_advance_batch
 from app.schemas.imports import FileImportResponse
 from app.schemas.execution_config import ExecutionConfigSummary, ReprocessConfigPreview
@@ -554,6 +555,21 @@ async def refresh_batch_execution_config(
                           version=payload.version, confirmation_token=payload.confirmation_token,
                           include_failed=payload.include_failed)
     return await _batch_manifest(db, batch)
+
+
+@router.get("/batches/{batch_id}/preflight")
+async def preflight_import_batch(
+    batch_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+) -> dict:
+    """只读返回开跑前检查结果；启动与恢复接口会按同一份检查拒绝，fail 项即阻止。"""
+    batch = await visible_batch(db, batch_id, identity=identity)
+    checks = await run_preflight(db, batch)
+    return {
+        "passed": all(check.status != "fail" for check in checks),
+        "checks": [{"key": c.key, "status": c.status, "message": c.message} for c in checks],
+    }
 
 
 @router.post("/batches/{batch_id}/start", response_model=ZjwBatchResponse, status_code=202)

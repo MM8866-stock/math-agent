@@ -19,6 +19,16 @@ from app.services.imports.recognition import (
 from app.utils.errors import BusinessError
 
 
+@pytest.fixture(autouse=True)
+def _no_preflight(monkeypatch):
+    """这些用例验证串行准入与恢复语义，开跑前检查（登录、来源）另由 test_batch_preflight 覆盖。"""
+
+    async def passed(*_args, **_kwargs):
+        return []
+
+    monkeypatch.setattr("app.services.imports.batch_execution.run_preflight", passed)
+
+
 def incomplete_inputs(explicit_null):
     inputs = {"pipeline_version": PIPELINE_MINERU_REGION}
     if explicit_null:

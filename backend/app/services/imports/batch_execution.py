@@ -22,6 +22,7 @@ from app.models import (
 from app.services.audit import append_audit_event
 from app.services.imports.ai_review_config import uses_solution_locator
 from app.services.imports.batch_config_refresh import REFRESHES_KEY, item_execution_payload
+from app.services.imports.batch_preflight import assert_preflight, run_preflight
 from app.services.imports.execution_config import CONFIG_KEYS, incomplete_reason, refresh_chat_model_snapshots
 from app.services.imports.recognition import (
     PIPELINE_ZJW_QUESTION, locating_pending_error, pipeline_version,
@@ -496,6 +497,7 @@ async def start_batch_execution(db, *, batch_id, identity) -> ImportBatch:
             "Use resume for paused batches; completed/cancelled batches cannot start"
         )
     await _reject_retired_pending_items(db, batch)
+    assert_preflight(await run_preflight(db, batch))
     await db.execute(
         update(ImportBatch)
         .where(
@@ -524,6 +526,7 @@ async def resume_batch_execution(db, *, batch_id, identity) -> ImportBatch:
     if batch.execution_status not in (Execution.paused, Execution.running):
         _conflict("Only paused batches can resume")
     await _reject_retired_pending_items(db, batch)
+    assert_preflight(await run_preflight(db, batch))
     await db.execute(
         update(ImportBatch)
         .where(

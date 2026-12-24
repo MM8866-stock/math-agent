@@ -32,6 +32,16 @@ from app.tasks.import_pipeline import dispatcher
 from tests.conftest import TestSessionLocal, USER_ID
 from tests.test_execution_config import seed_chat
 
+
+@pytest.fixture(autouse=True)
+def _no_preflight(monkeypatch):
+    """这些用例验证串行准入与恢复语义，开跑前检查（登录、来源）另由 test_batch_preflight 覆盖。"""
+
+    async def passed(*_args, **_kwargs):
+        return []
+
+    monkeypatch.setattr("app.services.imports.batch_execution.run_preflight", passed)
+
 identity = Identity(user_id=USER_ID, role=UserRole.admin)
 
 
