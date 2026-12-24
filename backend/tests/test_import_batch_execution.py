@@ -107,12 +107,12 @@ def advance(factory, batch_id):
         return advance_batch(db, batch_id)
 
 
-def finish(factory, job_id, status):
+def finish(factory, job_id, status, code="RECOGNITION_REVIEW_FAILED"):
     with factory() as db:
         job = db.get(ImportJob, job_id)
         job.status = status
         if status == ImportJobStatus.failed:
-            job.error_code = "RECOGNITION_REVIEW_FAILED"
+            job.error_code = code
             job.error_detail = {"message": "test failure"}
         db.flush()
         result = sync_item_from_job(db, job)
@@ -192,12 +192,12 @@ async def test_start_idempotent_and_three_concurrent_slots_in_batch(manifest, sy
 async def test_failure_pauses_then_resume_continues_next(manifest, sync_factory):
     await start(manifest)
     first = advance(sync_factory, manifest)
-    assert finish(sync_factory, first, ImportJobStatus.failed) == (manifest, False)
+    assert finish(sync_factory, first, ImportJobStatus.failed, code="ZJW_SOURCE_RESTRICTED") == (manifest, False)
     assert advance(sync_factory, manifest) is None
     with sync_factory() as db:
         batch = db.get(ImportBatch, manifest)
         assert batch.execution_status == Execution.paused
-        assert batch.execution_error["error_code"] == "RECOGNITION_REVIEW_FAILED"
+        assert batch.execution_error["error_code"] == "ZJW_SOURCE_RESTRICTED"
         calls = []
         assert (
             reconcile_import_batch_executions(db, dispatcher=calls.append)["dispatched"]
@@ -217,6 +217,21 @@ async def test_failure_pauses_then_resume_continues_next(manifest, sync_factory)
             )
             == 2
         )
+
+
+@pytest.mark.asyncio
+async def test_paper_level_failure_does_not_pause_and_next_paper_runs(manifest, sync_factory):
+    await start(manifest)
+    first = advance(sync_factory, manifest)
+    # 试卷级失败：标记该条目，批次继续，并通知调度器立即推进下一份。
+    assert finish(sync_factory, first, ImportJobStatus.failed) == (manifest, True)
+    with sync_factory() as db:
+        batch = db.get(ImportBatch, manifest)
+        assert batch.execution_status == Execution.running and batch.execution_error is None
+        failed = db.scalar(select(ImportBatchItem).where(ImportBatchItem.job_id == first))
+        assert failed.status == ItemStatus.failed and failed.error_code == "RECOGNITION_REVIEW_FAILED"
+    second = advance(sync_factory, manifest)
+    assert second and second != first
 
 
 @pytest.mark.asyncio
@@ -443,7 +458,8 @@ async def test_parse_wrapper_syncs_all_terminal_returns(
             )
             != ItemStatus.running
         )
-    assert calls == ([] if terminal == ImportJobStatus.failed else [str(manifest)])
+    # 失败为试卷级（无暂停类错误码），与其他终态一样唤醒批次继续推进。
+    assert calls == [str(manifest)]
     # Redelivery of the terminal job is an idempotent no-op.
     parse_tasks.dispatch_import_job(str(job_id))
     assert len(calls) <= 1
@@ -730,7 +746,7 @@ async def test_rejected_retry_requires_current_failure_ack(manifest, sync_factor
 
     await start(manifest)
     first = advance(sync_factory, manifest)
-    assert finish(sync_factory, first, ImportJobStatus.failed) == (manifest, False)
+    assert finish(sync_factory, first, ImportJobStatus.failed) == (manifest, True)
     with sync_factory() as db:
         item = db.scalar(select(ImportBatchItem).where(ImportBatchItem.job_id == first))
         item.error_code = "ZJW_ASSET_UNAVAILABLE"
@@ -1020,7 +1036,9 @@ async def test_fix1_late_failed_and_superseded_delivery_never_runs(
         parse_tasks, "run_import_job", lambda db, job_id: calls.append(job_id)
     )
     with sync_factory() as db:
-        db.get(ImportJob, old).status = ImportJobStatus.failed
+        late = db.get(ImportJob, old)
+        late.status = ImportJobStatus.failed
+        late.error_code = "MODEL_NOT_CONFIGURED"
         db.commit()
     parse_tasks.dispatch_import_job(str(old))
     assert calls == []

@@ -460,7 +460,8 @@ async def test_failed_zjw_job_freeing_slot_wakes_another_pending_running_batch(
         del stage
         job = db.get(ImportJob, jid)
         job.status = ImportJobStatus.failed
-        job.error_code = "RECOGNITION_REVIEW_FAILED"
+        # 暂停类失败使本批停下，释放的名额才只唤醒另一批等待中的批次。
+        job.error_code = "ZJW_SOURCE_RESTRICTED"
         job.error_detail = {"message": "test failure"}
         db.commit()
 

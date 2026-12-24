@@ -126,6 +126,57 @@ def _pause(batch, item):
         }
 
 
+# 来源或服务级故障，以及原因未知的内部错误：后面的条目大概率同样失败，继续只会扩大损失
+# （费用、限流、登录封禁），未知错误也不能被当成偶发而跳过，必须暂停批次。
+# 其余失败只与这一份试卷有关（模型对某题超时、个别图片取不到、内容与批次范围冲突等），记录后继续下一份。
+PAUSING_FAILURES = frozenset({
+    "IMPORT_STAGE_UNEXPECTED",
+    "PIPELINE_STAGE_UNSUPPORTED",
+    "ZJW_SOURCE_RESTRICTED",
+    "ZJW_RATE_LIMITED",
+    "ZJW_COOKIE_UNAVAILABLE",
+    "ZJW_SOURCE_PAUSED",
+    "MODEL_NOT_CONFIGURED",
+    "RECOGNITION_MODEL_UNAVAILABLE",
+    "MINERU_NOT_CONFIGURED",
+    "MINERU_TOKEN_EXPIRED",
+    "ZJW_MINERU_CONFIG_INVALID",
+    "IMPORT_RECOGNITION_RETIRED",
+    "EMBEDDING_DATABASE_UNAVAILABLE",
+    "EMBEDDING_SNAPSHOT_MISSING",
+})
+# 同一错误码连续失败这么多个条目，视为系统性故障而非偶发，仍暂停批次。
+ITEM_FAILURE_STREAK_LIMIT = 3
+_IN_PROGRESS = (ItemStatus.discovered, ItemStatus.queued, ItemStatus.running)
+
+
+def failure_scope(error_code: str | None) -> str:
+    """失败范围：batch 暂停整批，item 只影响当前试卷。"""
+    return "batch" if error_code in PAUSING_FAILURES else "item"
+
+
+def _failure_pauses_batch(session, batch, item) -> bool:
+    """暂停类失败，或同一错误码已连续失败到上限时暂停批次。"""
+    if failure_scope(item.error_code) == "batch":
+        return True
+    recent = session.scalars(
+        select(ImportBatchItem)
+        .where(ImportBatchItem.batch_id == batch.id, ImportBatchItem.status.notin_(_IN_PROGRESS))
+        .order_by(ImportBatchItem.updated_at.desc(), ImportBatchItem.source_order.desc())
+        .limit(ITEM_FAILURE_STREAK_LIMIT)
+    ).all()
+    return len(recent) == ITEM_FAILURE_STREAK_LIMIT and all(
+        row.status == ItemStatus.failed and row.error_code == item.error_code for row in recent
+    )
+
+
+def _pause_if_systemic(session, batch, item) -> None:
+    """试卷自身的准入冲突只标记该条目，除非构成来源级或连续同码失败。"""
+    session.flush()
+    if _failure_pauses_batch(session, batch, item):
+        _pause(batch, item)
+
+
 def advance_batch(session, batch_id: uuid.UUID) -> uuid.UUID | None:
     # Discovery also takes configuration locks before its batch and Paper.
     # Taking a new Paper lock before the embedding binding would invert that order.
@@ -196,7 +247,7 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
     if paper is None:
         item.status = ItemStatus.failed
         item.error_code = "BATCH_ITEM_ORPHANED"
-        _pause(batch, item)
+        _pause_if_systemic(session, batch, item)
         session.commit()
         return None
     batch_subject = zjw_batch_subject(batch.input_payload or {})
@@ -209,7 +260,7 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
             "requested_subject": batch_subject,
             "retryable": False,
         }
-        _pause(batch, item)
+        _pause_if_systemic(session, batch, item)
         session.commit()
         return None
     batch_grade = zjw_batch_grade(batch.input_payload or {})
@@ -229,7 +280,7 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
                 "source_grade": conflict_grade,
                 "retryable": False,
             }
-            _pause(batch, item)
+            _pause_if_systemic(session, batch, item)
             session.commit()
             return None
         if not paper.grade:
@@ -264,7 +315,7 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
                 "source_region": conflict_region,
                 "retryable": False,
             }
-            _pause(batch, item)
+            _pause_if_systemic(session, batch, item)
             session.commit()
             return None
         paper.stage = normalize_shanghai_high_school_stage(paper.stage, subject=batch_subject)
@@ -434,8 +485,10 @@ def sync_item_from_job(session, job: ImportJob) -> tuple[uuid.UUID | None, bool]
     item.status = states[job.status]
     if job.status == ImportJobStatus.failed:
         item.error_code, item.error_detail = job.error_code, job.error_detail
-        _pause(batch, item)
-        return batch.id, False
+        session.flush()
+        if _failure_pauses_batch(session, batch, item):
+            _pause(batch, item)
+            return batch.id, False
     return batch.id, batch.execution_status == Execution.running
 
 
