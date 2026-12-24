@@ -6,7 +6,7 @@
 
 import { Fragment, type ReactNode } from 'react'
 
-import { QuestionContent, QuestionContentWithFigures, type QuestionFigure } from '@/components/QuestionContent'
+import { QuestionContent, QuestionContentWithFigures, inlineFigurePaths, type QuestionFigure } from '@/components/QuestionContent'
 import type { EnglishGroupDto, EnglishGroupItemDto, EnglishGroupKind, EnglishReadingPassage } from '@/lib/api/types'
 import {
   CLOZE_BLANK_PATTERN,
@@ -190,6 +190,9 @@ export function EnglishGroupView({
     ? <QuestionContentWithFigures text={text} className={className} imageAlt={imageAlt} {...inlineFigures} />
     : <QuestionContent text={text} className={className} />
 
+  // 纯图片选项按基线对齐会把标签压到图片底部，含内联图时改为顶部对齐。
+  const figureAlign = (text: string) => inlineFigures && inlineFigurePaths(text).size ? 'items-start' : 'items-baseline'
+
   const renderClozeSlice = (slice: string, inline: boolean) => (
     <ClozePassageText
       text={slice}
@@ -250,7 +253,7 @@ export function EnglishGroupView({
                   {item.options.map((option) => (
                     <li
                       key={option.label}
-                      className="grid min-w-0 grid-cols-[1.6rem_minmax(0,1fr)] items-baseline gap-1.5 rounded-md px-1.5 py-0.5 text-slate-800 print:px-0"
+                      className={`grid min-w-0 grid-cols-[1.6rem_minmax(0,1fr)] ${figureAlign(option.text)} gap-1.5 rounded-md px-1.5 py-0.5 text-slate-800 print:px-0`}
                     >
                       <span className="font-semibold text-slate-700">{option.label}.</span>
                       {renderText(option.text, 'min-w-0 [overflow-wrap:anywhere]', `第 ${item.number} 题选项 ${option.label} 配图`)}
@@ -293,7 +296,7 @@ export function EnglishGroupView({
                     {item.options.map((option) => (
                       <li
                         key={option.label}
-                        className="grid min-w-0 grid-cols-[1.4rem_minmax(0,1fr)] items-baseline gap-1 text-slate-800"
+                        className={`grid min-w-0 grid-cols-[1.4rem_minmax(0,1fr)] ${figureAlign(option.text)} gap-1 text-slate-800`}
                       >
                         <span className="font-semibold text-slate-600 print:text-black">{option.label}.</span>
                         {renderText(option.text, 'min-w-0 [overflow-wrap:anywhere]', `第 ${item.number} 空选项 ${option.label} 配图`)}
