@@ -574,3 +574,10 @@ def test_prepositional_participle_only_removed_from_words(sentence, surface, phr
 def test_true_verbs_with_objects_auxiliaries_or_pp_are_counted(sentence, lemma):
     result = analyze_english_question_content(sentence)
     assert (lemma, "VERB") in {(w.lemma, w.pos) for w in result.word_occurrences}
+
+
+def test_markdown_images_are_not_counted_as_words():
+    path = "/api/v1/question-candidates/16d252e1-60aa-49c8-aaea-59e5092ae2a1/figures/04a4ca40-d63f-4ee5-aba4-a640739ae3a2"
+    stem = f"62. Which picture?\nA. ![]({path})\nB. ![](q0018-f0003)\nC. ![seal photo](<{path}>)"
+    words = {lemma for lemma, *_ in analyze_english_text(stem, english_question_kind="reading_comprehension")}
+    assert words == {"picture"}

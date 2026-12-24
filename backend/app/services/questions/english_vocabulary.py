@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from spacy.tokens import Token
 
 # 清洗规则、题面角色划分、词性过滤、显式修正表或固定搭配规则变化时必须递增，驱动幂等重算。
-ANALYZER_VERSION = 7
+ANALYZER_VERSION = 8
 
 SegmentRole = Literal[
     "passage",
@@ -142,6 +142,8 @@ _PASSAGE_HEADING_RE = re.compile(
     re.IGNORECASE,
 )
 _BR_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+# Markdown 图片（含受控路径与 alt）不是题面英文，整体去掉，避免路径片段或图注混入词频。
+_MD_IMAGE_RE = re.compile(r"!\[[^\]\n]*\]\((?:<[^>\n]*>|[^)\s]*)\)")
 _INLINE_HTML_TAG_RE = re.compile(
     r"</?(?:u|b|i|em|strong|span|sub|sup|font|mark)\b(?:\s+[^<>]*)*/?>",
     re.IGNORECASE,
@@ -857,6 +859,7 @@ def _clean_role_block_to_prepared_segments(
     spans: list[_TrackedSpan] = []
 
     text, spans = _apply_regex_tracked(text, spans, _BR_TAG_RE, "\n")
+    text, spans = _apply_regex_tracked(text, spans, _MD_IMAGE_RE, " ")
     text, spans = _apply_regex_tracked(text, spans, _INLINE_HTML_TAG_RE, "")
     text, spans = _apply_regex_tracked(text, spans, _HTML_TAG_RE, " ")
 
