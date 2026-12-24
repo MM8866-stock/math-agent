@@ -1226,7 +1226,8 @@ def test_data_pg_textbook_current_switch_and_isolated_takeover() -> None:
         ready = False
         for _ in range(60):
             logs = subprocess.run(["docker", "logs", cid], capture_output=True, text=True)
-            if "database system is ready to accept connections" in (logs.stdout + logs.stderr):
+            # The image starts a temporary init server first; wait for the final one.
+            if (logs.stdout + logs.stderr).count("database system is ready to accept connections") >= 2:
                 r = subprocess.run(
                     ["docker", "exec", cid, "psql", "-U", "postgres", "-d", "postgres", "-c", "SELECT 1"],
                     capture_output=True,
@@ -1345,6 +1346,42 @@ def test_data_pg_textbook_current_switch_and_isolated_takeover() -> None:
                 with tgt_conn, tgt_conn.cursor() as tc:
                     data.stage(tc, spec, p2_payload)
                     data.apply_rows(tc, spec, p2_payload, {"papers": [p2], "import_jobs": [p2]})
+
+            # Oracle target: an unpublished succeeded copy of the same job is taken over,
+            # but one that already has paper_questions is not.
+            p3, j3, p4, j4 = (str(uuid.uuid4()) for _ in range(4))
+            with src_conn, src_conn.cursor() as sc:
+                for pid, jid in ((p3, j3), (p4, j4)):
+                    sc.execute("INSERT INTO papers(id, current_result_job_id, created_by_job_id) VALUES (%s, %s, %s)", (pid, jid, jid))
+                    sc.execute(
+                        "INSERT INTO import_jobs(id, paper_id, job_type, status, stage_outputs) VALUES (%s, %s, 'initial_import', 'succeeded', %s)",
+                        (jid, pid, json.dumps({"question_review": {"status": "finalized"}})),
+                    )
+                p3_payload, _ = data.export(sc, spec, {"papers": [p3], "import_jobs": [p3]})
+                p4_payload, _ = data.export(sc, spec, {"papers": [p4], "import_jobs": [p4]})
+            with tgt_conn, tgt_conn.cursor() as tc:
+                for pid, jid in ((p3, j3), (p4, j4)):
+                    tc.execute("INSERT INTO papers(id, current_result_job_id, created_by_job_id) VALUES (%s, NULL, NULL)", (pid,))
+                    tc.execute(
+                        "INSERT INTO import_jobs(id, paper_id, job_type, status, cancel_requested, celery_task_id) VALUES (%s, %s, 'initial_import', 'succeeded', false, NULL)",
+                        (jid, pid),
+                    )
+                tc.execute("INSERT INTO paper_questions(id, paper_id, question_id) VALUES (%s, %s, %s)", (str(uuid.uuid4()), p4, q1))
+            data.TARGET = "oracle"
+            try:
+                with tgt_conn, tgt_conn.cursor() as tc:
+                    data.stage(tc, spec, p3_payload)
+                    data.apply_rows(tc, spec, p3_payload, {"papers": [p3], "import_jobs": [p3]})
+                    tc.execute("SELECT current_result_job_id::text FROM papers WHERE id=%s", (p3,))
+                    assert tc.fetchone()[0] == j3
+                    tc.execute("SELECT count(*) FROM papers WHERE id=%s AND current_result_job_id IS NULL", (p4,))
+                    assert int(tc.fetchone()[0]) == 1
+                with pytest.raises(RuntimeError, match="owner conflict"):
+                    with tgt_conn, tgt_conn.cursor() as tc:
+                        data.stage(tc, spec, p4_payload)
+                        data.apply_rows(tc, spec, p4_payload, {"papers": [p4], "import_jobs": [p4]})
+            finally:
+                data.TARGET = "wsl"
         finally:
             src_conn.close()
             tgt_conn.close()

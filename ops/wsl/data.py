@@ -460,17 +460,22 @@ def before_image(c, spec, payload):
 
 
 def apply_rows(c, spec, payload, changes):
-    # A standby seed can contain the cancelled copy of this very import. Only
-    # the exact isolated job may become the first published result. An unrelated
-    # existing job (even a cancelled one) remains outside the write scope.
-    if TARGET == "wsl" and "import_jobs" in payload and "papers" in payload:
-        c.execute("""UPDATE papers p SET current_result_job_id=j.id
+    # A target seed can hold an unpublished copy of this very import: WSL the
+    # cancelled standby isolation, Phoenix the succeeded but never published job.
+    # Only the exact job of the same paper without published questions may become
+    # the first published result. Any other existing job stays outside the write scope.
+    if "import_jobs" in payload and "papers" in payload:
+        seed = (
+            "j.status='cancelled' AND j.error_code='STANDBY_ISOLATED' AND j.cancel_requested"
+            if TARGET == "wsl"
+            else "j.status='succeeded' AND NOT j.cancel_requested"
+        )
+        c.execute(f"""UPDATE papers p SET current_result_job_id=j.id
           FROM incoming_papers incoming JOIN incoming_import_jobs s
             ON s.id=incoming.current_result_job_id AND s.paper_id=incoming.id
           JOIN import_jobs j ON j.id=s.id AND j.paper_id=s.paper_id
           WHERE p.id=incoming.id AND p.current_result_job_id IS NULL
-            AND j.status='cancelled' AND j.error_code='STANDBY_ISOLATED'
-            AND j.cancel_requested AND j.celery_task_id IS NULL
+            AND {seed} AND j.celery_task_id IS NULL
             AND NOT EXISTS (SELECT FROM paper_questions pq WHERE pq.paper_id=p.id)""")
     for t in SCOPES:
         if t not in payload:
