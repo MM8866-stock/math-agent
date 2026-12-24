@@ -16,7 +16,9 @@ from app.services.imports.ai_review_transcription_v6 import SYSTEM_PROMPT as V6_
 from app.services.imports.ai_review_transcription_v7 import (
     TRANSCRIPTION_V7_SCHEMA, ZJW_OBSERVATION_PROMPT, transcription_v7_system_prompt, zjw_observation_limits,
 )
-from app.services.imports.ai_review_figure_safety import VERIFIED_FORMULA_IMAGES, FigureBindingError, figure_mapping
+from app.services.imports.ai_review_figure_safety import (
+    VERIFIED_FORMULA_IMAGES, FigureBindingError, bound_figures, figure_mapping, project_inline_figures,
+)
 from app.services.imports.ai_review_reprints import (
     REPRINT_PROMPT, REPRINT_TEXT_PROMPT, exclusion_pairs, review_hints, supports_exclusions,
 )
@@ -418,6 +420,9 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
     ]
     try:
         descriptor["candidate"]["figures"] = figure_mapping(request["candidate"], request["bundle"], images)
+        if isinstance(stem := request["candidate"].get("stem_text"), str):
+            descriptor["candidate"]["stem_text"] = project_inline_figures(
+                stem, bound_figures(request["candidate"], request["bundle"], images))
         if existing := exclusion_pairs(request["candidate"], request):
             descriptor["existing_figure_exclusions"] = existing
     except FigureBindingError as exc:

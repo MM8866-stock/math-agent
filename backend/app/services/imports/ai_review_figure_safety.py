@@ -6,6 +6,7 @@ from copy import deepcopy
 import re
 
 from app.services.questions.option_figures import OPTION_LABELS
+from app.services.zjw.question_figures import INLINE_FIGURE_RE
 from app.services.zjw.solution_figure_detection import ZJW_SOLUTION_CROP
 
 VERIFIED_FORMULA_IMAGES = "_verified_formula_images"
@@ -271,3 +272,33 @@ def corrected_figures(value: list[dict], candidate: dict, bundle: dict, images: 
             updated["option_label"] = row["option_label"]
         result.append(updated)
     return result
+
+
+_FIGURE_TOKEN = "figure:"
+
+
+def project_inline_figures(text: str, bindings: list[tuple[dict, dict]]) -> str:
+    """送审前把正文内联的候选受控路径换成 figure:<figure_id>，让审核模型按送审图标识核对原位配图。"""
+    ids = {ref.get("path"): asset["figure_id"] for ref, asset in bindings if isinstance(ref.get("path"), str)}
+    return INLINE_FIGURE_RE.sub(
+        lambda m: f"![{m[1]}]({_FIGURE_TOKEN}{ids[m[2]]})" if m[2] in ids else m[0], text)
+
+
+def inline_figure_targets(text: object) -> list[str]:
+    return [m[2] for m in INLINE_FIGURE_RE.finditer(text)] if isinstance(text, str) else []
+
+
+def restore_inline_figures(text: str, bindings: list[tuple[dict, dict]]) -> str:
+    """把审核修正中的 figure:<figure_id> 换回本题受控路径；未知标识不猜测，直接拒绝。"""
+    paths = {asset["figure_id"]: ref["path"] for ref, asset in bindings if isinstance(ref.get("path"), str)}
+
+    def replace(match: re.Match) -> str:
+        target = match[2]
+        if not target.startswith(_FIGURE_TOKEN):
+            return match[0]
+        figure_id = target.removeprefix(_FIGURE_TOKEN)
+        if figure_id not in paths:
+            raise FigureBindingError("figure_mapping_incomplete", f"正文内联配图 {figure_id} 不是本题送审配图")
+        return f"![{match[1]}]({paths[figure_id]})"
+
+    return INLINE_FIGURE_RE.sub(replace, text)

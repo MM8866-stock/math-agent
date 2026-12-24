@@ -28,6 +28,7 @@ from app.services.imports.ai_review_contract import (
 )
 from app.services.imports.ai_review_figure_safety import (
     FigureBindingError, _confirmed_formula_asset_ids, bound_figures, complete_figure_assets, extract_formula_decisions,
+    inline_figure_targets, restore_inline_figures,
 )
 from app.services.imports.ai_review_reprints import FigureExclusion, apply_figure_exclusions
 from app.services.imports.ai_review_safeguards import _contains_unsafe_jsonb_char, validate_repair_corrections
@@ -269,10 +270,34 @@ def _validate_deduplication(field: str, before: object, repair: Repair) -> None:
             _invalid(f"fields.{field}：仅数字或排版变化不能声明为去重")
 
 
+def _restore_stem_figures(response: TranscriptionV7Response, request: dict) -> TranscriptionV7Response:
+    """题干修正里的 figure:<id> 换回受控路径；原有内联配图不得被修正静默删去。"""
+    item = response.fields.stem_text
+    if not isinstance(item, Repair) or not isinstance(item.value, str):
+        return response
+    before = inline_figure_targets(request["candidate"].get("stem_text"))
+    if not before and "](figure:" not in item.value:
+        return response
+    try:
+        bindings = bound_figures(request["candidate"], request["bundle"], request["images"])
+        value = restore_inline_figures(item.value, bindings)
+    except FigureBindingError as exc:
+        raise ReviewFailure("ai_review_invalid_response", "题干修正的内联配图无法对应本题配图，未应用修正",
+                            diagnostic=f"fields.stem_text：{exc.message}；只能使用送审的 figure:<figure_id>",
+                            fields=("stem_text",)) from exc
+    if missing := set(before) - set(inline_figure_targets(value)):
+        raise ReviewFailure("ai_review_invalid_response", "题干修正删去了原有内联配图，未应用修正",
+                            diagnostic=f"fields.stem_text：须保留 {len(missing)} 处原有内联配图引用，错位时改写其 figure:<figure_id>",
+                            fields=("stem_text",))
+    fields = response.fields.model_copy(update={"stem_text": item.model_copy(update={"value": value})})
+    return response.model_copy(update={"fields": fields})
+
+
 def evaluate_transcription_v7_response(response: TranscriptionV7Response, request: dict, *, blockers: list[str]) -> Decision:
     if response.echo_token != review_echo_token(request):
         raise ReviewFailure("ai_review_identity_mismatch", "AI 审核结果与当前题目或材料不一致")
     wire = response.model_dump()
+    response = _restore_stem_figures(response, request)
     if not response.solution_figure_required:
         wire.pop("solution_figure_required")
     if not response.figure_anchors:

@@ -23,7 +23,7 @@ from app.services.imports.ai_review_contract import (
     _object_pairs,
     canonical_hash,
 )
-from app.services.imports.ai_review_figure_safety import FigureBindingError, figure_mapping
+from app.services.imports.ai_review_figure_safety import FigureBindingError, bound_figures, figure_mapping, project_inline_figures
 from app.services.imports.ai_review_reprints import (
     REPRINT_VERIFY_PROMPT, FigureProof, exclusion_pairs, only_figure_relations_changed, verified_pdf_figures,
 )
@@ -571,6 +571,9 @@ def build_verification_request(
     if isinstance(bundle, dict):
         try:
             projected_candidate["figures"] = figure_mapping(repaired, bundle, images)
+            if isinstance(repaired.get("stem_text"), str):
+                projected_candidate["stem_text"] = project_inline_figures(
+                    repaired["stem_text"], bound_figures(repaired, bundle, images))
         except FigureBindingError as exc:
             raise ReviewFailure(
                 "ai_review_post_repair_verify_invalid",
@@ -605,6 +608,9 @@ def build_verification_request(
         )
         try:
             descriptor["original_candidate"] = {**original, "figures": figure_mapping(original, bundle, images)}
+            if isinstance(original.get("stem_text"), str):
+                descriptor["original_candidate"]["stem_text"] = project_inline_figures(
+                    original["stem_text"], bound_figures(original, bundle, images))
         except FigureBindingError as exc:
             raise ReviewFailure("ai_review_post_repair_verify_invalid", "修前配图身份不明确，请人工核对") from exc
         descriptor["figure_sources"] = [
