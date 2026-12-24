@@ -199,7 +199,7 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
       </div>
       <Ranges filters={filters} update={update} />
       {words && <p className="text-xs leading-5 text-slate-500">
-        每行合并词头的各词性和最多两层派生词。词性和前缀用于筛选词族，次数仍按整族统计。按词头等级排除整族，词头未收录时取成员最低等级。
+        每行合并词头的各词性和意思可逐步推导的派生词。词性和前缀用于筛选词族，次数仍按整族统计。按词头等级排除整族，词头未收录时取成员最低等级。
       </p>}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2">
