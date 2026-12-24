@@ -470,6 +470,23 @@ def vocabulary_summary(
     }
 
 
+def frequency_order(c, sort_by: TopWordsSortBy):
+    primary = {
+        "papers": c.paper_count,
+        "questions": c.question_count,
+        "occurrences": c.total_count,
+        "tested": c.tested_count,
+    }[sort_by]
+    return [
+        primary,
+        *(
+            x
+            for x in (c.question_count, c.paper_count, c.total_count)
+            if x is not primary
+        ),
+    ]
+
+
 def _ranking(
     db: Session,
     *,
@@ -481,21 +498,30 @@ def _ranking(
     group: str | None,
     include: str,
     exclude_level: ExcludeLevel = "none",
+    family: tuple[str, ...] | None = None,
 ):
     scope = _scope(filters)
     occ = EnglishWordOccurrence if words else EnglishCollocationOccurrence
     clauses = []
+    if family:
+        clauses.append(
+            occ.lemma.in_(family)
+            if words
+            else func.string_to_array(occ.collocation_key, " ").bool_op("&&")(
+                literal(list(family), type_=ARRAY(Text))
+            )
+        )
     if words and exclude_level != "none":
         clauses.append(occ.lemma.not_in(_basic_words(exclude_level)))
     if group:
         clauses.append((occ.pos if words else occ.category) == group)
     if filters.tested_only:
         clauses.append(occ.segment_role.in_(TESTED_ROLES))
-    if words and filters.prefix:
-        # 将前缀限制为一次索引扫描，避免每道题都重复构造同一份位图。
-        matched = select(occ).where(
-            *clauses, occ.lemma.startswith(filters.prefix, autoescape=True)
-        )
+    if words and (filters.prefix or family):
+        # 让词族或前缀匹配只扫描一次索引，避免每道题都重复构造同一份位图。
+        matched = select(occ).where(*clauses)
+        if filters.prefix:
+            matched = matched.where(occ.lemma.startswith(filters.prefix, autoescape=True))
         clauses = []
         occ = aliased(occ, matched.cte("matched").prefix_with("MATERIALIZED"))
     if words:
@@ -539,7 +565,7 @@ def _ranking(
     c = stats.c
     ungraded = 0
     query = select(stats, func.count().over().label("matches"))
-    if not words:
+    if not words and not family:
         grade = EnglishCollocationGrade
         graded = and_(
             grade.collocation_key == c.collocation_key,
@@ -562,20 +588,7 @@ def _ranking(
         if words
         else (c.display, c.collocation_key, c.category)
     )
-    primary = {
-        "papers": c.paper_count,
-        "questions": c.question_count,
-        "occurrences": c.total_count,
-        "tested": c.tested_count,
-    }[sort_by]
-    order = [
-        primary,
-        *(
-            x
-            for x in (c.question_count, c.paper_count, c.total_count)
-            if x is not primary
-        ),
-    ]
+    order = frequency_order(c, sort_by)
     rows = (
         db.execute(
             query.order_by(*(x.desc() for x in order), *ties)
@@ -597,6 +610,8 @@ def _ranking(
             counts = Counter(item.pop("forms"))
             item["surface_forms"] = sorted(counts, key=lambda x: (-counts[x], x))
         items.append(item)
+    if family:
+        return items
     summary = vocabulary_summary(
         db, filters, exclude_level=exclude_level, pos=group if words else None
     )

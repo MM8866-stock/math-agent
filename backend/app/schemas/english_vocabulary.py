@@ -107,3 +107,30 @@ class CollocationRanking(BaseModel):
     page: int
     page_size: int
     total: int
+
+
+class FamilyFrequency(Frequency):
+    headword: str
+    members: list[str]
+    derived_count: int
+    curriculum_level: CurriculumLevel
+
+
+class FamilyRanking(BaseModel):
+    items: list[FamilyFrequency]
+    page: int
+    page_size: int
+    total: int
+    excluded_count: int
+
+
+class FamilyMember(WordFrequency):
+    evidence: list[str]
+
+
+class FamilyDetail(Frequency):
+    headword: str
+    curriculum_level: CurriculumLevel
+    years: dict[int, int]
+    members: list[FamilyMember]
+    collocations: list[CollocationFrequency]

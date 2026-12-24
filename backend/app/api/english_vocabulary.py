@@ -20,6 +20,8 @@ from app.models.question import EnglishWrittenKind
 from app.schemas.english_vocabulary import Examples, Position, Sort, Suggestion, WordPos
 from app.schemas.english_vocabulary import (
     CollocationRanking,
+    FamilyRanking,
+    FamilyDetail,
     RankingSummary,
     WordFrequency,
     WordRanking,
@@ -27,6 +29,7 @@ from app.schemas.english_vocabulary import (
 from app.services.questions.english_curriculum import ExcludeLevel
 from app.services.questions import (
     english_lookup,
+    english_families,
     english_dictionary as dictionary,
     english_vocabulary_store as store,
 )
@@ -228,3 +231,65 @@ async def collocations(
         page=params.page,
         page_size=params.page_size,
     )
+
+
+async def _family_csv(items, *, members=False):
+    content = await run_in_threadpool(dictionary.family_csv, items, members=members)
+    name = "members" if members else "families"
+    return Response(
+        content,
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{name}.csv"'},
+    )
+
+
+@router.get("/families", response_model=FamilyRanking)
+async def families(
+    params: Annotated[WordParams, Query()],
+    db: AsyncSession = Depends(get_async_session),
+):
+    """按词族去重。词性与前缀筛选词族，不缩减匹配词族内的其他成员。"""
+    result = await db.run_sync(
+        english_families.ranking,
+        pos=params.pos,
+        exclude_level=params.exclude_level,
+        **params.options(),
+    )
+    ranking = FamilyRanking(**result, page=params.page, page_size=params.page_size)
+    if params.format == "csv":
+        return await _family_csv(ranking.items)
+    return ranking
+
+
+class FamilyParams(ScopeParams):
+    tested_only: bool = False
+    category: str | None = None
+    export: Literal["members", "collocations"] | None = None
+
+
+@router.get("/families/{headword}", response_model=FamilyDetail)
+async def family_detail(
+    headword: Annotated[
+        str, StringConstraints(pattern=r"^[a-zA-Z]+(?:-[a-zA-Z]+)*$", max_length=100)
+    ],
+    params: Annotated[FamilyParams, Query()],
+    db: AsyncSession = Depends(get_async_session),
+):
+    """返回完整成员、年份和按搭配键词元匹配的搭配。类别只筛选搭配表。"""
+    if params.category is not None and params.category not in dictionary.CATEGORIES:
+        raise HTTPException(422, "无效搭配类别")
+    filters = store.RankingFilters(**params.model_dump(exclude={"category", "export"}))
+    result = await db.run_sync(
+        english_families.detail, headword.lower(), filters, params.category
+    )
+    if result is None:
+        raise HTTPException(404, "未找到该词族")
+    result["collocations"] = await run_in_threadpool(
+        dictionary.collocation_rows, result["collocations"]
+    )
+    detail = FamilyDetail(**result)
+    if params.export == "members":
+        return await _family_csv(detail.members, members=True)
+    if params.export == "collocations":
+        return await _csv(detail.collocations, False)
+    return detail

@@ -83,3 +83,38 @@ def ranking_csv(
             ]
         )
     return stream.getvalue().encode("utf-8-sig")
+
+
+def family_csv(items, *, members: bool) -> bytes:
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    labels = (
+        ["原形", "词性", "派生自", "依据", "课标等级", "原文写法"]
+        if members
+        else ["词头", "派生词数", "课标等级", "词族成员"]
+    )
+    writer.writerow([*labels, "出现卷数", "题数", "总次数", "考查次数"])
+    for row in items:
+        level = LEVEL_LABELS[row.curriculum_level]
+        cells = (
+            [
+                row.lemma,
+                _POS[row.pos],
+                row.derived_from or "",
+                ", ".join(row.evidence),
+                level,
+                ", ".join(row.surface_forms),
+            ]
+            if members
+            else [row.headword, str(row.derived_count), level, ", ".join(row.members)]
+        )
+        writer.writerow(
+            [
+                *map(_safe_cell, cells),
+                row.paper_count,
+                row.question_count,
+                row.total_count,
+                row.tested_count,
+            ]
+        )
+    return stream.getvalue().encode("utf-8-sig")
