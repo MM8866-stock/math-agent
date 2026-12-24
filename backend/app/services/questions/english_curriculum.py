@@ -1,4 +1,4 @@
-"""仅按小写词头和课标明列的别名查最低等级，不推断派生关系。"""
+"""按课标词头、别名与离线核验过的一层派生查询最低等级。"""
 
 from functools import cache
 import json
@@ -19,13 +19,21 @@ LEVEL_LABELS = {
 
 
 @cache
-def _levels() -> dict[str, CurriculumLevel]:
+def _index() -> dict[str, tuple[CurriculumLevel, str | None]]:
     path = Path(__file__).resolve().parents[2] / "data/english/curriculum_levels.json"
-    return json.loads(path.read_text(encoding="utf-8"))["levels"]
+    data = json.loads(path.read_text(encoding="utf-8"))
+    index = {word: (level, None) for word, level in data["levels"].items()}
+    for word, evidence in data["derivations"].items():
+        index[word] = (evidence["level"], evidence["root"])
+    return index
+
+
+def curriculum_entry(lemma: str) -> tuple[CurriculumLevel, str | None]:
+    return _index().get(lemma.lower(), ("unlisted", None))
 
 
 def curriculum_level(lemma: str) -> CurriculumLevel:
-    return _levels().get(lemma.lower(), "unlisted")
+    return curriculum_entry(lemma)[0]
 
 
 @cache
@@ -33,4 +41,4 @@ def excluded_lemmas(level: ExcludeLevel) -> tuple[str, ...]:
     if level == "none":
         return ()
     stages = {"primary": ("primary",), "junior": ("primary", "junior")}[level]
-    return tuple(word for word, stage in _levels().items() if stage in stages)
+    return tuple(word for word, (stage, _) in _index().items() if stage in stages)

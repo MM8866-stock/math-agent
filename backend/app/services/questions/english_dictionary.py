@@ -67,7 +67,8 @@ def ranking_csv(
             cells = [
                 row.lemma,
                 _POS[row.pos],
-                LEVEL_LABELS[row.curriculum_level],
+                LEVEL_LABELS[row.curriculum_level]
+                + (f"（派生自 {row.derived_from}）" if row.derived_from else ""),
                 ", ".join(row.surface_forms[:5]),
             ]
         else:

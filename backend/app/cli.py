@@ -158,13 +158,13 @@ def _run_top_english_vocabulary(
         print("（暂无英语词汇统计记录）")
         return 0
     print(
-        f"{'#':>4}  {'LEMMA':<20} {'POS':<6} {'LEVEL':<16} "
+        f"{'#':>4}  {'LEMMA':<20} {'POS':<6} {'LEVEL':<16} {'DERIVED_FROM':<16} "
         f"{'PAPERS':>7} {'QUESTIONS':>9} {'TOTAL':>7}  SURFACE_FORMS"
     )
     for idx, item in enumerate(items, start=1):
         surfaces = ", ".join(item["surface_forms"])
         print(
-            f"{idx:>4}  {item['lemma']:<20} {item['pos']:<6} {item['curriculum_level']:<16} "
+            f"{idx:>4}  {item['lemma']:<20} {item['pos']:<6} {item['curriculum_level']:<16} {item['derived_from'] or '-':<16} "
             f"{item['paper_count']:>7} {item['question_count']:>9} "
             f"{item['total_count']:>7}  {surfaces}"
         )

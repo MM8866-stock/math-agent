@@ -81,6 +81,7 @@ class Frequency(BaseModel):
 
 class WordFrequency(Frequency):
     curriculum_level: CurriculumLevel
+    derived_from: str | None
     lemma: str
     pos: WordPos
     surface_forms: list[str]

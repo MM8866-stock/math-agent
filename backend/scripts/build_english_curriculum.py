@@ -1,9 +1,12 @@
-"""从指定版本的课标 PDF 编译内部教学用最低词汇等级表。需要 Poppler pdftotext。"""
+"""从课标 PDF 和 Open English WordNet 2026 LMF 离线编译最低词汇等级表。"""
 
 import argparse
 from collections import Counter
 from dataclasses import dataclass
+import gzip
 import json
+import random
+import xml.etree.ElementTree as ET
 from pathlib import Path
 import re
 import subprocess
@@ -238,6 +241,185 @@ def build(compulsory: str, high: str):
     }, report
 
 
+# 只核验 WordNet 明示关系两端的拼写。长后缀在前，避免把 -ation 记为 -ion。
+SUFFIXES = (
+    "ization",
+    "isation",
+    "ation",
+    "ition",
+    "tion",
+    "sion",
+    "ness",
+    "ment",
+    "less",
+    "able",
+    "ible",
+    "ance",
+    "ence",
+    "ship",
+    "hood",
+    "ist",
+    "ism",
+    "ity",
+    "ful",
+    "ous",
+    "ive",
+    "ize",
+    "ise",
+    "ify",
+    "ion",
+    "er",
+    "or",
+    "al",
+    "ly",
+)
+NEGATIVE = ("un", "dis", "in", "im", "ir", "il", "non")
+RELATIONS = {"derivation", "pertainym", "antonym"}
+EXCLUSIONS = {
+    ("warder", "ward"): "看守来自看守、防卫义，不宜按病房等名词义一并排除。",
+    ("momentous", "moment"): "意义重大的不能由片刻这一基础义推出。",
+    ("declination", "decline"): "常见的赤纬、磁偏角不同于一般的下降或拒绝。",
+    ("stretcher", "stretch"): "常用义担架不同于拉伸装置。",
+    ("catchment", "catch"): "集水区、招生片区的含义不能据捕捉动作推断。",
+    ("ringer", "ring"): "常见的替身、冒名者不同于敲钟人。",
+    ("drawer", "draw"): "常用义抽屉不同于 WordNet 所连的绘图者。",
+    ("layer", "lay"): "词典连到产蛋的母禽，不能据此过滤层次、图层。",
+    ("skipper", "skip"): "船长或队长不同于跳跃的人。",
+    ("tier", "tie"): "常用义层级不同于绑扎者。",
+    ("sewer", "sew"): "下水道与缝纫者是同形异义词。",
+    ("founder", "found"): "创办者来自创立，不能承接 find 过去式 found 的小学等级。",
+    ("foundation", "found"): "基础、基金会不能承接 find 过去式 found 的小学等级。",
+    ("lionize", "lion"): "奉为名人与狮子的基础义相距过远。",
+    ("womanise", "woman"): "拈花惹草不是基础词 woman 的透明派生。",
+    ("womanize", "woman"): "同 womanise，美式拼写同样排除。",
+    ("archly", "arch"): "调皮地来自 arch 的戏谑义，与常用的拱门义不同。",
+    ("necker", "neck"): "指拥吻者，不能承接脖子的基础义。",
+    ("impaction", "impact"): "医学上的嵌塞、阻生不同于一般的影响或撞击。",
+    ("multiply", "multiple"): "常见动词乘、繁殖不能按副词多重地处理。",
+    ("business", "busy"): "business 通常表示商业或事务，不能按忙碌状态处理。",
+}
+
+
+def affix(root: str, word: str, relation: str) -> str | None:
+    if relation not in RELATIONS or len(root) < 2 or len(word) < len(root):
+        return None
+    for prefix in (*NEGATIVE, "re"):
+        if word in (prefix + root, prefix + "-" + root):
+            if relation == "derivation" or (
+                prefix in NEGATIVE and relation == "antonym"
+            ):
+                return prefix + "-"
+    if relation == "antonym":
+        return None
+    for suffix in SUFFIXES:
+        if not word.endswith(suffix):
+            continue
+        stem = word[: -len(suffix)]
+        if stem == root:
+            return "-" + suffix
+        if root.endswith("y") and stem == root[:-1] + "i":
+            return "-" + suffix
+        if root.endswith("e") and stem == root[:-1]:
+            return "-" + suffix
+        if (
+            re.search(r"[^aeiou][aeiou][b-df-hj-np-tv-z]$", root)
+            and stem == root + root[-1]
+        ):
+            return "-" + suffix
+        if suffix == "ly" and root.endswith("le") and stem == root[:-2]:
+            return "-ly"
+        if suffix == "ity" and root.endswith("le") and stem == root[:-2] + "il":
+            return "-ity"
+        if (
+            suffix in {"tion", "sion"}
+            and root.endswith(("de", "te", "ss"))
+            and stem == root[:-2]
+        ):
+            return "-" + suffix
+    return None
+
+
+def lexical_links(stream):
+    """读取 OEWN LMF 的词义级关系；目标 ID 只通过 Sense 表解析。"""
+    lemmas = {}
+    edges = []
+    for _, node in ET.iterparse(stream, events=("end",)):
+        if node.tag == "LexicalEntry":
+            lemma = node.find("Lemma").attrib["writtenForm"]
+            if re.fullmatch("[a-z]+(?:-[a-z]+)?", lemma):
+                for sense in node.findall("Sense"):
+                    source = sense.attrib["id"]
+                    lemmas[source] = lemma
+                    for link in sense.findall("SenseRelation"):
+                        relation = link.attrib["relType"]
+                        if relation in RELATIONS:
+                            edges.append((source, link.attrib["target"], relation))
+            node.clear()
+        elif node.tag == "Synset":
+            # OEWN 的所有词条均在概念表之前；概念之间的关系不作派生证据。
+            break
+    for source, target, relation in edges:
+        if target in lemmas:
+            yield lemmas[source], lemmas[target], relation, source, target
+
+
+def derive(levels: dict[str, str], links, *, exclusions=EXCLUSIONS):
+    """只读原表；派生结果不加入可用词根集合，防止链式降低等级。"""
+    matches = {}
+    for left, right, relation, source, target in links:
+        # simple → simply 等长，词尾 ly 标识派生方向。
+        root, word = sorted((left, right), key=lambda w: (len(w), w.endswith("ly")))
+        if root not in levels or root == word:
+            continue
+        if relation == "pertainym" and left != word:
+            continue
+        marker = affix(root, word, relation)
+        if not marker or (word, root) in exclusions:
+            continue
+        level = levels[root]
+        if word in levels and LEVELS.index(levels[word]) <= LEVELS.index(level):
+            continue
+        priority = (LEVELS.index(level), -len(root), root, relation, source, target)
+        if word not in matches or priority < matches[word][0]:
+            matches[word] = (
+                priority,
+                {
+                    "root": root,
+                    "level": level,
+                    "affix": marker,
+                    "relation": relation,
+                    "source": source,
+                    "target": target,
+                },
+            )
+    return {word: matches[word][1] for word in sorted(matches)}
+
+
+def build_derivations(path: Path, data: dict, report: dict) -> None:
+    with gzip.open(path, "rb") as stream:
+        candidates = derive(data["levels"], lexical_links(stream), exclusions=())
+    # 抽样先于人工排除，保留误连证据；不能用排除后的样本反推原始精度。
+    derived = {w: e for w, e in candidates.items() if (w, e["root"]) not in EXCLUSIONS}
+    if not derived:
+        raise ValueError("未读取到可用的 Open English WordNet 派生关系")
+    data["derivations"] = derived
+    report["derivations"] = {
+        "candidate_count": len(candidates),
+        "count": len(derived),
+        "affixes": dict(sorted(Counter(e["affix"] for e in derived.values()).items())),
+        "levels": dict(Counter(e["level"] for e in derived.values())),
+        "relations": dict(Counter(e["relation"] for e in derived.values())),
+        "excluded": {f"{w} <- {r}": reason for (w, r), reason in EXCLUSIONS.items()},
+        "sample_seed": 20261224,
+        "sample": [
+            {"word": w, "root": candidates[w]["root"], "retained": w in derived}
+            for w in random.Random(20261224).sample(
+                list(candidates), min(50, len(candidates))
+            )
+        ],
+    }
+
+
 def extract(path: Path) -> str:
     return subprocess.run(
         ["pdftotext", "-layout", str(path), "-"],
@@ -257,10 +439,16 @@ def main():
         type=Path,
         default=ROOT / "backend/app/data/english/curriculum_levels.json",
     )
+    parser.add_argument(
+        "--wordnet", type=Path, help="Open English WordNet 2026 LMF (.xml.gz)"
+    )
     args = parser.parse_args()
     data, report = build(
         extract(args.source_dir / "compulsory_2022_cnec_en.pdf"),
         extract(args.source_dir / "senior_high_2020_vocab.pdf"),
+    )
+    build_derivations(
+        args.wordnet or args.source_dir / "english-wordnet-2026.xml.gz", data, report
     )
     sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     if report["unparsed"] or not all(report["headwords"].get(k) for k in LEVELS):

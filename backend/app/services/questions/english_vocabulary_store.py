@@ -26,7 +26,7 @@ from app.models.english_vocabulary import (
 from app.models.paper import Paper
 from app.models.paper_question import PaperQuestion
 from app.models.question import Question
-from app.services.questions.english_curriculum import ExcludeLevel, curriculum_level, excluded_lemmas
+from app.services.questions.english_curriculum import ExcludeLevel, curriculum_entry, excluded_lemmas
 from app.services.questions.english_vocabulary import (
     ANALYZER_VERSION,
     EXCLUDED_ENGLISH_VOCABULARY_KINDS,
@@ -593,7 +593,7 @@ def _ranking(
         item = dict(row)
         item.pop("matches")
         if words:
-            item["curriculum_level"] = curriculum_level(item["lemma"])
+            item["curriculum_level"], item["derived_from"] = curriculum_entry(item["lemma"])
             counts = Counter(item.pop("forms"))
             item["surface_forms"] = sorted(counts, key=lambda x: (-counts[x], x))
         items.append(item)
