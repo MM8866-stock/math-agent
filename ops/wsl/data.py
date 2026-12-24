@@ -31,8 +31,9 @@ SYSTEM = {
     "wsl": "7718922576156434470",
     "oracle": "7718472156856410151",
 }
-REV = "0074_import_identity"
-PAPERS_PER_RUN = 5
+REV = "0096_english_rank_counts"
+SCHEMA_DIGEST = "141f248422b6ada6debb05169123894bd75719a774d55cf3f08481f518fc834b"
+PAPERS_PER_RUN = int(os.environ.get("MATH_SYNC_PAPERS_PER_RUN", "5"))
 ASSET = re.compile(r"uploads/[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 SSH = [
     "ssh",
@@ -741,29 +742,38 @@ def remote_command(mode):
     bootstrap = f''' -B -c 'import zlib,base64;exec(zlib.decompress(base64.b64decode("{encoded}")))' receive {mode}'''
     if TARGET == "wsl":
         return "cd ~/projects/math-agent/backend && exec .venv/bin/python" + bootstrap
+    if os.environ.get("MATH_SYNC_ROUTE") == "phoenix-node":
+        return (
+            'cd "$HOME/mathagent-migration/deployment" && test -f production.lock && '
+            "exec flock -w 600 production.lock sudo -n docker exec -i -e MATH_SYNC_TARGET=oracle "
+            "mathagent-node-api-1 python" + bootstrap
+        )
     return "mathagent-receive " + mode
 
 
 @contextlib.contextmanager
 def receiver(mode):
     command = remote_command(mode)
-    routes = (
-        [
-            [
-                "-oIdentitiesOnly=yes",
-                "-oUserKnownHostsFile="
-                + str(HOME / ".local/share/mathagent-wsl-sync/known_hosts"),
-                "-i",
-                str(HOME / ".ssh/mathagent-oracle-sync"),
-                "ubuntu@phoenix-node",
+    if TARGET == "oracle":
+        routes = (
+            [["phoenix-node"]]
+            if os.environ.get("MATH_SYNC_ROUTE") == "phoenix-node"
+            else [
+                [
+                    "-oIdentitiesOnly=yes",
+                    "-oUserKnownHostsFile="
+                    + str(HOME / ".local/share/mathagent-wsl-sync/known_hosts"),
+                    "-i",
+                    str(HOME / ".ssh/mathagent-oracle-sync"),
+                    "ubuntu@phoenix-node",
+                ]
             ]
-        ]
-        if TARGET == "oracle"
-        else [
+        )
+    else:
+        routes = [
             ["-oHostKeyAlias=100.77.148.127", "-J", "meng-win", "meng@127.0.0.1"],
             ["meng-wsl"],
         ]
-    )
     for route in routes:
         with subprocess.Popen(
             SSH + route + [command], stdin=subprocess.PIPE, stdout=subprocess.PIPE
@@ -883,14 +893,13 @@ def client(mode):
         else dict(initialized=False, baseline={}, unresolved=[])
     )
     started = time.time()
-    conn, root = connect("wsl" if TARGET == "oracle" else "mac")
+    source = os.environ.get("MATH_SYNC_SOURCE", "wsl" if TARGET == "oracle" else "mac")
+    conn, root = connect(source)
     with contextlib.closing(conn), receiver(mode) as (src, dst):
         spec, local = inventory(conn, root, mode == "audit")
         remote = receive(src)
         require(
-            remote["schema"]
-            == local["schema"]
-            == "794d38bd21c6b337a7630a40899eebadb464d654cfcee94baf312b56d95f42ac",
+            remote["schema"] == local["schema"] == SCHEMA_DIGEST,
             "unreviewed schema",
         )
         digest = sha(canonical(remote["papers"]))
