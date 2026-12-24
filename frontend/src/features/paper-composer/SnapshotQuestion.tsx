@@ -5,7 +5,7 @@
 import { useState, type ReactElement } from 'react'
 import Link from 'next/link'
 
-import { QuestionFigures, QuestionOptions, type QuestionFigure } from '@/components/QuestionContent'
+import { QuestionFigures, QuestionOptions, inlineFigurePaths, questionFigures, type QuestionFigure } from '@/components/QuestionContent'
 import { EnglishGroupView, EnglishReadingPassageBadge, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
 import { resolveEnglishGroup } from '@/lib/english-group'
@@ -75,7 +75,8 @@ function SnapshotContent({
   const englishGroup = canUseEnglishGroupLayout(resolvedEnglishGroup, snapshot.stem, layout.canRenderRange)
     ? resolvedEnglishGroup
     : null
-  const stemFigureGrid = <QuestionFigures value={unboundFigures} role="stem" label="题干配图" resolveUrl={resolveUrl} />
+  const inlinePaths = englishGroup ? inlineFigurePaths(snapshot.stem) : new Set<string>()
+  const stemFigureGrid = <QuestionFigures value={unboundFigures.filter((figure) => !inlinePaths.has(figure.path))} role="stem" label="题干配图" resolveUrl={resolveUrl} />
   const allowPageBreak = isShanghaiComposerSubject(effectiveSubject) && (snapshot.questionType === 'subjective' || Boolean(englishGroup))
 
   return (
@@ -116,6 +117,7 @@ function SnapshotContent({
             readingPassage={readingPassage}
             renderPassage={(className, renderText) => layout.renderRange('stem_text', englishGroup.passageStart, englishGroup.passageEnd, className, renderText)}
             passageFigures={stemFigureGrid}
+            inlineFigures={{ figures: questionFigures(snapshot.figures), resolveUrl }}
           />
         ) : (
           snapshot.stem?.trim() ? layout.render('stem_text') : <p className="text-sm text-amber-800">题干缺失</p>

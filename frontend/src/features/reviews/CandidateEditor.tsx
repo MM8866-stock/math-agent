@@ -720,7 +720,7 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
     candidate.english_question_kind,
     candidate.english_reading_passage,
   )
-  const resolvedEnglishGroup = !editing && !inlinePaths.size && preview.stem === candidate.stem_text
+  const resolvedEnglishGroup = !editing && preview.stem === candidate.stem_text
     ? resolveEnglishGroup({
         kind: candidate.english_question_kind,
         group: candidate.english_group,
@@ -754,6 +754,7 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
             density="compact"
             renderPassage={(className, renderText) => layout.renderRange('stem_text', englishGroup.passageStart, englishGroup.passageEnd, className, renderText)}
             passageFigures={stemFigureGrid}
+            inlineFigures={{ figures: withArtifact, resolveUrl: (figure) => current?.urls[figure.artifactId] ?? '' }}
           />
         ) : !inlinePaths.size ? (
           <>

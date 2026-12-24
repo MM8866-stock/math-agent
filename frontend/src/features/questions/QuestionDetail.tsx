@@ -14,7 +14,7 @@ import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { isOptionLabel } from '@/lib/question-options'
-import { FigureImage, QuestionFigures, QuestionOptions, optionEntries, questionFigures } from '@/components/QuestionContent'
+import { FigureImage, QuestionFigures, QuestionOptions, inlineFigurePaths, optionEntries, questionFigures } from '@/components/QuestionContent'
 import { EnglishGroupView, EnglishReadingPassageBadge, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
 import { resolveEnglishGroup } from '@/lib/english-group'
@@ -303,9 +303,10 @@ function QuestionDetailContent({
   const englishGroup = canUseEnglishGroupLayout(resolvedEnglishGroup, question.stem_text, layout.canRenderRange)
     ? resolvedEnglishGroup
     : null
+  const inlinePaths = englishGroup ? inlineFigurePaths(question.stem_text) : new Set<string>()
   const stemFigureGrid = (
     <QuestionFigures
-      value={layout.remaining}
+      value={layout.remaining.filter((figure) => !inlinePaths.has(figure.path))}
       role="stem"
       label="题干配图"
       resolveUrl={resolveUrl}
@@ -394,6 +395,7 @@ function QuestionDetailContent({
                     passageClassName="text-base leading-[1.95] text-[#192d3d] [overflow-wrap:anywhere] sm:text-[17px] [&_.katex]:text-[1.1em]"
                     renderPassage={(className, renderText) => layout.renderRange('stem_text', englishGroup.passageStart, englishGroup.passageEnd, className, renderText)}
                     passageFigures={stemFigureGrid}
+                    inlineFigures={{ figures: questionFigures(figures), resolveUrl }}
                   />
                 ) : (
                   <>

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { QuestionContent, QuestionFigures, QuestionOptions, type QuestionFigure } from '@/components/QuestionContent'
+import { QuestionContent, QuestionFigures, QuestionOptions, inlineFigurePaths, questionFigures, type QuestionFigure } from '@/components/QuestionContent'
 import { EnglishGroupView, EnglishReadingPassageBadge, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
 import { resolveEnglishGroup } from '@/lib/english-group'
@@ -190,8 +190,9 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
   const englishGroup = candidate && canUseEnglishGroupLayout(resolvedEnglishGroup, candidate.stem_text, layout.canRenderRange)
     ? resolvedEnglishGroup
     : null
+  const inlinePaths = englishGroup ? inlineFigurePaths(candidate?.stem_text) : new Set<string>()
   const stemFigureGrid = (
-    <QuestionFigures value={layout.remaining} role="stem" label="题干配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
+    <QuestionFigures value={layout.remaining.filter((figure) => !inlinePaths.has(figure.path))} role="stem" label="题干配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
   )
   return <main className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
     <header>
@@ -211,6 +212,7 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
             density="compact"
             renderPassage={(className, renderText) => layout.renderRange('stem_text', englishGroup.passageStart, englishGroup.passageEnd, className, renderText)}
             passageFigures={stemFigureGrid}
+            inlineFigures={{ figures: questionFigures(candidate?.figures), resolveUrl: resolveFigureUrl }}
           />
         ) : (
           <>

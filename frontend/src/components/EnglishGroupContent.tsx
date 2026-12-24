@@ -6,7 +6,7 @@
 
 import { Fragment, type ReactNode } from 'react'
 
-import { QuestionContent } from '@/components/QuestionContent'
+import { QuestionContent, QuestionContentWithFigures, type QuestionFigure } from '@/components/QuestionContent'
 import type { EnglishGroupDto, EnglishGroupItemDto, EnglishGroupKind, EnglishReadingPassage } from '@/lib/api/types'
 import {
   CLOZE_BLANK_PATTERN,
@@ -155,6 +155,8 @@ export interface EnglishGroupViewProps {
   density?: 'default' | 'compact'
   /** 覆盖原文文本字号与行高。 */
   passageClassName?: string
+  /** 题干内联受控配图（如题组小题的纯图片选项）按原位显示；调用方须把这些图从 passageFigures 中去掉。 */
+  inlineFigures?: { figures: QuestionFigure[]; resolveUrl: (figure: QuestionFigure) => string }
 }
 
 /** 完整分区视图：阅读理解分为「阅读原文」+「小题」；完形填空分为「完形原文」+「分空选项」。 */
@@ -165,6 +167,7 @@ export function EnglishGroupView({
   passageFigures,
   density = 'default',
   passageClassName,
+  inlineFigures,
 }: EnglishGroupViewProps) {
   const { kind, group } = resolved
   const compact = density === 'compact'
@@ -183,6 +186,10 @@ export function EnglishGroupView({
     ? 'min-w-0 rounded-lg border border-slate-200/90 bg-white px-3.5 py-3'
     : 'min-w-0 rounded-xl border border-slate-200/90 bg-slate-50/55 px-4 py-4 sm:px-5 sm:py-5 print:rounded-none print:border-0 print:bg-transparent print:p-0'
 
+  const renderText = (text: string, className: string, imageAlt?: string) => inlineFigures
+    ? <QuestionContentWithFigures text={text} className={className} imageAlt={imageAlt} {...inlineFigures} />
+    : <QuestionContent text={text} className={className} />
+
   const renderClozeSlice = (slice: string, inline: boolean) => (
     <ClozePassageText
       text={slice}
@@ -193,13 +200,10 @@ export function EnglishGroupView({
 
   const passageNode = isReading
     ? (renderPassage
-      ? renderPassage(resolvedPassageClass)
-      : (
-        <QuestionContent
-          text={group.passage}
-          className={resolvedPassageClass}
-        />
-      ))
+      ? renderPassage(resolvedPassageClass, inlineFigures
+        ? (slice, inline) => renderText(slice, inline ? 'inline' : resolvedPassageClass)
+        : undefined)
+      : renderText(group.passage, resolvedPassageClass))
     : (renderPassage
       ? renderPassage(resolvedPassageClass, renderClozeSlice)
       : renderClozeSlice(group.passage, false))
@@ -237,10 +241,7 @@ export function EnglishGroupView({
               >
                 <div className={`flex min-w-0 items-baseline gap-2 font-medium text-slate-900 [overflow-wrap:anywhere] ${compact ? 'text-sm leading-6' : 'text-[15px] leading-7 sm:text-base'}`}>
                   <span className="shrink-0 font-semibold tabular-nums text-slate-900">{item.number}.</span>
-                  <QuestionContent
-                    text={item.stem}
-                    className="min-w-0 flex-1"
-                  />
+                  {renderText(item.stem, 'min-w-0 flex-1')}
                 </div>
                 <ol
                   aria-label={`第 ${item.number} 题选项`}
@@ -252,10 +253,7 @@ export function EnglishGroupView({
                       className="grid min-w-0 grid-cols-[1.6rem_minmax(0,1fr)] items-baseline gap-1.5 rounded-md px-1.5 py-0.5 text-slate-800 print:px-0"
                     >
                       <span className="font-semibold text-slate-700">{option.label}.</span>
-                      <QuestionContent
-                        text={option.text}
-                        className="min-w-0 [overflow-wrap:anywhere]"
-                      />
+                      {renderText(option.text, 'min-w-0 [overflow-wrap:anywhere]', `第 ${item.number} 题选项 ${option.label} 配图`)}
                     </li>
                   ))}
                 </ol>
@@ -298,10 +296,7 @@ export function EnglishGroupView({
                         className="grid min-w-0 grid-cols-[1.4rem_minmax(0,1fr)] items-baseline gap-1 text-slate-800"
                       >
                         <span className="font-semibold text-slate-600 print:text-black">{option.label}.</span>
-                        <QuestionContent
-                          text={option.text}
-                          className="min-w-0 [overflow-wrap:anywhere]"
-                        />
+                        {renderText(option.text, 'min-w-0 [overflow-wrap:anywhere]', `第 ${item.number} 空选项 ${option.label} 配图`)}
                       </li>
                     ))}
                   </ol>

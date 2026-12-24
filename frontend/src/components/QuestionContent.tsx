@@ -158,6 +158,56 @@ export function figureImageLabel(caption: string, path: string): string {
   return caption === path && !INDEXED_CAPTION_RE.test(caption) ? `题图 ${caption}` : caption
 }
 
+const INLINE_FIGURE_SPLIT_RE = /(!\[[^\]]*\]\((?:<[^>]+>|[^)\s]+)\))/g
+const INLINE_FIGURE_PART_RE = /^!\[[^\]]*\]\((?:<([^>]+)>|([^)\s]+))\)$/
+
+/** 正文中内联引用的受控配图路径；非受控目标（外链、旧文件名）不算，不会被当成图片请求。 */
+export function inlineFigurePaths(text: string | null | undefined): Set<string> {
+  const paths = new Set<string>()
+  for (const piece of (text ?? '').split(INLINE_FIGURE_SPLIT_RE)) {
+    const match = INLINE_FIGURE_PART_RE.exec(piece)
+    const path = match ? match[1] || match[2] : null
+    if (path && CONTROLLED_FIGURE_URL_RE.test(path)) paths.add(path)
+  }
+  return paths
+}
+
+/**
+ * 按原位渲染正文内联配图：只按精确受控路径匹配本题题干图，找不到时如实提示，不猜配图归属。
+ * 没有受控内联引用时与 QuestionContent 完全一致。
+ */
+export function QuestionContentWithFigures({
+  text,
+  figures,
+  resolveUrl,
+  className = '',
+  imageAlt = '题干配图',
+  imageClassName = 'max-h-64 max-w-full object-contain',
+}: {
+  text: string
+  figures: QuestionFigure[]
+  resolveUrl: (figure: QuestionFigure) => string
+  className?: string
+  imageAlt?: string
+  imageClassName?: string
+}) {
+  if (!inlineFigurePaths(text).size) return <QuestionContent text={text} className={className} />
+  return <div className={`min-w-0 whitespace-pre-wrap ${className}`}>
+    {text.split(INLINE_FIGURE_SPLIT_RE).map((piece, index) => {
+      const match = INLINE_FIGURE_PART_RE.exec(piece)
+      const path = match ? match[1] || match[2] : null
+      if (!path || !CONTROLLED_FIGURE_URL_RE.test(path)) {
+        return piece ? <QuestionContent key={index} text={piece} className="inline" /> : null
+      }
+      const figure = figures.find((item) => item.path === path && item.role === 'stem')
+      if (!figure) {
+        return <span key={index} role="alert" className="my-2 block rounded border border-amber-200 p-2 text-amber-900">原文图片引用尚未匹配题干资产，请对照原图核对；不会猜测配图归属。</span>
+      }
+      return <span key={index} className="my-2 block"><FigureImage src={resolveUrl(figure)} alt={imageAlt} className={imageClassName} /></span>
+    })}
+  </div>
+}
+
 /** 题图引用：制品 ID、访问路径与归属（题干/解答/未分类）。 */
 export interface QuestionFigure {
   artifactId: string
