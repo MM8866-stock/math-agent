@@ -58,7 +58,9 @@ function FrequencyTable({ words, rows, categories, onChoose }: {
                 className="text-left text-base font-semibold text-blue-700 hover:underline">{term.display}</button>
             </td>
             <td className="whitespace-nowrap px-3 text-slate-600">{group}</td>
-            {'lemma' in row && <td className="whitespace-nowrap px-3 text-slate-600">{levelLabels[row.curriculum_level]}</td>}
+            {'lemma' in row && <td className="whitespace-nowrap px-3 text-slate-600">{levelLabels[row.curriculum_level]}
+              {row.derived_from && <>（派生自 {row.derived_from}）</>}
+            </td>}
             <td className="max-w-xs break-words px-3 py-2 leading-6 text-slate-600">
               {'lemma' in row ? row.surface_forms.slice(0, 5).join(', ') : row.gloss || '—'}
             </td>
@@ -193,7 +195,7 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
         <button type="button" className="text-sm text-blue-700 hover:underline" onClick={() => update(defaults)}>重置筛选</button>
       </div>
       {words && <p className="text-xs leading-5 text-slate-500">
-        课标等级按单词原形和课标列出的别名匹配，不区分词性。课标未逐一列出可推导的派生词，未匹配的词（如 happily、unhappy）标为“未收录”，排除基础词汇时仍保留。
+        课标等级按原形或别名匹配，不区分词性。词典关系和词缀变化都符合的派生词随词根一起排除，只追溯一层。未收录的词仍保留。
       </p>}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2">

@@ -89,7 +89,7 @@ export type RankingRow = {
   total_count: number
   tested_count: number
 } & (
-  { lemma: string; curriculum_level: CurriculumLevel; pos: NonNullable<Candidate['pos']>; surface_forms: string[] }
+  { lemma: string; curriculum_level: CurriculumLevel; derived_from: string | null; pos: NonNullable<Candidate['pos']>; surface_forms: string[] }
   | { collocation_key: string; display: string; category: string; gloss: string }
 )
 
