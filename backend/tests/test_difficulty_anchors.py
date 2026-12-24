@@ -120,3 +120,35 @@ def test_confirmation_moves_only_the_reviewed_question_and_replaces_its_rational
         anchors.DifficultyAnchors.model_validate_json(
             anchors.ANCHOR_PATH.read_bytes(), context={"confirmed": True}
         )
+
+
+def test_thinking_only_leaves_knowledge_and_computation_unchanged():
+    rubric = matrix_snapshot()
+    args = dict(rubric=rubric, source_refs=["stem", "solution"])
+    base = analysis_system_prompt(**args)
+    selective = analysis_system_prompt(**args, use_anchors="thinking")
+    section = anchors.anchor_guidance(rubric, thinking_only=True)
+    assert selective.count(section) == 1
+    assert selective.replace(section, "") == base
+    assert "只在评定数学思维时" in section
+    assert "知识广度和运算复杂度各自沿用上方量规" in section
+    assert "不得写入 evidence_refs" in section
+    rows = anchors.load_anchors(confirmed=True)
+    for row in rows:
+        assert section.count(row.reason) == int(row.dimension == "thinking")
+    for level in LEVEL_ORDER:
+        (line,) = (
+            line for line in section.splitlines() if line.startswith(level + " ")
+        )
+        assert sum(row.reason in line for row in rows if row.level == level) == 3
+    assert section.splitlines()[1:] == anchors.anchor_guidance(rubric).splitlines()[-6:]
+
+
+@pytest.mark.parametrize(
+    "invalid", ["", "false", "all", "knowledge", "computation", 1, None]
+)
+def test_invalid_anchor_mode_never_silently_enables_all_dimensions(invalid):
+    with pytest.raises(ValueError, match="use_anchors"):
+        analysis_system_prompt(
+            rubric=matrix_snapshot(), source_refs=["stem"], use_anchors=invalid
+        )

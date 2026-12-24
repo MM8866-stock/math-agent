@@ -10,7 +10,7 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Literal, Mapping, Sequence
 
 from app.services.metadata.anchors import anchor_guidance
 from app.services.metadata.catalog import CatalogSeed
@@ -74,8 +74,16 @@ def build_catalog_context(seed: CatalogSeed, *, limit_chars: int) -> CatalogCont
 
 
 def analysis_system_prompt(
-    *, rubric: dict, source_refs: Sequence[str], use_anchors: bool = False
+    *, rubric: dict, source_refs: Sequence[str], use_anchors: bool | Literal["thinking"] = False
 ) -> str:
+    if use_anchors is False:
+        anchors = ""
+    elif use_anchors is True:
+        anchors = anchor_guidance(rubric)
+    elif use_anchors == "thinking":
+        anchors = anchor_guidance(rubric, thinking_only=True)
+    else:
+        raise ValueError("use_anchors 必须为 False、True 或 thinking")
     guidance = (
         "assessment_scope 独立判断足以解题的最小课程范围，不照抄输入的分析范围。"
         "只需必修填 hs_required，需选择性必修填 hs_required_plus_selective，无法确定填 null。\n"
@@ -104,7 +112,7 @@ def analysis_system_prompt(
         "unmapped_concepts，禁止编造 ID。\n"
         "难度只给出各维度等级或 uncertain，不要输出总分或难度标签（由后端按规则计算）。"
         f"\n{guidance}逐项按以下量规判断，使用括号前的键：\n{levels}\n"
-        f"{anchor_guidance(rubric) if use_anchors else ''}"
+        f"{anchors}"
         f"确定时 uncertain=false，level 为 {'/'.join(DIFFICULTY_LEVELS)} 之一；"
         "不确定时 uncertain=true，level=null。各维 note 简述具体依据，不复述整段解法。\n"
         "只做教学属性分析，不重写答案与详细解析；steps 保留能支撑判断的关键步骤。\n"

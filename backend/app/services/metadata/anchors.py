@@ -52,7 +52,7 @@ def load_anchors(*, confirmed: bool = False) -> list[DifficultyAnchor]:
     ).root
 
 
-def anchor_guidance(rubric: dict) -> str:
+def anchor_guidance(rubric: dict, *, thinking_only: bool = False) -> str:
     if rubric != matrix_snapshot():
         raise ValueError("锚题 v1 仅适用于现行高中数学三维量规")
     rows = load_anchors(confirmed=True)
@@ -61,7 +61,14 @@ def anchor_guidance(rubric: dict) -> str:
         "只比较该维必要的知识、运算或思维要求，不能按题型、专题相似度套级。"
         "各维 note 简述本题与相邻级的区别。锚题不是本题证据，不得写入 evidence_refs。"
     ]
-    for key in MATRIX_KEYS:
+    if thinking_only:
+        lines = [
+            "锚题比照（人工确认 v1.1，仅数学思维）。按合理高效的高中解法，只在评定数学思维时与以下例子及相邻等级比较。"
+            "思维维度的 note 简述本题与相邻级的区别，不能按题型、专题相似度套级。"
+            "知识广度和运算复杂度各自沿用上方量规，不参照以下锚题。"
+            "锚题不是本题证据，不得写入 evidence_refs。"
+        ]
+    for key in ("thinking",) if thinking_only else MATRIX_KEYS:
         lines.append(rubric[key]["name"])
         for level in LEVEL_ORDER:
             examples = [
