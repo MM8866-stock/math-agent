@@ -241,3 +241,62 @@ async def test_auth(unauthenticated_client):
             f"{BASE}/{path}", headers={"Authorization": "Bearer invalid"}
         )
         assert response.status_code == 401
+
+
+async def test_curriculum_filter_cli_summary_and_csv(client, ranked, capsys):
+    expected = {"depend": "junior", "rely": "senior_elective", "year": "primary"}
+    for level, keep in (
+        ("none", ["depend", "rely", "year"]),
+        ("primary", ["depend", "rely"]),
+        ("junior", ["rely"]),
+    ):
+        result = await get(client, "words", exclude_level=level)
+        assert [r["lemma"] for r in result["items"]] == keep
+        assert [r["curriculum_level"] for r in result["items"]] == [
+            expected[k] for k in keep
+        ]
+        summary = await get(client, "summary", exclude_level=level)
+        assert result["excluded_count"] == summary["excluded_count"] == 3 - len(keep)
+        assert (
+            cli.main(
+                [
+                    "top-english-vocabulary",
+                    "--exclude-level",
+                    level,
+                    "--sort-by",
+                    "papers",
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        report = json.loads(capsys.readouterr().out)
+        assert report["items"] == result["items"]
+        assert report["excluded_count"] == result["excluded_count"]
+    assert (await get(client, "words"))["total"] == 3
+    assert (await get(client, "words", exclude_level="junior", page_size=1))["items"][
+        0
+    ]["lemma"] == "rely"
+    for route in ("words", "summary"):
+        filtered = await get(
+            client,
+            route,
+            exclude_level="junior",
+            prefix="de",
+            pos="VERB",
+            tested_only=True,
+        )
+        assert filtered["excluded_count"] == 1
+        if route == "words":
+            assert filtered["total"] == 0
+        assert (
+            await client.get(f"{BASE}/{route}?exclude_level=bad")
+        ).status_code == 422
+    assert (
+        await client.get(f"{BASE}/collocations?exclude_level=primary")
+    ).status_code == 422
+    csv_result = await client.get(f"{BASE}/words?format=csv&exclude_level=junior")
+    header, entry = list(
+        csv.reader(io.StringIO(csv_result.content.decode("utf-8-sig")))
+    )
+    assert header[2] == "课标等级" and entry[:3] == ["rely", "动词", "高中选修"]

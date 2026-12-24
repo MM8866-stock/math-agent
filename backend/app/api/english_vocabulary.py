@@ -24,6 +24,7 @@ from app.schemas.english_vocabulary import (
     WordFrequency,
     WordRanking,
 )
+from app.services.questions.english_curriculum import ExcludeLevel
 from app.services.questions import (
     english_lookup,
     english_dictionary as dictionary,
@@ -140,6 +141,7 @@ class RankingParams(ScopeParams):
 
 
 class WordParams(RankingParams):
+    exclude_level: ExcludeLevel = "none"
     pos: WordPos | None = None
 
 
@@ -148,14 +150,24 @@ class CollocationParams(RankingParams):
     include: Literal["all", "gaokao", "rare", "ungraded"] = "all"
 
 
+class SummaryParams(ScopeParams):
+    exclude_level: ExcludeLevel = "none"
+    pos: WordPos | None = None
+    prefix: Term | None = None
+    tested_only: bool = False
+
+
 @router.get("/summary")
 async def summary(
-    params: Annotated[ScopeParams, Query()],
+    params: Annotated[SummaryParams, Query()],
     db: AsyncSession = Depends(get_async_session),
 ) -> RankingSummary:
-    """已分析的有效正式题范围，按年份和题型统计，不随词条筛选变化。"""
+    """卷题数按年份和题型统计，排除数按当前单词筛选中的原形与词性组合计。"""
     result = await db.run_sync(
-        store.vocabulary_summary, store.RankingFilters(**params.model_dump())
+        store.vocabulary_summary,
+        store.RankingFilters(**params.model_dump(exclude={"exclude_level", "pos"})),
+        exclude_level=params.exclude_level,
+        pos=params.pos,
     )
     return RankingSummary(**result, categories=dictionary.CATEGORIES)
 
@@ -176,7 +188,10 @@ async def words(
 ):
     """原形与词性排行。format=csv 导出当前筛选的所有行，忽略分页。"""
     report = await db.run_sync(
-        store.query_top_english_words, pos=params.pos, **params.options()
+        store.query_top_english_words,
+        pos=params.pos,
+        exclude_level=params.exclude_level,
+        **params.options(),
     )
     items = [WordFrequency(**row) for row in report["items"]]
     if params.format == "csv":
@@ -184,6 +199,7 @@ async def words(
     return WordRanking(
         items=items,
         total=report["distinct_words"],
+        excluded_count=report["excluded_count"],
         page=params.page,
         page_size=params.page_size,
     )
