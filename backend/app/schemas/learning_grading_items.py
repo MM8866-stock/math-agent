@@ -55,13 +55,6 @@ class RecognizedItem(BaseModel):
             raise ValueError("得分不能超过本题满分")
         return self
 
-    @model_validator(mode="after")
-    def validate_cause(self) -> Self:
-        # 判对或空白却给错因是自相矛盾，整份拒收；待复核的题可带模型建议的错因，交老师参考。
-        if self.status not in CAUSE_STATUSES and (self.error_cause or self.pitfall_ids):
-            raise ValueError("只有失分或待复核的题可以给出错因与易错点")
-        return self
-
 
 class GradeItem(RecognizedItem):
     """source 只由服务端赋值，模型不可以自己提升判分可信度。
@@ -88,7 +81,10 @@ class GradeItem(RecognizedItem):
         return self
 
     @model_validator(mode="after")
-    def validate_pitfall_names(self) -> Self:
+    def validate_cause(self) -> Self:
+        # 模型对单题自相矛盾的判定（判对或空白却附错因）在判分时改为待复核，这里只守住存储契约。
+        if self.status not in CAUSE_STATUSES and (self.error_cause or self.pitfall_ids):
+            raise ValueError("只有失分或待复核的题可以有错因与易错点")
         if len(self.pitfalls) != len(self.pitfall_ids):
             raise ValueError("易错点名称与编号不一致")
         return self

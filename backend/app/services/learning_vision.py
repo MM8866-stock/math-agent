@@ -112,8 +112,9 @@ def _parse_response(payload: object, questions: list[dict], page_count: int, cat
         raise BusinessError(ErrorCode.UPSTREAM_ERROR, "识别结果含知识目录之外的知识点或易错点编号，未写入结果，可再次批改") from None
     except ValidationError as exc:
         # 只记录未通过的字段位置和规则，不记录模型正文与学生作答。
+        # 说明文字由校验规则生成，不含输入值。
         logger.warning("Answer sheet output rejected: %s",
-                       "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['type']}" for e in exc.errors()[:5]))
+                       "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()[:5]))
         raise BusinessError(ErrorCode.UPSTREAM_ERROR, "识别结果不完整或与试卷不符，请核对答卷和关联试卷") from None
     except (ValueError, TypeError, RecursionError) as exc:
         # 其余 ValueError 是本模块的固定说明或 JSON 位置信息，不含正文。

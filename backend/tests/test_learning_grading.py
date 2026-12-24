@@ -81,7 +81,7 @@ def test_strict_model_output_and_page_bounds():
     for data in (payload([]), payload([ITEM, ITEM]), payload([ITEM], "length"),
                  payload([{**ITEM, "score": 5}]), payload([{**ITEM, "source": "manual"}]),
                  payload([{**ITEM, "score": True}]), payload([{**ITEM, "page": 2}]),
-                 payload([{**ITEM, "knowledge": ["分数加法"]}]), payload([{**ITEM, "error_cause": "calculation"}]),
+                 payload([{**ITEM, "knowledge": ["分数加法"]}]),
                  payload([{**WRONG, "error_cause": "careless"}])):
         with pytest.raises(BusinessError):
             _parse_response(data, [], 1, CATALOG)
@@ -178,3 +178,17 @@ def test_unscored_homework_keeps_judgment_without_points():
     nocause, = grade_items([], [{**WRONG, "full_score": None, "score": None, "error_cause": None,
                                  "pitfall_ids": []}], 1, CATALOG)
     assert nocause.source == "review"
+
+
+def test_cause_on_correct_or_blank_sends_only_that_item_to_review():
+    """判对或空白却附错因，是单题自相矛盾：该题交复核，其余题照常出结果，不整份拒收。"""
+    def payload(records):
+        return {"choices": [{"message": {"content": json.dumps({"items": records})}, "finish_reason": "stop"}]}
+
+    blank = {**ITEM, "number": "3", "answer": None, "score": 0, "status": "blank", "diagnosis": "未作答",
+             "advice": "补做", "pitfall_ids": ["hs.pitfalls.sign"]}
+    records = [{**ITEM, "error_cause": "calculation"}, {**WRONG, "number": "2"}, blank]
+    rows = grade_items([], _parse_response(payload(records), [], 1, CATALOG), 1, CATALOG)
+    assert [(row.number, row.source, row.status) for row in rows] == [
+        ("1", "review", "uncertain"), ("2", "model", "incorrect"), ("3", "review", "uncertain")]
+    assert "错因" in rows[0].diagnosis and rows[2].pitfalls == ["符号错误"]

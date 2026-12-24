@@ -360,6 +360,11 @@ def _suggestion(item: RecognizedItem, catalog: Catalog, paper: dict | None = Non
     knowledge_ids = paper["knowledge_ids"] if from_paper else list(dict.fromkeys(item.knowledge_ids))
     knowledge = paper["knowledge"] if from_paper else [catalog.knowledge[key] for key in knowledge_ids]
     pitfall_ids = list(dict.fromkeys(item.pitfall_ids))
+    if values["status"] in ("correct", "blank") and (item.error_cause or pitfall_ids):
+        # 单题判定自相矛盾只影响这一题：保留模型的错因建议，交老师复核。
+        label = "全对" if values["status"] == "correct" else "未作答"
+        values.update(status="uncertain", score=None, diagnosis=f"模型判为{label}却给出错因，判定自相矛盾，请核对。"
+                      + values["diagnosis"])
     return GradeItem.model_validate({
         **values, "source": "model", "reference": reference, "knowledge": knowledge, "knowledge_ids": knowledge_ids,
         "pitfall_ids": pitfall_ids, "pitfalls": [catalog.pitfalls[key] for key in pitfall_ids],
