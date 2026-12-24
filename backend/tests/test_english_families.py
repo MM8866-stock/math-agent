@@ -110,6 +110,9 @@ async def test_family_scope_and_exports(client, sync_session_factory):
             row.collocation_key = row.display = (
                 "be dependent on" if row.segment_role == "option" else "codependentx on"
             )
+        from app.services.questions.english_rank_counts import rebuild
+
+        rebuild(db)
         db.commit()
     page = await get(client, "families", pos="ADJ", prefix="dependent", page_size=1)
     assert page["total"] == 1

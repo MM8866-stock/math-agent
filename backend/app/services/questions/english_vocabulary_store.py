@@ -78,6 +78,9 @@ def _eligible_question_clause():
 
 
 def _clear_question_vocabulary(db: Session, question_id: uuid.UUID) -> int:
+    from app.services.questions import english_rank_counts
+
+    english_rank_counts.clear(db, question_id)
     deleted_collocs = (
         db.execute(
             delete(EnglishCollocationOccurrence).where(
@@ -258,6 +261,9 @@ def refresh_question_english_vocabulary(
         )
     )
     db.flush()
+    from app.services.questions import english_rank_counts
+
+    english_rank_counts.rebuild(db, question.id)
     distinct_words = len(
         {(occ.lemma, occ.pos) for occ in analysis.word_occurrences}
     )

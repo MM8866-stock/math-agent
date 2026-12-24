@@ -292,3 +292,46 @@ class EnglishCollocationGrade(Base):
     model: Mapped[str] = mapped_column(Text, nullable=False)
     prompt_version: Mapped[str] = mapped_column(String(64), nullable=False)
     graded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class EnglishFamilyCount(Base):
+    """每题每词族一行，词性只用于整族筛选。"""
+
+    __tablename__ = "english_family_counts"
+    question_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("questions.id", ondelete="CASCADE"), primary_key=True
+    )
+    headword: Mapped[str] = mapped_column(Text(collation="C"), primary_key=True)
+    total: Mapped[int]
+    tested: Mapped[int]
+    members: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    tested_members: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    positions: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    tested_positions: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+
+
+class EnglishCollocationCount(Base):
+    """保留每次命中的规范写法，以便筛选后精确计算众数。"""
+
+    __tablename__ = "english_collocation_counts"
+    question_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("questions.id", ondelete="CASCADE"), primary_key=True
+    )
+    collocation_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    category: Mapped[str] = mapped_column(Text, primary_key=True)
+    displays: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    tested_displays: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+
+
+class EnglishRankSnapshot(Base):
+    """全范围加速层。scope 行存精确的题卷关系，缺失或不符时走逐题表。"""
+
+    __tablename__ = "english_rank_snapshot"
+    kind: Mapped[str] = mapped_column(Text, primary_key=True)
+    term: Mapped[str] = mapped_column(Text, primary_key=True)
+    category: Mapped[str] = mapped_column(Text, primary_key=True)
+    detail: Mapped[str] = mapped_column(Text)
+    paper_count: Mapped[int]
+    question_count: Mapped[int]
+    total_count: Mapped[int]
+    tested_count: Mapped[int]

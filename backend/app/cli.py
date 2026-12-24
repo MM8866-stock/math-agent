@@ -322,6 +322,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="预览派生语义索引重建。确认目标后向量模型每个投影调用一次。",
     )
     reindex.add_argument("--confirm", help="提交预览返回的 confirmation，确认模型与处理范围。")
+    subparsers.add_parser("rebuild-english-rankings", help="从出现记录重建词族与搭配排行，无需重新分词。")
     vocab_backfill = subparsers.add_parser(
         "backfill-english-vocabulary",
         help="回填全部符合统计范围的英语正式题分词与词形还原结果。",
@@ -456,6 +457,14 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.command == "reindex-question-retrieval":
             return asyncio.run(_run_retrieval_reindex(args.confirm))
+        if args.command == "rebuild-english-rankings":
+            from app.services.questions.english_rank_counts import rebuild
+
+            with SyncSessionLocal() as db:
+                families, phrases = rebuild(db)
+                db.commit()
+            print(f"词族逐题记录 {families}，固定搭配逐题记录 {phrases}")
+            return 0
         if args.command == "backfill-english-vocabulary":
             return _run_backfill_english_vocabulary(force=args.force)
         if args.command == "top-english-vocabulary":

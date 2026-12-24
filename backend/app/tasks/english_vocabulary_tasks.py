@@ -100,3 +100,13 @@ def dispatch_english_grading(question_id: str):
 
     with SyncSessionLocal() as session:
         return grade_collocations(session, question_id=uuid.UUID(question_id))
+
+
+@celery_app.task(name="app.tasks.refresh_english_rank_snapshot", ignore_result=True)
+def refresh_english_rank_snapshot():
+    """有变化时合并刷新全范围排行，避免每道题都重扫全库。"""
+    from app.services.questions.english_rank_counts import refresh_snapshot
+
+    with SyncSessionLocal() as session:
+        refresh_snapshot(session)
+        session.commit()

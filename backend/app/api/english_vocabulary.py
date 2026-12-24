@@ -29,6 +29,7 @@ from app.schemas.english_vocabulary import (
 from app.services.questions.english_curriculum import ExcludeLevel
 from app.services.questions import (
     english_lookup,
+    english_rank_counts,
     english_families,
     english_dictionary as dictionary,
     english_vocabulary_store as store,
@@ -148,7 +149,49 @@ class WordParams(RankingParams):
     pos: WordPos | None = None
 
 
-class CollocationParams(RankingParams):
+CountBound = Annotated[int, Field(ge=0, le=9223372036854775807)]
+
+
+class TableParams(RankingParams):
+    sort_by: Literal["papers", "questions", "occurrences", "tested", "alphabetical"] = (
+        "papers"
+    )
+    sort_dir: Literal["asc", "desc"] | None = None
+    min_papers: CountBound | None = None
+    max_papers: CountBound | None = None
+    min_questions: CountBound | None = None
+    max_questions: CountBound | None = None
+    min_occurrences: CountBound | None = None
+    max_occurrences: CountBound | None = None
+    min_tested: CountBound | None = None
+    max_tested: CountBound | None = None
+
+    @model_validator(mode="after")
+    def validate_bounds(self):
+        for metric in english_rank_counts.METRICS:
+            lower, upper = (
+                getattr(self, "min_" + metric),
+                getattr(self, "max_" + metric),
+            )
+            if lower is not None and upper is not None and lower > upper:
+                raise ValueError(f"{metric} 最小值不能超过最大值")
+        return self
+
+    def options(self):
+        bounds = {
+            k: v
+            for k, v in self.model_dump(exclude_none=True).items()
+            if k.startswith(("min_", "max_"))
+        }
+        return dict(**super().options(), sort_dir=self.sort_dir, bounds=bounds)
+
+
+class FamilyTableParams(TableParams):
+    exclude_level: ExcludeLevel = "none"
+    pos: WordPos | None = None
+
+
+class CollocationParams(TableParams):
     category: str | None = None
     include: Literal["all", "gaokao", "rare", "ungraded"] = "all"
 
@@ -175,10 +218,10 @@ async def summary(
     return RankingSummary(**result, categories=dictionary.CATEGORIES)
 
 
-async def _csv(items, words: bool):
+async def _csv(items, words: bool, paper_total=None):
     filename = "words.csv" if words else "collocations.csv"
     return Response(
-        await run_in_threadpool(dictionary.ranking_csv, items, words),
+        await run_in_threadpool(dictionary.ranking_csv, items, words, paper_total),
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
@@ -217,24 +260,34 @@ async def collocations(
     if params.category is not None and params.category not in dictionary.CATEGORIES:
         raise HTTPException(422, "无效搭配类别")
     report = await db.run_sync(
-        store.query_top_english_collocations,
+        english_rank_counts.ranking,
+        phrases=True,
         category=params.category,
         include=params.include,
         **params.options(),
     )
     items = await run_in_threadpool(dictionary.collocation_rows, report["items"])
     if params.format == "csv":
-        return await _csv(items, False)
+        return await _csv(items, False, await _paper_total(db, params))
     return CollocationRanking(
         items=items,
-        total=report["distinct_collocations"],
+        total=report["total"],
         page=params.page,
         page_size=params.page_size,
     )
 
 
-async def _family_csv(items, *, members=False):
-    content = await run_in_threadpool(dictionary.family_csv, items, members=members)
+async def _paper_total(db, params):
+    scope = store.RankingFilters(
+        params.year_from, params.year_to, params.english_question_kind
+    )
+    return (await db.run_sync(store.vocabulary_summary, scope))["paper_count"]
+
+
+async def _family_csv(items, paper_total, *, members=False):
+    content = await run_in_threadpool(
+        dictionary.family_csv, items, paper_total=paper_total, members=members
+    )
     name = "members" if members else "families"
     return Response(
         content,
@@ -245,19 +298,19 @@ async def _family_csv(items, *, members=False):
 
 @router.get("/families", response_model=FamilyRanking)
 async def families(
-    params: Annotated[WordParams, Query()],
+    params: Annotated[FamilyTableParams, Query()],
     db: AsyncSession = Depends(get_async_session),
 ):
     """按词族去重。词性与前缀筛选词族，不缩减匹配词族内的其他成员。"""
     result = await db.run_sync(
-        english_families.ranking,
+        english_rank_counts.ranking,
         pos=params.pos,
         exclude_level=params.exclude_level,
         **params.options(),
     )
     ranking = FamilyRanking(**result, page=params.page, page_size=params.page_size)
     if params.format == "csv":
-        return await _family_csv(ranking.items)
+        return await _family_csv(ranking.items, await _paper_total(db, params))
     return ranking
 
 
@@ -287,9 +340,9 @@ async def family_detail(
     result["collocations"] = await run_in_threadpool(
         dictionary.collocation_rows, result["collocations"]
     )
-    detail = FamilyDetail(**result)
+    detail = FamilyDetail(**result, paper_total=await _paper_total(db, params))
     if params.export == "members":
-        return await _family_csv(detail.members, members=True)
+        return await _family_csv(detail.members, detail.paper_total, members=True)
     if params.export == "collocations":
-        return await _csv(detail.collocations, False)
+        return await _csv(detail.collocations, False, detail.paper_total)
     return detail

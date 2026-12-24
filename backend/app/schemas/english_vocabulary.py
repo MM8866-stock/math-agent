@@ -129,6 +129,7 @@ class FamilyMember(WordFrequency):
 
 
 class FamilyDetail(Frequency):
+    paper_total: int
     headword: str
     curriculum_level: CurriculumLevel
     years: dict[int, int]

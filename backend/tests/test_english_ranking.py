@@ -101,6 +101,9 @@ def ranked(clean_business_tables, sync_session_factory, monkeypatch):
                     else ENGLISH_GRADING_VERSION,
                 )
             )
+        from app.services.questions.english_rank_counts import rebuild
+
+        rebuild(db)
         db.commit()
 
 
@@ -149,7 +152,7 @@ async def test_scope_and_pagination(client, ranked):
                 page=n,
                 page_size=1,
             )
-            for n in (2, 3)
+            for n in ((2, 3) if route == "words" else (1, 3))
         ]
         assert [r["items"][0][field] for r in tied] == (
             ["depend", "year"] if route == "words" else ["depend on", "years ago"]
@@ -353,3 +356,121 @@ async def test_derived_word_levels_and_export(
     response = await client.get(f"{BASE}/words?format=csv&prefix=research")
     _, entry = list(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
     assert entry[2] == "初中（派生自 research）"
+
+
+async def test_projection_matches_occurrences_and_rebuild(
+    client, ranked, sync_session_factory
+):
+    from sqlalchemy import select
+    from app.models import Question
+    from app.services.questions import (
+        english_rank_counts as counts,
+        english_families as families,
+        english_vocabulary_store as store,
+    )
+
+    def compare(db):
+        for filters in (
+            store.RankingFilters(),
+            store.RankingFilters(2024, 2025, "cloze", True, "de"),
+            store.RankingFilters(year_to=2024),
+            store.RankingFilters(tested_only=True),
+            store.RankingFilters(prefix="years"),
+        ):
+            opts = dict(filters=filters, limit=None, offset=0, sort_by="papers")
+            for pos, level in [(None, "none"), ("VERB", "junior")]:
+                old = families.ranking(db, **opts, pos=pos, exclude_level=level)
+                new = counts.ranking(db, **opts, pos=pos, exclude_level=level)
+                assert (
+                    old["total"] == new["total"]
+                    and old["excluded_count"] == new["excluded_count"]
+                )
+                assert {x["headword"]: x for x in old["items"]} == {
+                    x["headword"]: x for x in new["items"]
+                }
+            for verdict in ("all", "gaokao", "rare", "ungraded"):
+                old = store.query_top_english_collocations(db, include=verdict, **opts)
+                new = counts.ranking(db, phrases=True, include=verdict, **opts)
+                assert new["total"] == old["distinct_collocations"]
+
+                def indexed(rows):
+                    return {(x["collocation_key"], x["category"]): x for x in rows}
+
+                assert indexed(old["items"]) == indexed(new["items"])
+
+    assert cli.main(["rebuild-english-rankings"]) == 0
+    with sync_session_factory() as db:
+        compare(db)
+        q = db.scalar(select(Question).where(Question.english_question_kind == "cloze"))
+        _create_paper_link(db, title="追加卷", question=q).exam_year = 2025
+        db.flush()
+        # 改卷使快照失效，仍能实时查到正确的卷数。
+        assert (
+            counts.ranking(
+                db, filters=store.RankingFilters(), limit=1, offset=0, sort_by="papers"
+            )["items"][0]["paper_count"]
+            == 4
+        )
+        row = db.scalar(
+            select(EnglishWordOccurrence).where(
+                EnglishWordOccurrence.question_id == q.id,
+                EnglishWordOccurrence.lemma == "rely",
+            )
+        )
+        row.lemma = "dependent"
+        counts.rebuild(db, q.id)
+        compare(db)
+        counts.refresh_snapshot(db)
+        compare(db)
+        db.rollback()
+    assert (await get(client, "families"))["items"][0]["paper_count"] == 3
+
+
+@pytest.mark.parametrize("route", ["families", "collocations"])
+async def test_table_ranges_sort_and_coverage(route, client, ranked):
+    for name in ("papers", "questions", "occurrences", "tested"):
+        for invalid in (
+            {f"min_{name}": -1},
+            {f"max_{name}": "1.5"},
+            {f"min_{name}": 1, f"max_{name}": 0},
+        ):
+            assert (
+                await client.get(f"{BASE}/{route}", params=invalid)
+            ).status_code == 422
+    for sort in ("alphabetical", "papers", "questions", "occurrences", "tested"):
+        field = dict(
+            alphabetical="headword" if route == "families" else "display",
+            papers="paper_count",
+            questions="question_count",
+            occurrences="total_count",
+            tested="tested_count",
+        )[sort]
+        for direction in ("asc", "desc"):
+            result = await get(client, route, sort_by=sort, sort_dir=direction)
+            values = [row[field] for row in result["items"]]
+            assert values == sorted(values, reverse=direction == "desc")
+    params = dict(
+        min_papers=2,
+        max_papers=2,
+        min_questions=1,
+        max_questions=1,
+        min_occurrences=2,
+        max_occurrences=2,
+        min_tested=1,
+        max_tested=1,
+        year_from=2024,
+        english_question_kind="cloze",
+        prefix="de",
+    )
+    assert (await get(client, route, **params))["total"] == 1
+    assert (await get(client, route, max_tested=0))["total"] == 0
+    result = await client.get(
+        f"{BASE}/{route}", params={"format": "csv", "prefix": "re"}
+    )
+    assert (
+        list(csv.DictReader(io.StringIO(result.content.decode("utf-8-sig"))))[0][
+            "覆盖率"
+        ]
+        == "66.7%"
+    )
+    assert (await get(client, "families/depend", year_from=2024))["paper_total"] == 2

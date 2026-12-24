@@ -176,6 +176,10 @@ def build_beat_schedule(
         else zjw_cookie_auto_check_enabled
     )
     schedule: dict[str, dict[str, Any]] = {
+        "refresh-english-rank-snapshot": {
+            "task": "app.tasks.refresh_english_rank_snapshot",
+            "schedule": 300.0,
+        },
         "reconcile-import-batch-executions": {
             "task": "app.tasks.reconcile_import_batch_executions",
             "schedule": 30.0,
@@ -239,6 +243,7 @@ def build_beat_schedule(
 
 celery_app.conf.update(
     task_routes={
+        "app.tasks.refresh_english_rank_snapshot": {"queue": "english_nlp"},
         "app.tasks.grade_english_collocations": {"queue": "english_nlp"},
         "app.tasks.refresh_question_english_vocabulary": {"queue": "english_nlp"},
     },

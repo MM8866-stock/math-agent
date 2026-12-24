@@ -432,6 +432,10 @@ async def test_publish_and_edit_dispatch_only_after_root_commit(
         str(published_qid)
     )
     assert worker_res["status"] == "analyzed"
+    from app.models.english_vocabulary import EnglishFamilyCount, EnglishCollocationCount
+
+    with sync_session_factory() as session:
+        assert session.scalar(select(EnglishFamilyCount).filter_by(question_id=published_qid)) is not None
 
     dispatched.clear()
     question = await db_session.get(Question, published_qid)
@@ -464,6 +468,8 @@ async def test_publish_and_edit_dispatch_only_after_root_commit(
     assert cleared_res["status"] == "cleared"
     with sync_session_factory() as session:
         assert _load_word_map(session, published_qid) == {}
+        for table in (EnglishFamilyCount, EnglishCollocationCount):
+            assert session.scalar(select(table).filter_by(question_id=published_qid)) is None
 
 
 @pytest.mark.asyncio

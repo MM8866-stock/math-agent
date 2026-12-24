@@ -51,8 +51,16 @@ def _safe_cell(value: str) -> str:
     return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
 
 
+def coverage(count, total):
+    if total is None:
+        return []
+    return [f"{count * 100 / total:.1f}%" if total else "—"]
+
+
 def ranking_csv(
-    items: list[WordFrequency] | list[CollocationFrequency], words: bool
+    items: list[WordFrequency] | list[CollocationFrequency],
+    words: bool,
+    paper_total: int | None = None,
 ) -> bytes:
     stream = io.StringIO(newline="")
     writer = csv.writer(stream)
@@ -61,7 +69,16 @@ def ranking_csv(
         if words
         else ["展示写法", "类别", "中文释义"]
     )
-    writer.writerow([*labels, "出现卷数", "题数", "总次数", "考查次数"])
+    writer.writerow(
+        [
+            *labels,
+            "出现卷数",
+            *(["覆盖率"] if paper_total is not None else []),
+            "题数",
+            "总次数",
+            "考查次数",
+        ]
+    )
     for row in items:
         if isinstance(row, WordFrequency):
             cells = [
@@ -77,6 +94,7 @@ def ranking_csv(
             [
                 *map(_safe_cell, cells),
                 row.paper_count,
+                *coverage(row.paper_count, paper_total),
                 row.question_count,
                 row.total_count,
                 row.tested_count,
@@ -85,7 +103,7 @@ def ranking_csv(
     return stream.getvalue().encode("utf-8-sig")
 
 
-def family_csv(items, *, members: bool) -> bytes:
+def family_csv(items, *, members: bool, paper_total: int) -> bytes:
     stream = io.StringIO(newline="")
     writer = csv.writer(stream)
     labels = (
@@ -93,7 +111,16 @@ def family_csv(items, *, members: bool) -> bytes:
         if members
         else ["词头", "派生词数", "课标等级", "词族成员"]
     )
-    writer.writerow([*labels, "出现卷数", "题数", "总次数", "考查次数"])
+    writer.writerow(
+        [
+            *labels,
+            "出现卷数",
+            *(["覆盖率"] if paper_total is not None else []),
+            "题数",
+            "总次数",
+            "考查次数",
+        ]
+    )
     for row in items:
         level = LEVEL_LABELS[row.curriculum_level]
         cells = (
@@ -112,6 +139,7 @@ def family_csv(items, *, members: bool) -> bytes:
             [
                 *map(_safe_cell, cells),
                 row.paper_count,
+                *coverage(row.paper_count, paper_total),
                 row.question_count,
                 row.total_count,
                 row.tested_count,
