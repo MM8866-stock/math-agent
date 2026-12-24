@@ -42,7 +42,7 @@ from app.services.questions.content_provenance import (
     question_content_provenance,
     serialize_ai_review,
 )
-from app.services.questions.paper_review import approve_paper, list_papers, paper_candidates
+from app.services.questions.paper_review import approve_paper, finalize_paper_partial, list_papers, paper_candidates
 from app.services.questions.regeneration import (
     queue_regeneration, regeneration_fields, saved_advice, store_rejection_advice,
 )
@@ -134,6 +134,17 @@ async def approve_review_paper(
     for candidate_id, generation_id in queued:
         dispatch_regeneration(candidate_id, generation_id)
     await _dispatch_question_refreshes(db, refresh)
+    return result
+
+
+@router.post("/reviews/papers/{paper_id}/finalize-partial")
+async def finalize_review_paper_partial(
+    paper_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session),
+):
+    """先登记已通过的题，其余待审题之后通过时自动补入；仅组卷网试卷，不改变整卷审核口径。"""
+    result = await finalize_paper_partial(db, identity, paper_id)
+    await db.commit()
     return result
 
 

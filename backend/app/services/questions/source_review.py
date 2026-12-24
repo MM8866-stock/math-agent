@@ -1023,9 +1023,13 @@ def _definite_review_pending(db: Session, job_id: uuid.UUID) -> int | None:
 
 
 def finalize_reviewed_import(
-    db: Session, job_id: uuid.UUID, *, _locked: _LockedReviewContext | None = None,
+    db: Session, job_id: uuid.UUID, *, _locked: _LockedReviewContext | None = None, partial: bool = False,
 ) -> dict:
-    """全部活动候选通过后才替换试卷关联；不以部分通过冒充整卷登记。"""
+    """全部活动候选通过后才替换试卷关联；不以部分通过冒充整卷登记。
+
+    例外只有一种：组卷网试卷由审核员显式要求 partial=True，仅登记已有有效结论的题并记录
+    其余题数；之后每次定稿自动把新通过的题按原题序追加，直到没有遗留题为止。
+    """
 
     from app.services.questions.automatic_review import valid_system_decision
     from app.services.imports.ai_review_config import ai_review_enabled
@@ -1081,8 +1085,9 @@ def finalize_reviewed_import(
         and not review.get("publication_only")
         and paper.current_result_job_id == job.id
     )
+    mode = _finalize_mode(zjw, partial, registered, review, paper, job)
     # 已登记定稿卷可能走增量修复，必须先保留其原有整卷分支。
-    if not (not zjw and registered and review.get("status") == "finalized"):
+    if mode == "full" and not (not zjw and registered and review.get("status") == "finalized"):
         pending = _definite_review_pending(db, job.id)
         if pending is not None:
             return {"status": "awaiting", "pending": pending}
@@ -1098,28 +1103,41 @@ def finalize_reviewed_import(
     repaired = any((row.split_evidence or {}).get("generation_id") for row in candidates)
     if not zjw and repaired and registered and review.get("status") == "finalized":
         return finalize_repaired_import(db, job, paper, candidates, review)
-    pending = sum(
-        1
-        for row in candidates
-        if row.status not in REVIEW_DECIDED_CANDIDATE_STATUSES
-        or ((row.split_evidence or {}).get("regeneration") or {}).get("status") in {"queued", "running"}
-        or (row.reviewed_by is None and not valid_system_decision(row, job))
-    )
-    if not candidates or pending:
-        return {"status": "awaiting", "pending": pending}
-    rejected = sum(row.status is CandidateStatus.rejected for row in candidates)
-    if rejected and rejected < len(candidates):
-        # 保存建议或重生成会推进拒绝题的版本；整卷未就绪时不校验其旧批准证据，
-        # 也不能因此回滚另一题刚作出的有效审核结论。全拒绝保留下方兼容摘要。
-        return {"status": "awaiting", "pending": rejected}
-    lock_import_identity(db, candidates)
+    def _undecided(row) -> bool:
+        return (
+            row.status not in REVIEW_DECIDED_CANDIDATE_STATUSES
+            or ((row.split_evidence or {}).get("regeneration") or {}).get("status") in {"queued", "running"}
+            or (row.reviewed_by is None and not valid_system_decision(row, job))
+        )
+
+    held: list[QuestionCandidate] = []
+    if mode == "full":
+        pending = sum(1 for row in candidates if _undecided(row))
+        if not candidates or pending:
+            return {"status": "awaiting", "pending": pending}
+        rejected = sum(row.status is CandidateStatus.rejected for row in candidates)
+        if rejected and rejected < len(candidates):
+            # 保存建议或重生成会推进拒绝题的版本；整卷未就绪时不校验其旧批准证据，
+            # 也不能因此回滚另一题刚作出的有效审核结论。全拒绝保留下方兼容摘要。
+            return {"status": "awaiting", "pending": rejected}
+        checked = candidates
+    else:
+        # 部分登记：被驳回、待审、重生成中或结论无效的题一律留待之后处理，不进入本次校验与登记。
+        held = [row for row in candidates if _undecided(row) or row.status is CandidateStatus.rejected]
+        checked = [row for row in candidates if row not in held]
+        if not checked:
+            return {"status": "awaiting", "pending": len(held)}
+        if not held and mode == "partial":
+            mode, checked = "full", candidates
+        rejected = sum(row.status is CandidateStatus.rejected for row in held)
+    lock_import_identity(db, checked)
     accepted = []
-    system_count = sum(valid_system_decision(row, job) for row in candidates)
+    system_count = sum(valid_system_decision(row, job) for row in checked)
     from app.services.imports.question_source_bundle_io import SourceMaterialReadContext
 
     read_context = SourceMaterialReadContext()
     try:
-        for candidate in candidates:
+        for candidate in checked:
             if candidate.status is CandidateStatus.rejected:
                 continue
             try:
@@ -1217,6 +1235,8 @@ def finalize_reviewed_import(
     finally:
         read_context.clear()
     refresh_routing_counts(db, job, candidates)
+    if mode != "full":
+        return _finalize_zjw_partial(db, job, paper, review, accepted, held, rejected, append=mode == "append")
     if zjw:
         # 组卷网逐题导入和补题共用完整校验，全部通过后才登记正式关系。
         return _finalize_zjw_import(db, job, paper, review, accepted, rejected)
@@ -1290,9 +1310,102 @@ def finalize_reviewed_import(
     return {"status": "finalized", "partial": partial, "published_count": len(accepted), "rejected_count": rejected}
 
 
+def _finalize_mode(zjw, partial, registered, review, paper, job) -> str:
+    """full：全部通过才登记；partial：审核员显式要求首次部分登记；append：已部分登记后自动追加。"""
+    if not zjw:
+        if partial:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "仅组卷网试卷支持部分登记")
+        return "full"
+    if registered and review.get("partial") is True and paper.current_result_job_id == job.id:
+        return "append"
+    if not partial:
+        return "full"
+    if paper.current_result_job_id not in (None, job.id):
+        # 首次登记会替换试卷现有关系；已有其他结果时，部分结果不能顶替更完整的旧结果。
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "该试卷已有正式结果，部分登记不能替换它，请整卷审核通过后再登记")
+    return "partial"
+
+
+def _new_relation(job, candidate, question, paper) -> PaperQuestion:
+    from app.services.questions.automatic_review import valid_system_decision
+
+    evidence = candidate.split_evidence or {}
+    return PaperQuestion(
+        paper_id=paper.id,
+        question_id=question.id,
+        candidate_id=candidate.id,
+        source_order=candidate.source_order,
+        question_no=candidate.question_no,
+        page_range=candidate.page_range,
+        markdown_span=candidate.markdown_span,
+        block_ids=candidate.block_ids,
+        source_evidence={
+            "review_decision": candidate.status.value,
+            "bundle_hash": evidence.get("bundle_hash"),
+            "content_hash": evidence.get("content_hash"),
+            "review_mode": "system" if valid_system_decision(candidate, job) else "human",
+        },
+        linked_by_job_id=job.id,
+    )
+
+
+def _append_paper_questions(db, job, paper, accepted) -> int:
+    """只给尚无关系的题序补关系；已登记的题不改写，被其他结果占用的题序直接报冲突。"""
+    existing = {
+        row.source_order: row
+        for row in db.scalars(select(PaperQuestion).where(PaperQuestion.paper_id == paper.id).with_for_update()).all()
+    }
+    added = 0
+    for candidate, question in accepted:
+        relation = existing.get(candidate.source_order)
+        if relation is not None:
+            if relation.candidate_id != candidate.id or relation.question_id != question.id:
+                raise BusinessError(ErrorCode.VERSION_CONFLICT, "原卷题序已被其他结果占用")
+            continue
+        db.add(_new_relation(job, candidate, question, paper))
+        added += 1
+    db.flush()
+    return added
+
+
+def _finalize_zjw_partial(db, job, paper, review, accepted, held, rejected, *, append: bool) -> dict:
+    """组卷网部分登记：仅登记已通过的题；没有遗留题时回到完整定稿状态。"""
+    from app.services.imports.ai_review_config import ai_review_enabled
+    from app.services.questions.automatic_review import valid_system_decision
+    from app.services.questions.solution_sources import bind_solution_source
+
+    for _candidate, question in accepted:
+        if not same_subject(paper.subject, question.subject):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "终审挂接题目与试卷学科不一致")
+    for candidate, question in accepted:
+        bind_solution_source(db, job, candidate, question.id)
+    if append:
+        _append_paper_questions(db, job, paper, accepted)
+    else:
+        _replace_paper_questions(db, job, paper, accepted)
+    summary = {
+        "status": "finalized",
+        "partial": bool(held),
+        "published_count": len(accepted),
+        "rejected_count": rejected,
+        "held_count": len(held),
+        "current_result_replaced": True,
+        "publication_only": False,
+    }
+    if ai_review_enabled(job.stage_inputs):
+        summary["automatic_count"] = sum(valid_system_decision(candidate, job) for candidate, _ in accepted)
+    _store_question_review(job, summary)
+    db.add(AuditEvent(
+        entity_type="import_job", entity_id=job.id, action="import.question_review_partial_registered",
+        actor_role="user", import_job_id=job.id, paper_id=paper.id,
+        evidence={"published_count": len(accepted), "held_count": len(held), "append": append},
+    ))
+    db.flush()
+    return summary
+
+
 def _replace_paper_questions(db, job, paper, accepted) -> None:
     """按原题序登记正式关系并切换当前试卷结果；只写关系，不改题库里的题目内容。"""
-    from app.services.questions.automatic_review import valid_system_decision
 
     for _candidate, question in accepted:
         if not same_subject(paper.subject, question.subject):
@@ -1306,26 +1419,7 @@ def _replace_paper_questions(db, job, paper, accepted) -> None:
         db.delete(relation)
     db.flush()
     for candidate, question in accepted:
-        evidence = candidate.split_evidence or {}
-        db.add(
-            PaperQuestion(
-                paper_id=paper.id,
-                question_id=question.id,
-                candidate_id=candidate.id,
-                source_order=candidate.source_order,
-                question_no=candidate.question_no,
-                page_range=candidate.page_range,
-                markdown_span=candidate.markdown_span,
-                block_ids=candidate.block_ids,
-                source_evidence={
-                    "review_decision": candidate.status.value,
-                    "bundle_hash": evidence.get("bundle_hash"),
-                    "content_hash": evidence.get("content_hash"),
-                    "review_mode": "system" if valid_system_decision(candidate, job) else "human",
-                },
-                linked_by_job_id=job.id,
-            )
-        )
+        db.add(_new_relation(job, candidate, question, paper))
     paper.current_result_job_id = job.id
 
 
@@ -1834,7 +1928,9 @@ def _sync_question_review_state(job, review: dict) -> None:
             reviewer = "AI " if ai_review_enabled(getattr(job, "stage_inputs", None)) else "系统规则"
             summary += f"（{reviewer}通过 {automatic_count} 题）"
         state["automatic_count"] = automatic_count
-        if partial:
+        if partial and review.get("held_count"):
+            summary += f"（另有 {review['held_count']} 题待审核后补入）"
+        elif partial:
             summary += f"（含 {rejected_count} 题被拒绝）"
         state["summary"] = summary
         state["published_count"] = published_count

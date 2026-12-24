@@ -526,3 +526,32 @@ def _paper_registered(paper, job):
     return paper.current_result_job_id == job.id and bool(
         review.get("current_result_replaced", True)
     )
+
+
+async def finalize_paper_partial(db, identity, paper_id) -> dict:
+    """审核员显式要求：只登记已通过的题，其余题保持待审，之后通过的题自动按原题序补入。"""
+    jobs = current_jobs(identity, paper_ids=paper_id)
+    job_id = await db.scalar(
+        select(jobs.c.job_id).where(jobs.c.paper_id == paper_id, jobs.c.rank == 1)
+    )
+    if job_id is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Review paper not found")
+    job = await db.scalar(
+        select(ImportJob)
+        .where(ImportJob.id == job_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    rows = (
+        await db.execute(
+            candidates_statement(identity, paper_id)
+            .where(QuestionCandidate.import_job_id == job.id)
+            .limit(1)
+        )
+    ).all()
+    if not rows:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Review paper result changed")
+    await authorize_review_candidate(db, rows[0][0], identity)
+    result = await db.run_sync(lambda sync: finalize_reviewed_import(sync, job.id, partial=True))
+    await db.flush()
+    return result
