@@ -321,6 +321,14 @@ def _get_collocation_index() -> dict[str, tuple[tuple[_CompiledEntry, tuple[str,
     return _DICT_INDEX
 
 
+def is_preposition_phrase(lemma: str, surface: str) -> bool:
+    """仅核对词典明确收录的介词短语原写法，不将同原形的动词用法混入。"""
+    return any(
+        entry.category == "prep_phrase" and entry.display == surface
+        for entry, _, _ in _get_collocation_index().get(lemma, ())
+    )
+
+
 def dictionary_gloss(key: str) -> str:
     """仅返回词典自带释义。纯句法模式与部分 Wiktionary 词条没有中文释义。"""
     return next((e.gloss for e, _, _ in _get_collocation_index().get(key.split()[0], ())

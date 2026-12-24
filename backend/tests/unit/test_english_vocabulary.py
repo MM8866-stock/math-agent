@@ -539,3 +539,38 @@ def test_explicit_lemma_overrides_fix_known_spacy_defects():
     assert result[("electronics", "NOUN")] == (["electronics"], 1)
     assert result[("data", "NOUN")] == (["data"], 1)
     assert result[("install", "VERB")] == (["installed", "installing"], 2)
+
+
+@pytest.mark.parametrize(("sentence", "surface", "phrase"), [
+    ("According to him, we win.", "according", "according to"),
+    ("According to the passage, which of the following is TRUE?", "according", "according to"),
+    ("Based on his work, we made a plan.", "based", "based on"),
+    ("Depending on the weather, we may go.", "depending", "depending on"),
+    ("Given the weather, we stayed home.", "given", None),
+    ("Considering his age, he did well.", "considering", None),
+    ("Following the meeting, they left.", "following", None),
+    ("They invited ten people, including me.", "including", None),
+])
+def test_prepositional_participle_only_removed_from_words(sentence, surface, phrase):
+    result = analyze_english_question_content(sentence)
+    assert surface not in {w.surface for w in result.word_occurrences}
+    if phrase:
+        assert phrase in {c.display for c in result.collocation_occurrences}
+    _assert_offsets_exact(result)
+
+
+@pytest.mark.parametrize(("sentence", "lemma"), [
+    ("The results accorded with our predictions.", "accord"),
+    ("She is including more examples.", "include"),
+    ("The team is depending on you.", "depend"),
+    ("She is waiting and depending on him.", "depend"),
+    ("He was given a book.", "give"),
+    ("Walking to school, I saw a dog.", "walk"),
+    ("Going on vacation every week?", "go"),
+    ("Stand-up comedy, originating in the United States, has gained global appeal, including in China.", "originate"),
+    ("I am considering his offer.", "consider"),
+    ("They are following my instructions.", "follow"),
+])
+def test_true_verbs_with_objects_auxiliaries_or_pp_are_counted(sentence, lemma):
+    result = analyze_english_question_content(sentence)
+    assert (lemma, "VERB") in {(w.lemma, w.pos) for w in result.word_occurrences}
