@@ -79,7 +79,7 @@ it('同形多词性须选择，搭配按键查询，无结果时显示提示', a
 })
 
 const counts = { paper_count: 2, question_count: 3, total_count: 7, tested_count: 2 }
-const word = { ...counts, curriculum_level: 'primary', derived_from: null, lemma: 'go', pos: 'VERB', surface_forms: ['go', 'went', 'goes'] }
+const word = { ...counts, curriculum_level: 'primary', headword: 'go', derived_count: 1, members: ['go', 'going'] }
 const collocation = { ...counts, collocation_key: 'accord to', display: 'according to', category: 'prep_phrase', gloss: '根据' }
 
 function rankingHandlers() {
@@ -99,11 +99,11 @@ function rankingHandlers() {
       const empty = url.searchParams.get('prefix') === 'zzz'
       const exclude = url.searchParams.get('exclude_level')
       const filteredWord = exclude === 'junior'
-        ? { ...word, lemma: 'astrophotometry', surface_forms: ['astrophotometry'], curriculum_level: 'unlisted' }
+        ? { ...word, headword: 'astrophotometry', members: ['astrophotometry'], derived_count: 0, curriculum_level: 'unlisted' }
         : exclude === 'primary'
-          ? { ...word, lemma: 'researcher', surface_forms: ['researcher', 'researchers'], curriculum_level: 'junior', derived_from: 'research' } : word
+          ? { ...word, headword: 'research', members: ['research', 'researcher'], curriculum_level: 'junior' } : word
       return HttpResponse.json({
-        items: empty ? [] : [params.resource === 'words' ? filteredWord : collocation],
+        items: empty ? [] : [params.resource === 'families' ? filteredWord : collocation],
         excluded_count: exclude === 'junior' ? 2496 : exclude === 'primary' ? 788 : 0,
         total: empty ? 0 : 32, page_size: 20, page: Number(url.searchParams.get('page')),
       })
@@ -112,11 +112,11 @@ function rankingHandlers() {
   return requests
 }
 
-it('默认按卷数展示词频，切换筛选后跳到对应词性例句并保留原页', async () => {
+it('默认按卷数展示词族，详情链接只携带统计范围', async () => {
   const requests = rankingHandlers()
   const user = userEvent.setup()
   render(<EnglishVocabularyPage />)
-  expect(await screen.findByText('go, went, goes')).toBeVisible()
+  expect(await screen.findByText('go · going')).toBeVisible()
   expect(await screen.findByText('168')).toBeVisible()
   expect(screen.getByText('汉译英、作文不计入')).toBeVisible()
   expect(requests[0].searchParams.get('sort_by')).toBe('papers')
@@ -131,12 +131,10 @@ it('默认按卷数展示词频，切换筛选后跳到对应词性例句并保�
   expect(Object.fromEntries(requests.at(-1)!.searchParams)).toMatchObject({
     pos: 'VERB', year_from: '2024', year_to: '2025', english_question_kind: 'cloze', tested_only: 'true', sort_by: 'tested', page: '2',
   })
-  await user.click(screen.getByText('go, went, goes'))
-  await screen.findByRole('link', { name: /查看题目/ })
-  expect(Object.fromEntries(requests.at(-1)!.searchParams)).toMatchObject({ lemma: 'go', pos: 'VERB' })
-  await user.click(screen.getByRole('button', { name: '词频词典' }))
-  expect(screen.getByText('21')).toBeVisible()
-  expect(screen.getByLabelText('词性')).toHaveValue('VERB')
+  expect(requests[0].pathname).toBe('/api/v1/english-vocabulary/families')
+  expect(screen.getByRole('link', { name: 'go' })).toHaveAttribute('href',
+    '/english-vocabulary/words/go?year_from=2024&year_to=2025&english_question_kind=cloze&tested_only=true')
+  expect(screen.getByText('派生词数')).toBeVisible()
   await user.type(screen.getByLabelText('前缀搜索'), 'zzz')
   expect(await screen.findByText('当前筛选条件下没有词条。')).toBeVisible()
   expect(requests.at(-1)!.searchParams.get('page')).toBe('1')
@@ -146,7 +144,7 @@ it('搭配默认全部，按类别与分级导出，展示写法点击后按键�
   const requests = rankingHandlers()
   const user = userEvent.setup()
   render(<EnglishVocabularyPage />)
-  await screen.findByText('go, went, goes')
+  await screen.findByText('go · going')
   await user.click(screen.getByRole('button', { name: '固定搭配' }))
   expect(await screen.findByText('根据')).toBeVisible()
   expect(requests.at(-1)!.searchParams.get('include')).toBe('all')
@@ -175,7 +173,7 @@ it('仅单词按课标排除并同步导出，切换搭配不带单词筛选', a
   const user = userEvent.setup()
   render(<EnglishVocabularyPage />)
   expect(await screen.findByRole('cell', { name: '小学' })).toBeVisible()
-  expect(screen.getByText(/派生词随词根一起排除/)).toBeVisible()
+  expect(screen.getByText(/按词头等级排除整族/)).toBeVisible()
   const filter = screen.getByLabelText('排除基础词汇')
   expect(filter).toHaveValue('none')
   await user.click(screen.getByRole('button', { name: '下一页' }))
@@ -183,16 +181,17 @@ it('仅单词按课标排除并同步导出，切换搭配不带单词筛选', a
   await user.selectOptions(filter, 'primary')
   expect(await screen.findByText(/已排除 788 条/)).toBeVisible()
   expect(requests.at(-1)!.searchParams.get('page')).toBe('1')
-  expect(screen.getByRole('cell', { name: '初中（派生自 research）' })).toBeVisible()
+  expect(screen.getByRole('cell', { name: '初中' })).toBeVisible()
   await user.selectOptions(filter, 'junior')
   expect(await screen.findByText(/已排除 2,496 条/)).toBeVisible()
-  expect(screen.queryByText(/派生自 research/)).not.toBeInTheDocument()
+  expect(screen.queryByText(/research · researcher/)).not.toBeInTheDocument()
   expect(screen.getByRole('cell', { name: '未收录' })).toBeVisible()
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
   const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:words')
   try {
     await user.click(screen.getByRole('button', { name: '导出 CSV' }))
     await waitFor(() => expect(click).toHaveBeenCalled())
+    expect(requests.at(-1)!.pathname).toBe('/api/v1/english-vocabulary/families')
     expect(Object.fromEntries(requests.at(-1)!.searchParams)).toMatchObject({ format: 'csv', exclude_level: 'junior' })
   } finally {
     click.mockRestore()

@@ -91,7 +91,7 @@ export type Frequency = {
 }
 
 export type RankingRow = Frequency & (
-  { lemma: string; curriculum_level: CurriculumLevel; derived_from: string | null; pos: NonNullable<Candidate['pos']>; surface_forms: string[] }
+  { headword: string; curriculum_level: CurriculumLevel; derived_count: number; members: string[] }
   | { collocation_key: string; display: string; category: string; gloss: string }
 )
 
@@ -106,14 +106,18 @@ function rankingParams(kind: DictionaryKind, filters: RankingFilters) {
 
 export type RankingPage = PaginatedResponse<RankingRow> & { excluded_count?: number }
 
+function rankingPath(kind: DictionaryKind) {
+  return '/english-vocabulary/' + (kind === 'words' ? 'families' : kind)
+}
+
 export function getRanking(kind: DictionaryKind, filters: RankingFilters, signal: AbortSignal) {
-  return api.get<RankingPage>('/english-vocabulary/' + kind, {
+  return api.get<RankingPage>(rankingPath(kind), {
     params: rankingParams(kind, filters), signal,
   })
 }
 
 export async function exportRanking(kind: DictionaryKind, filters: RankingFilters) {
-  const { data } = await api.get<Blob>('/english-vocabulary/' + kind, {
+  const { data } = await api.get<Blob>(rankingPath(kind), {
     params: { ...rankingParams(kind, filters), format: 'csv' }, responseType: 'blob',
   })
   downloadCsv(data, kind === 'words' ? '英语词族词频.csv' : '英语固定搭配词频.csv')
