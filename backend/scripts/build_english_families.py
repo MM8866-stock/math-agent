@@ -243,8 +243,13 @@ def compile_families(words, edges):
         options = edges[word]
         valid = []
         for root in sorted(options):
+            head = links.get(root, {}).get("head", root)
             if (word, root) in BLOCKED:
                 excluded[word + " ← " + root] = BLOCKED[word, root]
+            elif (word, head) in BLOCKED:
+                excluded[word + " ← " + root] = (
+                    f"经 {root} 将归到 {head}，" + BLOCKED[word, head]
+                )
             elif links.get(root, {}).get("depth") == 2:
                 capped.setdefault(word, []).append(root)
             else:
@@ -345,9 +350,9 @@ def residuals(words, frequencies, observed, edges, links, report):
             w, r = pair
             if links.get(w, {}).get("root") == r:
                 continue
-            if (w, r) in BLOCKED:
+            if (key := f"{w} ← {r}") in report["excluded"]:
                 reason = "显式剔除"
-                conclusion = BLOCKED[w, r]
+                conclusion = report["excluded"][key]
             elif r in report["capped"].get(w, []):
                 reason = "超过两层"
                 conclusion = "保留词典关系，第三层不归并"

@@ -338,3 +338,18 @@ def test_benchmark_and_required_family_roots():
     assert links["natural"]["evidence"]["wiktionary"][0] == "surf:suf"
     assert links["psychologist"]["evidence"]["wiktionary"][0] == "ety:af"
     assert links["scientific"]["evidence"]["wiktionary"][0] == "derived"
+
+
+def test_blocked_head_cannot_be_reached_via_intermediate():
+    edges = {
+        "emergency": {"emergent": {"wordnet": ("derivation", "-ency")}},
+        "emergent": {"emerge": {"wordnet": ("derivation", "-ent")}},
+    }
+    links, report = compile_families({"emerge", "emergent", "emergency"}, edges)
+    assert "emergency" not in links
+    assert "emerge" in report["excluded"]["emergency ← emergent"]
+    from scripts.build_english_families import BLOCKED
+
+    for word, link in family_index()[0].items():
+        assert (word, link["root"]) not in BLOCKED
+        assert (word, link["head"]) not in BLOCKED

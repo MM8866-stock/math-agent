@@ -12736,14 +12736,6 @@
       "source": "oewn-grade__2.31.03..",
       "target": "oewn-grader__1.18.00.."
     },
-    "gradual": {
-      "root": "grade",
-      "level": "junior",
-      "affix": "-ual",
-      "relation": "derivation",
-      "source": "oewn-grade__1.07.01..",
-      "target": "oewn-gradual__3.00.02.."
-    },
     "graduation": {
       "root": "graduate",
       "level": "junior",

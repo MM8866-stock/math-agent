@@ -12256,13 +12256,13 @@
     "evidence": {
       "wordnet": [
         "derivation",
-        "-tical",
-        "oewn-crisis__1.11.00..",
-        "oewn-critical__5.00.00.crucial.00"
+        "-al",
+        "oewn-critic__1.18.00..",
+        "oewn-critical__3.01.00.."
       ]
     },
-    "head": "crisis",
-    "root": "crisis"
+    "head": "critic",
+    "root": "critic"
   },
   "criticality": {
     "depth": 2,
@@ -12278,7 +12278,7 @@
         "oewn-criticality__1.26.00.."
       ]
     },
-    "head": "crisis",
+    "head": "critic",
     "root": "critical"
   },
   "critically": {
@@ -12295,7 +12295,7 @@
         "oewn-critical__3.00.02.."
       ]
     },
-    "head": "crisis",
+    "head": "critic",
     "root": "critical"
   },
   "criticise": {
@@ -18647,23 +18647,6 @@
     "head": "emerge",
     "root": "emergent"
   },
-  "emergency": {
-    "depth": 2,
-    "evidence": {
-      "wiktionary": [
-        "suffix",
-        "-ency"
-      ],
-      "wordnet": [
-        "derivation",
-        "-ency",
-        "oewn-emergency__1.11.00..",
-        "oewn-emergent__5.00.00.sudden.00"
-      ]
-    },
-    "head": "emerge",
-    "root": "emergent"
-  },
   "emergent": {
     "depth": 1,
     "evidence": {
@@ -20338,19 +20321,8 @@
     "head": "evaporate",
     "root": "evaporate"
   },
-  "eventual": {
-    "depth": 1,
-    "evidence": {
-      "wiktionary": [
-        "af",
-        "-ual"
-      ]
-    },
-    "head": "event",
-    "root": "event"
-  },
   "eventually": {
-    "depth": 2,
+    "depth": 1,
     "evidence": {
       "wiktionary": [
         "derived",
@@ -20363,7 +20335,7 @@
         "oewn-eventual__5.00.00.ultimate.00"
       ]
     },
-    "head": "event",
+    "head": "eventual",
     "root": "eventual"
   },
   "evidence": {
@@ -25530,21 +25502,8 @@
     "head": "grade",
     "root": "grade"
   },
-  "gradual": {
-    "depth": 1,
-    "evidence": {
-      "wordnet": [
-        "derivation",
-        "-ual",
-        "oewn-grade__1.07.01..",
-        "oewn-gradual__3.00.02.."
-      ]
-    },
-    "head": "grade",
-    "root": "grade"
-  },
   "gradually": {
-    "depth": 2,
+    "depth": 1,
     "evidence": {
       "wiktionary": [
         "ety:af",
@@ -25557,7 +25516,7 @@
         "oewn-gradual__3.00.01.."
       ]
     },
-    "head": "grade",
+    "head": "gradual",
     "root": "gradual"
   },
   "graduation": {
@@ -42470,19 +42429,6 @@
     },
     "head": "partner",
     "root": "partner"
-  },
-  "passage": {
-    "depth": 1,
-    "evidence": {
-      "wordnet": [
-        "derivation",
-        "-age",
-        "oewn-pass__2.38.01..",
-        "oewn-passage__1.11.00.."
-      ]
-    },
-    "head": "pass",
-    "root": "pass"
   },
   "passing": {
     "depth": 1,
