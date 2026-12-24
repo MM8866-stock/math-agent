@@ -2,6 +2,7 @@
 
 import csv
 import io
+import json
 
 import pytest
 from sqlalchemy import select
@@ -100,9 +101,7 @@ async def test_family_scope_and_exports(client, sync_session_factory):
             )
         ):
             row.collocation_key = row.display = (
-                "be dependent on"
-                if row.segment_role == "option"
-                else "codependentx on"
+                "be dependent on" if row.segment_role == "option" else "codependentx on"
             )
         db.commit()
     page = await get(client, "families", pos="ADJ", prefix="dependent", page_size=1)
@@ -178,3 +177,45 @@ async def test_family_auth(unauthenticated_client):
                 f"{BASE}/{path}", headers={"Authorization": "Bearer invalid"}
             )
         ).status_code == 401
+
+
+def test_compiled_forest_invariants_and_grade_fallback():
+    from app.services.questions.english_curriculum import curriculum_level
+    from app.services.questions.english_families import family_level, excluded_heads
+
+    links, groups, _ = family_index()
+    for lemma, link in links.items():
+        assert link["head"] not in links
+        assert lemma in groups[link["head"]]
+        assert link["evidence"] and link["depth"] in (1, 2)
+        if link["depth"] == 2:
+            assert links[link["root"]]["root"] == link["head"]
+        else:
+            assert link["head"] == link["root"]
+    assert curriculum_level("compute") == "unlisted"
+    assert family_level("compute") == "primary"
+    assert "compute" in excluded_heads("primary")
+    assert family_level("differ") == "senior_elective"
+    assert "differ" not in excluded_heads("junior")
+    assert not {"feed", "letter", "offer", "tender"} & links.keys()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("ranked")
+async def test_single_member_families_equal_cli_and_page_order(client, capsys):
+    from app import cli
+
+    assert cli.main(["top-english-vocabulary", "--sort-by", "papers", "--json"]) == 0
+    words = json.loads(capsys.readouterr().out)["items"]
+    for page, word in enumerate(words, 1):
+        result = await get(client, "families", page_size=1, page=page)
+        (family,) = result["items"]
+        assert family["headword"] == word["lemma"]
+        for field in (
+            "paper_count",
+            "question_count",
+            "total_count",
+            "tested_count",
+            "curriculum_level",
+        ):
+            assert family[field] == word[field]
