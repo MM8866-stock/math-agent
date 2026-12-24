@@ -146,7 +146,7 @@ class _SessionState(BaseModel):
     authenticated_at: AwareDatetime | None = None
     refreshed_at: AwareDatetime | None = None
     cookie_mtime: int
-    cookie_version: tuple[int, int, int, int, int] | None = None
+    cookie_version: tuple[int, int, int, int] | None = None
     reason: ProbeReason | None = None
     auth_expires_at: AwareDatetime | None = None
     renew_attempted_at: AwareDatetime | None = None
@@ -610,12 +610,17 @@ def required_student_cookie_jar(user_id: uuid.UUID | None) -> ZjwCookieJar | Non
         return None
     try:
         with _open_directory(path) as directory:
-            # 巡检持锁跨越网络请求。只读方复用已发布的快照，轮换期间最多重读一次。
+            # 巡检持锁跨越网络请求，并先写 Cookie 再写核验结果。版本不一致时等会话锁释放
+            # （其他任务正在检测或续登写入）后重读一次，不把写入间隙当作“尚未核验”。
             for attempt in range(2):
                 try:
                     state = _load_state(path.name, directory)
                     raw, version = read_private_file(path.name, dir_fd=directory)
                     if attempt == 0 and not _matches_cookie(state, version):
+                        deadline = time.monotonic() + _TOTAL_TIMEOUT + 1
+                        while (_is_named_lock_held(directory, f"{path.name}.lock")
+                               and time.monotonic() < deadline):
+                            time.sleep(0.1)
                         continue
                     if state != _load_state(path.name, directory):
                         continue

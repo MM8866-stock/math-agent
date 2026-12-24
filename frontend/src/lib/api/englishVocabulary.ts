@@ -59,7 +59,11 @@ export interface RankingScope {
   english_question_kind: string
 }
 
+export type ExcludeLevel = 'none' | 'primary' | 'junior'
+export type CurriculumLevel = 'primary' | 'junior' | 'senior_required' | 'senior_elective' | 'unlisted'
+
 export interface RankingFilters extends RankingScope {
+  exclude_level: ExcludeLevel
   sort_by: string
   prefix: string
   tested_only: boolean
@@ -70,6 +74,7 @@ export interface RankingFilters extends RankingScope {
 }
 
 export interface RankingSummary {
+  excluded_count: number
   paper_count: number
   question_count: number
   analyzer_version: number
@@ -78,13 +83,15 @@ export interface RankingSummary {
   categories: Record<string, string>
 }
 
-export type RankingRow = {
+export type Frequency = {
   paper_count: number
   question_count: number
   total_count: number
   tested_count: number
-} & (
-  { lemma: string; pos: NonNullable<Candidate['pos']>; surface_forms: string[] }
+}
+
+export type RankingRow = Frequency & (
+  { headword: string; curriculum_level: CurriculumLevel; derived_count: number; members: string[] }
   | { collocation_key: string; display: string; category: string; gloss: string }
 )
 
@@ -93,27 +100,62 @@ export function getScope(scope: RankingScope, signal: AbortSignal) {
 }
 
 function rankingParams(kind: DictionaryKind, filters: RankingFilters) {
-  const { pos, category, include, ...common } = filters
-  return definedParams({ ...common, ...(kind === 'words' ? { pos } : { category, include }) })
+  const { pos, category, include, exclude_level, ...common } = filters
+  return definedParams({ ...common, ...(kind === 'words' ? { pos, exclude_level } : { category, include }) })
+}
+
+export type RankingPage = PaginatedResponse<RankingRow> & { excluded_count?: number }
+
+function rankingPath(kind: DictionaryKind) {
+  return '/english-vocabulary/' + (kind === 'words' ? 'families' : kind)
 }
 
 export function getRanking(kind: DictionaryKind, filters: RankingFilters, signal: AbortSignal) {
-  return api.get<PaginatedResponse<RankingRow>>('/english-vocabulary/' + kind, {
+  return api.get<RankingPage>(rankingPath(kind), {
     params: rankingParams(kind, filters), signal,
   })
 }
 
 export async function exportRanking(kind: DictionaryKind, filters: RankingFilters) {
-  const { data } = await api.get<Blob>('/english-vocabulary/' + kind, {
+  const { data } = await api.get<Blob>(rankingPath(kind), {
     params: { ...rankingParams(kind, filters), format: 'csv' }, responseType: 'blob',
   })
+  downloadCsv(data, kind === 'words' ? '英语词族词频.csv' : '英语固定搭配词频.csv')
+}
+
+function downloadCsv(data: Blob, filename: string) {
   const url = URL.createObjectURL(data)
   try {
     const link = document.createElement('a')
     link.href = url
-    link.download = kind === 'words' ? '英语单词词频.csv' : '英语固定搭配词频.csv'
+    link.download = filename
     link.click()
   } finally {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
+}
+
+export type FamilyFilters = RankingScope & { tested_only: boolean; category: string }
+export type FamilyMember = Frequency & {
+  lemma: string; pos: NonNullable<Candidate['pos']>; derived_from: string | null; evidence: string[]
+  curriculum_level: CurriculumLevel; surface_forms: string[]
+}
+export type FamilyDetail = Frequency & {
+  headword: string; curriculum_level: CurriculumLevel; years: Record<string, number>
+  members: FamilyMember[]; collocations: Extract<RankingRow, { collocation_key: string }>[]
+}
+
+function familyPath(head: string) {
+  return '/english-vocabulary/families/' + encodeURIComponent(head)
+}
+
+export function getFamily(head: string, filters: FamilyFilters, signal: AbortSignal) {
+  return api.get<FamilyDetail>(familyPath(head), { params: definedParams({ ...filters }), signal })
+}
+
+export async function exportFamily(head: string, filters: FamilyFilters, table: 'members' | 'collocations') {
+  const { data } = await api.get<Blob>(familyPath(head), {
+    params: definedParams({ ...filters, export: table }), responseType: 'blob',
+  })
+  downloadCsv(data, head + (table === 'members' ? '-成员.csv' : '-搭配.csv'))
 }

@@ -5,6 +5,8 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from app.services.questions.english_curriculum import CurriculumLevel
+
 WordPos = Literal["NOUN", "VERB", "ADJ", "ADV"]
 Position = Literal["tested", "context"]
 Sort = Literal["year", "paper"]
@@ -61,6 +63,7 @@ class Examples(BaseModel):
 
 
 class RankingSummary(BaseModel):
+    excluded_count: int
     paper_count: int
     question_count: int
     analyzer_version: int
@@ -77,6 +80,8 @@ class Frequency(BaseModel):
 
 
 class WordFrequency(Frequency):
+    curriculum_level: CurriculumLevel
+    derived_from: str | None
     lemma: str
     pos: WordPos
     surface_forms: list[str]
@@ -90,6 +95,7 @@ class CollocationFrequency(Frequency):
 
 
 class WordRanking(BaseModel):
+    excluded_count: int
     items: list[WordFrequency]
     page: int
     page_size: int
@@ -101,3 +107,30 @@ class CollocationRanking(BaseModel):
     page: int
     page_size: int
     total: int
+
+
+class FamilyFrequency(Frequency):
+    headword: str
+    members: list[str]
+    derived_count: int
+    curriculum_level: CurriculumLevel
+
+
+class FamilyRanking(BaseModel):
+    items: list[FamilyFrequency]
+    page: int
+    page_size: int
+    total: int
+    excluded_count: int
+
+
+class FamilyMember(WordFrequency):
+    evidence: list[str]
+
+
+class FamilyDetail(Frequency):
+    headword: str
+    curriculum_level: CurriculumLevel
+    years: dict[int, int]
+    members: list[FamilyMember]
+    collocations: list[CollocationFrequency]

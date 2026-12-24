@@ -307,6 +307,11 @@ def _grade(row: GradeItem) -> GradeItem:
             return result
     if not row.diagnosis or not row.advice:
         return _review(row, "缺少可复核的判分说明或针对本题的建议。")
+    if row.full_score is None and row.score is None:
+        # 作业等未标分值的题按对错出结果；入档成绩前由老师补齐分值。
+        if row.status in ("incorrect", "partial") and row.error_cause is None:
+            return _review(row, "模型未给出错因，请核对后选择错因。")
+        return _model_reference_note(row)
     if row.full_score is None or row.score is None:
         return _review(row, "未能确认本题满分或得分。")
     if (
@@ -317,6 +322,10 @@ def _grade(row: GradeItem) -> GradeItem:
         return _review(row, "识别建议与分值不符。")
     if row.status in ("incorrect", "partial") and row.error_cause is None:
         return _review(row, "模型未给出错因，请核对后选择错因。")
+    return _model_reference_note(row)
+
+
+def _model_reference_note(row: GradeItem) -> GradeItem:
     if row.reference_source == "model":
         # 自行推导的参考答案即使可按字面比较，也只能作为待教师确认的建议。
         if row.answer:
@@ -351,6 +360,11 @@ def _suggestion(item: RecognizedItem, catalog: Catalog, paper: dict | None = Non
     knowledge_ids = paper["knowledge_ids"] if from_paper else list(dict.fromkeys(item.knowledge_ids))
     knowledge = paper["knowledge"] if from_paper else [catalog.knowledge[key] for key in knowledge_ids]
     pitfall_ids = list(dict.fromkeys(item.pitfall_ids))
+    if values["status"] in ("correct", "blank") and (item.error_cause or pitfall_ids):
+        # 单题判定自相矛盾只影响这一题：保留模型的错因建议，交老师复核。
+        label = "全对" if values["status"] == "correct" else "未作答"
+        values.update(status="uncertain", score=None, diagnosis=f"模型判为{label}却给出错因，判定自相矛盾，请核对。"
+                      + values["diagnosis"])
     return GradeItem.model_validate({
         **values, "source": "model", "reference": reference, "knowledge": knowledge, "knowledge_ids": knowledge_ids,
         "pitfall_ids": pitfall_ids, "pitfalls": [catalog.pitfalls[key] for key in pitfall_ids],

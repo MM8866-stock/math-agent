@@ -1,62 +1,71 @@
 'use client'
 
 import { BookOpenText, Download, Search } from 'lucide-react'
+import Link from 'next/link'
 import { useEffect, useState } from 'react'
 
 import { Pagination } from '@/components/Pagination'
 import {
   exportRanking, getRanking, getScope, type Candidate, type DictionaryKind, type RankingFilters,
-  type RankingRow, type RankingSummary,
+  type RankingSummary, type RankingPage, type ExcludeLevel,
 } from '@/lib/api/englishVocabulary'
-import type { PaginatedResponse } from '@/lib/api/types'
-import { ENGLISH_QUESTION_KIND_OPTIONS } from '@/lib/subjects'
+import { ScopeFields, levelLabels, field } from './ScopeFields'
 import { VocabularyLookup, posLabels } from './VocabularyLookup'
 
 const defaults: RankingFilters = {
   year_from: '', year_to: '', english_question_kind: '', sort_by: 'papers', prefix: '', tested_only: false,
-  pos: '', category: '', include: 'all', page: 1,
+  exclude_level: 'none', pos: '', category: '', include: 'all', page: 1,
 }
-const field = 'h-9 max-w-full rounded-lg border border-slate-200 bg-white px-2.5 text-sm'
 const tab = 'inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium aria-pressed:bg-blue-700 aria-pressed:text-white hover:bg-blue-50'
 const numberCell = 'px-3 py-3 text-right tabular-nums'
 
-function candidate(row: RankingRow): Candidate {
-  const shared = { exact: true, question_count: row.question_count }
-  return 'lemma' in row
-    ? { ...shared, kind: 'word', key: row.lemma, display: row.lemma, pos: row.pos }
-    : { ...shared, kind: 'collocation', key: row.collocation_key, display: row.display, pos: null }
+function familyHref(head: string, { year_from, year_to, english_question_kind, tested_only }: RankingFilters) {
+  const query = new URLSearchParams()
+  if (year_from) query.set('year_from', year_from)
+  if (year_to) query.set('year_to', year_to)
+  if (english_question_kind) query.set('english_question_kind', english_question_kind)
+  if (tested_only) query.set('tested_only', 'true')
+  return '/english-vocabulary/words/' + encodeURIComponent(head) + (query.size ? '?' + query : '')
 }
 
-function FrequencyTable({ words, rows, categories, onChoose }: {
+function FrequencyTable({ words, rows, categories, onChoose, filters }: {
   words: boolean
-  rows: PaginatedResponse<RankingRow>
+  rows: RankingPage
   categories: Record<string, string>
   onChoose: (term: Candidate) => void
+  filters: RankingFilters
 }) {
   return <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
     <table className="w-full min-w-[750px] text-left text-sm">
       <thead className="whitespace-nowrap bg-slate-50 text-slate-600">
         <tr>
           <th className="pl-4">排名</th>
-          <th className="px-3">{words ? '原形' : '展示写法'}</th>
-          <th className="px-3">{words ? '词性' : '类别'}</th>
-          <th className="px-3">{words ? '常见原文写法' : '中文释义'}</th>
+          <th className="px-3">{words ? '词头' : '展示写法'}</th>
+          <th className="px-3">{words ? '派生词数' : '类别'}</th>
+          {words && <th className="px-3">课标等级</th>}
+          <th className="px-3">{words ? '词族成员' : '中文释义'}</th>
           {['出现卷数', '题数', '总次数', '考查次数'].map(title => <th className={numberCell} key={title}>{title}</th>)}
         </tr>
       </thead>
       <tbody className="divide-y divide-slate-100">
         {rows.items.map((row, index) => {
-          const term = candidate(row)
-          const group = 'lemma' in row ? posLabels[row.pos] : categories[row.category] ?? row.category
-          return <tr key={term.key + ':' + group} onClick={() => onChoose(term)} className="cursor-pointer hover:bg-blue-50 focus-within:bg-blue-50">
+          const family = 'headword' in row
+          const key = family ? row.headword : row.collocation_key + ':' + row.category
+          const group = family ? row.derived_count : categories[row.category] ?? row.category
+          return <tr key={key} onClick={family ? undefined : () => onChoose({
+            kind: 'collocation', key: row.collocation_key, display: row.display, exact: true, pos: null, question_count: row.question_count,
+          })} className="relative cursor-pointer hover:bg-blue-50 focus-within:bg-blue-50">
             <td className="pl-4 tabular-nums text-slate-400">{(rows.page - 1) * rows.page_size + index + 1}</td>
             <td className="px-3 py-3">
-              <button type="button" lang="en" aria-label={'查看 ' + term.display + ' ' + group + ' 的例句'}
-                className="text-left text-base font-semibold text-blue-700 hover:underline">{term.display}</button>
+              {family ? <Link href={familyHref(row.headword, filters)} prefetch={false} lang="en"
+                className="text-base font-semibold text-blue-700 after:absolute after:inset-0 hover:underline">{row.headword}</Link>
+                : <button type="button" lang="en" aria-label={'查看 ' + row.display + ' ' + group + ' 的例句'}
+                  className="text-left text-base font-semibold text-blue-700 hover:underline">{row.display}</button>}
             </td>
             <td className="whitespace-nowrap px-3 text-slate-600">{group}</td>
+            {family && <td className="whitespace-nowrap px-3 text-slate-600">{levelLabels[row.curriculum_level]}</td>}
             <td className="max-w-xs break-words px-3 py-2 leading-6 text-slate-600">
-              {'lemma' in row ? row.surface_forms.slice(0, 5).join(', ') : row.gloss || '—'}
+              {family ? row.members.join(' · ') : row.gloss || '—'}
             </td>
             <td className={numberCell}>{row.paper_count}</td>
             <td className={numberCell}>{row.question_count}</td>
@@ -74,7 +83,7 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
   const [filters, setFilters] = useState(defaults)
   const [summary, setSummary] = useState<RankingSummary>()
   const [years, setYears] = useState<number[]>([])
-  const [rows, setRows] = useState<PaginatedResponse<RankingRow>>()
+  const [rows, setRows] = useState<RankingPage>()
   const [error, setError] = useState('')
   const [scopeError, setScopeError] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -131,6 +140,9 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
         ? <span>统计范围 · <strong>{summary.paper_count}</strong> 份试卷 · <strong>{summary.question_count}</strong> 道题 · 分析版本 {summary.versions.join('、') || summary.analyzer_version}</span>
         : <span>正在统计试卷范围…</span>}
       <span>汉译英、作文不计入</span>
+      {words && rows && filters.exclude_level !== 'none' && <span className="text-blue-700">
+        已排除 {rows.excluded_count?.toLocaleString('zh-CN')} 条基础词汇（按词族计）
+      </span>}
     </div>
     <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -139,7 +151,7 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
         <label className="flex h-9 min-w-44 flex-1 items-center gap-2 rounded-lg border border-slate-200 px-3 focus-within:border-blue-500">
           <Search size={16} className="text-slate-400" />
           <input type="search" maxLength={100} aria-label="前缀搜索" className="min-w-0 flex-1 text-sm outline-none"
-            placeholder={words ? '按原形前缀搜索' : '按搭配键或展示写法搜索'} value={prefix} onChange={e => update({ prefix: e.target.value })} />
+            placeholder={words ? '按词头或成员前缀搜索' : '按搭配键或展示写法搜索'} value={prefix} onChange={e => update({ prefix: e.target.value })} />
         </label>
         <select className={field} aria-label="排行排序" value={filters.sort_by} onChange={e => update({ sort_by: e.target.value })}>
           <option value="papers">按卷数排序</option><option value="questions">按题数排序</option>
@@ -147,9 +159,20 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
         </select>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {words ? <select aria-label="词性" className={field} value={filters.pos} onChange={e => update({ pos: e.target.value })}>
+        {words ? <>
+          <label className="inline-flex items-center gap-2 text-sm">
+            排除基础词汇
+            <select aria-label="排除基础词汇" className={field} value={filters.exclude_level}
+              onChange={e => update({ exclude_level: e.target.value as ExcludeLevel })}>
+              <option value="none">不排除</option>
+              <option value="primary">排除小学词汇</option>
+              <option value="junior">排除小学和初中词汇</option>
+            </select>
+          </label>
+          <select aria-label="词性" className={field} value={filters.pos} onChange={e => update({ pos: e.target.value })}>
           <option value="">全部词性</option>{Object.entries(posLabels).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
-        </select> : <>
+          </select>
+        </> : <>
           <select aria-label="搭配类别" className={field} value={filters.category} onChange={e => update({ category: e.target.value })}>
             <option value="">全部类别</option>{Object.entries(summary?.categories ?? {}).map(([k, title]) => <option key={k} value={k}>{title}</option>)}
           </select>
@@ -157,26 +180,15 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
             <option value="all">全部分级</option><option value="gaokao">仅高考常见</option><option value="rare">仅生僻</option><option value="ungraded">未分级</option>
           </select>
         </>}
-        <select className={field} aria-label="起始年份" value={year_from} onChange={e => update({ year_from: e.target.value })}>
-          <option value="">起始年份</option>{years.map(y => <option disabled={!!year_to && y > Number(year_to)} key={y}>{y}</option>)}
-        </select>
-        <span className="text-slate-400">至</span>
-        <select className={field} aria-label="结束年份" value={year_to} onChange={e => update({ year_to: e.target.value })}>
-          <option value="">结束年份</option>{years.map(y => <option disabled={!!year_from && y < Number(year_from)} key={y}>{y}</option>)}
-        </select>
-        <select disabled={!summary} aria-label="英语题型" className={field} value={english_question_kind} onChange={e => update({ english_question_kind: e.target.value })}>
-          <option value="">全部题型</option>
-          {ENGLISH_QUESTION_KIND_OPTIONS.filter(o => !['translation', 'guided_writing'].includes(o.value)).map(o =>
-            <option key={o.value} value={o.value}>{o.label}</option>)}
-        </select>
-        <label className="inline-flex items-center gap-2 px-2 text-sm">
-          <input type="checkbox" checked={filters.tested_only} onChange={e => update({ tested_only: e.target.checked })} />只看考查位置
-        </label>
+        <ScopeFields filters={filters} years={years} ready={!!summary} update={update} />
         <button type="button" className="text-sm text-blue-700 hover:underline" onClick={() => update(defaults)}>重置筛选</button>
       </div>
+      {words && <p className="text-xs leading-5 text-slate-500">
+        每行合并词头的各词性和最多两层派生词。词性和前缀用于筛选词族，次数仍按整族统计。按词头等级排除整族，词头未收录时取成员最低等级。
+      </p>}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <p className="text-sm text-slate-500">{rows && '共 ' + rows.total.toLocaleString('zh-CN') + ' 条 · '}点击词条查看例句。选项、词框和提示词计入考查。</p>
+      <p className="text-sm text-slate-500">{rows && '共 ' + rows.total.toLocaleString('zh-CN') + ' 条 · '}{words ? '点击词头查看成员、搭配和例句。' : '点击搭配查看例句。'}选项、词框和提示词计入考查。</p>
       <button type="button" className={field + ' inline-flex items-center gap-2 text-blue-700 disabled:opacity-50'}
         disabled={!rows?.total || exporting} onClick={download}><Download size={15} />{exporting ? '导出中…' : '导出 CSV'}</button>
     </div>
@@ -185,7 +197,7 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
     {!valid ? <p role="alert">请输入英文字母、空格、连字符或撇号。</p>
       : !rows ? !error && <p role="status" className="py-8 text-center text-slate-500">正在统计词频…</p>
         : !rows.total ? <p className="py-8 text-center">当前筛选条件下没有词条。</p> : <>
-          <FrequencyTable words={words} rows={rows} categories={summary?.categories ?? {}} onChoose={onChoose} />
+          <FrequencyTable filters={filters} words={words} rows={rows} categories={summary?.categories ?? {}} onChoose={onChoose} />
           <Pagination page={rows.page} pageSize={rows.page_size} total={rows.total} onPageChange={page => update({ page })} />
         </>}
   </section>

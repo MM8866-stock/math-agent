@@ -38,3 +38,49 @@
 - `c`：八分类归属（`phrasal_verb` / `verb_prep` / `verb_nonfinite` / `adj_prep` / `verb_noun` / `linking` / `prep_phrase` / `other`）。
 - `s`：来源数组（`["wiktionary"]`、`["ecdict"]` 或 `["ecdict", "wiktionary"]`）。
 - `z`（可选）：ECDICT 首行简明中文释义（最长 60 字符）。
+
+## 4. 英语课标最低等级表（内部教学科研使用）
+
+`curriculum_levels.json` 由下列两份本地资料编译，仅用于本项目内部教学科研，不对外分发。原始 PDF 不进版本库。本节资料不适用上文 Wiktionary 或 ECDICT 的许可。
+
+- 英国文化协会发布的《义务教育英语课程标准（2022 年版）》英文翻译版，Appendix III 的 Level 2、Level 3 及数字、月份、星期、地理名称和不规则动词附表。译本首页声明仅供教师和研究人员内部教学科研参考，不得出版、发行或用于其他商业活动。
+- 《普通高中英语课程标准（2017 年版 2020 年修订）》附录 2 词汇表。无星号、单星号、双星号分别表示义务教育、高中必修和高中选择性必修。仅取主词表，末尾国家名称参考表不重复导入。
+
+重建需安装 Poppler。在仓库根目录的 `.runtime/sources/english-curriculum/` 放置 `compulsory_2022_cnec_en.pdf` 和 `senior_high_2020_vocab.pdf`，并放入下述 `english-wordnet-2026.xml.gz`，然后在 `backend` 目录运行 `.venv/bin/python scripts/build_english_curriculum.py`。可用 `--source-dir` 和 `--output` 指定输入目录与输出文件。标准输出为 JSON 构建报告，含声明数差异、三级标星差异、高中无星号补入初中的完整清单及未解析行。未解析行非空时不覆盖原词表。
+
+`levels` 是小写词头和明示别名到最低等级的索引，`aliases` 保留变体关系，`geographical` 单独标记义教地名附表写法。多词词条整条保留。数字、月份、星期为二三级共用附表，按最低适用等级计入小学。动词变化随原形，地名附表补入初中，义教主表更低等级优先。派生映射与原表分开保存。级别仅用于单词统计展示和基础词排除，不影响搭配、识别、分级或例句记录。
+
+### 4.1 单层派生关系
+
+采用 [Open English WordNet 2026 标准版 LMF](https://github.com/globalwordnet/english-wordnet/releases/tag/2026-edition)，由 Open English Wordnet 社区基于 Princeton WordNet 发展，依据 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用。参考 McCrae、Rademaker、Bond、Rudnicka 与 Fellbaum（2019）[English WordNet 2019 – An Open-Source WordNet for English](https://aclanthology.org/2019.gwc-1.31/)。此许可仅对应 WordNet 来源，合并词表仍限内部教学科研使用。
+
+可用 `--wordnet` 指定 gzip 文件，本次 SHA-256 为 `4be64823834af267cb311995bcd46fca7a64f1c7d5b5f21c3fd747f78b861c5c`。本项目筛选词义关系并核对拼写、排除歧义项、附加课标等级。编译产物 `derivations` 保存词根、等级、词缀、关系类型及原始 source / target 词义 ID。只继承原表词头或别名，不递归扩展。构建报告列出分布、排除理由和固定种子的排除前样本。运行时只加载编译文件。
+
+## 5. 词族映射
+
+`word_families.json` 独立于课标表，收录库内原形的父节点、最终词头、深度和证据。没有父节点的原形无需存储。使用第 4.1 节的 OEWN 2026（CC BY 4.0）及第 1 节的英文 Wiktionary（英语维基词典贡献者，Tatu Ylonen / kaikki.org 经 wiktextract 抽取，CC BY-SA 4.0）。本项目筛选构词关系、核验词缀、剔除歧义并选定词头。词族映射按 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 共享，保留上述署名与修改说明。编译文件不包含课标等级或试题原文。
+
+Wiktionary 使用 [kaikki.org 英语分词性导出](https://kaikki.org/dictionary/English/) 2026-10-31 快照。原文件保存在仓库根目录下被忽略的 `.runtime/sources/english-families/`。下载路径为 `https://kaikki.org/dictionary/English/pos-{pos}/kaikki.org-dictionary-English-by-pos-{pos}.jsonl`，本地文件名和 SHA-256 如下。
+
+- `adj.jsonl` — `1ae89a3ce44605df55006f7403298e32c5a178c3c2851e7711e8094f25bb43de`
+- `adv.jsonl` — `f0294ff5cc25e63c2d1e587074803b5b5f1c0434e63aeba3f672fa956cf1c116`
+- `noun.jsonl` — `5540e77a1b19c72a05772148f74ff54d0d667388601dd4d2c91841ccc3b37a49`
+- `verb.jsonl` — `4090549f13cc5bd726fce6b72abbac9fd3770f36736b8f8e29243d34f986507c`
+
+在 backend 目录用只读连接导出当时合格正式题的原形，每行一个，再执行离线构建。下面假定已将第 4.1 节文件放到课标来源目录。标准输出为 JSON 构建报告，可重定向到临时文件。更新词族时重新构建并重启 API 以刷新缓存，无需重算单词出现表。
+
+```bash
+D=$(mktemp -d)
+PGOPTIONS='-c default_transaction_read_only=on' .venv/bin/python - > "$D/lemmas" <<'PYTHON'
+from sqlalchemy import select
+from app.database import SyncSessionLocal
+from app.models import EnglishWordOccurrence as W, Question
+from app.services.questions.english_vocabulary_store import _eligible_question_clause
+with SyncSessionLocal() as db:
+    stmt = select(W.lemma).join(Question, Question.id == W.question_id)
+    for lemma in db.scalars(stmt.where(*_eligible_question_clause()).distinct().order_by(W.lemma)):
+        print(lemma)
+PYTHON
+.venv/bin/python -m scripts.build_english_families --lemmas "$D/lemmas" \
+  --wordnet ../.runtime/sources/english-curriculum/english-wordnet-2026.xml.gz > "$D/report.json"
+```

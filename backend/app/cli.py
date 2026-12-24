@@ -114,6 +114,7 @@ def _run_top_english_vocabulary(
     limit: int,
     sort_by: str,
     as_json: bool,
+    exclude_level: str = "none",
 ) -> int:
     if limit <= 0:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "limit must be positive")
@@ -136,6 +137,7 @@ def _run_top_english_vocabulary(
             session,
             limit=limit,
             sort_by=resolved_sort,
+            exclude_level=exclude_level,
         )
         session.rollback()
 
@@ -146,6 +148,7 @@ def _run_top_english_vocabulary(
     print(
         f"analyzer_version={report['analyzer_version']} "
         f"analyzed_questions={report['analyzed_questions']} "
+        f"exclude_level={report['exclude_level']} excluded_count={report['excluded_count']} "
         f"distinct_words={report['distinct_words']} "
         f"sort_by={report['sort_by']} "
         f"limit={report['limit']}"
@@ -155,13 +158,13 @@ def _run_top_english_vocabulary(
         print("（暂无英语词汇统计记录）")
         return 0
     print(
-        f"{'#':>4}  {'LEMMA':<20} {'POS':<6} "
+        f"{'#':>4}  {'LEMMA':<20} {'POS':<6} {'LEVEL':<16} {'DERIVED_FROM':<16} "
         f"{'PAPERS':>7} {'QUESTIONS':>9} {'TOTAL':>7}  SURFACE_FORMS"
     )
     for idx, item in enumerate(items, start=1):
         surfaces = ", ".join(item["surface_forms"])
         print(
-            f"{idx:>4}  {item['lemma']:<20} {item['pos']:<6} "
+            f"{idx:>4}  {item['lemma']:<20} {item['pos']:<6} {item['curriculum_level']:<16} {item['derived_from'] or '-':<16} "
             f"{item['paper_count']:>7} {item['question_count']:>9} "
             f"{item['total_count']:>7}  {surfaces}"
         )
@@ -345,6 +348,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="排序口径：papers 按出现卷数优先，questions 按出现题数优先（默认），occurrences 按总出现次数优先。",
     )
     vocab_top.add_argument(
+        "--exclude-level", choices=("none", "primary", "junior"), default="none",
+        help="排除基础词汇：primary 小学，junior 小学和初中，none 不排除。",
+    )
+    vocab_top.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -453,6 +460,7 @@ def main(argv: list[str] | None = None) -> int:
             return _run_backfill_english_vocabulary(force=args.force)
         if args.command == "top-english-vocabulary":
             return _run_top_english_vocabulary(
+                exclude_level=args.exclude_level,
                 limit=args.limit,
                 sort_by=args.sort_by,
                 as_json=args.as_json,

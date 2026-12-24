@@ -9,6 +9,8 @@ from pathlib import Path
 
 from app.schemas.english_vocabulary import CollocationFrequency, WordFrequency
 
+from app.services.questions.english_curriculum import LEVEL_LABELS
+
 CATEGORIES = {
     "verb_prep": "动词+介词",
     "adj_prep": "形容词+介词",
@@ -55,14 +57,57 @@ def ranking_csv(
     stream = io.StringIO(newline="")
     writer = csv.writer(stream)
     labels = (
-        ["原形", "词性", "常见原文写法"] if words else ["展示写法", "类别", "中文释义"]
+        ["原形", "词性", "课标等级", "常见原文写法"]
+        if words
+        else ["展示写法", "类别", "中文释义"]
     )
     writer.writerow([*labels, "出现卷数", "题数", "总次数", "考查次数"])
     for row in items:
         if isinstance(row, WordFrequency):
-            cells = [row.lemma, _POS[row.pos], ", ".join(row.surface_forms[:5])]
+            cells = [
+                row.lemma,
+                _POS[row.pos],
+                LEVEL_LABELS[row.curriculum_level]
+                + (f"（派生自 {row.derived_from}）" if row.derived_from else ""),
+                ", ".join(row.surface_forms[:5]),
+            ]
         else:
             cells = [row.display, CATEGORIES[row.category], row.gloss]
+        writer.writerow(
+            [
+                *map(_safe_cell, cells),
+                row.paper_count,
+                row.question_count,
+                row.total_count,
+                row.tested_count,
+            ]
+        )
+    return stream.getvalue().encode("utf-8-sig")
+
+
+def family_csv(items, *, members: bool) -> bytes:
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    labels = (
+        ["原形", "词性", "派生自", "依据", "课标等级", "原文写法"]
+        if members
+        else ["词头", "派生词数", "课标等级", "词族成员"]
+    )
+    writer.writerow([*labels, "出现卷数", "题数", "总次数", "考查次数"])
+    for row in items:
+        level = LEVEL_LABELS[row.curriculum_level]
+        cells = (
+            [
+                row.lemma,
+                _POS[row.pos],
+                row.derived_from or "",
+                ", ".join(row.evidence),
+                level,
+                ", ".join(row.surface_forms),
+            ]
+            if members
+            else [row.headword, str(row.derived_count), level, ", ".join(row.members)]
+        )
         writer.writerow(
             [
                 *map(_safe_cell, cells),

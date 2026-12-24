@@ -81,10 +81,15 @@ def test_strict_model_output_and_page_bounds():
     for data in (payload([]), payload([ITEM, ITEM]), payload([ITEM], "length"),
                  payload([{**ITEM, "score": 5}]), payload([{**ITEM, "source": "manual"}]),
                  payload([{**ITEM, "score": True}]), payload([{**ITEM, "page": 2}]),
-                 payload([{**ITEM, "knowledge": ["分数加法"]}]), payload([{**ITEM, "error_cause": "calculation"}]),
+                 payload([{**ITEM, "knowledge": ["分数加法"]}]),
                  payload([{**WRONG, "error_cause": "careless"}])):
         with pytest.raises(BusinessError):
             _parse_response(data, [], 1, CATALOG)
+    # 待复核的题可以带模型建议的错因，交老师参考，不拒收整份。
+    unsure = {**WRONG, "score": None, "status": "uncertain"}
+    assert _parse_response(payload([unsure]), [], 1, CATALOG) == [unsure]
+    kept, = grade_items([], [unsure], 1, CATALOG)
+    assert (kept.source, kept.error_cause, kept.pitfalls) == ("review", "calculation", ["符号错误"])
     for outside in ({"knowledge_ids": ["hs.unknown"]}, {"pitfall_ids": ["hs.pitfalls.unknown"]}):
         with pytest.raises(BusinessError, match="知识目录之外"):
             _parse_response(payload([{**WRONG, **outside}]), [], 1, CATALOG)
@@ -154,3 +159,36 @@ async def test_vision_calls_only_primary_without_internal_metadata(monkeypatch):
     assert not kwargs["context"].allow_fallback
     assert "internal-only" not in str(kwargs["messages"])
     assert "hs.pitfalls.sign" in str(kwargs["messages"]) and "error_cause" in str(kwargs["messages"])
+
+
+def test_unscored_homework_keeps_judgment_without_points():
+    """作业通常不标分值：只要判定自洽，按对错出结果，不交复核；有分无满分仍交复核。"""
+    unscored = [
+        {**ITEM, "number": "1", "full_score": None, "score": None},
+        {**WRONG, "number": "2", "full_score": None, "score": None},
+        {**WRONG, "number": "3", "full_score": None, "score": None, "status": "partial"},
+        {**ITEM, "number": "4", "full_score": None, "score": None, "answer": None, "status": "blank",
+         "diagnosis": "未作答", "advice": "补做"},
+    ]
+    rows = grade_items([], unscored, 1, CATALOG)
+    assert [(row.source, row.status, row.score) for row in rows] == [
+        ("model", "correct", None), ("model", "incorrect", None), ("model", "partial", None), ("model", "blank", None)]
+    conflicting, = grade_items([], [{**WRONG, "full_score": None, "score": 0}], 1, CATALOG)
+    assert conflicting.source == "review"
+    nocause, = grade_items([], [{**WRONG, "full_score": None, "score": None, "error_cause": None,
+                                 "pitfall_ids": []}], 1, CATALOG)
+    assert nocause.source == "review"
+
+
+def test_cause_on_correct_or_blank_sends_only_that_item_to_review():
+    """判对或空白却附错因，是单题自相矛盾：该题交复核，其余题照常出结果，不整份拒收。"""
+    def payload(records):
+        return {"choices": [{"message": {"content": json.dumps({"items": records})}, "finish_reason": "stop"}]}
+
+    blank = {**ITEM, "number": "3", "answer": None, "score": 0, "status": "blank", "diagnosis": "未作答",
+             "advice": "补做", "pitfall_ids": ["hs.pitfalls.sign"]}
+    records = [{**ITEM, "error_cause": "calculation"}, {**WRONG, "number": "2"}, blank]
+    rows = grade_items([], _parse_response(payload(records), [], 1, CATALOG), 1, CATALOG)
+    assert [(row.number, row.source, row.status) for row in rows] == [
+        ("1", "review", "uncertain"), ("2", "model", "incorrect"), ("3", "review", "uncertain")]
+    assert "错因" in rows[0].diagnosis and rows[2].pitfalls == ["符号错误"]

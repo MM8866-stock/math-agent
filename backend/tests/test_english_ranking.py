@@ -241,3 +241,115 @@ async def test_auth(unauthenticated_client):
             f"{BASE}/{path}", headers={"Authorization": "Bearer invalid"}
         )
         assert response.status_code == 401
+
+
+async def test_curriculum_filter_cli_summary_and_csv(client, ranked, capsys):
+    expected = {"depend": "junior", "rely": "senior_elective", "year": "primary"}
+    for level, keep in (
+        ("none", ["depend", "rely", "year"]),
+        ("primary", ["depend", "rely"]),
+        ("junior", ["rely"]),
+    ):
+        result = await get(client, "words", exclude_level=level)
+        assert [r["lemma"] for r in result["items"]] == keep
+        assert [r["curriculum_level"] for r in result["items"]] == [
+            expected[k] for k in keep
+        ]
+        summary = await get(client, "summary", exclude_level=level)
+        assert result["excluded_count"] == summary["excluded_count"] == 3 - len(keep)
+        assert (
+            cli.main(
+                [
+                    "top-english-vocabulary",
+                    "--exclude-level",
+                    level,
+                    "--sort-by",
+                    "papers",
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        report = json.loads(capsys.readouterr().out)
+        assert report["items"] == result["items"]
+        assert report["excluded_count"] == result["excluded_count"]
+    assert (await get(client, "words"))["total"] == 3
+    assert (await get(client, "words", exclude_level="junior", page_size=1))["items"][
+        0
+    ]["lemma"] == "rely"
+    for route in ("words", "summary"):
+        filtered = await get(
+            client,
+            route,
+            exclude_level="junior",
+            prefix="de",
+            pos="VERB",
+            tested_only=True,
+        )
+        assert filtered["excluded_count"] == 1
+        if route == "words":
+            assert filtered["total"] == 0
+        assert (
+            await client.get(f"{BASE}/{route}?exclude_level=bad")
+        ).status_code == 422
+    assert (
+        await client.get(f"{BASE}/collocations?exclude_level=primary")
+    ).status_code == 422
+    csv_result = await client.get(f"{BASE}/words?format=csv&exclude_level=junior")
+    header, entry = list(
+        csv.reader(io.StringIO(csv_result.content.decode("utf-8-sig")))
+    )
+    assert header[2] == "课标等级" and entry[:3] == ["rely", "动词", "高中选修"]
+
+
+async def test_derived_word_levels_and_export(
+    client, ranked, capsys, sync_session_factory
+):
+    with sync_session_factory() as db:
+        q = _create_english_question(db, stem_text="Researchers work happily.")
+        loc = dict(question_id=q.id, sentence_index=0, segment_role="passage")
+        db.add(EnglishQuestionSentence(**loc, text=q.stem_text))
+        db.flush()
+        for lemma, pos, start, end in (
+            ("researcher", "NOUN", 0, 11),
+            ("happily", "ADV", 17, 24),
+        ):
+            db.add(
+                EnglishWordOccurrence(
+                    **loc,
+                    lemma=lemma,
+                    pos=pos,
+                    surface=q.stem_text[start:end].lower(),
+                    char_start=start,
+                    char_end=end,
+                )
+            )
+        db.commit()
+    for level, removed in (("none", 0), ("primary", 2), ("junior", 4)):
+        result = await get(client, "words", exclude_level=level)
+        assert result["excluded_count"] == removed
+        assert (await get(client, "summary", exclude_level=level))[
+            "excluded_count"
+        ] == removed
+        assert (
+            cli.main(
+                [
+                    "top-english-vocabulary",
+                    "--sort-by",
+                    "papers",
+                    "--exclude-level",
+                    level,
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        assert json.loads(capsys.readouterr().out)["items"] == result["items"]
+        mapped = {r["lemma"]: r["derived_from"] for r in result["items"]}
+        assert ("happily" in mapped) == (level == "none")
+        assert ("researcher" in mapped) == (level != "junior")
+        if level != "junior":
+            assert mapped["researcher"] == "research"
+    response = await client.get(f"{BASE}/words?format=csv&prefix=research")
+    _, entry = list(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
+    assert entry[2] == "初中（派生自 research）"

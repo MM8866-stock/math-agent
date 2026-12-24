@@ -9,7 +9,7 @@ import hashlib
 from typing import Literal
 import uuid
 
-from sqlalchemy import and_, case, delete, event, func, or_, select
+from sqlalchemy import ARRAY, Text, literal, and_, case, delete, event, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction, aliased
@@ -26,6 +26,7 @@ from app.models.english_vocabulary import (
 from app.models.paper import Paper
 from app.models.paper_question import PaperQuestion
 from app.models.question import Question
+from app.services.questions.english_curriculum import ExcludeLevel, curriculum_entry, excluded_lemmas
 from app.services.questions.english_vocabulary import (
     ANALYZER_VERSION,
     EXCLUDED_ENGLISH_VOCABULARY_KINDS,
@@ -416,7 +417,19 @@ def _scope(filters: RankingFilters):
     return stmt.subquery("scope")
 
 
-def vocabulary_summary(db: Session, filters: RankingFilters = RankingFilters()):
+def _basic_words(level: ExcludeLevel):
+    # 一个绑定数组供 PostgreSQL 作半连接，不为数千个别名分别生成占位符。
+    return select(func.unnest(literal(list(excluded_lemmas(level)), type_=ARRAY(Text))))
+
+
+def vocabulary_summary(
+    db: Session,
+    filters: RankingFilters = RankingFilters(),
+    *,
+    exclude_level: ExcludeLevel = "none",
+    pos: str | None = None,
+):
+
     scope = _scope(filters)
     state = EnglishQuestionVocabularyState
     papers, questions, years, versions = db.execute(
@@ -429,13 +442,49 @@ def vocabulary_summary(db: Session, filters: RankingFilters = RankingFilters()):
         .select_from(scope)
         .join(state, state.question_id == scope.c.qid)
     ).one()
+    excluded_count = 0
+    if exclude_level != "none":
+        word = EnglishWordOccurrence
+        removed = (
+            select(word.lemma, word.pos)
+            .distinct()
+            .join(scope, scope.c.qid == word.question_id)
+            .where(word.lemma.in_(_basic_words(exclude_level)))
+        )
+        if pos:
+            removed = removed.where(word.pos == pos)
+        if filters.prefix:
+            removed = removed.where(
+                word.lemma.startswith(filters.prefix, autoescape=True)
+            )
+        if filters.tested_only:
+            removed = removed.where(word.segment_role.in_(TESTED_ROLES))
+        excluded_count = db.scalar(select(func.count()).select_from(removed.subquery()))
     return {
+        "excluded_count": excluded_count,
         "paper_count": papers,
         "question_count": questions,
         "years": sorted((y for y in years or [] if y is not None), reverse=True),
         "versions": sorted(versions or []),
         "analyzer_version": ANALYZER_VERSION,
     }
+
+
+def frequency_order(c, sort_by: TopWordsSortBy):
+    primary = {
+        "papers": c.paper_count,
+        "questions": c.question_count,
+        "occurrences": c.total_count,
+        "tested": c.tested_count,
+    }[sort_by]
+    return [
+        primary,
+        *(
+            x
+            for x in (c.question_count, c.paper_count, c.total_count)
+            if x is not primary
+        ),
+    ]
 
 
 def _ranking(
@@ -448,19 +497,31 @@ def _ranking(
     offset: int,
     group: str | None,
     include: str,
+    exclude_level: ExcludeLevel = "none",
+    family: tuple[str, ...] | None = None,
 ):
     scope = _scope(filters)
     occ = EnglishWordOccurrence if words else EnglishCollocationOccurrence
     clauses = []
+    if family:
+        clauses.append(
+            occ.lemma.in_(family)
+            if words
+            else func.string_to_array(occ.collocation_key, " ").bool_op("&&")(
+                literal(list(family), type_=ARRAY(Text))
+            )
+        )
+    if words and exclude_level != "none":
+        clauses.append(occ.lemma.not_in(_basic_words(exclude_level)))
     if group:
         clauses.append((occ.pos if words else occ.category) == group)
     if filters.tested_only:
         clauses.append(occ.segment_role.in_(TESTED_ROLES))
-    if words and filters.prefix:
-        # 将前缀限制为一次索引扫描，避免每道题都重复构造同一份位图。
-        matched = select(occ).where(
-            *clauses, occ.lemma.startswith(filters.prefix, autoescape=True)
-        )
+    if words and (filters.prefix or family):
+        # 让词族或前缀匹配只扫描一次索引，避免每道题都重复构造同一份位图。
+        matched = select(occ).where(*clauses)
+        if filters.prefix:
+            matched = matched.where(occ.lemma.startswith(filters.prefix, autoescape=True))
         clauses = []
         occ = aliased(occ, matched.cte("matched").prefix_with("MATERIALIZED"))
     if words:
@@ -504,7 +565,7 @@ def _ranking(
     c = stats.c
     ungraded = 0
     query = select(stats, func.count().over().label("matches"))
-    if not words:
+    if not words and not family:
         grade = EnglishCollocationGrade
         graded = and_(
             grade.collocation_key == c.collocation_key,
@@ -527,20 +588,7 @@ def _ranking(
         if words
         else (c.display, c.collocation_key, c.category)
     )
-    primary = {
-        "papers": c.paper_count,
-        "questions": c.question_count,
-        "occurrences": c.total_count,
-        "tested": c.tested_count,
-    }[sort_by]
-    order = [
-        primary,
-        *(
-            x
-            for x in (c.question_count, c.paper_count, c.total_count)
-            if x is not primary
-        ),
-    ]
+    order = frequency_order(c, sort_by)
     rows = (
         db.execute(
             query.order_by(*(x.desc() for x in order), *ties)
@@ -558,18 +606,28 @@ def _ranking(
         item = dict(row)
         item.pop("matches")
         if words:
+            item["curriculum_level"], item["derived_from"] = curriculum_entry(item["lemma"])
             counts = Counter(item.pop("forms"))
             item["surface_forms"] = sorted(counts, key=lambda x: (-counts[x], x))
         items.append(item)
+    if family:
+        return items
+    summary = vocabulary_summary(
+        db, filters, exclude_level=exclude_level, pos=group if words else None
+    )
     result = {
         "analyzer_version": ANALYZER_VERSION,
-        "analyzed_questions": vocabulary_summary(db, filters)["question_count"],
+        "analyzed_questions": summary["question_count"],
         "sort_by": sort_by,
         "limit": limit,
         "items": items,
     }
     if words:
-        result["distinct_words"] = total
+        result.update(
+            distinct_words=total,
+            exclude_level=exclude_level,
+            excluded_count=summary["excluded_count"],
+        )
     else:
         result.update(
             category=group,
@@ -586,6 +644,7 @@ def query_top_english_words(
     limit: int | None = 50,
     offset: int = 0,
     pos: str | None = None,
+    exclude_level: ExcludeLevel = "none",
     sort_by: TopWordsSortBy = "questions",
     filters: RankingFilters = RankingFilters(),
 ) -> dict[str, object]:
@@ -593,6 +652,7 @@ def query_top_english_words(
     return _ranking(
         db,
         words=True,
+        exclude_level=exclude_level,
         filters=filters,
         sort_by=sort_by,
         group=pos,

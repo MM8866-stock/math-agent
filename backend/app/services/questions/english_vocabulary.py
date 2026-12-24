@@ -13,15 +13,17 @@ from typing import TYPE_CHECKING, Literal
 from app.services.questions.english_collocations import (
     CollocationOccurrence,
     extract_sentence_collocations,
+    is_preposition_phrase,
 )
 from app.services.questions.english_group import parse_english_group
 from app.services.subjects import is_english_subject
 
 if TYPE_CHECKING:
     from spacy.language import Language
+    from spacy.tokens import Token
 
 # 清洗规则、题面角色划分、词性过滤、显式修正表或固定搭配规则变化时必须递增，驱动幂等重算。
-ANALYZER_VERSION = 6
+ANALYZER_VERSION = 7
 
 SegmentRole = Literal[
     "passage",
@@ -1107,6 +1109,41 @@ def _spans_overlapping(
     return is_given_word, gloss_text
 
 
+def _prepositional_participle(token: Token) -> bool:
+    """只过滤分词介词；仅有后接介词不足以排除 walking to school 等。"""
+    if token.tag_ not in {"VBG", "VBN"}:
+        return False
+    children = list(token.children)
+    if any(
+        c.dep_ in {"nsubj", "nsubjpass", "aux", "auxpass", "dobj", "dative", "oprd"}
+        for c in children
+    ):
+        return False
+    # 依附在标点上的 prep 是破损挂接（如插入语 originating in ...），不能单独作证。
+    if (token.dep_ == "prep" and token.head.pos_ != "PUNCT") or any(
+        c.dep_ == "pobj" for c in children
+    ):
+        return True
+    # 残句、并列与状语中的复合介词可能没有 prep 标签。要求相邻介词直接挂接，
+    # 并用已有词典核验完整表面形式，不能仅凭 VBG + 介词推断。
+    if token.dep_ not in {"ROOT", "conj", "advcl"} or any(
+        c.dep_ == "npadvmod" for c in children
+    ):
+        return False
+    if (
+        token.dep_ == "conj"
+        and token.head.tag_ in {"VBG", "VBN"}
+        and any(c.dep_ in {"aux", "auxpass"} for c in token.head.children)
+    ):
+        return False
+    return any(
+        c.dep_ == "prep"
+        and c.i == token.i + 1
+        and is_preposition_phrase(token.lemma_.lower(), f"{token.lower_} {c.lower_}")
+        for c in children
+    )
+
+
 def analyze_english_question_content(
     stem_text: str | None,
     options_json: object = None,
@@ -1217,6 +1254,9 @@ def analyze_english_question_content(
                 if not _VALID_WORD_RE.fullmatch(lemma):
                     continue
                 token_overrides[token.i] = (pos, lemma)
+                # 搭配识别消费完整句子和修正表，过滤只作用于下方的单词出现记录。
+                if _prepositional_participle(token):
+                    continue
 
                 char_start = tok_doc_start - sent_doc_start
                 char_end = tok_doc_end - sent_doc_start
