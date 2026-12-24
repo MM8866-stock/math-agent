@@ -51,6 +51,7 @@ from app.services.imports.ai_review_config import (
     rule_assembly_enabled,
 )
 from app.services.imports.review_mode import automatic_review_enabled, recognition_requires_human
+from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.utils.errors import BusinessError
 from tests import conftest
 from tests.committed_support import (  # noqa: F401
@@ -1034,10 +1035,10 @@ def test_single_vision_marker_rejects_unknown_or_conflicting_snapshots(overrides
     assert expected in excinfo.value.message
 
 
-def test_extract_dispatcher_validates_marker_and_keeps_legacy_reuse_route(monkeypatch):
-    """抽题分发先校验标识：非法快照拒绝；历史复用与逐题路线保持原分发。"""
+def test_extract_dispatcher_validates_marker_and_routes_reuse_versions(monkeypatch):
+    """抽题分发先校验标识：非法快照拒绝；程序组装复用照常分发，已退役的 spans-v1 在分发前拒绝。"""
 
-    from app.services.imports.reuse_versions import REUSE_POLICY as LEGACY_REUSE_POLICY, REUSE_VERSION
+    from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, REUSE_POLICY as LEGACY_REUSE_POLICY, REUSE_VERSION
     from app.services.imports.stages import extract as extract_stage
 
     job = SimpleNamespace(id=uuid.uuid4())
@@ -1074,13 +1075,18 @@ def test_extract_dispatcher_validates_marker_and_keeps_legacy_reuse_route(monkey
     extract_stage.run_extracting_questions(Session(zjw_single), job.id)
     assert calls == ["zjw"]
 
-    legacy_reuse = {
+    block_reuse = {
         "pipeline_version": PIPELINE_MINERU_REGION,
         "recognition_mode": MODE_MINERU,
         "reuse_policy": LEGACY_REUSE_POLICY,
-        "reuse_extraction_version": REUSE_VERSION,
+        "reuse_extraction_version": BLOCK_FIELDS_VERSION,
     }
-    extract_stage.run_extracting_questions(Session(legacy_reuse), job.id)
+    extract_stage.run_extracting_questions(Session(block_reuse), job.id)
+    assert calls == ["zjw", "reuse"]
+
+    retired_spans = {**block_reuse, "reuse_extraction_version": REUSE_VERSION}
+    with pytest.raises(ImportStageError, match="confirmed-spans-v1"):
+        extract_stage.run_extracting_questions(Session(retired_spans), job.id)
     assert calls == ["zjw", "reuse"]
 
 

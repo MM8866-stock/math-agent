@@ -80,6 +80,12 @@ MODE_RULE_ASSEMBLY = RULE_ASSEMBLY_MODE
 RECOGNITION_MODES = {MODE_VISION, MODE_MINERU}
 ZJW_WHOLE_PAPER_DEPRECATION = "组卷网整卷流程已退役，历史结果仍可查看。请新建组卷网逐题导入"
 RETIRED_RECOGNITION_MESSAGE = "旧双路识别和识别对照已退役。请使用当前流程新建导入任务"
+RETIRED_SPANS_REUSE_MESSAGE = (
+    "旧版复用提取（confirmed-spans-v1）已退役，历史结果只读；需要重新识别时请选择当前配置（current）重新处理"
+)
+RETIRED_REGION_TEXT_MESSAGE = (
+    "旧区域流程逐题 MinerU 文本识别（region-v1 + mineru_llm）已退役；请选择当前配置（current）重新处理"
+)
 RETIRED_MODEL_SNAPSHOT_MESSAGE = "任务冻结的模型配置与当前角色不兼容。请使用当前配置新建任务"
 REVIEW_MODE_MANUAL = "manual"
 REVIEW_MODE_AUTOMATIC = "automatic"
@@ -125,6 +131,8 @@ def retired_recognition_error(stage_inputs: Mapping[str, object] | None) -> str 
     inputs = stage_inputs or {}
     if "recognition_review" in inputs or evaluation_enabled(inputs):
         return RETIRED_RECOGNITION_MESSAGE
+    if inputs.get("reuse_extraction_version") == REUSE_VERSION:
+        return RETIRED_SPANS_REUSE_MESSAGE
     bindings = {
         "layout_binding": LAYOUT_PURPOSE,
         "split_binding": QUESTION_SPLIT_PURPOSE,

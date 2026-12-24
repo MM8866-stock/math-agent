@@ -110,8 +110,8 @@ def seed_secondary_review(session, job=None, *, source_binding=None):
 
 
 def seed_vision(session, job):
-    vision = session.get(ModelBinding, uuid.UUID(job.stage_inputs['extract_binding']['binding_id']))
-    assert vision.purpose == VISION_PURPOSE
+    # 程序组装任务不冻结逐题识别绑定；单题视觉重解析使用库内唯一的视觉识别绑定。
+    vision = session.scalars(select(ModelBinding).where(ModelBinding.purpose == VISION_PURPOSE)).one()
     return seed_secondary_review(session, job, source_binding=vision)
 
 
@@ -240,8 +240,7 @@ def test_manual_vision_single_call_frozen_evidence_and_successor(sessions, tmp_p
         original_id, original_stem = row.id, row.stem_text
         text_calls = len(gateway.text_calls)
         from app.services.imports import mineru_reuse
-        monkeypatch.setattr(mineru_reuse, 'reparse_content', lambda *a, **k: pytest.fail('manual called MinerU'))
-        monkeypatch.setattr(mineru_reuse, 'structure', lambda *a, **k: pytest.fail('manual called text'))
+        monkeypatch.setattr(mineru_reuse, 'structure', lambda *a, **k: pytest.fail('manual called block assembly'))
         outcome = regeneration.run_regeneration(db, row.id, operation)
         assert outcome['status'] == 'completed', outcome
         assert gateway.vision_calls == 1 and len(gateway.text_calls) == text_calls
@@ -552,41 +551,6 @@ def test_current_switch_does_not_change_frozen_model_or_process(sessions, tmp_pa
         assert model.timeout_seconds == p['parameters']['timeout_seconds']
         assert model.max_input_chars == p['parameters']['max_input_chars']
         assert model.max_output_tokens == p['parameters']['max_output_tokens']
-
-
-@pytest.mark.parametrize('legacy_kind', ['mineru_reparse', 'repair'])
-def test_legacy_queued_and_paper_repair_routes_keep_mineru_then_text(sessions, tmp_path, monkeypatch, legacy_kind):
-    from app.services.imports import mineru_reuse
-    with sessions() as db:
-        job, row, gateway, _ = prepared(db, tmp_path, monkeypatch)
-        _, operation = queue(row)
-        db.refresh(row)
-        request = deepcopy(row.split_evidence['regeneration'])
-        request['kind'] = legacy_kind
-        for key in ('configuration_hash', 'operation_snapshot', 'outbound'):
-            request.pop(key)
-        row.split_evidence = {**row.split_evidence, 'regeneration': request, 'rejection_reason': '旧路线审核建议'}
-        if legacy_kind == 'repair':
-            row.status = CandidateStatus.rejected
-        db.flush()
-        request = deepcopy(request)
-        request['source_version'] = row.version  # account for this legacy fixture write
-        row.split_evidence = {**row.split_evidence, 'regeneration': request}
-        db.commit()
-        calls = []
-        def reparse(db, job, bundle, **kw):
-            calls.append('mineru')
-            return {'parts': [{'part_id': bundle['parts'][0]['part_id'], 'role': 'question', 'markdown': '保留旧路线'}]}
-        monkeypatch.setattr(mineru_reuse, 'reparse_content', reparse)
-        before = len(gateway.text_calls)
-        outcome = regeneration.run_regeneration(db, row.id, operation)
-        assert outcome['status'] == 'completed', outcome
-        assert calls == ['mineru'] and len(gateway.text_calls) == before+1 and gateway.vision_calls == 0
-        child = db.get(QuestionCandidate, uuid.UUID(outcome['candidate_id']))
-        assert child.split_evidence['reuse']['status'] == 'reparse_completed'
-        if legacy_kind == 'repair':
-            db.refresh(row)
-            assert row.status == CandidateStatus.rejected
 
 
 @pytest.mark.parametrize('broken', ['missing', 'hash', 'order', 'total_budget', 'text_budget'])

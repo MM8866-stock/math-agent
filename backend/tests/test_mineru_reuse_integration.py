@@ -1,4 +1,7 @@
-"""真实隔离 Session 的整卷→裁剪→复用/兜底→第二审；外部 HTTP 全替身。"""
+"""真实隔离 Session 的整卷→裁剪→按块角色程序组装→第二审；外部 HTTP 全替身。
+
+旧版 confirmed-spans-v1 的文本整理与单题 MinerU 兜底已退役，`ready` 夹具按当前 confirmed-block-fields-v2 构造。
+"""
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -13,14 +16,12 @@ from app.models import (
     CandidateStatus,
     ImportJob,
     ImportJobStatus,
-    ModelBinding,
     ModelProvider,
     PaperQuestion,
     QuestionCandidate,
 )
-from app.pipeline.mineru_client import MinerUResult
 from app.services.imports import mineru_reuse as reuse
-from app.services.imports.recognition import REUSE_POLICY, REUSE_VERSION, freeze_region_selection
+from app.services.imports.recognition import REUSE_POLICY, freeze_region_selection
 from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
 from app.services.imports.region_review import region_detail, confirm_regions, reopen_regions
 from app.services.imports.stages.extract import run_extracting_questions
@@ -28,12 +29,11 @@ from app.services.imports.stages.layout import run_locating_questions
 from app.services.imports.stages.mineru import run_mineru
 from app.services.imports.stages.embed import run_embedding
 from app.services.imports.stages.route import run_route
-from app.services.questions.source_review import approval_blockers
 from app.services.questions.regeneration import run_regeneration
 from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
 from tests import mineru_region_fixtures
 from tests.conftest import TestSessionLocal
-from tests.mineru_region_fixtures import ADMIN, FakeMinerUClient, RecordingGateway, _snapshot, confirm_kwargs, install_gateway, mineru_result, seed_region_job
+from tests.mineru_region_fixtures import ADMIN, FakeMinerUClient, RecordingGateway, confirm_kwargs, install_gateway, mineru_result, seed_region_job
 from tests.snapshot_support import (
     DbStorageSnapshot,
     capture_db_and_storage_snapshot,
@@ -106,10 +106,10 @@ def ready(session, tmp_path, monkeypatch):
 
     seeded = seed_region_job(session, settings.STORAGE_ROOT)
     job = session.get(ImportJob, seeded["job_id"])
-    binding = session.get(ModelBinding, uuid.UUID(job.stage_inputs["extract_binding"]["binding_id"]))
     previous = session.get(ImportJob, seeded["old_job_id"])
     previous.created_at = job.created_at - timedelta(seconds=1)
-    job.stage_inputs = {**job.stage_inputs, "extract_binding": _snapshot(binding, operation="question_extract_text", images=False), "recognition_mode": "mineru_llm", "reuse_policy": REUSE_POLICY, "reuse_extraction_version": REUSE_VERSION, "review_mode": "manual", "source_edition": "student"}
+    inputs = {key: value for key, value in job.stage_inputs.items() if key != "extract_binding"}
+    job.stage_inputs = {**inputs, "recognition_mode": "mineru_llm", "reuse_policy": REUSE_POLICY, "reuse_extraction_version": BLOCK_FIELDS_VERSION, "review_mode": "manual", "source_edition": "student"}
     session.commit()
     whole = FakeMinerUClient(mineru_result(tmp_path))
     run_mineru(session, job.id, client=whole)
@@ -139,9 +139,8 @@ def active(session, job):
 def test_real_pipeline_reuses_with_zero_per_question_ocr_or_vision(sessions, tmp_path, monkeypatch):
     with sessions() as session:
         job, seeded, gateway, whole = ready(session, tmp_path, monkeypatch)
-        monkeypatch.setattr(reuse, "reparse_content", lambda *a, **k: pytest.fail("normal path invoked per-question OCR"))
         run_extracting_questions(session, job.id)
-        assert len(gateway.text_calls) == 2 and gateway.vision_calls == 0
+        assert gateway.text_calls == [] and gateway.vision_calls == 0
         assert whole.submit_calls == 1
         rows = active(session, job)
         assert all(r.split_evidence["reuse"]["status"] == "whole_reused" for r in rows)
@@ -154,54 +153,14 @@ def test_real_pipeline_reuses_with_zero_per_question_ocr_or_vision(sessions, tmp
         reopened = reopen_regions(session, job.id, job.stage_outputs["regions"]["revision"], ADMIN)
         confirm_regions(session, job.id, reopened["revision"], [], ADMIN, **confirm_kwargs(reopened))
         run_extracting_questions(session, job.id)
-        assert len(gateway.text_calls) == 2
+        assert gateway.text_calls == [] and whole.submit_calls == 1
         assert [r.id for r in active(session, job)] == [r.id for r in rows]
-
-
-@pytest.mark.parametrize("failed", [False, True])
-def test_one_fallback_only_and_keep_successful_peer(sessions, tmp_path, monkeypatch, failed):
-    with sessions() as session:
-        job, _, gateway, _ = ready(session, tmp_path, monkeypatch)
-        original = reuse.extract_content
-        def mapping(bundle, *args, **kwargs):
-            if bundle["question_key"] == "q0002":
-                raise reuse.ReuseUnavailable("REUSE_BLOCK_MISSING", "没有可靠块引用")
-            return original(bundle, *args, **kwargs)
-        monkeypatch.setattr(reuse, "extract_content", mapping)
-        class Client:
-            submits = 0
-            async def submit_file(self, path, **kwargs):
-                self.submits += 1
-                assert path.read_bytes().startswith(b"%PDF")
-                if failed:
-                    raise TimeoutError("external secret must not be shown")
-                return "test-batch"
-            async def poll_result(self, batch, directory, **kwargs):
-                return MinerUResult(batch_id=batch, full_md="2. 只来自本题确认图片")
-        client = Client()
-        reuse.run_reuse_extract(session, job.id, client=client)
-        rows = active(session, job)
-        assert len(rows) == 2 and client.submits == 1
-        assert rows[0].split_evidence["reuse"]["status"] == "whole_reused"
-        assert rows[1].split_evidence["reuse"]["status"] == ("reparse_failed" if failed else "reparse_completed")
-        if failed:
-            assert "missing_stem" in approval_blockers(rows[1])
-            assert "secret" not in rows[1].split_evidence["reuse"]["reason"]
-        run_embedding(session, job.id)
-        run_route(session, job.id)
-        session.refresh(job)
-        assert job.stage_outputs["question_review"]["status"] == "pending"
-        reopened = reopen_regions(session, job.id, job.stage_outputs["regions"]["revision"], ADMIN)
-        confirm_regions(session, job.id, reopened["revision"], [], ADMIN, **confirm_kwargs(reopened))
-        reuse.run_reuse_extract(session, job.id, client=client)
-        assert client.submits == 1
 
 
 def test_all_failed_or_recrop_questions_still_visible_without_automatic_calls(sessions, tmp_path, monkeypatch):
     with sessions() as session:
         job, _, gateway, _ = ready(session, tmp_path, monkeypatch)
         monkeypatch.setattr(reuse, "extract_content", lambda *a, **k: (_ for _ in ()).throw(reuse.ReuseUnavailable("REUSE_CROP_CUT", "裁漏必须退回", recrop=True)))
-        monkeypatch.setattr(reuse, "reparse_content", lambda *a, **k: pytest.fail("OCR cannot recover outside confirmed crop"))
         run_extracting_questions(session, job.id)
         rows = active(session, job)
         assert len(rows) == 2 and not gateway.text_calls
@@ -220,7 +179,7 @@ def test_annotated_gate_not_invented_answers(sessions, tmp_path, monkeypatch):
         session.commit()
         run_extracting_questions(session, job.id)
         rows = active(session, job)
-        assert len(rows) == 2 and len(gateway.text_calls) == 2
+        assert len(rows) == 2 and gateway.text_calls == []
         assert all(not r.answer_text and not r.solution_text for r in rows)
 
 
@@ -228,24 +187,27 @@ def test_concurrent_duplicate_delivery_does_not_reserve_or_call_twice(sessions, 
     with sessions() as session:
         job, _, gateway, _ = ready(session, tmp_path, monkeypatch)
         invokes = []
-        def invoke(bundle, content, messages):
+        original = reuse.structure
+        def assemble(db, current, bundle, content, order):
             invokes.append(bundle["question_key"])
             with sessions() as other:
-                run_extracting_questions(other, job.id, extractor=lambda *a: pytest.fail("second worker acquired live lease"))
-            return structured({"question_key": bundle["question_key"], "question_no": bundle.get("question_no"), **content})
-        run_extracting_questions(session, job.id, extractor=invoke)
+                # 第二个投递拿不到活跃租约，不得再次预占或组装（否则 invokes 会多出条目）。
+                run_extracting_questions(other, job.id)
+            return original(db, current, bundle, content, order)
+        monkeypatch.setattr(reuse, "structure", assemble)
+        run_extracting_questions(session, job.id)
         assert invokes == ["q0001", "q0002"]
 
 
-def test_recovery_after_reserved_submit_never_resubmits(sessions, tmp_path, monkeypatch):
+def test_recovery_after_reserved_assembly_never_reassembles(sessions, tmp_path, monkeypatch):
     with sessions() as session:
         job, _, _, _ = ready(session, tmp_path, monkeypatch)
-        monkeypatch.setattr(reuse, "extract_content", lambda *a, **k: (_ for _ in ()).throw(reuse.ReuseUnavailable("REUSE_BLOCK_MISSING", "missing")))
+        original = reuse.structure
         calls = []
         def interrupted(*args, **kwargs):
             calls.append(1)
             raise SystemExit("simulated process crash")
-        monkeypatch.setattr(reuse, "reparse_content", interrupted)
+        monkeypatch.setattr(reuse, "structure", interrupted)
         with pytest.raises(SystemExit):
             run_extracting_questions(session, job.id)
         session.refresh(job)
@@ -253,26 +215,29 @@ def test_recovery_after_reserved_submit_never_resubmits(sessions, tmp_path, monk
         states["extracting_questions"]["attempt_expires_at"] = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
         job.stage_states = states
         session.commit()
-        monkeypatch.setattr(reuse, "reparse_content", lambda *a, **k: pytest.fail("already occupied submission"))
-        # Only first key was reserved before the crash; suppress the peer here so
-        # the assertion specifically fences resumed q0001 rather than new work.
-        monkeypatch.setattr(reuse, "reparse_content", lambda db, job, bundle, **k: ({"parts": [{"part_id": bundle["parts"][0]["part_id"], "role": "question", "markdown": "题2"}]} if bundle["question_key"] == "q0002" else pytest.fail("resubmitted q1")))
+        # 崩溃前只预占了 q0001；恢复后它不得再次组装，q0002 正常组装。
+        monkeypatch.setattr(reuse, "structure", lambda db, current, bundle, content, order: (
+            pytest.fail("reassembled q0001") if bundle["question_key"] == "q0001" else original(db, current, bundle, content, order)))
         run_extracting_questions(session, job.id)
         assert len(calls) == 1
-        assert active(session, job)[0].split_evidence["reuse"]["code"] == "REUSE_CALL_OCCUPIED"
+        rows = active(session, job)
+        assert rows[0].split_evidence["reuse"]["code"] == "REUSE_ASSEMBLY_OCCUPIED"
+        assert rows[1].split_evidence["reuse"]["status"] == "whole_reused"
 
 
-def test_late_text_after_cancel_cannot_publish(sessions, tmp_path, monkeypatch):
+def test_late_assembly_after_cancel_cannot_publish(sessions, tmp_path, monkeypatch):
     with sessions() as session:
         job, _, _, _ = ready(session, tmp_path, monkeypatch)
-        def late(bundle, content, messages):
+        original = reuse.structure
+        def late(db, current, bundle, content, order):
             with sessions() as other:
-                current = other.get(ImportJob, job.id, with_for_update=True)
-                current.cancel_requested = True
+                locked = other.get(ImportJob, job.id, with_for_update=True)
+                locked.cancel_requested = True
                 other.commit()
-            return structured({"question_key": bundle["question_key"], "question_no": bundle.get("question_no"), **content})
+            return original(db, current, bundle, content, order)
+        monkeypatch.setattr(reuse, "structure", late)
         with pytest.raises(ImportStageSuperseded):
-            run_extracting_questions(session, job.id, extractor=late)
+            run_extracting_questions(session, job.id)
         assert active(session, job) == []
 
 
@@ -299,7 +264,6 @@ def test_explicit_reparse_request_id_outbox_and_new_pending_candidate(sessions, 
                 await reparse_candidate(candidate_id, body, ADMIN, db)
         asyncio.run(queue_twice())
         assert len(deliveries) == 1
-        monkeypatch.setattr(reuse, "reparse_content", lambda *a, **kw: pytest.fail("人工重解析不得调用 MinerU"))
         outcome = run_regeneration(session, candidate_id, str(operation_id))
         assert outcome["status"] == "completed", outcome
         child = session.get(QuestionCandidate, uuid.UUID(outcome["candidate_id"]))
@@ -333,26 +297,3 @@ def test_legacy_reuse_freeze_needs_only_layout_binding_and_block_fields_version(
         assert "extract_binding" not in selection
         assert "recognition_review" not in selection
 
-def test_fallback_cannot_silently_drop_unavailable_figures(sessions, tmp_path, monkeypatch):
-    with sessions() as session:
-        job, _, gateway, _ = ready(session, tmp_path, monkeypatch)
-        original = reuse.extract_content
-        def mapping(bundle, *args, **kwargs):
-            if bundle["question_key"] == "q0002":
-                raise reuse.ReuseUnavailable("REUSE_RESOURCE_MISSING", "配图缺失")
-            return original(bundle, *args, **kwargs)
-        monkeypatch.setattr(reuse, "extract_content", mapping)
-        class Client:
-            calls = 0
-            async def submit_file(self, path, **kwargs):
-                self.calls += 1
-                return "one"
-            async def poll_result(self, batch, directory, **kwargs):
-                return MinerUResult(batch_id=batch, full_md="单题OCR未提供配图")
-        client = Client()
-        reuse.run_reuse_extract(session, job.id, client=client)
-        rows = active(session, job)
-        assert client.calls == 1
-        assert len(gateway.text_calls) == 1
-        assert rows[1].split_evidence["reuse"]["code"] == "REPARSE_RESOURCE_MISSING"
-        assert "missing_stem" in approval_blockers(rows[1])

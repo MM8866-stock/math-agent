@@ -572,21 +572,6 @@ def build_english_pdf_visual_prompt(schema_json: str, lines: list[str]) -> str:
     )
 
 
-def build_english_pdf_text_prompt(schema_json: str) -> str:
-    """构造旧 region-v1 文本整理通道在英语模式下的忠实整理提示词。"""
-    return (
-        "下面是上海高中英语同一道题或同一完整题组的 OCR 文本。只根据给定文本忠实整理字段，缺失字段留空，严禁解题或补写答案解析。"
-        f"必须填写 english_question_kind（枚举：{_ORDERED_KINDS_TEXT}）。"
-        f"{_GROUP_TRANSCRIPTION}"
-        "阅读、完形、语法填空、选词填空（含共享词库 A—K）、句子还原、概要、翻译、写作及听力题组：将完整语篇、共享词库 A—K、有序小题/空位及各自局部选项整体保留在 stem_markdown，顶层 options 设为 []，严禁截断 I—K；"
-        "仅独立普通单选（single_choice/listening_choice）将唯一一组 A—H 选项填入顶层 options；答案逐号原样保留在 answer；"
-        "听力题在 problems 中加入 \"listening_audio_missing\"，缺共享材料或跨来源归属不明加入 \"shared_material_missing\" 或 \"cross_source_ownership_unresolved\"。"
-        + problems_prompt(*sorted(ENGLISH_PROBLEM_FLAGS))
-        + "只返回严格 JSON："
-        + schema_json
-    )
-
-
 def build_english_zjw_vision_prompt(
     schema_json: str,
     lines: list[str],

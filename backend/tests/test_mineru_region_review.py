@@ -422,13 +422,10 @@ def _reuse_job(version):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [REUSE_VERSION, BLOCK_FIELDS_VERSION])
 @pytest.mark.parametrize("operation", [None, uuid.UUID(int=1)])
-async def test_all_regeneration_entrypoints_reject_known_incomplete_crop(
-    monkeypatch, operation, version
-):
+async def test_all_regeneration_entrypoints_reject_known_incomplete_crop(monkeypatch, operation):
     candidate = _reuse_candidate()
-    db = SimpleNamespace(get=AsyncMock(return_value=_reuse_job(version)))
+    db = SimpleNamespace(get=AsyncMock(return_value=_reuse_job(BLOCK_FIELDS_VERSION)))
     monkeypatch.setattr(regeneration, "is_active_candidate", lambda row: True)
 
     def later_validation(*args):
@@ -442,36 +439,30 @@ async def test_all_regeneration_entrypoints_reject_known_incomplete_crop(
     assert "regeneration" not in candidate.split_evidence
 
 
-@pytest.mark.parametrize("version", [REUSE_VERSION, BLOCK_FIELDS_VERSION])
-def test_already_queued_repair_cannot_parse_incomplete_crop(monkeypatch, version):
-    from app.services.imports import mineru_reuse
-
+def test_already_queued_repair_cannot_parse_incomplete_crop():
     candidate = _reuse_candidate()
-
-    def forbidden(*args, **kwargs):
-        pytest.fail("known incomplete crop reached MinerU")
-
-    monkeypatch.setattr(mineru_reuse, "reparse_content", forbidden)
     with pytest.raises(BusinessError, match="须先退回裁剪"):
         regeneration.recognize_repair(
-            SimpleNamespace(), _reuse_job(version), {}, 1, "补全题干", candidate
+            SimpleNamespace(), _reuse_job(BLOCK_FIELDS_VERSION), {}, 1, "补全题干", candidate
         )
 
 
-def test_historical_mineru_reparse_operation_cannot_switch_to_block_assembly(monkeypatch):
-    """历史 mineru_reparse 操作来自旧单题 MinerU 兜底；v2 组装必须显式拒绝执行它。"""
-    from app.services.imports import mineru_reuse
+def test_retired_spans_reuse_job_cannot_run_repair():
+    """confirmed-spans-v1 已退役：已排队的旧修复操作在任何 MinerU 或模型调用前被拒绝。"""
+    candidate = _reuse_candidate()
+    with pytest.raises(BusinessError, match="confirmed-spans-v1"):
+        regeneration.recognize_repair(
+            SimpleNamespace(), _reuse_job(REUSE_VERSION), {}, 1, "补全题干", candidate
+        )
 
+
+def test_historical_mineru_reparse_operation_cannot_switch_to_block_assembly():
+    """历史 mineru_reparse 操作来自旧单题 MinerU 兜底；v2 组装必须显式拒绝执行它。"""
     candidate = _reuse_candidate()
     candidate.split_evidence = {
         "reuse": {"status": "whole_reused"},
         "regeneration": {"kind": "mineru_reparse", "id": str(uuid.uuid4())},
     }
-    monkeypatch.setattr(
-        mineru_reuse,
-        "reparse_content",
-        lambda *args, **kwargs: pytest.fail("v2 组装不得回退单题 MinerU"),
-    )
     with pytest.raises(BusinessError, match="历史 MinerU 重解析操作不能切换为程序组装"):
         regeneration.recognize_repair(
             SimpleNamespace(), _reuse_job(BLOCK_FIELDS_VERSION), {}, 1, "补全题干", candidate

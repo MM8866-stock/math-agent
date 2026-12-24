@@ -3,12 +3,9 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
-from types import SimpleNamespace
 
 import pytest
 
-from app.services.imports import mineru_reuse
-from app.services.imports.reuse_versions import REUSE_POLICY, REUSE_VERSION
 from app.services.imports.stages import extract
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.zjw import question_llm
@@ -97,36 +94,6 @@ def test_pdf_true_assets_are_listed_as_exact_pairs_but_not_inserted_as_examples(
     assert f"figure_id: {asset['figure_id']} source_part_id: {asset['source_part_id']}" in prompt
     assert "完整引用" in prompt and "不得" in prompt
     _assert_empty_shape(_schema_from_prompt(prompt), bundle)
-
-
-@pytest.mark.parametrize("figures", [False, True])
-def test_text_reuse_user_message_has_actual_empty_schema_and_asset_allowlist(figures):
-    bundle = _bundle(figures=figures)
-    job = SimpleNamespace(stage_inputs={
-        "pipeline_version": "mineru-region-v1", "reuse_policy": REUSE_POLICY,
-        "reuse_extraction_version": REUSE_VERSION,
-    })
-    captured = []
-
-    def extractor(_bundle, _content, messages):
-        captured.extend(messages)
-        raw = _schema_from_prompt(messages[0]["content"])
-        # 模拟忠实模型输出；测试不调用网络或依赖新 helper 才能收集。
-        raw.update(question_key=bundle["question_key"], question_no=bundle["question_no"],
-                   stem_markdown="比较大小。", figure_refs=[], options=[])
-        raw["source_refs"] = {key: [] for key in ("stem_markdown", "options", "answer", "solution", "formulas")}
-        return raw
-
-    mineru_reuse.structure(None, job, bundle, {"parts": bundle["parts"]}, 37, extractor=extractor)
-    payload = json.loads(captured[1]["content"])
-    _assert_empty_shape(payload["output_schema"], bundle)
-    assert [(f["figure_id"], f["source_part_id"]) for f in payload["figures"]] == [
-        (f["figure_id"], f["source_part_id"]) for f in bundle["figure_assets"]
-    ]
-    prompt = captured[0]["content"]
-    assert "f0001" not in prompt and "part01" not in prompt
-    for term in ("figures=[]", "source_part_id", "option_label", "PNG", "JSON", "LaTeX"):
-        assert term in prompt
 
 
 @pytest.mark.parametrize("kinds", [[], ["content_asset"], ["formula_asset"], ["content_asset", "formula_asset"]])

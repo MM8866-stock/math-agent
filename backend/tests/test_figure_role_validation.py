@@ -13,7 +13,6 @@ import uuid
 import pytest
 
 from app.models import CandidateStatus
-from app.services.imports.mineru_reuse import TEXT_PROMPT
 from app.services.imports.stages.extract import _strict_figure_refs, validate_visual_result
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions import review
@@ -242,13 +241,6 @@ def test_strict_figure_refs_normalizes_alias_in_place():
         "role": "stem",
         "path": bundle["figure_assets"][0]["path"],
     }]
-
-
-def test_text_prompt_separates_source_and_figure_roles():
-    """文本结构化提示词区分来源片段角色与配图角色，配图只输出 stem/solution。"""
-    assert "figure_refs.role 只用 stem 或 solution" in TEXT_PROMPT
-    assert "来源片段角色" in TEXT_PROMPT
-    assert "parts" in TEXT_PROMPT
 
 
 class _FakeDB:
