@@ -943,7 +943,9 @@ def plan(local, remote, state, adopt):
         members = set(group)
         required = set().union(*(outgoing.get(pid, ()) for pid in group)) - members
         neighbours = (
-            set().union(*(remote_neighbours.get(pid, ()) for pid in group)) - members
+            set().union(*(remote_neighbours.get(pid, ()) for pid in group))
+            - members
+            - changes
         )
         affected = members | required | neighbours
         if affected & conflicts.keys():
