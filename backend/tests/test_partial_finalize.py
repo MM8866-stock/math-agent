@@ -41,7 +41,7 @@ def _stub_external_checks(monkeypatch):
     published: dict[uuid.UUID, Question] = {}
     monkeypatch.setattr(
         "app.services.questions.automatic_review.valid_system_decision",
-        lambda row, _job: row.status is A and row.reviewed_by is None,
+        lambda row, _job: row.status is A and row.reviewed_by is None and not row.split_evidence.get("invalid"),
     )
     monkeypatch.setattr(source_review, "_accepted_question", lambda _db, _job, candidate, **_k: published[candidate.id])
     monkeypatch.setattr(source_review, "published_source", lambda *_a, **_k: None)
@@ -107,12 +107,23 @@ def test_partial_registers_only_decided_questions_and_keeps_the_rest_pending(ses
 
         result = source_review.finalize_reviewed_import(db, job.id, partial=True)
 
-        assert (result["status"], result["partial"], result["published_count"], result["held_count"]) == ("finalized", True, 2, 1)
+        assert (result["status"], result["partial"], result["published_count"], result["held_count"]) == ("pending", True, 2, 1)
         assert sorted(relations(db, paper)) == [1, 3]
         db.refresh(paper)
         assert paper.current_result_job_id == job.id
         assert job.stage_outputs["question_review"]["held_count"] == 1
         assert "另有 1 题待审核后补入" in job.stage_states["question_review"]["summary"]
+
+
+def test_held_question_with_invalid_system_approval_goes_back_to_review(sessions, _stub_external_checks):
+    with sessions() as db:
+        paper, job, rows = seed(db, _stub_external_checks, [A, A])
+        rows[1].split_evidence = {**rows[1].split_evidence, "invalid": True}
+        db.commit()
+        result = source_review.finalize_reviewed_import(db, job.id, partial=True)
+        assert (result["held_count"], result["published_count"]) == (1, 1)
+        db.refresh(rows[1])
+        assert rows[1].status is R and "system_approval" not in rows[1].split_evidence
 
 
 def test_rejected_questions_are_held_not_registered(sessions, _stub_external_checks):

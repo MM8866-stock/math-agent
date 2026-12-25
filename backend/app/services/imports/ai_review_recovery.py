@@ -86,7 +86,10 @@ def _current_manifest_item(job, items):
 def _review_finalized(job) -> bool:
     for document in (job.stage_states, job.stage_outputs):
         review = _mapping(_mapping(document).get("question_review"))
-        if review.get("status") in {"finalized", "rejected"} or review.get("current_result_replaced"):
+        # 部分登记且还有遗留题时，遗留题仍可重审；已登记的题由候选筛选排除。
+        if review.get("status") in {"finalized", "rejected"} or (
+            review.get("current_result_replaced") and not review.get("held_count")
+        ):
             return True
     return False
 

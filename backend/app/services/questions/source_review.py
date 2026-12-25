@@ -1359,9 +1359,13 @@ def _append_paper_questions(db, job, paper, accepted) -> int:
     for candidate, question in accepted:
         relation = existing.get(candidate.source_order)
         if relation is not None:
-            if relation.candidate_id != candidate.id or relation.question_id != question.id:
+            if relation.candidate_id == candidate.id and relation.question_id == question.id:
+                continue
+            # 已登记的题被驳回后重生成：新题接替原题序，原正式题本身不改。
+            if not _rejected_ancestor_relation(db, candidate, relation, job.id):
                 raise BusinessError(ErrorCode.VERSION_CONFLICT, "原卷题序已被其他结果占用")
-            continue
+            db.delete(relation)
+            db.flush()
         db.add(_new_relation(job, candidate, question, paper))
         added += 1
     db.flush()
@@ -1383,8 +1387,17 @@ def _finalize_zjw_partial(db, job, paper, review, accepted, held, rejected, *, a
         _append_paper_questions(db, job, paper, accepted)
     else:
         _replace_paper_questions(db, job, paper, accepted)
+    # 系统批准凭证已失效的题退回待审，否则它既没登记，审核中心又当它已通过。
+    for candidate in held:
+        if candidate.status is CandidateStatus.approved and candidate.reviewed_by is None \
+                and not valid_system_decision(candidate, job):
+            evidence = dict(candidate.split_evidence or {})
+            evidence.pop("system_approval", None)
+            candidate.split_evidence = evidence
+            candidate.status = CandidateStatus.review_required
+    # 还有遗留题时审核并未结束：不能标 finalized，否则重审、配图框选、批次与导入列表都会当整卷已完成。
     summary = {
-        "status": "finalized",
+        "status": "pending" if held else "finalized",
         "partial": bool(held),
         "published_count": len(accepted),
         "rejected_count": rejected,
@@ -1395,6 +1408,16 @@ def _finalize_zjw_partial(db, job, paper, review, accepted, held, rejected, *, a
     if ai_review_enabled(job.stage_inputs):
         summary["automatic_count"] = sum(valid_system_decision(candidate, job) for candidate, _ in accepted)
     _store_question_review(job, summary)
+    if held:
+        states = dict(job.stage_states or {})
+        states["question_review"] = {
+            **dict(states.get("question_review") or {}),
+            "status": "pending",
+            "published_count": len(accepted),
+            "held_count": len(held),
+            "summary": f"已登记 {len(accepted)} 题，另有 {len(held)} 题待审核后补入",
+        }
+        job.stage_states = states
     db.add(AuditEvent(
         entity_type="import_job", entity_id=job.id, action="import.question_review_partial_registered",
         actor_role="user", import_job_id=job.id, paper_id=paper.id,
@@ -1928,9 +1951,7 @@ def _sync_question_review_state(job, review: dict) -> None:
             reviewer = "AI " if ai_review_enabled(getattr(job, "stage_inputs", None)) else "系统规则"
             summary += f"（{reviewer}通过 {automatic_count} 题）"
         state["automatic_count"] = automatic_count
-        if partial and review.get("held_count"):
-            summary += f"（另有 {review['held_count']} 题待审核后补入）"
-        elif partial:
+        if partial:
             summary += f"（含 {rejected_count} 题被拒绝）"
         state["summary"] = summary
         state["published_count"] = published_count

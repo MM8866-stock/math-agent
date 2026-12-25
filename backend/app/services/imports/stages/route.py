@@ -240,7 +240,8 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
         routing_output["relations"] = None
         routing_output["release"] = "pending_question_review"
         review_status = pending_question_review_status(outputs.get("question_review"))
-        if review_status == "pending":
+        # 部分登记的记录（已登记指针、遗留题数）不能被重跑分流覆盖掉。
+        if review_status == "pending" and not (outputs.get("question_review") or {}).get("current_result_replaced"):
             outputs["question_review"] = {
                 "status": "pending",
                 "policy": AI_REVIEW_POLICY if ai_review else "manual-content-v1" if pipeline_version(job.stage_inputs) == PIPELINE_ZJW_QUESTION else "two-human-gates-v1",

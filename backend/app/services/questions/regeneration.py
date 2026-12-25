@@ -386,6 +386,12 @@ def _run_regeneration(db, candidate, job, paper, request, generation_id, *, extr
                 candidate,
                 extractor=extractor,
             )
+        if bundle.get("source_type") == "zjw_question":
+            # 组卷网题包把原图引用记在各片段上；缺了它，解析版新题在定稿时无法核验原解析来源。
+            result["materials"] = {
+                **(result.get("materials") or {}),
+                "image_artifact_ids": [part["image_artifact_id"] for part in bundle["parts"] if part.get("image_artifact_id")],
+            }
         db.rollback()  # release read/model-binding locks and refresh the source snapshot
         candidate, job, paper = _locked(db, candidate_id)
         current = (candidate.split_evidence or {}).get("regeneration") or {}
