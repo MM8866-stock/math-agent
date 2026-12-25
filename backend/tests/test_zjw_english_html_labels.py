@@ -1,0 +1,727 @@
+"""T3 & T4: 组卷网英语网页原文结构标注、组装校验与单次调用防重试测试。"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+from pathlib import Path
+from types import SimpleNamespace
+import uuid
+
+import pytest
+
+from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, ZJW_ENGLISH_HTML_PROMPT_VERSION
+from app.services.imports.stages.prepare_pdf import ImportStageError
+from app.services.questions.english_group import parse_english_group
+from app.services.zjw import question_llm
+from app.services.zjw.english_html_blocks import Block, extract_blocks
+from app.services.zjw.english_html_labels import (
+    LABELS_SCHEMA_VERSION,
+    ZJW_HTML_LABELS_INVALID,
+    assemble,
+    build_labels_prompt,
+    labels_content,
+    parse_labels,
+)
+from app.services.zjw.question_figures import FIGURE_CONTRACT, validate_asset_decisions, validate_inline_figure_refs
+from app.services.zjw.question_response import parse_question_response
+
+FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "zjw_english_html"
+_TINY_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00"
+    b"\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+def _bundle(
+    question_key: str = "q0001",
+    question_no: str | None = "41-55",
+    assets: list[dict] | None = None,
+    source_hints: dict | None = None,
+) -> dict:
+    public_assets = [
+        {
+            "figure_id": item["figure_id"],
+            "source_part_id": item.get("source_part_id", "stem"),
+            "sha256": item.get("sha256", hashlib.sha256(_TINY_PNG).hexdigest()),
+            "kind": item.get("kind", "content_asset"),
+        }
+        for item in (assets or [])
+    ]
+    bundle = {
+        "source_type": "zjw_question",
+        "figure_contract": FIGURE_CONTRACT,
+        "question_key": question_key,
+        "question_no": question_no,
+        "parts": [
+            {
+                "part_id": "stem",
+                "role": "question",
+                "page_no": None,
+                "rect": None,
+                "image_sha256": hashlib.sha256(_TINY_PNG).hexdigest(),
+                "kind": "question_render",
+            }
+        ],
+        "figure_assets": public_assets,
+        "answer_state": "not_selected",
+        "solution_state": "not_selected",
+        "crop_pdf_sha256": None,
+        "region_revision": None,
+        **({"source_hints": source_hints} if source_hints else {}),
+    }
+    bundle["bundle_hash"] = question_llm.zjw_bundle_hash(bundle)
+    return bundle
+
+
+def test_parse_labels_rejects_invalid_references_fields_and_extra_text():
+    blocks = [
+        Block("b0001", "p", "1. Choose the best answer."),
+        Block("b0002", "cell", "A．one", row=0, col=0),
+        Block("b0003", "cell", "B．two", row=0, col=1),
+    ]
+    assets = [{"figure_id": "q0001-f0001", "source_part_id": "stem", "kind": "content_asset"}]
+
+    # 引用不存在的块
+    with pytest.raises(ImportStageError) as exc:
+        parse_labels(
+            {
+                "schema_version": LABELS_SCHEMA_VERSION,
+                "english_question_kind": "single_choice",
+                "blocks": [
+                    {"block_id": "b0001", "field": "item_stem", "item_no": 1},
+                    {"block_id": "b0002", "field": "option", "item_no": 1, "option_label": "A"},
+                    {"block_id": "b0003", "field": "option", "item_no": 1, "option_label": "B"},
+                    {"block_id": "b9999", "field": "passage"},
+                ],
+                "figures": [{"figure_id": "q0001-f0001", "placement": "passage"}],
+            },
+            blocks,
+            assets,
+        )
+    assert exc.value.code == ZJW_HTML_LABELS_INVALID and exc.value.retryable is False
+
+    # 引用不存在的图片
+    with pytest.raises(ImportStageError) as exc:
+        parse_labels(
+            {
+                "schema_version": LABELS_SCHEMA_VERSION,
+                "english_question_kind": "single_choice",
+                "blocks": [
+                    {"block_id": "b0001", "field": "item_stem", "item_no": 1},
+                    {"block_id": "b0002", "field": "option", "item_no": 1, "option_label": "A"},
+                    {"block_id": "b0003", "field": "option", "item_no": 1, "option_label": "B"},
+                ],
+                "figures": [{"figure_id": "q0001-f9999", "placement": "passage"}],
+            },
+            blocks,
+            assets,
+        )
+    assert exc.value.code == ZJW_HTML_LABELS_INVALID
+
+    # 未知 field
+    with pytest.raises(ImportStageError) as exc:
+        parse_labels(
+            {
+                "schema_version": LABELS_SCHEMA_VERSION,
+                "english_question_kind": "single_choice",
+                "blocks": [
+                    {"block_id": "b0001", "field": "unknown_field"},
+                    {"block_id": "b0002", "field": "option", "item_no": 1, "option_label": "A"},
+                    {"block_id": "b0003", "field": "option", "item_no": 1, "option_label": "B"},
+                ],
+                "figures": [{"figure_id": "q0001-f0001", "placement": "passage"}],
+            },
+            blocks,
+            assets,
+        )
+    assert exc.value.code == ZJW_HTML_LABELS_INVALID
+
+    # option 缺少 item_no 或 option_label
+    for bad_option in (
+        {"block_id": "b0002", "field": "option", "option_label": "A"},
+        {"block_id": "b0002", "field": "option", "item_no": 1},
+    ):
+        with pytest.raises(ImportStageError) as exc:
+            parse_labels(
+                {
+                    "schema_version": LABELS_SCHEMA_VERSION,
+                    "english_question_kind": "single_choice",
+                    "blocks": [
+                        {"block_id": "b0001", "field": "item_stem", "item_no": 1},
+                        bad_option,
+                        {"block_id": "b0003", "field": "option", "item_no": 1, "option_label": "B"},
+                    ],
+                    "figures": [{"figure_id": "q0001-f0001", "placement": "passage"}],
+                },
+                blocks,
+                assets,
+            )
+        assert exc.value.code == ZJW_HTML_LABELS_INVALID
+
+    # extra="forbid"：禁止模型夹带重写文本
+    with pytest.raises(ImportStageError) as exc:
+        parse_labels(
+            {
+                "schema_version": LABELS_SCHEMA_VERSION,
+                "english_question_kind": "single_choice",
+                "blocks": [
+                    {"block_id": "b0001", "field": "item_stem", "item_no": 1, "text": "rewritten"},
+                    {"block_id": "b0002", "field": "option", "item_no": 1, "option_label": "A"},
+                    {"block_id": "b0003", "field": "option", "item_no": 1, "option_label": "B"},
+                ],
+                "figures": [{"figure_id": "q0001-f0001", "placement": "passage"}],
+            },
+            blocks,
+            assets,
+        )
+    assert exc.value.code == ZJW_HTML_LABELS_INVALID
+
+
+def test_prompt_and_labels_content_include_blocks_and_figures_without_render_png():
+    render_png = _TINY_PNG + b"FULL_RENDER_SENTINEL"
+    figure_png = _TINY_PNG
+    assets = [
+        {
+            "figure_id": "q0018-f0001",
+            "source_part_id": "stem",
+            "sha256": hashlib.sha256(figure_png).hexdigest(),
+            "image": figure_png,
+            "kind": "content_asset",
+        }
+    ]
+    blocks = [
+        Block("b0001", "p", "Read the passage carefully."),
+        Block("b0002", "img", "", None, None, "q0018-f0001"),
+    ]
+    bundle = _bundle("q0018", "56", assets=assets, source_hints={"question_type_source": "阅读理解"})
+    prompt = build_labels_prompt(bundle, blocks, bundle["source_hints"])
+    assert "b0001" in prompt and "Read the passage carefully." in prompt
+    assert "q0018-f0001" in prompt
+    assert "阅读理解" in prompt
+
+    prepared = {"bundle": bundle, "images": [render_png], "assets": assets}
+    content = labels_content(prepared, blocks, prompt)
+    image_blocks = [item for item in content if item["type"] == "image_url"]
+    assert len(image_blocks) == 1
+    assert content[1]["type"] == "text" and "q0018-f0001" in content[1]["text"]
+    render_b64 = base64.b64encode(render_png).decode("ascii")
+    assert all(render_b64 not in str(item) for item in content)
+
+
+def test_content_filter_goes_manual_with_single_call():
+    blocks = [Block("b0001", "p", "72. 穿着睡衣去超市不太合适，不是吗? (It)")]
+    bundle = _bundle("q0022", "72")
+    calls = 0
+
+    def invoke(_correction):
+        nonlocal calls
+        calls += 1
+        return parse_question_response({
+            "choices": [{"finish_reason": "content_filter", "message": {"role": "assistant", "content": ""}}]
+        })
+
+    with pytest.raises(ImportStageError) as exc:
+        question_llm._recognize_prepared(
+            bundle,
+            invoke,
+            source_order=1,
+            edition="student",
+            allow_format_retry=False,
+            english_html_route=True,
+            html_blocks=blocks,
+            html_assets=[],
+            subject="english",
+        )
+    assert calls == 1
+    assert exc.value.code == "ZJW_QUESTION_CONTENT_FILTERED"
+    assert exc.value.code in question_llm._RECOVERABLE_RESPONSE_CODES
+    manual = question_llm._manual_result(bundle, 1, exc.value)
+    assert manual["recognition_failure"]["code"] == "ZJW_QUESTION_CONTENT_FILTERED"
+    assert "missing_stem" in manual["problems"]
+
+
+def test_invalid_json_never_retries_on_english_html_route():
+    blocks = [Block("b0001", "p", "72. Translate this sentence.")]
+    bundle = _bundle("q0022", "72")
+    calls = 0
+
+    def invoke(_correction):
+        nonlocal calls
+        calls += 1
+        return parse_question_response({
+            "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "{not json"}}]
+        })
+
+    with pytest.raises(ImportStageError) as exc:
+        question_llm._recognize_prepared(
+            bundle,
+            invoke,
+            source_order=1,
+            edition="student",
+            allow_format_retry=False,
+            english_html_route=True,
+            html_blocks=blocks,
+            html_assets=[],
+            subject="english",
+        )
+    assert calls == 1
+    assert exc.value.code == "ZJW_QUESTION_RESPONSE_INVALID"
+
+
+def test_assemble_cloze_matches_group_format():
+    html = (FIXTURE_DIR / "cloze.html").read_text(encoding="utf-8")
+    blocks = extract_blocks(html, [])
+    block_labels = []
+    # b0001..b0003 are 3 passage paragraphs
+    for blk in blocks[:3]:
+        block_labels.append({"block_id": blk.block_id, "field": "passage"})
+    # 15 items (41..55): each has 1 item number p block + 4 option cell blocks
+    idx = 3
+    for item_no in range(41, 56):
+        block_labels.append({"block_id": blocks[idx].block_id, "field": "excluded", "reason": "完形小题号"})
+        idx += 1
+        for opt_label in ("A", "B", "C", "D"):
+            block_labels.append({
+                "block_id": blocks[idx].block_id,
+                "field": "option",
+                "item_no": item_no,
+                "option_label": opt_label,
+            })
+            idx += 1
+
+    labels = parse_labels(
+        {
+            "schema_version": LABELS_SCHEMA_VERSION,
+            "english_question_kind": "cloze",
+            "blocks": block_labels,
+            "figures": [],
+            "image_text": [],
+            "problems": [],
+        },
+        blocks,
+        [],
+    )
+    bundle = _bundle("q0016", "41-55")
+    assembled = assemble(blocks, labels, bundle=bundle)
+    assert assembled["options"] == []
+    assert assembled["source_refs"]["stem_markdown"] == ["stem"]
+
+    group = parse_english_group("cloze", assembled["stem_markdown"])
+    assert group is not None
+    assert len(group["items"]) == 15
+    assert [item["number"] for item in group["items"]] == [str(n) for n in range(41, 56)]
+    for item in group["items"]:
+        assert [opt["label"] for opt in item["options"]] == ["A", "B", "C", "D"]
+        assert all(opt["text"] for opt in item["options"])
+
+    validated = question_llm._validate_english_html_response(
+        bundle, blocks, [], {
+            "schema_version": LABELS_SCHEMA_VERSION,
+            "english_question_kind": "cloze",
+            "blocks": block_labels,
+            "figures": [],
+            "image_text": [],
+            "problems": [],
+        }, source_order=1, edition="student",
+    )
+    assert validated["english_question_kind"] == "cloze"
+    assert validated["options"] == []
+
+
+def test_assemble_reading_inlines_option_figures():
+    assets = [
+        {"figure_id": f"q0018-f{i:04d}", "source_part_id": "stem", "sha256": hashlib.sha256(f"f{i}".encode()).hexdigest(), "kind": "content_asset"}
+        for i in range(1, 6)
+    ]
+    blocks = [
+        Block("b0001", "p", "Seals swim smoothly through cold ocean currents."),
+        Block("b0002", "img", "", None, None, "q0018-f0001"),
+        Block("b0003", "p", "62. Which picture best shows how the seal moves?"),
+        Block("b0004", "cell", "A．", 0, 0),
+        Block("b0005", "img", "", 0, 0, "q0018-f0002"),
+        Block("b0006", "cell", "B．", 0, 1),
+        Block("b0007", "img", "", 0, 1, "q0018-f0003"),
+        Block("b0008", "cell", "C．", 1, 0),
+        Block("b0009", "img", "", 1, 0, "q0018-f0004"),
+        Block("b0010", "cell", "D．", 1, 1),
+        Block("b0011", "img", "", 1, 1, "q0018-f0005"),
+    ]
+    raw = {
+        "schema_version": LABELS_SCHEMA_VERSION,
+        "english_question_kind": "reading_comprehension",
+        "blocks": [
+            {"block_id": "b0001", "field": "passage"},
+            {"block_id": "b0003", "field": "item_stem", "item_no": 62},
+            {"block_id": "b0004", "field": "option", "item_no": 62, "option_label": "A"},
+            {"block_id": "b0006", "field": "option", "item_no": 62, "option_label": "B"},
+            {"block_id": "b0008", "field": "option", "item_no": 62, "option_label": "C"},
+            {"block_id": "b0010", "field": "option", "item_no": 62, "option_label": "D"},
+        ],
+        "figures": [
+            {"figure_id": "q0018-f0001", "placement": "passage"},
+            {"figure_id": "q0018-f0002", "placement": "option", "item_no": 62, "option_label": "A"},
+            {"figure_id": "q0018-f0003", "placement": "option", "item_no": 62, "option_label": "B"},
+            {"figure_id": "q0018-f0004", "placement": "option", "item_no": 62, "option_label": "C"},
+            {"figure_id": "q0018-f0005", "placement": "option", "item_no": 62, "option_label": "D"},
+        ],
+        "image_text": [],
+        "problems": [],
+    }
+    bundle = _bundle("q0018", "62", assets=assets)
+    labels = parse_labels(raw, blocks, assets)
+    assembled = assemble(blocks, labels, bundle=bundle)
+
+    assert "![](q0018-f0001)" in assembled["stem_markdown"]
+    for label, fid in (
+        ("A", "q0018-f0002"),
+        ("B", "q0018-f0003"),
+        ("C", "q0018-f0004"),
+        ("D", "q0018-f0005"),
+    ):
+        assert f"{label}. ![]({fid})" in assembled["stem_markdown"]
+
+    group = parse_english_group("reading_comprehension", assembled["stem_markdown"])
+    assert group is not None and len(group["items"]) == 1
+    assert group["items"][0]["number"] == "62"
+    assert [opt["text"] for opt in group["items"][0]["options"]] == [
+        "![](q0018-f0002)",
+        "![](q0018-f0003)",
+        "![](q0018-f0004)",
+        "![](q0018-f0005)",
+    ]
+
+    validate_inline_figure_refs(assembled["stem_markdown"], assembled["figure_refs"])
+    validate_asset_decisions(bundle, assembled)
+    validated = question_llm._validate_english_html_response(
+        bundle, blocks, assets, raw, source_order=1, edition="student",
+    )
+    assert len(validated["figure_refs"]) == 5
+
+
+def test_unlabeled_or_duplicate_block_goes_manual():
+    blocks = [
+        Block("b0001", "p", "Paragraph one."),
+        Block("b0002", "p", "Paragraph two."),
+    ]
+    bundle = _bundle("q0001", "71")
+
+    for bad_blocks in (
+        [{"block_id": "b0001", "field": "passage"}],  # 漏标 b0002
+        [
+            {"block_id": "b0001", "field": "passage"},
+            {"block_id": "b0001", "field": "passage"},
+            {"block_id": "b0002", "field": "passage"},
+        ],  # 重复标注 b0001
+    ):
+        calls = 0
+
+        def invoke(_correction, payload_blocks=bad_blocks):
+            nonlocal calls
+            calls += 1
+            return {
+                "schema_version": LABELS_SCHEMA_VERSION,
+                "english_question_kind": "summary_writing",
+                "blocks": payload_blocks,
+                "figures": [],
+                "image_text": [],
+                "problems": [],
+            }
+
+        with pytest.raises(ImportStageError) as exc:
+            question_llm._recognize_prepared(
+                bundle,
+                invoke,
+                source_order=1,
+                edition="student",
+                allow_format_retry=False,
+                english_html_route=True,
+                html_blocks=blocks,
+                html_assets=[],
+                subject="english",
+            )
+        assert calls == 1
+        assert exc.value.code == ZJW_HTML_LABELS_INVALID
+        assert exc.value.retryable is False
+        manual = question_llm._manual_result(bundle, 1, exc.value)
+        assert manual["recognition_failure"]["code"] == ZJW_HTML_LABELS_INVALID
+
+
+def test_item_numbers_must_be_contiguous():
+    blocks = [
+        Block("b0001", "p", "A short reading passage."),
+        Block("b0002", "p", "56. First question?"),
+        Block("b0003", "cell", "A．One", 0, 0),
+        Block("b0004", "cell", "B．Two", 0, 1),
+        Block("b0005", "p", "58. Third question skipping 57?"),
+        Block("b0006", "cell", "A．Three", 0, 0),
+        Block("b0007", "cell", "B．Four", 0, 1),
+    ]
+    labels = parse_labels(
+        {
+            "schema_version": LABELS_SCHEMA_VERSION,
+            "english_question_kind": "reading_comprehension",
+            "blocks": [
+                {"block_id": "b0001", "field": "passage"},
+                {"block_id": "b0002", "field": "item_stem", "item_no": 56},
+                {"block_id": "b0003", "field": "option", "item_no": 56, "option_label": "A"},
+                {"block_id": "b0004", "field": "option", "item_no": 56, "option_label": "B"},
+                {"block_id": "b0005", "field": "item_stem", "item_no": 58},
+                {"block_id": "b0006", "field": "option", "item_no": 58, "option_label": "A"},
+                {"block_id": "b0007", "field": "option", "item_no": 58, "option_label": "B"},
+            ],
+            "figures": [],
+        },
+        blocks,
+        [],
+    )
+    with pytest.raises(ImportStageError) as exc:
+        assemble(blocks, labels)
+    assert exc.value.code == ZJW_HTML_LABELS_INVALID
+    assert "不连续" in exc.value.safe_message
+
+
+def test_option_order_follows_labels_not_columns():
+    # 2x2 表格按列排列：第 0 行为 A、C，第 1 行为 B、D；必须按模型标注的 option_label 排序为 A, B, C, D。
+    blocks = [
+        Block("b0001", "p", "Reading passage."),
+        Block("b0002", "p", "56. Which statement is true?"),
+        Block("b0003", "cell", "A．Alpha", 0, 0),
+        Block("b0004", "cell", "C．Charlie", 0, 1),
+        Block("b0005", "cell", "B．Bravo", 1, 0),
+        Block("b0006", "cell", "D．Delta", 1, 1),
+    ]
+    labels = parse_labels(
+        {
+            "schema_version": LABELS_SCHEMA_VERSION,
+            "english_question_kind": "reading_comprehension",
+            "blocks": [
+                {"block_id": "b0001", "field": "passage"},
+                {"block_id": "b0002", "field": "item_stem", "item_no": 56},
+                {"block_id": "b0003", "field": "option", "item_no": 56, "option_label": "A"},
+                {"block_id": "b0004", "field": "option", "item_no": 56, "option_label": "C"},
+                {"block_id": "b0005", "field": "option", "item_no": 56, "option_label": "B"},
+                {"block_id": "b0006", "field": "option", "item_no": 56, "option_label": "D"},
+            ],
+            "figures": [],
+        },
+        blocks,
+        [],
+    )
+    assembled = assemble(blocks, labels)
+    group = parse_english_group("reading_comprehension", assembled["stem_markdown"])
+    assert group is not None
+    assert group["items"][0]["options"] == [
+        {"label": "A", "text": "Alpha"},
+        {"label": "B", "text": "Bravo"},
+        {"label": "C", "text": "Charlie"},
+        {"label": "D", "text": "Delta"},
+    ]
+
+
+def test_image_text_follows_its_figure():
+    assets = [{"figure_id": "q0026-f0001", "source_part_id": "stem", "kind": "content_asset"}]
+    blocks = [
+        Block("b0001", "p", "Directions: Write an essay based on the poster below."),
+        Block("b0002", "img", "", None, None, "q0026-f0001"),
+        Block("b0003", "p", "Write 120-150 words."),
+    ]
+    labels = parse_labels(
+        {
+            "schema_version": LABELS_SCHEMA_VERSION,
+            "english_question_kind": "guided_writing",
+            "blocks": [
+                {"block_id": "b0001", "field": "directions"},
+                {"block_id": "b0003", "field": "directions"},
+            ],
+            "figures": [{"figure_id": "q0026-f0001", "placement": "directions"}],
+            "image_text": [
+                {"figure_id": "q0026-f0001", "text": "Poster Title: Green Campus Week\nDate: May 10"}
+            ],
+        },
+        blocks,
+        assets,
+    )
+    assembled = assemble(blocks, labels)
+    expected_chunk = "![](q0026-f0001)\nPoster Title: Green Campus Week\nDate: May 10"
+    assert expected_chunk in assembled["stem_markdown"]
+    assert assembled["stem_markdown"].index("Directions:") < assembled["stem_markdown"].index(expected_chunk)
+    assert assembled["stem_markdown"].index(expected_chunk) < assembled["stem_markdown"].index("Write 120-150 words.")
+
+
+def test_vocabulary_bank_and_single_choice_full_validation():
+    vocab_html = (FIXTURE_DIR / "vocabulary_bank.html").read_text(encoding="utf-8")
+    v_blocks = extract_blocks(vocab_html, [])
+    v_raw = {
+        "schema_version": LABELS_SCHEMA_VERSION,
+        "english_question_kind": "vocabulary_bank",
+        "blocks": [
+            {"block_id": v_blocks[0].block_id, "field": "directions"},
+            {"block_id": v_blocks[1].block_id, "field": "bank"},
+            {"block_id": v_blocks[2].block_id, "field": "passage"},
+            {"block_id": v_blocks[3].block_id, "field": "passage"},
+        ],
+        "figures": [],
+    }
+    v_validated = question_llm._validate_english_html_response(
+        _bundle("q0015", "31-32"), v_blocks, [], v_raw, source_order=1, edition="student",
+    )
+    assert v_validated["options"] == []
+    assert "K. inspiring" in v_validated["stem_markdown"]
+    assert "___31___" in v_validated["stem_markdown"]
+
+    sc_html = (FIXTURE_DIR / "single_choice.html").read_text(encoding="utf-8")
+    sc_blocks = extract_blocks(sc_html, [])
+    sc_raw = {
+        "schema_version": LABELS_SCHEMA_VERSION,
+        "english_question_kind": "single_choice",
+        "blocks": [
+            {"block_id": sc_blocks[0].block_id, "field": "item_stem", "item_no": 1},
+            {"block_id": sc_blocks[1].block_id, "field": "item_stem", "item_no": 1},
+            {"block_id": sc_blocks[2].block_id, "field": "option", "item_no": 1, "option_label": "A"},
+            {"block_id": sc_blocks[3].block_id, "field": "option", "item_no": 1, "option_label": "B"},
+            {"block_id": sc_blocks[4].block_id, "field": "option", "item_no": 1, "option_label": "C"},
+            {"block_id": sc_blocks[5].block_id, "field": "option", "item_no": 1, "option_label": "D"},
+        ],
+        "figures": [],
+    }
+    sc_validated = question_llm._validate_english_html_response(
+        _bundle("q0001", "1"), sc_blocks, [], sc_raw, source_order=1, edition="student",
+    )
+    assert [opt["label"] for opt in sc_validated["options"]] == ["A", "B", "C", "D"]
+    assert sc_validated["options"][2]["text"] == "within"
+
+
+def test_concurrent_pipeline_uses_html_route_and_disables_format_retry(monkeypatch):
+    job_id = uuid.uuid4()
+    frozen_inputs = {
+        "pipeline_version": PIPELINE_ZJW_QUESTION,
+        "subject": "english",
+        "source_edition": "student",
+        "extract_prompt_version": ZJW_ENGLISH_HTML_PROMPT_VERSION,
+        "extract_binding": {"model": "test"},
+    }
+    questions = [
+        {
+            "question_key": "q0001",
+            "source_order": 1,
+            "question_no": "72",
+            "content_html": "<div><p>72. First translation.</p></div>",
+            "content_hash": "h1",
+            "detail_url": None,
+        },
+        {
+            "question_key": "q0002",
+            "source_order": 2,
+            "question_no": "73",
+            "content_html": "<div><p>73. Second translation.</p></div>",
+            "content_hash": "h2",
+            "detail_url": None,
+        },
+    ]
+    fake_job = SimpleNamespace(
+        id=job_id,
+        stage_inputs=frozen_inputs,
+        stage_states={"extracting_questions": {"questions": {}}},
+        stage_outputs={},
+        cancel_requested=False,
+        status=None,
+    )
+
+    class _FakeDb:
+        def get(self, _model, _id, **_kwargs):
+            return fake_job
+
+        def scalars(self, _stmt):
+            return SimpleNamespace(all=lambda: [])
+
+        def rollback(self):
+            return None
+
+        def commit(self):
+            return None
+
+    saved: dict[str, dict] = {}
+    gateway_calls: list[dict] = []
+
+    class _FakeGateway:
+        async def chat(self, **kwargs):
+            gateway_calls.append(kwargs)
+            prompt_text = kwargs["messages"][0]["content"][0]["text"]
+            if "First translation." in prompt_text:
+                # 故意返回被内容过滤拦截，验证只调用 1 次且转人工草稿。
+                return {
+                    "choices": [{"finish_reason": "content_filter", "message": {"role": "assistant", "content": ""}}]
+                }
+            # 第 2 题返回合法标注。
+            return {
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": {
+                            "schema_version": LABELS_SCHEMA_VERSION,
+                            "english_question_kind": "translation",
+                            "blocks": [{"block_id": "b0001", "field": "passage"}],
+                            "figures": [],
+                            "image_text": [],
+                            "problems": [],
+                        },
+                    },
+                }]
+            }
+
+    fake_model = SimpleNamespace(
+        api_url="https://example.invalid/v1",
+        api_key="k",
+        model_name="test-vision",
+        max_output_tokens=2048,
+        api_path="/chat/completions",
+        timeout_seconds=30,
+        api_style="chat_completions",
+        custom_headers={},
+        thinking_level=None,
+        thinking_levels=(),
+    )
+    monkeypatch.setattr(question_llm, "get_model_http_gateway", lambda: _FakeGateway())
+    monkeypatch.setattr(question_llm, "load_frozen_model", lambda *_args, **_kwargs: fake_model)
+    monkeypatch.setattr(question_llm, "_locked", lambda *_args, **_kwargs: fake_job)
+    monkeypatch.setattr(question_llm, "_cancel_requested", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(question_llm, "_cached", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(question_llm, "_set_substage", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(question_llm, "_reserve_question_call", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(question_llm, "_settle_question_call", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(question_llm, "_record_question_error", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        question_llm,
+        "_save_question",
+        lambda _db, _jid, _tok, key, _prep, result, _fi: saved.__setitem__(key, result),
+    )
+
+    ordered, _calls = question_llm._run_concurrent_pipeline(
+        _FakeDb(),
+        job_id,
+        "tok",
+        questions,
+        frozen_inputs=frozen_inputs,
+        edition="student",
+        jar=None,
+        fetcher=None,
+        active_renderer=lambda _doc, cancel_requested=None: _TINY_PNG,
+        use_pooled_batch_render=False,
+        policy={},
+        sleeper=lambda _s: None,
+        page_host_keys=set(),
+        image_cache={},
+        concurrency=2,
+    )
+    assert len(gateway_calls) == 2  # 每题恰好 1 次调用，绝无格式重试
+    # 确认没有把整题渲染图发给模型
+    for call in gateway_calls:
+        content = call["messages"][0]["content"]
+        assert all(block["type"] != "image_url" for block in content)
+    assert ordered[0]["recognition_failure"]["code"] == "ZJW_QUESTION_CONTENT_FILTERED"
+    assert ordered[1]["english_question_kind"] == "translation"
+    assert ordered[1]["stem_markdown"] == "73. Second translation."
+    assert set(saved.keys()) == {"q0001", "q0002"}

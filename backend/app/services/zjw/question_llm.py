@@ -79,8 +79,8 @@ from app.services.imports.mineru_snapshot import canonical_hash
 from app.services.imports.recognition_problems import problems_prompt
 from app.services.imports.recognition import (
     PIPELINE_ZJW_QUESTION, ZJW_ENGLISH_HTML_PROMPT_VERSION, ZJW_MINERU_PROMPT_VERSION,
-    ZJW_SOLUTION_FIGURE_PROMPT_VERSION, ZJW_SOLUTION_LOCATOR, load_frozen_model,
-    require_zjw_solution_locator, retired_recognition_error,
+    ZJW_SOLUTION_FIGURE_PROMPT_VERSION, ZJW_SOLUTION_LOCATOR, is_zjw_english_html_route,
+    load_frozen_model, require_zjw_solution_locator, retired_recognition_error,
 )
 from app.services.imports.stages.extract import (
     build_extract_schema,
@@ -116,6 +116,14 @@ from app.services.zjw.question_options import (
     english_option_scope_error,
     has_duplicate_option_table,
     physics_option_scope_error,
+)
+from app.services.zjw.english_html_blocks import Block, extract_blocks
+from app.services.zjw.english_html_labels import (
+    ZJW_HTML_LABELS_INVALID,
+    assemble as assemble_english_html,
+    build_labels_prompt,
+    labels_content,
+    parse_labels,
 )
 from app.services.zjw.question_figures import (
     FIGURE_CONTRACT,
@@ -854,7 +862,9 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
                     return extractor(prepared["bundle"], prepared["images"])
                 return _run_async(_vision(db, job_id, prepared, correction=correction, before_call=before_call,
                                           on_settled=on_settled))
+            is_html_route = is_zjw_english_html_route(frozen_inputs)
             try:
+                html_blocks = _prepare_english_html_blocks(prepared) if is_html_route else None
                 recognize_kwargs = (
                     {"subject": ENGLISH_SUBJECT}
                     if is_english_subject(frozen_inputs)
@@ -866,6 +876,10 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
                     locate_solution_figures=_locate_solution_figures(frozen_inputs),
                     include_notes=uses_notes(frozen_inputs),
                     on_error=lambda error, number: _record_question_error(db, job_id, token, question["question_key"], fingerprint, frozen_inputs, error, number),
+                    allow_format_retry=not is_html_route,
+                    english_html_route=is_html_route,
+                    html_blocks=html_blocks,
+                    html_assets=prepared["assets"] if is_html_route else None,
                     **recognize_kwargs,
                 )
             except ImportStageSuperseded:
@@ -1043,6 +1057,7 @@ def _prepare_question_material(
         solution_state = "selected"
     return {
         "document": _document(html),
+        "localized_html": html,
         "missing_images": missing_images,
         "assets": assets,
         "answer_png": answer_png,
@@ -1071,6 +1086,7 @@ def _finalize_prepared(question: dict, material: dict, stem_png: bytes) -> dict:
         "bundle": bundle,
         "images": [part.pop("_bytes") for part in parts],
         "assets": assets,
+        "localized_html": material.get("localized_html", ""),
         "content_hash": material["content_hash"],
         "missing_images": material.get("missing_images", 0),
     }
@@ -1269,7 +1285,7 @@ def _vision_prompt(
 _RECOVERABLE_RESPONSE_CODES = frozenset({
     "ZJW_QUESTION_RESPONSE_INVALID", "ZJW_QUESTION_RESPONSE_TRUNCATED", "ZJW_QUESTION_CONTENT_FILTERED",
     "QUESTION_EXTRACT_INVALID", "QUESTION_EXTRACT_EMPTY_STEM", "ZJW_FIGURE_UNCERTAIN",
-    "ZJW_QUESTION_BUDGET_EXHAUSTED",
+    "ZJW_QUESTION_BUDGET_EXHAUSTED", ZJW_HTML_LABELS_INVALID, "ZJW_HTML_BLOCKS_INVALID",
 })
 
 
@@ -1404,15 +1420,72 @@ def _validate_parsed_response(
         raise ImportStageError("QUESTION_EXTRACT_INVALID", "单题响应字段类型无效", retryable=True) from exc
 
 
+def _prepare_english_html_blocks(prepared: dict) -> list[Block]:
+    cached = prepared.get("html_blocks")
+    if isinstance(cached, list):
+        return cached
+    blocks = extract_blocks(str(prepared.get("localized_html") or ""), prepared.get("assets") or [])
+    prepared["html_blocks"] = blocks
+    return blocks
+
+
+def _validate_english_html_response(
+    bundle: dict,
+    blocks: list[Block],
+    assets: list[dict],
+    raw: object,
+    *,
+    source_order: int,
+    edition: str,
+    on_error=None,
+    attempt_number: int = 1,
+) -> dict:
+    """英语网页原文路线：解析标签 -> 确定性组装 -> 过现有英语校验链；任何不通过均不可重试。"""
+    labels = parse_labels(raw, blocks, assets)
+    assembled = assemble_english_html(blocks, labels, bundle=bundle)
+    try:
+        return _validate_parsed_response(
+            bundle,
+            assembled,
+            source_order=source_order,
+            edition=edition,
+            on_error=on_error,
+            attempt_number=attempt_number,
+            locate_solution_figures=False,
+            include_notes=False,
+            subject=ENGLISH_SUBJECT,
+        )
+    except ImportStageError as exc:
+        if exc.code in _RECOVERABLE_RESPONSE_CODES:
+            raise ImportStageError(ZJW_HTML_LABELS_INVALID, exc.safe_message, retryable=False) from exc
+        raise
+
+
 def _recognize_prepared(
     bundle, invoke, *, source_order, edition, on_error=None, locate_solution_figures: bool = False,
     include_notes: bool = False, subject: str | None = None,
+    allow_format_retry: bool = True,
+    english_html_route: bool = False,
+    html_blocks: list[Block] | None = None,
+    html_assets: list[dict] | None = None,
 ):
-    """同一份材料最多纠正一次输出格式；网络/取消/来源错误不额外进入格式重试。"""
+    """同一份材料最多纠正一次输出格式；英语网页原文路线不重试；网络/取消/来源错误不额外进入格式重试。"""
     correction = None
-    for attempt in range(2):
+    max_attempts = 2 if (allow_format_retry and not english_html_route) else 1
+    for attempt in range(max_attempts):
         try:
             raw = invoke(correction)
+            if english_html_route:
+                return _validate_english_html_response(
+                    bundle,
+                    html_blocks or [],
+                    html_assets if html_assets is not None else list(bundle.get("figure_assets") or []),
+                    raw,
+                    source_order=source_order,
+                    edition=edition,
+                    on_error=on_error,
+                    attempt_number=attempt + 1,
+                )
             validate_resp_kwargs = (
                 {"subject": subject}
                 if subject in {ENGLISH_SUBJECT, PHYSICS_SUBJECT}
@@ -1429,7 +1502,7 @@ def _recognize_prepared(
                 raise
             if on_error is not None:
                 on_error(exc, attempt + 1)
-            if attempt or not exc.retryable:
+            if attempt + 1 >= max_attempts or not exc.retryable:
                 raise
             correction = _format_retry_correction(exc)
 
@@ -1487,20 +1560,26 @@ def _build_vision_request(db, job_id, prepared, *, correction=None) -> dict:
     job = db.get(ImportJob, job_id)
     stage_inputs = (job.stage_inputs or {}) if job is not None else {}
     model = load_frozen_model(db, stage_inputs.get("extract_binding"), purpose=VISION_PURPOSE, images=True)
-    prompt_kwargs = (
-        {"subject": ENGLISH_SUBJECT}
-        if is_english_subject(stage_inputs)
-        else ({"subject": PHYSICS_SUBJECT} if is_physics_subject(stage_inputs) else {})
-    )
-    prompt = _vision_prompt(
-        prepared["bundle"], locate_solution_figures=_locate_solution_figures(stage_inputs),
-        include_notes=uses_notes(stage_inputs),
-        **prompt_kwargs,
-    ) + prepared.get("repair_instruction", "")
-    if correction:
-        prompt += f"\n上次返回未通过格式校验：{correction}。请按上述 JSON 字段和本题 ID 重新转写，不能补写图片中没有的内容。"
-    content = vision_content(prepared, prompt)
-    thinking_level = _resolve_vision_thinking_level(model, stage_inputs, is_format_retry=bool(correction))
+    if is_zjw_english_html_route(stage_inputs):
+        blocks = _prepare_english_html_blocks(prepared)
+        prompt = build_labels_prompt(prepared["bundle"], blocks, prepared["bundle"].get("source_hints"))
+        content = labels_content(prepared, blocks, prompt)
+        thinking_level = _resolve_vision_thinking_level(model, stage_inputs, is_format_retry=False)
+    else:
+        prompt_kwargs = (
+            {"subject": ENGLISH_SUBJECT}
+            if is_english_subject(stage_inputs)
+            else ({"subject": PHYSICS_SUBJECT} if is_physics_subject(stage_inputs) else {})
+        )
+        prompt = _vision_prompt(
+            prepared["bundle"], locate_solution_figures=_locate_solution_figures(stage_inputs),
+            include_notes=uses_notes(stage_inputs),
+            **prompt_kwargs,
+        ) + prepared.get("repair_instruction", "")
+        if correction:
+            prompt += f"\n上次返回未通过格式校验：{correction}。请按上述 JSON 字段和本题 ID 重新转写，不能补写图片中没有的内容。"
+        content = vision_content(prepared, prompt)
+        thinking_level = _resolve_vision_thinking_level(model, stage_inputs, is_format_retry=bool(correction))
     context = (
         ModelCallContext(
             role=VISION_PURPOSE, purpose=VISION_PURPOSE, require_confirmed_failure=True,
@@ -1650,6 +1729,7 @@ def _run_concurrent_pipeline(
     calls = 0
     next_idx = 0
     use_batch_render = use_pooled_batch_render and not _question_pause_enabled()
+    is_html_route = is_zjw_english_html_route(frozen_inputs)
     ready = _uses_ready_pipeline(frozen_inputs)
     window = None
     ready_tasks = []
@@ -1674,8 +1754,8 @@ def _run_concurrent_pipeline(
         if manual is not None:
             _persist_result(task, manual)
             return
-        call_kwargs = _build_vision_request(db, job_id, task.prepared, correction=task.correction)
         try:
+            call_kwargs = _build_vision_request(db, job_id, task.prepared, correction=task.correction)
             _reserve_question_call(
                 db, job_id, token, task.question["question_key"], task.fingerprint, frozen_inputs,
             )
@@ -1763,7 +1843,7 @@ def _run_concurrent_pipeline(
                 db, job_id, token, task.question["question_key"], task.fingerprint,
                 frozen_inputs, exc, task.format_attempt + 1,
             )
-            if task.format_attempt == 0 and exc.retryable:
+            if not is_html_route and task.format_attempt == 0 and exc.retryable:
                 task.format_attempt = 1
                 task.network_attempt = 0
                 task.correction = _format_retry_correction(exc)
@@ -1776,25 +1856,40 @@ def _run_concurrent_pipeline(
             raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果无效", retryable=True) from exc
 
         try:
-            validate_resp_kwargs = (
-                {"subject": ENGLISH_SUBJECT}
-                if is_english_subject(frozen_inputs)
-                else ({"subject": PHYSICS_SUBJECT} if is_physics_subject(frozen_inputs) else {})
-            )
-            result = _validate_parsed_response(
-                task.prepared["bundle"],
-                raw,
-                source_order=task.question["source_order"],
-                edition=edition,
-                on_error=lambda error, number: _record_question_error(
-                    db, job_id, token, task.question["question_key"], task.fingerprint,
-                    frozen_inputs, error, number,
-                ),
-                attempt_number=task.format_attempt + 1,
-                locate_solution_figures=_locate_solution_figures(frozen_inputs),
-                include_notes=uses_notes(frozen_inputs),
-                **validate_resp_kwargs,
-            )
+            if is_html_route:
+                result = _validate_english_html_response(
+                    task.prepared["bundle"],
+                    _prepare_english_html_blocks(task.prepared),
+                    task.prepared.get("assets") or [],
+                    raw,
+                    source_order=task.question["source_order"],
+                    edition=edition,
+                    on_error=lambda error, number: _record_question_error(
+                        db, job_id, token, task.question["question_key"], task.fingerprint,
+                        frozen_inputs, error, number,
+                    ),
+                    attempt_number=task.format_attempt + 1,
+                )
+            else:
+                validate_resp_kwargs = (
+                    {"subject": ENGLISH_SUBJECT}
+                    if is_english_subject(frozen_inputs)
+                    else ({"subject": PHYSICS_SUBJECT} if is_physics_subject(frozen_inputs) else {})
+                )
+                result = _validate_parsed_response(
+                    task.prepared["bundle"],
+                    raw,
+                    source_order=task.question["source_order"],
+                    edition=edition,
+                    on_error=lambda error, number: _record_question_error(
+                        db, job_id, token, task.question["question_key"], task.fingerprint,
+                        frozen_inputs, error, number,
+                    ),
+                    attempt_number=task.format_attempt + 1,
+                    locate_solution_figures=_locate_solution_figures(frozen_inputs),
+                    include_notes=uses_notes(frozen_inputs),
+                    **validate_resp_kwargs,
+                )
         except ImportStageSuperseded:
             raise
         except ImportStageError as exc:
@@ -1804,7 +1899,7 @@ def _run_concurrent_pipeline(
                 db, job_id, token, task.question["question_key"], task.fingerprint,
                 frozen_inputs, exc, task.format_attempt + 1,
             )
-            if task.format_attempt == 0 and exc.retryable:
+            if not is_html_route and task.format_attempt == 0 and exc.retryable:
                 task.format_attempt = 1
                 task.network_attempt = 0
                 task.correction = _format_retry_correction(exc)
