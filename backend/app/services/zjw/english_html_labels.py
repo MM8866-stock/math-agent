@@ -33,6 +33,7 @@ LABELS_SCHEMA_VERSION = "zjw-english-html-labels-v1"
 ZJW_HTML_LABELS_INVALID = "ZJW_HTML_LABELS_INVALID"
 
 _OPTION_LABELS = frozenset("ABCDEFGH")
+_WORD_CHAR_RE = re.compile(r"[A-Za-z\u4e00-\u9fff]")
 _BLANK_RE = re.compile(r"(?<!_)_{3,}([1-9][0-9]{0,2})_{3,}(?!_)")
 _BLANK_GROUP_KINDS = frozenset({"cloze", "grammar_fill", "vocabulary_bank", "sentence_restoration"})
 
@@ -238,7 +239,7 @@ def build_labels_prompt(
         "2) blocks 必须且只能覆盖全部 kind 为 p 或 cell 的文本块，每个 block_id 恰好出现一次，不得漏标、不得重复、不得引用不存在的编号，也不得把 kind=img 的块写入 blocks。\n"
         "   - field 取值严格限于：directions（作答说明/要求）、passage（文章/对话/正文段落）、item_stem（小题题干）、option（选项）、bank（选词填空共享词库 A-K 或句子还原共享句库 A-F）、excluded（纯结构排除项）。\n"
         "   - item_stem 必须提供正整数 item_no（不得填 option_label）；option 必须同时提供正整数 item_no 和 A-H 大写 option_label（以选项实际字母标签为准，不按表格列序猜测）。\n"
-        "   - excluded 仅用于纯结构大题标题（如 'II. Grammar and Vocabulary'）、完形填空选项表旁独立成块的纯小题号（如 '41.'）、或纯空白作答横线，必须填写简短非空 reason。\n"
+        "   - excluded 仅用于不含任何字母或汉字的块：完形填空选项表旁独立成块的纯小题号（如 '41.'）或纯空白作答横线，必须填写简短非空 reason。文章标题与小标题一律标 passage，大题或部分标题标 directions，不得排除。\n"
         "   - 独立单选题（single_choice / listening_choice）的题干标 item_stem（或 passage）与单组 option，全部使用同一 item_no；"
         "完形填空（cloze）正文段落标 passage，各空选项表单元格标 option（带对应空号 item_no 与 A-D option_label），表格外单独的 '41.' 这类纯空号标 excluded；"
         "阅读理解（reading_comprehension）文章标 passage，每题题干标 item_stem（带 item_no），各题选项标 option（带 item_no 与 A-D option_label）；"
@@ -586,6 +587,9 @@ def assemble(blocks: list[Block], labels: Labels, *, bundle: Mapping[str, object
 
         bl = block_label_by_id[blk.block_id]
         if bl.field == "excluded":
+            # 排除只允许不含文字的块（纯小题号、作答横线）；任何字母或汉字被排除都等于静默丢正文。
+            if _WORD_CHAR_RE.search(blk.text):
+                raise _labels_error(f"块 {blk.block_id} 含文字内容，不能标为 excluded")
             continue
         if bl.field == "directions":
             directions_stream.append(blk)

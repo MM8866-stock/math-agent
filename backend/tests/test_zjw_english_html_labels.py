@@ -870,3 +870,26 @@ def test_assemble_rejects_figure_without_img_block():
     assert exc.value.code == ZJW_HTML_LABELS_INVALID
     assert "图片块" in exc.value.safe_message
 
+
+
+def test_excluding_a_block_with_words_goes_manual():
+    from app.services.zjw.english_html_labels import assemble, parse_labels
+
+    blocks = [
+        Block(block_id="b0001", kind="p", text="Fiction Reading"),
+        Block(block_id="b0002", kind="p", text="Summarize the passage."),
+        Block(block_id="b0003", kind="p", text="____________"),
+    ]
+    raw = {
+        "schema_version": "zjw-english-html-labels-v1", "english_question_kind": "summary_writing",
+        "blocks": [
+            {"block_id": "b0001", "field": "excluded", "reason": "标题"},
+            {"block_id": "b0002", "field": "passage"},
+            {"block_id": "b0003", "field": "excluded", "reason": "作答横线"},
+        ],
+    }
+    with pytest.raises(ImportStageError) as caught:
+        assemble(blocks, parse_labels(raw, blocks, []))
+    assert caught.value.code == "ZJW_HTML_LABELS_INVALID" and "b0001" in caught.value.safe_message
+    raw["blocks"][0] = {"block_id": "b0001", "field": "passage"}
+    assert assemble(blocks, parse_labels(raw, blocks, []))["stem_markdown"] == "Fiction Reading\n\nSummarize the passage."
