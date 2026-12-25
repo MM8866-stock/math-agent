@@ -38,7 +38,6 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
   const [policy, setPolicy] = useState<ProcessPolicyDto | null>(null)
   const [draft, setDraft] = useState<Record<string, string>>({})
   const [dynamicDraft, setDynamicDraft] = useState<boolean | null>(null)
-  const [autoSecondaryDraft, setAutoSecondaryDraft] = useState<boolean | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [conflict, setConflict] = useState(false)
@@ -61,7 +60,6 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
       setPolicy(next)
       setDraft({})
       setDynamicDraft(null)
-      setAutoSecondaryDraft(null)
       setConflict(false)
       setError(null)
     }).catch((cause) => {
@@ -82,14 +80,7 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
   const savedDynamic = policy?.parameters.pdf_dynamic_thinking === true
   const dynamic = dynamicDraft ?? savedDynamic
   const dynamicChanged = dynamicEditable && dynamic !== savedDynamic
-  // 导入自动二审开关仅控制新建导入任务，与模型启停、单题重解析和元数据条件复核解耦。
-  const autoSecondaryEditable = purpose === 'question_secondary_review'
-    && Boolean(policy?.editable_fields.includes('import_secondary_review_enabled'))
-    && !(policy && 'import_secondary_review_enabled' in policy.fixed_parameters)
-  const savedAutoSecondary = policy?.parameters.import_secondary_review_enabled !== false
-  const autoSecondary = autoSecondaryDraft ?? savedAutoSecondary
-  const autoSecondaryChanged = autoSecondaryEditable && autoSecondary !== savedAutoSecondary
-  const dirty = changed.length > 0 || Boolean(dynamicChanged) || Boolean(autoSecondaryChanged)
+  const dirty = changed.length > 0 || Boolean(dynamicChanged)
   const reportedDirty = useRef<{ purpose: ChatBindingPurpose; dirty: boolean } | null>(null)
   useEffect(() => {
     if (!onDirtyChange) { reportedDirty.current = null; return }
@@ -120,7 +111,6 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
     if (!policy || !dirty || invalidDynamic || loading || conflict || stale || savingRef.current) return
     const parameters: ProcessPolicyDto['parameters'] = Object.fromEntries(changed.map(({ key }) => [key, draft[key]]))
     if (dynamicChanged) parameters.pdf_dynamic_thinking = dynamic
-    if (autoSecondaryChanged) parameters.import_secondary_review_enabled = autoSecondary
     savingRef.current = true
     setSaving(true)
     onSavingChange?.(true)
@@ -132,10 +122,7 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
       setPolicy(saved)
       setDraft({})
       setDynamicDraft(null)
-      setAutoSecondaryDraft(null)
-      setMessage(autoSecondaryChanged
-        ? '已保存，仅影响新建导入任务的自动二次审核，不影响单题重解析和元数据条件复核。'
-        : dynamicChanged ? '已保存，仅影响新建 PDF 任务的初审，不改变已有任务。' : purpose === 'question_review'
+      setMessage(dynamicChanged ? '已保存，仅影响新建 PDF 任务的初审，不改变已有任务。' : purpose === 'question_review'
           ? '已保存，仅影响新任务及显式采用当前配置的审核。'
           : '已保存，仅影响新任务。')
     } catch (cause) {
@@ -217,23 +204,6 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
                   : '请先选择模型支持的低档（low）或更高档位。跟随默认、关闭或最低档时不自动调档。'}
                 {invalidDynamic ? '请关闭动态初审或改选受支持的档位后保存。' : null}
               </p> : null}
-            </div>
-          ) : null}
-          {key === 'thinking_level' && autoSecondaryEditable ? (
-            <div className="mt-2 space-y-1 rounded-lg bg-slate-50 p-2.5">
-              <label className="flex items-center gap-2 font-medium">
-                <input
-                  type="checkbox"
-                  checked={autoSecondary}
-                  aria-describedby={`${fieldId}-auto-secondary-hint`}
-                  disabled={loading || saving || stale || conflict}
-                  onChange={(event) => { setAutoSecondaryDraft(event.target.checked); setMessage(null) }}
-                />
-                导入自动二次审核
-              </label>
-              <p id={`${fieldId}-auto-secondary-hint`} className="text-xs leading-5 text-slate-600">
-                仅影响新建导入任务。开启时，初审不确定或高风险修改会自动交由二次审核模型终审并直接修复；关闭后跳过自动二审（常规初审修改直接放行，初审不确定直接转人工），不影响人工审核台的「单题重解析」和元数据分析条件复核。
-              </p>
             </div>
           ) : null}
           {savedIncompatible && currentValue === savedValue ? (

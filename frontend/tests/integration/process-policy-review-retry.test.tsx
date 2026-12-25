@@ -6,6 +6,7 @@ import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
 
 import { AssignmentPanel } from '@/features/settings/AssignmentPanel'
+import { ImportSecondaryReviewSwitch } from '@/features/settings/ImportSecondaryReviewSwitch'
 import { ProcessPolicySettings } from '@/features/settings/ProcessPolicySettings'
 import type { ModelProviderDto, ModelProviderModelDto, ProcessPolicyDto } from '@/lib/api'
 import { server } from '../msw/server'
@@ -263,7 +264,7 @@ describe('一次审核模型的思考强度', () => {
     ])
   })
 
-  it('二次审核模型的导入自动二审开关默认开启，可独立切换保存而不改动思考强度', async () => {
+  it('导入自动二审开关在模型卡片上默认开启，切换即保存，思考强度抽屉里不再重复', async () => {
     const user = userEvent.setup()
     const requests: unknown[] = []
     const secondaryUrl = 'http://localhost:3000/api/v1/settings/process-policies/question_secondary_review'
@@ -305,23 +306,18 @@ describe('一次审核模型的思考强度', () => {
         return HttpResponse.json(saved)
       }),
     )
-    render(
-      <ProcessPolicySettings
-        purpose="question_secondary_review"
-        title="二次审核模型"
-        model={modelDto('gpt-6.3-astra')}
-      />,
-    )
+    render(<>
+      <ImportSecondaryReviewSwitch modelEnabled={false} />
+      <ProcessPolicySettings purpose="question_secondary_review" title="二次审核模型" model={modelDto('gpt-6.3-astra')} />
+    </>)
     const toggle = await screen.findByRole('checkbox', { name: '导入自动二次审核' })
-    const level = screen.getByRole('combobox', { name: '二次审核思考强度' })
-    const save = screen.getByRole('button', { name: '保存思考强度' })
+    expect(await screen.findByRole('combobox', { name: '二次审核思考强度' })).toHaveValue('low')
+    expect(screen.getAllByRole('checkbox', { name: '导入自动二次审核' })).toHaveLength(1)
     expect(toggle).toBeChecked()
-    expect(level).toHaveValue('low')
+    expect(screen.getByText(/当前模型未启用，实际不会执行/)).toBeVisible()
     await user.click(toggle)
+    expect(await screen.findByText('已关闭，仅影响新建导入任务。')).toBeVisible()
     expect(toggle).not.toBeChecked()
-    await user.click(save)
-    expect(await screen.findByText(/不影响单题重解析和元数据条件复核/)).toBeVisible()
     expect(requests).toEqual([{ version: 3, parameters: { import_secondary_review_enabled: false } }])
-    expect(level).toHaveValue('low')
   })
 })

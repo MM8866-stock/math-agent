@@ -17,6 +17,7 @@ import { CropBindingConfirmation } from './CropBindingConfirmation'
 import { cropBindings, cropConfirmation, cropControlClass, cropPrimaryClass, cropSecondaryClass } from './cropModelSettings'
 import { EmbeddingRebuildProgress, useEmbeddingRebuild } from './EmbeddingRebuildProgress'
 import { FallbackDialog } from './FallbackDialog'
+import { ImportSecondaryReviewSwitch } from './ImportSecondaryReviewSwitch'
 import { ProcessPolicySettings } from './ProcessPolicySettings'
 
 export interface AssignmentNavigation {
@@ -240,6 +241,7 @@ export function AssignmentPanel({ purposes, providers, onRefresh, navigation, st
                 <span className={badge(issue ? 'warning' : enabled ? 'success' : 'neutral')}>{displayStatus}</span>
               </div>
               <p className="mt-1 text-xs leading-5 text-slate-600">{spec.description}</p>
+              {purpose === 'question_secondary_review' && <ImportSecondaryReviewSwitch modelEnabled={enabled} />}
             </div>
             <div className="min-w-0 text-xs text-slate-600">
               {label ? <p className="break-words"><span className="font-medium text-slate-900">{label.model}</span> · {label.provider}</p> : <p>尚无模型</p>}
