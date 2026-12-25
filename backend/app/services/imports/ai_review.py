@@ -1300,6 +1300,13 @@ def _claim_candidate(db, run: _Run, candidate_id) -> _Claim | None:
     record = _mapping(evidence.get(_NAMESPACE))
     target = _recovery_target(run, candidate_id)
     same_operation = target and record.get("_recovery_operation_id") == run.recovery_operation_id
+    isolated = _mapping(_mapping(state.get("questions")).get(str(candidate_id))).get("isolated_failure")
+    if run.recovery_operation_id is None and isolated and _record_matches(candidate, job, record):
+        # 已隔离转人工的题只由显式重审处理；流水线重入再领取会改写失败原因并消耗审核预算。
+        state["finished_count"] = int(state.get("finished_count", 0)) + 1
+        _set_state(job, state)
+        db.commit()
+        return None
     if _cached(candidate, job) and (not target or same_operation):
         _mark_progress(state, candidate_id, status=record["status"])
         _set_state(job, state)

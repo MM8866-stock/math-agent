@@ -458,6 +458,8 @@ def test_secondary_error_blocks_pipeline_pauses_batch_and_stage_retry_reuses_pri
         req = httpx.Request("POST", "https://example.invalid")
         raise httpx.HTTPStatusError("503", request=req, response=httpx.Response(503, request=req))
 
+    # 两题坏一题按现行规则会隔离并继续；本用例验证整任务阻断后的阶段重试，关闭隔离。
+    monkeypatch.setattr("app.services.imports.ai_review.ISOLATED_FAILURE_MAX_RATIO", 0)
     _run(db, job, monkeypatch, primary, verify_503, parallel=False)
     job = db.get(ImportJob, job.id)
     assert sorted(primary_calls) == sorted([str(passed_q.id), str(repair_q.id)])
@@ -482,8 +484,9 @@ def test_secondary_error_blocks_pipeline_pauses_batch_and_stage_retry_reuses_pri
     batch = db.get(ImportBatch, batch.id)
     assert item.status is ImportBatchItemStatus.failed
     assert item.error_code == "AI_REVIEW_FAILED"
-    assert batch.execution_status is ImportBatchExecutionStatus.paused
-    assert "独立二审报错" in batch.execution_error["message"]
+    # 审核失败只属于这一份试卷，批次不暂停；原因记在条目上。
+    assert batch.execution_status is ImportBatchExecutionStatus.running and batch.execution_error is None
+    assert "独立二审报错" in item.error_detail["message"]
 
     dispatched: list[str] = []
     monkeypatch.setattr("app.api.imports.try_advance_batch", lambda bid: dispatched.append(str(bid)))

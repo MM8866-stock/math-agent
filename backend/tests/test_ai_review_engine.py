@@ -702,6 +702,23 @@ def test_majority_review_failure_still_fails_the_job(sessions, tmp_path, monkeyp
         assert "isolated_failed_count" not in job.stage_states["ai_review"]
 
 
+def test_pipeline_reentry_does_not_reclaim_an_isolated_question(sessions, tmp_path, monkeypatch):
+    """向量化阶段失败后重跑会再进审核：已隔离的题保持原失败原因，不再调用模型。"""
+    with sessions() as session:
+        _seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        broken = candidates[0].id
+        run_ai_review(session, job_id, reviewer=_timeout_reviewer({str(broken)}))
+        session.expire_all()
+        calls: list[str] = []
+        run_ai_review(session, job_id, reviewer=lambda request: calls.append(request["candidate_id"]))
+        session.expire_all()
+        record = session.get(QuestionCandidate, broken).split_evidence["ai_review"]
+        assert calls == []
+        assert {issue["code"] for issue in record["issues"]} == {"ai_review_timeout"}
+        assert session.get(ImportJob, job_id).stage_states["ai_review"]["status"] == "succeeded"
+
+
 def test_reviewer_exception_is_isolated_per_candidate(sessions, tmp_path, monkeypatch):
     """关闭隔离后，单题调用报错保留同卷已通过题进度，直接阻断任务进入向量化并支持重试续跑。"""
     import asyncio

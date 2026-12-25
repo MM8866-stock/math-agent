@@ -42,8 +42,9 @@ def matches_secondary_receipt(record: dict, binding: dict, *, required: bool) ->
     if not attempts or attempts[-1].get("phase") != "verify" or attempts[-1].get("status") != "received":
         return False
     if attempts[0].get("reused") is True:
-        if (not record.get("_recovery_operation_id") or attempts[0].get("phase")
-                or attempts[0].get("status") != "received" or not record.get("_history")
+        # 沿用初审回执有两个来源：显式单题恢复，以及阶段重试（此时 _primary_operation_id 为空值）。
+        if (not (record.get("_recovery_operation_id") or "_primary_operation_id" in record)
+                or attempts[0].get("phase") or attempts[0].get("status") != "received" or not record.get("_history")
                 or not any({**old, "reused": True} == attempts[0]
                            for old in record["_history"][-1].get("_attempts", []))):
             return False
