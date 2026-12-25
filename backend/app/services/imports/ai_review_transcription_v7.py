@@ -13,6 +13,8 @@ from app.services.imports.ai_review_text import structural_problem
 from app.services.imports.english_recognition import (
     ENGLISH_AI_REVIEW_SUPPLEMENT,
     ENGLISH_REVIEW_PROBLEMS,
+    STRUCTURE_FIGURES_REVIEW_SCOPE,
+    STRUCTURE_FIGURES_REVIEW_SUPPLEMENT,
     is_english_subject,
 )
 from app.services.imports.physics_recognition import (
@@ -297,7 +299,9 @@ def evaluate_transcription_v7_response(response: TranscriptionV7Response, reques
     if response.echo_token != review_echo_token(request):
         raise ReviewFailure("ai_review_identity_mismatch", "AI 审核结果与当前题目或材料不一致")
     wire = response.model_dump()
-    response = _restore_stem_figures(response, request)
+    structure_only = (request.get("source_context") or {}).get("review_scope") == STRUCTURE_FIGURES_REVIEW_SCOPE
+    if not structure_only:
+        response = _restore_stem_figures(response, request)
     if not response.solution_figure_required:
         wire.pop("solution_figure_required")
     if not response.figure_anchors:
@@ -336,7 +340,11 @@ def evaluate_transcription_v7_response(response: TranscriptionV7Response, reques
         if item is None:
             continue
         before = _has_content(candidate.get(field))
-        if isinstance(item, Repair):
+        if structure_only and field != "figures" and isinstance(item, Repair):
+            # 网页原文结构审核范围：严禁应用任何文本/选项/公式字段修正，一律转为存疑交人工。
+            states[field], observed = "uncertain", "uncertain"
+            doubt(field, Doubt(problem="ambiguous", evidence=item.evidence))
+        elif isinstance(item, Repair):
             after = _has_content(item.value)
             if whole_text and field in _TEXT_FIELDS:
                 text_action_reason = (
@@ -504,10 +512,12 @@ SYSTEM_PROMPT = BASE_SYSTEM_PROMPT + """
 
 
 def transcription_v7_system_prompt(*, pdf_mode: bool, source_context: dict) -> str:
-    """仅依据任务冻结的学科追加英语或物理初审规则，保留历史数学提示词。"""
+    """仅依据任务冻结的学科和审核范围追加规则，保留历史数学提示词。"""
     base = SYSTEM_PROMPT if pdf_mode else BASE_SYSTEM_PROMPT
     if is_english_subject(source_context):
-        return base + ENGLISH_AI_REVIEW_SUPPLEMENT
-    if is_physics_subject(source_context):
-        return base + PHYSICS_AI_REVIEW_SUPPLEMENT
+        base = base + ENGLISH_AI_REVIEW_SUPPLEMENT
+    elif is_physics_subject(source_context):
+        base = base + PHYSICS_AI_REVIEW_SUPPLEMENT
+    if (source_context or {}).get("review_scope") == STRUCTURE_FIGURES_REVIEW_SCOPE:
+        base = base + STRUCTURE_FIGURES_REVIEW_SUPPLEMENT
     return base

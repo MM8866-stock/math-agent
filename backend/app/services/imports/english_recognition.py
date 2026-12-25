@@ -646,3 +646,14 @@ ENGLISH_VERIFY_SUPPLEMENT = (
     "\n若待复核题目为英语试题：只对照原图核查原文转录是否忠实一致（含大小写、标点、题号/空号与逐号答案），禁止解题或补写答案；"
     "阅读、完形、语法填空、选词填空（含共享词库 A—K）、句子还原等题组将语篇、词库、有序小题及局部选项整体保留在 stem_text 且顶层 options_json 为空属合法结构，不得判错或截断词库；题组小题纯图片选项以 stem_text 内联 ![](figure:<figure_id>) 绑定，核对其与原图标签旁图形一致；独立单选保留顶层 options_json 及选项图绑定；缺必需听力材料或共享语篇未齐不得判 verified=true。"
 )
+
+STRUCTURE_FIGURES_REVIEW_SCOPE = "structure-figures-v1"
+
+STRUCTURE_FIGURES_REVIEW_SUPPLEMENT = (
+    "\n【网页原文结构与配图审核范围（review_scope=structure-figures-v1）】"
+    "本题正文直接取自组卷网网页原文，不核对文字转写，也禁止提交任何文本字段（stem_text、options_json、answer_text、analysis_text、solution_text、key_point_text、notes_text、formulas）的文字修改。"
+    "只核对：1) 题型归属与顶层 options_json 是否符合英语题组或独立单选结构；"
+    "2) 语篇、小题题干、空位编号与各小题选项归属是否完整对应、无串题或漏项；"
+    "3) 配图归属（figures 的 role 与 option_label，以及题干内联图 ![](figure:<figure_id>) 与原图标签旁图形是否一一对应）。"
+    "配图映射错误可提交 figures 修正；若发现任何结构错误、空位或选项缺失、或需要改动文本字段，一律对该字段报 problem（ambiguous/source_incomplete）交人工核对，不得直接改写正文。"
+)

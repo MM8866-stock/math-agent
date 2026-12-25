@@ -48,6 +48,7 @@ from app.services.imports.ai_review_transcription_v7 import (
     transcription_v7_system_prompt,
     zjw_observation_limits,
 )
+from app.services.imports.english_recognition import STRUCTURE_FIGURES_REVIEW_SCOPE
 from app.services.imports.option_prefixes import option_display_preview, prefix_conflicts
 from app.services.questions.figure_duplicates import RELATION_FIELDS, has_relations
 from app.services.questions.pdf_presentation import PDF_LINK_PROMPT, PDF_LINKS
@@ -117,6 +118,10 @@ def adjudication_working_candidate(primary_request: dict, primary_decision: Deci
     if primary_decision.status != "passed" or not primary_decision.corrections:
         return deepcopy(original), {}
     base_corrections = deepcopy(primary_decision.corrections)
+    if (primary_request.get("source_context") or {}).get("review_scope") == STRUCTURE_FIGURES_REVIEW_SCOPE:
+        base_corrections = {k: v for k, v in base_corrections.items() if k == "figures"}
+        if not base_corrections:
+            return deepcopy(original), {}
     if "figures" in base_corrections:
         try:
             orig_pairs = _pair_set(exclusion_pairs(original, primary_request))
@@ -531,6 +536,35 @@ def evaluate_and_compose_adjudication(
         for field in touched_fields
         if final_candidate.get(field) != original.get(field)
     }
+    if (
+        (primary_request.get("source_context") or {}).get("review_scope") == STRUCTURE_FIGURES_REVIEW_SCOPE
+        and any(field != "figures" for field in net_corrections)
+    ):
+        disallowed = [field for field in net_corrections if field != "figures"]
+        meta = {
+            **base_meta,
+            "verified": False,
+            "failure_kind": "rejected",
+            "issues": [
+                {"field": field, "message": "结构与配图审核范围不允许应用文本修正，已转人工核对"}
+                for field in disallowed
+            ],
+        }
+        downgraded = replace(
+            primary_decision,
+            status="needs_review",
+            corrections={},
+            additions={},
+            result=None,
+            issues=[
+                *primary_decision.issues,
+                {
+                    "code": "ai_review_structure_scope_text_blocked",
+                    "message": "网页原文路线禁止自动应用文本修正，已转人工核对",
+                },
+            ],
+        )
+        return downgraded, meta
 
     primary_applied = _applied_index(primary_decision)
     sec_applied = _applied_index(sec_decision)

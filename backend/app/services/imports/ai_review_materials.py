@@ -22,11 +22,15 @@ from app.services.imports.ai_review_figure_safety import (
 from app.services.imports.ai_review_reprints import (
     REPRINT_PROMPT, REPRINT_TEXT_PROMPT, exclusion_pairs, review_hints, supports_exclusions,
 )
-from app.services.imports.english_recognition import ENGLISH_SUBJECT, is_english_subject
+from app.services.imports.english_recognition import (
+    ENGLISH_SUBJECT,
+    STRUCTURE_FIGURES_REVIEW_SCOPE,
+    is_english_subject,
+)
 from app.services.imports.physics_recognition import PHYSICS_SUBJECT, is_physics_subject
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES
 from app.services.imports.option_prefixes import option_display_preview, prefix_conflicts, source_body_markers
-from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
+from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, is_zjw_english_html_route
 from app.services.questions.content_provenance import candidate_content_provenance
 from app.services.questions.solution_figures import solution_crop_refs, verified_solution_crops
 from app.services.questions.source_review import content_hash_of, load_current_bundle
@@ -138,6 +142,8 @@ def source_context(job) -> dict:
         context["resolution_policy"] = ZJW_RESOLUTION_POLICY
     if "secondary_review_policy" in review:
         context["secondary_review_policy"] = review["secondary_review_policy"]
+    if is_zjw_english_html_route(inputs):
+        context["review_scope"] = STRUCTURE_FIGURES_REVIEW_SCOPE
     return context
 
 
