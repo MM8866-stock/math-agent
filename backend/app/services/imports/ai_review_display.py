@@ -162,6 +162,7 @@ _FAILURE_REASON_BY_CODE: dict[str, FailureReason] = {
     "secondary_review_unavailable": "model_unavailable",
     "secondary_review_unconfigured": "model_unavailable",
     "secondary_review_disabled": "model_unavailable",
+    "secondary_review_policy_off": "model_unavailable",
     "secondary_review_model_unavailable": "model_unavailable",
     "ai_review_budget_exhausted": "budget_exhausted",
     "ai_review_invalid_response": "response_invalid",

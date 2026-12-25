@@ -326,8 +326,11 @@ async def test_policy_per_purpose_thinking_level_independent_and_validated(db_se
     vision = (await http_client.get(f"{URL}/{VISION}", headers=headers)).json()
     review = (await http_client.get(f"{URL}/{REVIEW}", headers=headers)).json()
     secondary = (await http_client.get(f"{URL}/{SECONDARY}", headers=headers)).json()
-    assert secondary["editable_fields"] == ["thinking_level"]
+    assert secondary["editable_fields"] == ["thinking_level", "import_secondary_review_enabled"]
+    assert secondary["parameters"]["import_secondary_review_enabled"] is True
     assert "pdf_dynamic_thinking" not in secondary["parameters"]
+    assert "import_secondary_review_enabled" not in vision["parameters"]
+    assert "import_secondary_review_enabled" not in review["parameters"]
     assert vision["parameters"]["thinking_level"] == "inherit"
     assert vision["editable_fields"] == ["thinking_level"]
     assert review["parameters"]["pdf_thinking_level"] == "minimal"
@@ -366,7 +369,24 @@ async def test_policy_per_purpose_thinking_level_independent_and_validated(db_se
         json={"version": secondary["version"], "parameters": {"pdf_dynamic_thinking": True}},
     )
     assert denied.status_code == 422, denied.text
+    for bad_val in (0, "false", None):
+        denied_switch = await http_client.patch(
+            f"{URL}/{SECONDARY}", headers=headers,
+            json={"version": secondary["version"], "parameters": {"import_secondary_review_enabled": bad_val}},
+        )
+        assert denied_switch.status_code == 422, denied_switch.text
     assert (await http_client.get(f"{URL}/{SECONDARY}", headers=headers)).json() == secondary
+
+    # 独立切换导入自动二审开关不改动 thinking_level，也不影响其他角色。
+    toggled = await http_client.patch(
+        f"{URL}/{SECONDARY}", headers=headers,
+        json={"version": secondary["version"], "parameters": {"import_secondary_review_enabled": False}},
+    )
+    assert toggled.status_code == 200, toggled.text
+    assert toggled.json()["parameters"]["import_secondary_review_enabled"] is False
+    assert toggled.json()["parameters"]["thinking_level"] == secondary["parameters"]["thinking_level"]
+    assert toggled.json()["version"] == secondary["version"] + 1
+    assert (await http_client.get(f"{URL}/{REVIEW}", headers=headers)).json() == review
 
     # 非法值拒绝。
     bad = await http_client.patch(

@@ -11,6 +11,9 @@ from app.clients.split_constants import (
 from app.models import ReviewPolicy
 from app.services.imports.ai_review_config import (
     PDF_THINKING_POLICY,
+    SECONDARY_REVIEW_POLICY_ADJUDICATE,
+    SECONDARY_REVIEW_POLICY_OFF,
+    SECONDARY_REVIEW_SKIP_REASON_POLICY_OFF,
     ZJW_PERFORMANCE_POLICIES,
     ZJW_RESOLUTION_POLICY,
     ai_review_enabled,
@@ -173,25 +176,48 @@ async def refresh_chat_model_snapshots(
             review["binding"] = new_review
             _record("ai_review.binding", old_review, new_review)
 
-        tracks_secondary = "secondary_review" in review or "secondary_review_skip_reason" in review
+        tracks_secondary = (
+            "secondary_review" in review
+            or "secondary_review_skip_reason" in review
+            or "secondary_review_policy" in review
+        )
         old_secondary = review.get("secondary_review")
         old_skip_reason = review.get("secondary_review_skip_reason")
-        secondary, secondary_reason = await _resolve_binding(
-            db, SECONDARY_REVIEW_PURPOSE, images=True
-        )
-        new_skip_reason = (
-            secondary_reason
-            if secondary_reason
-            in {"secondary_review_unconfigured", "secondary_review_disabled"}
-            else "secondary_review_unavailable" if secondary is None else None
-        )
+        old_sec_policy = review.get("secondary_review_policy")
+        from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
+        from app.services.imports.recognition import import_secondary_review_enabled
+
+        supports_sec_policy = review.get("response_schema") == TRANSCRIPTION_V7_SCHEMA
+        auto_secondary = (await import_secondary_review_enabled(db)) if supports_sec_policy else True
+        if supports_sec_policy and not auto_secondary:
+            secondary = None
+            new_skip_reason = SECONDARY_REVIEW_SKIP_REASON_POLICY_OFF
+            new_sec_policy = SECONDARY_REVIEW_POLICY_OFF
+        else:
+            secondary, secondary_reason = await _resolve_binding(
+                db, SECONDARY_REVIEW_PURPOSE, images=True
+            )
+            if isinstance(secondary, dict) and isinstance(secondary.get("request_parameters"), dict):
+                secondary = {
+                    **secondary,
+                    "request_parameters": {**secondary["request_parameters"], "max_attempts": 2},
+                }
+            new_skip_reason = (
+                secondary_reason
+                if secondary_reason
+                in {"secondary_review_unconfigured", "secondary_review_disabled"}
+                else "secondary_review_unavailable" if secondary is None else None
+            )
+            new_sec_policy = SECONDARY_REVIEW_POLICY_ADJUDICATE if supports_sec_policy else old_sec_policy
         secondary_changed = (
             _identity(old_secondary) != _identity(secondary)
-            or (tracks_secondary and old_skip_reason != new_skip_reason)
+            or (tracks_secondary and (old_skip_reason != new_skip_reason or old_sec_policy != new_sec_policy))
         )
         if secondary_changed:
             review["secondary_review"] = secondary
             review["secondary_review_skip_reason"] = new_skip_reason
+            if supports_sec_policy:
+                review["secondary_review_policy"] = new_sec_policy
             refreshed.append(
                 {
                     "slot": "ai_review.secondary_review",

@@ -38,6 +38,9 @@ from app.services.imports.ai_review_config import (
     RULE_ASSEMBLY_MODE,
     RULE_ASSEMBLY_STRATEGY,
     REVIEW_POLICY,
+    SECONDARY_REVIEW_POLICY_ADJUDICATE,
+    SECONDARY_REVIEW_POLICY_OFF,
+    SECONDARY_REVIEW_SKIP_REASON_POLICY_OFF,
     SINGLE_VISION_STRATEGY as SINGLE_VISION_STRATEGY,
     ZJW_RESOLUTION_POLICY,
     ZJW_MINERU_PROMPT_VERSION as ZJW_MINERU_PROMPT_VERSION,
@@ -456,23 +459,32 @@ async def _freeze_region_selection(
         fields["extract_binding"] = await _freeze_binding(db, VISION_PURPOSE, images=True)
     from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
 
-    secondary, secondary_reason = await _resolve_binding(db, SECONDARY_REVIEW_PURPOSE, images=True)
-    if isinstance(secondary, dict) and isinstance(secondary.get("request_parameters"), dict):
-        # 仅独立二审复核动作放开 1 次瞬时技术故障自动补试（共 2 次），不污染单题视觉重解析与元数据复核角色基线。
-        secondary = {
-            **secondary,
-            "request_parameters": {**secondary["request_parameters"], "max_attempts": 2},
-        }
+    auto_secondary = await import_secondary_review_enabled(db)
+    if not auto_secondary:
+        secondary = None
+        secondary_skip_reason = SECONDARY_REVIEW_SKIP_REASON_POLICY_OFF
+        secondary_policy = SECONDARY_REVIEW_POLICY_OFF
+    else:
+        secondary, secondary_reason = await _resolve_binding(db, SECONDARY_REVIEW_PURPOSE, images=True)
+        if isinstance(secondary, dict) and isinstance(secondary.get("request_parameters"), dict):
+            # 仅独立二审复核动作放开 1 次瞬时技术故障/格式纠错自动补试（共 2 次），不污染单题视觉重解析与元数据复核角色基线。
+            secondary = {
+                **secondary,
+                "request_parameters": {**secondary["request_parameters"], "max_attempts": 2},
+            }
+        secondary_skip_reason = secondary_reason if secondary_reason in {
+            "secondary_review_unconfigured", "secondary_review_disabled",
+        } else "secondary_review_unavailable" if secondary is None else None
+        secondary_policy = SECONDARY_REVIEW_POLICY_ADJUDICATE
     fields["ai_review"] = {
         "response_schema": TRANSCRIPTION_V7_SCHEMA,
         **({"resolution_policy": ZJW_RESOLUTION_POLICY} if uses_solution_locator(fields) else {}),
         "schema": AI_REVIEW_SCHEMA,
         "binding": await _freeze_binding(db, REVIEW_PURPOSE, images=True, review_pipeline=version),
         "prompt_version": AI_REVIEW_PROMPT_VERSION,
+        "secondary_review_policy": secondary_policy,
         "secondary_review": secondary,
-        "secondary_review_skip_reason": secondary_reason if secondary_reason in {
-            "secondary_review_unconfigured", "secondary_review_disabled",
-        } else "secondary_review_unavailable" if secondary is None else None,
+        "secondary_review_skip_reason": secondary_skip_reason,
     }
     if assembled:
         review = fields["ai_review"]
@@ -557,6 +569,7 @@ def load_frozen_model(
         "api_path": (active.parameters or {}).get("api_path", "/chat/completions"),
     }
     parameters.pop("pdf_dynamic_thinking", None)
+    parameters.pop("import_secondary_review_enabled", None)
     if purpose == REVIEW_PURPOSE:
         effective_pipeline = review_pipeline or (
             PIPELINE_MINERU_REGION if snapshot.get("pdf_dynamic_thinking") else PIPELINE_ZJW_QUESTION
@@ -820,6 +833,7 @@ def _build_binding_snapshot(
 ) -> tuple[dict[str, object] | None, str | None]:
     parameters = {**policy.parameters, "api_path": (binding.parameters or {}).get("api_path", "/chat/completions")}
     dynamic = parameters.pop("pdf_dynamic_thinking", False)
+    parameters.pop("import_secondary_review_enabled", None)
     if purpose == REVIEW_PURPOSE:
         zjw = review_pipeline == PIPELINE_ZJW_QUESTION
         level = parameters["zjw_thinking_level" if zjw else "pdf_thinking_level"]
@@ -855,6 +869,20 @@ def _build_binding_snapshot(
         **({"pdf_dynamic_thinking": True} if (purpose == REVIEW_PURPOSE and review_pipeline == PIPELINE_MINERU_REGION
                                               and dynamic is True) else {}),
     }, None
+
+
+async def import_secondary_review_enabled(db: AsyncSession) -> bool:
+    """读取新建导入任务是否启用自动二次审核；与模型绑定启停和单题重解析解耦。"""
+    policy = await current_policy(db, SECONDARY_REVIEW_PURPOSE)
+    value = policy.parameters.get("import_secondary_review_enabled", True)
+    return value is not False
+
+
+def import_secondary_review_enabled_sync(db) -> bool:
+    """同步读取导入自动二次审核开关，供补解析等后台同步路径使用。"""
+    policy = current_policy_sync(db, SECONDARY_REVIEW_PURPOSE)
+    value = policy.parameters.get("import_secondary_review_enabled", True)
+    return value is not False
 
 
 def resolve_binding_sync(db, purpose: str, *, images: bool, review_pipeline: str | None = None):

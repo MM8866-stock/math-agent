@@ -737,6 +737,12 @@ class MetadataChatParameters(QuestionSplitParameters):
     max_input_chars: int = Field(default=64000, ge=1000, le=200000, strict=True)
 
 
+class SecondaryReviewParameters(MetadataChatParameters):
+    """二次审核角色参数：增加与模型启停解耦的导入自动二审开关。"""
+
+    import_secondary_review_enabled: bool = Field(default=True, strict=True)
+
+
 class QuestionSplitDraftCreate(_StrictSettingsModel):
     """切题草稿绑定创建请求：提供方、模型名与切题参数。"""
     provider_id: uuid.UUID

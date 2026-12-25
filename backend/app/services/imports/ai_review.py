@@ -35,7 +35,12 @@ from app.models import (
 )
 from app.clients.split_constants import SECONDARY_REVIEW_PURPOSE
 from app.services.imports.ai_review_config import (
-    REVIEW_PURPOSE, ZJW_RESOLUTION_POLICY, ZJW_REVIEW_POLICY, ai_review_enabled, pdf_consistency,
+    REVIEW_PURPOSE, SECONDARY_REVIEW_POLICY_ADJUDICATE, SECONDARY_REVIEW_SKIP_REASON_POLICY_OFF,
+    ZJW_RESOLUTION_POLICY, ZJW_REVIEW_POLICY, ai_review_enabled, pdf_consistency,
+)
+from app.services.imports.ai_review_adjudication import (
+    build_adjudication_replay_request, build_adjudication_request,
+    evaluate_and_compose_adjudication, is_adjudicate_policy, is_secondary_off,
 )
 from app.services.imports.ai_review_contract import (
     JSON_ESCAPE_DIAGNOSTIC, SCHEMA, Decision, ReviewFailure, ReviewReason, canonical_hash, evaluate_response,
@@ -54,7 +59,7 @@ from app.services.questions.review_consistency import automatic_content_issues
 from app.services.questions.pdf_presentation import PDF_LINKS, resolve_presentation
 from app.services.imports.pdf_review_receipts import can_retry_primary, matches_secondary_receipt, secondary_receipt
 from app.services.imports.ai_review_resolution import (
-    missing_page_evidence, reference_policy, resolve_reference_review, verification_reasons,
+    check_reference_source, missing_page_evidence, reference_policy, resolve_reference_review, verification_reasons,
 )
 from app.services.imports.ai_review_safeguards import (
     POST_REPAIR_VERIFY_SCHEMA, build_verification_request, confirmed_exclusion_pairs, escalated_thinking_level,
@@ -78,7 +83,9 @@ from app.services.imports.ai_review_transcription_v7 import (
     TRANSCRIPTION_V7_SCHEMA, ZJW_TEXT_ACTIONS, resolved_problem_codes as v7_resolved_problem_codes,
 )
 from app.services.imports.llm_question_split import SplitModelError
-from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, load_frozen_model, resolve_binding_sync
+from app.services.imports.recognition import (
+    PIPELINE_ZJW_QUESTION, import_secondary_review_enabled_sync, load_frozen_model, resolve_binding_sync,
+)
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
 from app.services.imports.worker_leases import (
     attempt_owner, dead_ai_review_executors, dead_instances,
@@ -418,14 +425,15 @@ def _record_model_valid(candidate, job, record: dict) -> bool:
 
 
 def _primary_receipt(attempts: list[dict]) -> dict:
-    """完整初审之后只能有本轮二审。中间仅允许已登记退避的技术失败。"""
+    """完整初审之后只能有本轮二审。中间仅允许已登记退避的技术失败或增强二审单次格式纠错。"""
     index = len(attempts) - 1
     while index >= 0 and attempts[index].get("phase") == "verify":
         item = attempts[index]
-        if index != len(attempts) - 1 and (
-            item.get("status") != "failed" or item.get("retry_action") != "backoff"
-            or item.get("code") not in _VERIFY_RETRY_CODES
-        ):
+        valid_retry = (
+            (item.get("retry_action") == "backoff" and item.get("code") in _VERIFY_RETRY_CODES)
+            or (item.get("retry_action") == "correct" and item.get("code") == "ai_review_invalid_response")
+        )
+        if index != len(attempts) - 1 and (item.get("status") != "failed" or not valid_retry):
             raise ValueError("invalid verification retry")
         index -= 1
     if (index < 0 or attempts[index].get("phase") or attempts[index].get("status") != "received"
@@ -637,27 +645,71 @@ def _replay_current_ai_review(candidate, job, *, include_human_decisions: bool) 
         blockers = [*_blockers(candidate, job), *(_problem_code(item) for item in request["bundle"].get("problems") or [])]
         if review_hints(evidence) != request["bundle"].get("reprint_review", []):
             return False
-        if reference_policy(request) or pdf_consistency(request):
+        if reference_policy(request) or pdf_consistency(request) or is_adjudicate_policy(request) or is_secondary_off(request):
             attempts = record["_attempts"]
             if not isinstance(attempts, list) or not attempts:
                 return False
             decision = evaluate_response(_primary_receipt(attempts)["raw_result"], request, blockers=blockers)
-            if decision.response != record["_validated_response"]:
-                return False
-            if reference_policy(request):
-                decision = resolve_reference_review(
-                    request, decision, evidence=evidence, blockers=blockers, attempts=attempts,
-                    source_bundle=job.stage_outputs["zjw_questions"]["questions"][evidence["question_key"]]["bundle"],
-                    verification=_mapping(record.get("post_repair_verification")),
-                    secondary_enabled=_verified_secondary_enabled(candidate, job, record),
-                )
+            if is_adjudicate_policy(request):
+                reasons = verification_reasons(request, decision)
+                if reasons:
+                    meta = _mapping(record.get("post_repair_verification"))
+                    if (meta.get("triggered") is not True or meta.get("verified") is not True
+                            or meta.get("reasons") != reasons or meta.get("issues") != []
+                            or not _verified_secondary_enabled(candidate, job, record)):
+                        return False
+                    last = attempts[-1]
+                    if not isinstance(last, dict) or last.get("phase") != "verify" or last.get("status") != "received":
+                        return False
+                    sec_model = meta.get("model") if isinstance(meta.get("model"), dict) else None
+                    if not sec_model:
+                        return False
+                    sec_req = build_adjudication_replay_request(
+                        request, primary_decision=decision, secondary_model=sec_model,
+                        zjw_review_policy=job.stage_inputs.get("zjw_review_policy"),
+                    )
+                    decision, _ = evaluate_and_compose_adjudication(
+                        request, decision, sec_req, last.get("raw_result"),
+                        blockers=blockers, reasons=reasons,
+                        thinking_level=meta.get("thinking_level"), live=False,
+                    )
+                if reference_policy(request):
+                    check_reference_source(
+                        request, evidence,
+                        job.stage_outputs["zjw_questions"]["questions"][evidence["question_key"]]["bundle"],
+                        {**original, **decision.corrections},
+                    )
+                if decision.response != record["_validated_response"]:
+                    return False
+            elif is_secondary_off(request):
+                if decision.response != record["_validated_response"]:
+                    return False
+                if verification_reasons(request, decision):
+                    return False
+                if reference_policy(request):
+                    check_reference_source(
+                        request, evidence,
+                        job.stage_outputs["zjw_questions"]["questions"][evidence["question_key"]]["bundle"],
+                        {**original, **decision.corrections},
+                    )
+            else:
+                if decision.response != record["_validated_response"]:
+                    return False
+                if reference_policy(request):
+                    decision = resolve_reference_review(
+                        request, decision, evidence=evidence, blockers=blockers, attempts=attempts,
+                        source_bundle=job.stage_outputs["zjw_questions"]["questions"][evidence["question_key"]]["bundle"],
+                        verification=_mapping(record.get("post_repair_verification")),
+                        secondary_enabled=_verified_secondary_enabled(candidate, job, record),
+                    )
         else:
             decision = evaluate_response(record["_validated_response"], request, blockers=blockers)
         if (decision.status != "passed" or not review_checks_match(record.get("checks"), decision.checks, request.get("response_schema")) or record.get("issues")
                 or (decision.result is not None and record.get("result") != decision.result)
                 or candidate_content_hash(**{**original, **decision.additions, **decision.corrections}) != content_hash_of(candidate)):
             return False
-        if request.get("response_schema") == TRANSCRIPTION_V7_SCHEMA and not reference_policy(request):
+        if (request.get("response_schema") == TRANSCRIPTION_V7_SCHEMA
+                and not reference_policy(request) and not is_adjudicate_policy(request) and not is_secondary_off(request)):
             reasons = verification_reasons(request, decision)
             if "figure_exclusions" in reasons:
                 if not _verified_exclusion_receipts(
@@ -743,7 +795,9 @@ def _verified_secondary_enabled(candidate, job, record: dict) -> bool:
 
     def enabled(binding):
         meta = record.get("post_repair_verification") or {}
-        if "figure_exclusions" in (meta.get("reasons") or []) or pdf_consistency({"source_context": source_context(job)}):
+        if (is_adjudicate_policy({"source_context": source_context(job)})
+                or "figure_exclusions" in (meta.get("reasons") or [])
+                or pdf_consistency({"source_context": source_context(job)})):
             return matches_secondary_receipt(record, binding, required="receipt_policy" in frozen)
         return bool(binding and (not record.get("_recovery_operation_id") or meta.get("model_name") == binding["model_name"]))
 
@@ -937,7 +991,7 @@ def _verify_has_blocking_error(verification: object) -> bool:
     meta = _mapping(verification)
     if meta.get("triggered") is not True or meta.get("verified") is not False:
         return False
-    if meta.get("skip_reason") == "secondary_review_unconfigured":
+    if meta.get("skip_reason") in {"secondary_review_unconfigured", SECONDARY_REVIEW_SKIP_REASON_POLICY_OFF}:
         return False
     return meta.get("failure_kind") in {"technical", "invalid_response"}
 
@@ -1467,8 +1521,24 @@ def _reserve(db, run: _Run, claim: _Claim, *, secondary: bool = False) -> tuple[
         params = binding["request_parameters"]
         if secondary_calls:
             history = entry.get("_attempts") or []
-            if (len(history) != calls or history[-1].get("phase") != "verify"
-                    or history[-1].get("status") != "failed" or history[-1].get("retry_action") != "backoff"):
+            last = history[-1] if history else {}
+            valid_last = (
+                len(history) == calls
+                and last.get("phase") == "verify"
+                and last.get("status") == "failed"
+                and (
+                    last.get("retry_action") == "backoff"
+                    or (
+                        last.get("retry_action") == "correct"
+                        and last.get("code") == "ai_review_invalid_response"
+                        and sum(
+                            1 for a in history
+                            if isinstance(a, dict) and a.get("phase") == "verify" and a.get("retry_action") == "correct"
+                        ) == 1
+                    )
+                )
+            )
+            if not valid_last:
                 raise ReviewFailure("ai_review_receipt_unknown", "二审调用尚未确认，未重复发送")
         used = secondary_calls
     else:
@@ -1524,6 +1594,8 @@ def _secondary_binding(run, claim):
 
 
 def _prepare_secondary_review(db, run: _Run, claim: _Claim, request, decision, reasons, *, injected=False):
+    if is_secondary_off(request):
+        raise ReviewFailure(SECONDARY_REVIEW_SKIP_REASON_POLICY_OFF, "导入自动二次审核已关闭，重复图排除请人工核对")
     binding = _secondary_binding(run, claim)
     model = None
     if not injected:
@@ -1547,13 +1619,8 @@ def _prepare_secondary_review(db, run: _Run, claim: _Claim, request, decision, r
         if model is not None
         else int(_mapping(_mapping(binding).get("request_parameters")).get("max_input_chars") or 24000)
     )
-    verify_request = build_verification_request(
-        {**request, "_max_input_chars": max_input_chars},
-        original=claim.original, corrections=decision.corrections, reasons=reasons,
-        primary_issues=decision.issues, primary_fields=(decision.response or {}).get("fields"),
-    )
     if model is not None:
-        verify_request["model"] = {
+        secondary_model = {
             "purpose": SECONDARY_REVIEW_PURPOSE,
             "binding_id": str(model.binding_id),
             "config_version": model.config_version,
@@ -1561,9 +1628,56 @@ def _prepare_secondary_review(db, run: _Run, claim: _Claim, request, decision, r
             "model_name": model.model_name,
         }
     else:
-        verify_request["model"] = {**public_model(binding), "purpose": SECONDARY_REVIEW_PURPOSE}
+        secondary_model = {**public_model(binding), "purpose": SECONDARY_REVIEW_PURPOSE}
+    if is_adjudicate_policy(request):
+        verify_request = build_adjudication_request(
+            request,
+            primary_decision=decision,
+            reasons=reasons,
+            max_input_chars=max_input_chars,
+            secondary_model=secondary_model,
+        )
+        if _mapping(_mapping(binding).get("model_capabilities")).get("supports_json_schema") is True:
+            verify_request["_supports_json_schema"] = True
+    else:
+        verify_request = build_verification_request(
+            {**request, "_max_input_chars": max_input_chars},
+            original=claim.original, corrections=decision.corrections, reasons=reasons,
+            primary_issues=decision.issues, primary_fields=(decision.response or {}).get("fields"),
+        )
+        verify_request["model"] = secondary_model
     level = getattr(model, "thinking_level", None) or getattr(model, "default_thinking_level", None)
     return verify_request, model, level
+
+
+def _evaluate_secondary_response(
+    request: dict,
+    primary_decision: Decision,
+    verify_request: dict,
+    v_raw: object,
+    *,
+    blockers: list[str],
+    reasons: list[str],
+    thinking_level: str | None,
+    live: bool,
+) -> tuple[Decision, dict]:
+    if verify_request.get("adjudication_mode") == SECONDARY_REVIEW_POLICY_ADJUDICATE:
+        return evaluate_and_compose_adjudication(
+            request,
+            primary_decision,
+            verify_request,
+            v_raw,
+            blockers=blockers,
+            reasons=reasons,
+            thinking_level=thinking_level,
+            live=live,
+        )
+    verified, v_issues = evaluate_verification_response(v_raw, verify_request)
+    return _resolve_verify_outcome(
+        request, primary_decision, v_raw=v_raw, verify_request=verify_request,
+        reasons=reasons, thinking_level=thinking_level,
+        verified=verified, issues=v_issues,
+    )
 
 
 _VERIFY_TECHNICAL_CODES = frozenset({
@@ -1647,6 +1761,11 @@ def _resolve_verify_outcome(
 
 
 def _review_transport(run: _Run, model, request: dict) -> str:
+    if (request.get("adjudication_mode") == SECONDARY_REVIEW_POLICY_ADJUDICATE
+            and request.get("response_schema") == TRANSCRIPTION_V7_SCHEMA
+            and request.get("_supports_json_schema") is True
+            and model.api_style in NATIVE_SCHEMA_API_STYLES):
+        return "json_schema"
     if (request.get("schema") == SCHEMA and request.get("response_schema") == TRANSCRIPTION_V7_SCHEMA
             and _mapping(run.binding.get("model_capabilities")).get("supports_json_schema") is True
             and model.api_style in NATIVE_SCHEMA_API_STYLES):
@@ -1715,8 +1834,9 @@ def _network_review(
 
     async def invoke():
         secondary = request.get("schema") == POST_REPAIR_VERIFY_SCHEMA
+        is_adjudicate = secondary and request.get("adjudication_mode") == SECONDARY_REVIEW_POLICY_ADJUDICATE
         role = SECONDARY_REVIEW_PURPOSE if secondary else REVIEW_PURPOSE
-        scoped = not secondary and request.get("zjw_review_policy") == ZJW_REVIEW_POLICY
+        scoped = (not secondary or is_adjudicate) and request.get("zjw_review_policy") == ZJW_REVIEW_POLICY
         response_format = _review_transport(run, model, request)
         if response_format == "json_schema":
             response_format = StrictJsonSchema(
@@ -1924,7 +2044,8 @@ def _save(
     entry = state["questions"][str(claim.candidate_id)]
     if entry.get("attempt_token") != run.token or entry.get("input_fingerprint") != claim.input_fingerprint:
         raise _superseded()
-    if (request and reference_policy(request)
+    if (request and reference_policy(request) and not is_adjudicate_policy(request)
+            and not is_secondary_off(request)
             and (decision.status == "passed" or decision.corrections or _mapping(post_repair_verification).get("verified"))):
         try:
             decision = resolve_reference_review(
@@ -1943,7 +2064,26 @@ def _save(
                     error_message=exc.message if isinstance(exc, ReviewFailure) else "二次审核或解析来源凭证无效",
                     failure_code=exc.code if isinstance(exc, ReviewFailure) else "ai_review_post_repair_verify_invalid",
                 )
-    if (request and (decision.status == "passed" or decision.corrections)
+    elif (request and reference_policy(request) and (is_adjudicate_policy(request) or is_secondary_off(request))
+            and (decision.status == "passed" or decision.corrections)):
+        try:
+            check_reference_source(
+                request, candidate.split_evidence,
+                job.stage_outputs["zjw_questions"]["questions"][claim.question_key]["bundle"],
+                {**request["candidate"], **decision.corrections},
+            )
+        except (ReviewFailure, KeyError, TypeError, ValueError, AttributeError) as exc:
+            if post_repair_verification is None:
+                decision = failure_decision(ReviewFailure("ai_review_source_invalid", "解析来源凭证无效，请人工核对"))
+            else:
+                decision, post_repair_verification = _apply_verify_outcome(
+                    decision, reasons=post_repair_verification["reasons"],
+                    thinking_level=post_repair_verification.get("thinking_level"), verified=False, issues=[],
+                    error_message=exc.message if isinstance(exc, ReviewFailure) else "二次审核或解析来源凭证无效",
+                    failure_code=exc.code if isinstance(exc, ReviewFailure) else "ai_review_post_repair_verify_invalid",
+                )
+    if (request and not is_adjudicate_policy(request)
+            and (decision.status == "passed" or decision.corrections)
             and (has_relations(claim.original.get("figures")) or has_relations(decision.corrections.get("figures")))):
         primary_attempt = getattr(claim, "primary_attempt", None)
         secondary = _secondary_binding(run, claim)
@@ -2076,7 +2216,8 @@ def _save(
         record["_recovery_operation_id"] = run.recovery_operation_id
         record["_effective_request_parameters"] = deepcopy(run.recovery_parameters)
     if (request and post_repair_verification and post_repair_verification.get("verified")
-            and (pdf_consistency(request) or "figure_exclusions" in post_repair_verification.get("reasons", []))
+            and (pdf_consistency(request) or is_adjudicate_policy(request)
+                 or "figure_exclusions" in post_repair_verification.get("reasons", []))
             and _secondary_binding(run, claim)):
         record["_secondary_receipt"] = secondary_receipt(record, _secondary_binding(run, claim))
     if old_record:
@@ -2199,12 +2340,23 @@ def _retry_plan(run, claim, request, model, error, attempt, feedback, thinking):
 
 
 def _verify_retry_plan(
-    run: _Run, claim: _Claim, err: ReviewFailure, attempt: dict, verify_attempts: int, *, live: bool = True,
+    run: _Run, claim: _Claim, err: ReviewFailure, attempt: dict, verify_attempts: int,
+    *, live: bool = True, verify_request: dict | None = None, has_feedback: bool = False,
 ) -> tuple[bool, float]:
-    """仅二审瞬时技术故障在冻结预算内退避重发；否决和协议错误绝不重发。"""
+    """二审瞬时技术故障退避重发；增强二审（adjudicate-v1）额外允许 1 次格式/LaTeX 纠错重试。"""
     binding = _secondary_binding(run, claim)
     params = binding["request_parameters"] if binding else {}
     max_attempts = int(params.get("max_attempts", 1))
+    if (verify_request is not None
+            and verify_request.get("adjudication_mode") == SECONDARY_REVIEW_POLICY_ADJUDICATE
+            and err.code == "ai_review_invalid_response"
+            and attempt.get("raw_result") is not None
+            and err.diagnostic
+            and not has_feedback
+            and verify_attempts < max_attempts
+            and _with_retry_feedback(verify_request, err.diagnostic) is not verify_request):
+        attempt["retry_action"] = "correct"
+        return True, 0.0
     retryable_reason = err.reason in (None, ReviewReason.NOT_SENT, ReviewReason.POOL, ReviewReason.RATE, ReviewReason.UNKNOWN_RECEIPT)
     if getattr(run, "pdf_guarded", False):
         retryable_reason = err.reason in (ReviewReason.NOT_SENT, ReviewReason.POOL, ReviewReason.RATE)
@@ -2308,28 +2460,30 @@ def _run_candidate(db, run: _Run, claim: _Claim, reviewer, *, post_repair_verifi
                     if reviewer is not None and post_repair_verifier is None:
                         raise ReviewFailure("secondary_review_unavailable", "未提供离线二次审核器")
                     verify_attempts = 0
+                    verify_feedback: str | None = None
+                    all_blockers = [*claim.blockers, *(_problem_code(item) for item in request["bundle"].get("problems") or [])]
                     while True:
                         v_number, v_logical_id = _reserve(db, run, claim, secondary=True)
                         verify_attempts += 1
                         v_attempt = {"number": v_number, "status": "failed", "phase": "verify"}
                         if post_repair_verifier is None:
-                            v_attempt["response_format"] = "json_object"
+                            v_attempt["response_format"] = _review_transport(run, verify_model, verify_request)
+                        v_attempt_request = _with_retry_feedback(verify_request, verify_feedback)
                         try:
                             v_raw = (
-                                post_repair_verifier(deepcopy(verify_request))
+                                post_repair_verifier(deepcopy(v_attempt_request))
                                 if post_repair_verifier is not None
-                                else _network_review(run, verify_model, verify_request, v_logical_id)
+                                else _network_review(run, verify_model, v_attempt_request, v_logical_id)
                             )
                             v_attempt["raw_result"] = sanitize_jsonb_payload(private_raw_result(v_raw))
-                            verified, v_issues = evaluate_verification_response(v_raw, verify_request)
+                            decision, post_repair_verification = _evaluate_secondary_response(
+                                request, decision, verify_request, v_raw,
+                                blockers=all_blockers, reasons=reasons,
+                                thinking_level=verify_recorded, live=post_repair_verifier is None,
+                            )
                             v_attempt["status"] = "received"
                             attempts.append(v_attempt)
                             _note_attempt(db, run, claim, v_attempt, retry=False)
-                            decision, post_repair_verification = _resolve_verify_outcome(
-                                request, decision, v_raw=v_raw, verify_request=verify_request,
-                                reasons=reasons, thinking_level=verify_recorded,
-                                verified=verified, issues=v_issues,
-                            )
                             break
                         except (SQLAlchemyError, ImportStageSuperseded, _CandidateChanged):
                             raise
@@ -2339,7 +2493,11 @@ def _run_candidate(db, run: _Run, claim: _Claim, reviewer, *, post_repair_verifi
                             retry, _ = _verify_retry_plan(
                                 run, claim, err, v_attempt, verify_attempts,
                                 live=post_repair_verifier is None,
+                                verify_request=verify_request,
+                                has_feedback=verify_feedback is not None,
                             )
+                            if retry and v_attempt.get("retry_action") == "correct":
+                                verify_feedback = err.diagnostic
                             attempts.append(v_attempt)
                             _note_attempt(db, run, claim, v_attempt, retry=retry)
                             if retry:
@@ -2636,6 +2794,7 @@ class _InFlightCandidate:
     verify_request: dict | None = None
     verify_model: object = None
     verify_attempts: int = 0
+    verify_feedback: str | None = None
     verify_reasons: list[str] = dataclass_field(default_factory=list)
     verify_thinking_level: str | None = None
     post_repair_verification: dict | None = None
@@ -2702,8 +2861,9 @@ def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
             return
         item.attempt_number = number
         item.verify_attempts += 1
+        v_attempt_request = _with_retry_feedback(item.verify_request, item.verify_feedback)
         ctx = contextvars.copy_context()
-        future = pool.submit(ctx.run, _network_review, run, verify_model, item.verify_request, logical_id)
+        future = pool.submit(ctx.run, _network_review, run, verify_model, v_attempt_request, logical_id)
         in_flight[future] = item
 
     def start_next_candidate(pool: ThreadPoolExecutor, candidate_id: uuid.UUID) -> None:
@@ -2776,19 +2936,25 @@ def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
     def handle_completed(pool: ThreadPoolExecutor, item: _InFlightCandidate, future: Future) -> None:
         if item.phase == "verify":
             assert item.pending_decision is not None and item.verify_request is not None
-            v_attempt = {"number": item.attempt_number, "status": "failed", "phase": "verify", "response_format": "json_object"}
+            v_attempt = {
+                "number": item.attempt_number, "status": "failed", "phase": "verify",
+                "response_format": _review_transport(run, item.verify_model, item.verify_request),
+            }
+            all_blockers = [
+                *item.claim.blockers,
+                *(_problem_code(p) for p in item.request["bundle"].get("problems") or []),
+            ]
             try:
                 v_raw = future.result()
                 v_attempt["raw_result"] = sanitize_jsonb_payload(private_raw_result(v_raw))
-                verified, v_issues = evaluate_verification_response(v_raw, item.verify_request)
+                final_decision, meta = _evaluate_secondary_response(
+                    item.request, item.pending_decision, item.verify_request, v_raw,
+                    blockers=all_blockers, reasons=item.verify_reasons,
+                    thinking_level=item.verify_thinking_level, live=True,
+                )
                 v_attempt["status"] = "received"
                 item.attempts.append(v_attempt)
                 _note_attempt(db, run, item.claim, v_attempt, retry=False)
-                final_decision, meta = _resolve_verify_outcome(
-                    item.request, item.pending_decision, v_raw=v_raw, verify_request=item.verify_request,
-                    reasons=item.verify_reasons, thinking_level=item.verify_thinking_level,
-                    verified=verified, issues=v_issues,
-                )
             except _CandidateChanged:
                 _mark_changed(db, run, item.claim)
                 return
@@ -2798,7 +2964,13 @@ def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
                 err = exc if isinstance(exc, ReviewFailure) else _call_failure(exc)
                 item.last_error = err
                 v_attempt["code"] = err.code
-                retry, delay = _verify_retry_plan(run, item.claim, err, v_attempt, item.verify_attempts)
+                retry, delay = _verify_retry_plan(
+                    run, item.claim, err, v_attempt, item.verify_attempts,
+                    verify_request=item.verify_request,
+                    has_feedback=item.verify_feedback is not None,
+                )
+                if retry and v_attempt.get("retry_action") == "correct":
+                    item.verify_feedback = err.diagnostic
                 item.attempts.append(v_attempt)
                 try:
                     _note_attempt(db, run, item.claim, v_attempt, retry=retry)
@@ -3016,6 +3188,7 @@ def _build_backfill_review_inputs(
     primary_binding: dict,
     secondary_binding: dict | None,
     secondary_skip_reason: str | None,
+    secondary_policy: str | None = None,
 ) -> dict:
     inputs = deepcopy(dict(job.stage_inputs or {}))
     inputs["pipeline_version"] = PIPELINE_ZJW_QUESTION
@@ -3023,7 +3196,7 @@ def _build_backfill_review_inputs(
     inputs["zjw_review_policy"] = ZJW_REVIEW_POLICY
     if getattr(candidate, "notes_text", None) or inputs.get("zjw_notes_policy"):
         inputs["zjw_notes_policy"] = "zjw-notes-v1"
-    inputs[_NAMESPACE] = {
+    review_cfg: dict = {
         "schema": SCHEMA,
         "response_schema": TRANSCRIPTION_V7_SCHEMA,
         "resolution_policy": ZJW_RESOLUTION_POLICY,
@@ -3031,6 +3204,9 @@ def _build_backfill_review_inputs(
         "secondary_review": deepcopy(secondary_binding),
         "secondary_review_skip_reason": secondary_skip_reason,
     }
+    if secondary_policy is not None:
+        review_cfg["secondary_review_policy"] = secondary_policy
+    inputs[_NAMESPACE] = review_cfg
     return inputs
 
 
@@ -3058,8 +3234,17 @@ def review_backfilled_candidate(
 
     sec_binding = secondary_binding
     sec_reason = secondary_skip_reason
+    sec_policy: str | None = SECONDARY_REVIEW_POLICY_ADJUDICATE
     if sec_binding is None and sec_reason is None:
-        sec_binding, sec_reason = resolve_binding_sync(db, SECONDARY_REVIEW_PURPOSE, images=True)
+        if not import_secondary_review_enabled_sync(db):
+            from app.services.imports.ai_review_config import SECONDARY_REVIEW_POLICY_OFF
+            sec_policy = SECONDARY_REVIEW_POLICY_OFF
+            sec_reason = SECONDARY_REVIEW_SKIP_REASON_POLICY_OFF
+        else:
+            sec_binding, sec_reason = resolve_binding_sync(db, SECONDARY_REVIEW_PURPOSE, images=True)
+    elif sec_reason == SECONDARY_REVIEW_SKIP_REASON_POLICY_OFF:
+        from app.services.imports.ai_review_config import SECONDARY_REVIEW_POLICY_OFF
+        sec_policy = SECONDARY_REVIEW_POLICY_OFF
     if sec_binding is not None and sec_binding.get("binding_id") == primary_binding.get("binding_id"):
         sec_binding = None
         sec_reason = "secondary_review_unavailable"
@@ -3078,6 +3263,7 @@ def review_backfilled_candidate(
         primary_binding=primary_binding,
         secondary_binding=sec_binding,
         secondary_skip_reason=sec_reason,
+        secondary_policy=sec_policy,
     )
     review_job = _BackfillJobView(job, review_inputs)
     evidence_initial = deepcopy(_mapping(candidate.split_evidence))
@@ -3198,27 +3384,29 @@ def review_backfilled_candidate(
                     if reviewer is not None and post_repair_verifier is None:
                         raise ReviewFailure("secondary_review_unavailable", "未提供离线二次审核器，已转人工核对")
                     verify_attempts = 0
+                    verify_feedback: str | None = None
                     verify_logical_id = uuid.uuid5(logical_call_id, SECONDARY_REVIEW_PURPOSE)
+                    all_blockers = [*blockers, *(_problem_code(item) for item in request["bundle"].get("problems") or [])]
                     while True:
                         verify_attempts += 1
                         v_attempt: dict = {"number": len(attempts) + 1, "status": "failed", "phase": "verify"}
                         if post_repair_verifier is None:
-                            v_attempt["response_format"] = "json_object"
+                            v_attempt["response_format"] = _review_transport(run_shim, verify_model, verify_request)
+                        v_attempt_request = _with_retry_feedback(verify_request, verify_feedback)
                         try:
                             v_raw = (
-                                post_repair_verifier(deepcopy(verify_request))
+                                post_repair_verifier(deepcopy(v_attempt_request))
                                 if post_repair_verifier is not None
-                                else _network_review(run_shim, verify_model, verify_request, verify_logical_id)
+                                else _network_review(run_shim, verify_model, v_attempt_request, verify_logical_id)
                             )
                             v_attempt["raw_result"] = sanitize_jsonb_payload(private_raw_result(v_raw))
-                            verified, v_issues = evaluate_verification_response(v_raw, verify_request)
+                            decision, post_repair_verification = _evaluate_secondary_response(
+                                request, decision, verify_request, v_raw,
+                                blockers=all_blockers, reasons=reasons,
+                                thinking_level=verify_recorded, live=post_repair_verifier is None,
+                            )
                             v_attempt["status"] = "received"
                             attempts.append(v_attempt)
-                            decision, post_repair_verification = _resolve_verify_outcome(
-                                request, decision, v_raw=v_raw, verify_request=verify_request,
-                                reasons=reasons, thinking_level=verify_recorded,
-                                verified=verified, issues=v_issues,
-                            )
                             decision = _guard_backfill_decision(candidate, decision)
                             break
                         except (SQLAlchemyError, ImportStageSuperseded):
@@ -3226,7 +3414,14 @@ def review_backfilled_candidate(
                         except Exception as exc:
                             err = exc if isinstance(exc, ReviewFailure) else _call_failure(exc)
                             v_attempt["code"] = err.code
-                            retry, delay = _verify_retry_plan(run_shim, claim_shim, err, v_attempt, verify_attempts)
+                            retry, delay = _verify_retry_plan(
+                                run_shim, claim_shim, err, v_attempt, verify_attempts,
+                                live=post_repair_verifier is None,
+                                verify_request=verify_request,
+                                has_feedback=verify_feedback is not None,
+                            )
+                            if retry and v_attempt.get("retry_action") == "correct":
+                                verify_feedback = err.diagnostic
                             attempts.append(v_attempt)
                             if retry:
                                 if delay > 0:
@@ -3248,7 +3443,7 @@ def review_backfilled_candidate(
         decision = failure_decision(exc)
         post_repair_verification = None
 
-    if request and reference_policy(request) and (
+    if request and reference_policy(request) and not is_adjudicate_policy(request) and not is_secondary_off(request) and (
         decision.status == "passed" or decision.corrections or _mapping(post_repair_verification).get("verified")
     ):
         try:
@@ -3259,6 +3454,24 @@ def review_backfilled_candidate(
                 verification=_mapping(post_repair_verification), secondary_enabled=sec_binding is not None,
             )
             decision = _guard_backfill_decision(candidate, decision)
+        except (ReviewFailure, KeyError, TypeError, ValueError, AttributeError) as exc:
+            if post_repair_verification is None:
+                decision = failure_decision(ReviewFailure("ai_review_source_invalid", "解析来源凭证无效，请人工核对"))
+            else:
+                decision, post_repair_verification = _apply_verify_outcome(
+                    decision, reasons=post_repair_verification["reasons"],
+                    thinking_level=post_repair_verification.get("thinking_level"), verified=False, issues=[],
+                    error_message=exc.message if isinstance(exc, ReviewFailure) else "二次审核或解析来源凭证无效",
+                    failure_code=exc.code if isinstance(exc, ReviewFailure) else "ai_review_post_repair_verify_invalid",
+                )
+    elif (request and reference_policy(request) and (is_adjudicate_policy(request) or is_secondary_off(request))
+            and (decision.status == "passed" or decision.corrections)):
+        try:
+            check_reference_source(
+                request, candidate.split_evidence,
+                job.stage_outputs["zjw_questions"]["questions"][evidence_initial["question_key"]]["bundle"],
+                {**request["candidate"], **decision.corrections},
+            )
         except (ReviewFailure, KeyError, TypeError, ValueError, AttributeError) as exc:
             if post_repair_verification is None:
                 decision = failure_decision(ReviewFailure("ai_review_source_invalid", "解析来源凭证无效，请人工核对"))

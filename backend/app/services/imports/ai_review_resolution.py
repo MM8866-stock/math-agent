@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+from app.services.imports.ai_review_adjudication import is_secondary_off
 from app.services.imports.ai_review_config import ZJW_RESOLUTION_POLICY, pdf_consistency
 from app.services.imports.ai_review_contract import Decision, ReviewFailure, canonical_hash, evaluate_response
 from app.services.imports.ai_review_safeguards import (
@@ -24,6 +25,9 @@ def missing_page_evidence(detection: dict) -> bool:
 
 def verification_reasons(request: dict, decision: Decision) -> list[str]:
     reasons = high_risk_repair_reasons(request["candidate"], decision.corrections)
+    if is_secondary_off(request):
+        # 独立开关关闭自动二审时，仅保留双模型硬门禁 figure_exclusions 以阻止单方隐藏重复图。
+        return ["figure_exclusions"] if "figure_exclusions" in reasons else []
     # OCR 数学关系更正可能仅差一个符号、常数或负号，正文大改阈值不能证明安全。
     # 仅在新 PDF 合同且没有其他二审理由时添加，不影响历史任务和组卷网。
     if not reasons and pdf_consistency(request) and "formulas" in decision.corrections:
@@ -44,7 +48,7 @@ def _invalid() -> ReviewFailure:
     return ReviewFailure("ai_review_post_repair_verify_invalid", "二次审核凭证与当前题目或原解析不一致，请人工核对")
 
 
-def _check_source(request: dict, evidence: dict, source_bundle: dict, final: dict) -> None:
+def check_reference_source(request: dict, evidence: dict, source_bundle: dict, final: dict) -> None:
     """重放时不读文件，把送审原图和派生图逐一绑定到当前任务与候选。"""
     bundle = request["bundle"]
     detection = bundle.get(SOLUTION_FIGURE_FIELD)
@@ -81,6 +85,9 @@ def _check_source(request: dict, evidence: dict, source_bundle: dict, final: dic
                 or ref.get("source_sha256") != parts[crop["source_part_id"]]["image_sha256"]
                 or any(ref.get(key) != crop[key] for key in ("source_part_id", "artifact_id", "rect", "sha256"))):
             raise _invalid()
+
+
+_check_source = check_reference_source
 
 
 def resolve_reference_review(

@@ -20,18 +20,26 @@ def _require_chat_role(role):
 
 
 def _editable(role):
-    return (*REVIEW_THINKING_FIELDS, "pdf_dynamic_thinking") if role == REVIEW_PURPOSE else ("thinking_level",)
+    if role == REVIEW_PURPOSE:
+        return (*REVIEW_THINKING_FIELDS, "pdf_dynamic_thinking")
+    if role == SECONDARY_REVIEW_PURPOSE:
+        return ("thinking_level", "import_secondary_review_enabled")
+    return ("thinking_level",)
 
 
 def _effective_parameters(purpose, row):
     values = parameter_defaults(purpose)
     if row.purpose == SECONDARY_REVIEW_PURPOSE and purpose == METADATA_REVIEW_PURPOSE:
-        # 元数据复核共享二审角色，但保留自己的提示词和超时。
+        # 元数据复核共享二审角色，但保留自己的提示词和超时，不继承导入自动二审开关。
         secondary_defaults = parameter_defaults(SECONDARY_REVIEW_PURPOSE)
         values.update({key: value for key, value in secondary_defaults.items()
-                       if key not in {"prompt_version", "timeout_seconds"}})
+                       if key not in {"prompt_version", "timeout_seconds", "import_secondary_review_enabled"}})
     if row.purpose != REVIEW_PURPOSE or purpose == REVIEW_PURPOSE:
-        fields = REVIEW_THINKING_FIELDS if row.purpose == REVIEW_PURPOSE else _editable(row.purpose)
+        fields = (
+            REVIEW_THINKING_FIELDS if row.purpose == REVIEW_PURPOSE
+            else ("thinking_level",) if row.purpose == SECONDARY_REVIEW_PURPOSE
+            else _editable(row.purpose)
+        )
         if not isinstance(row.parameters, dict) or not all(isinstance(row.parameters.get(key), str) for key in fields):
             raise BusinessError(ErrorCode.CONFIG_UNAVAILABLE, "当前角色缺少思考强度设置，请检查数据库迁移")
         values.update({key: row.parameters[key] for key in fields})
@@ -41,6 +49,12 @@ def _effective_parameters(purpose, row):
             if type(dynamic) is not bool:
                 raise BusinessError(ErrorCode.CONFIG_UNAVAILABLE, "PDF 动态初审开关无效")
             values["pdf_dynamic_thinking"] = dynamic
+        if purpose == SECONDARY_REVIEW_PURPOSE:
+            # 历史策略行缺失该键时默认开启，保持既有导入行为；非严格布尔直接报错。
+            enabled = row.parameters.get("import_secondary_review_enabled", True)
+            if type(enabled) is not bool:
+                raise BusinessError(ErrorCode.CONFIG_UNAVAILABLE, "导入自动二次审核开关无效")
+            values["import_secondary_review_enabled"] = enabled
     return values
 
 
@@ -112,7 +126,7 @@ async def list_policies(db):
 async def patch_policy(db, purpose, body, actor):
     _require_chat_role(purpose)
     if set(body.parameters) - set(_editable(purpose)):
-        raise BusinessError(ErrorCode.PROCESS_POLICY_INVALID, "流程设置仅允许调整思考强度")
+        raise BusinessError(ErrorCode.PROCESS_POLICY_INVALID, "流程设置仅允许调整受支持的字段")
     row = require_policy(await db.scalar(_statement(purpose).with_for_update().execution_options(populate_existing=True)))
     if row.version != body.version:
         raise BusinessError(

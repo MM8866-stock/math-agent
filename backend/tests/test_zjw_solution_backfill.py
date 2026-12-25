@@ -723,6 +723,23 @@ def _fake_v7_reviewer(*, mutate_stem: bool = False):
 
 
 def _fake_v7_verifier(request: dict) -> dict:
+    if request.get("adjudication_mode") == "adjudicate-v1":
+        cand = request["candidate"]
+        fields = {
+            name: "match" if cand.get(name) else "absent"
+            for name in (
+                "stem_text", "options_json", "answer_text", "solution_text",
+                "figures", "notes_text", "formulas",
+            )
+        }
+        return {
+            "schema_version": request["response_schema"],
+            "echo_token": request["echo_token"],
+            "inspected_image_ids": [img["image_id"] for img in request["images"]],
+            "material": "complete",
+            "fields": fields,
+            "solution_figure_required": False,
+        }
     ids = request.get("expected_solution_figure_ids", [])
     return {
         "schema_version": request["schema"],

@@ -767,6 +767,7 @@ def _vision_snapshot(*, purpose=SECONDARY_REVIEW_PURPOSE, **overrides):
     from app.services.settings.model_capabilities import RUNTIME_FIELDS
 
     policy = parameter_defaults(purpose)
+    policy.pop('import_secondary_review_enabled', None)
     parameters = {
         **policy,
         'api_path': '/chat/completions',

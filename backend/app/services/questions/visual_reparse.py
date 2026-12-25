@@ -124,7 +124,7 @@ def check_snapshot(snapshot):
     # Model capabilities are validated by the model loader, not process policy.
     # Keep them in the hashed snapshot; never repair saved business constraints.
     process = {k: v for k, v in parameters.items() if k not in {"api_path", *RUNTIME_FIELDS}}
-    checked = validate_parameters(purpose, process)
+    checked = {k: v for k, v in validate_parameters(purpose, process).items() if k != "import_secondary_review_enabled"}
     if checked != process:
         raise BusinessError(ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, "二次审核模型流程参数不完整")
     return purpose

@@ -20,8 +20,13 @@ PDF_CONTENT_POLICY = "pdf-consistency-v1"
 PDF_RECEIPT_POLICY = "pdf-call-receipts-v1"
 PDF_THINKING_POLICY = "pdf-initial-thinking-v1"
 ZJW_RESOLUTION_POLICY = "zjw-reference-v1"
+SECONDARY_REVIEW_POLICY_OFF = "off"
+SECONDARY_REVIEW_POLICY_ADJUDICATE = "adjudicate-v1"
+SECONDARY_REVIEW_POLICIES = (SECONDARY_REVIEW_POLICY_OFF, SECONDARY_REVIEW_POLICY_ADJUDICATE)
+SECONDARY_REVIEW_SKIP_REASON_POLICY_OFF = "secondary_review_policy_off"
 SECONDARY_REVIEW_SKIP_REASONS = (
     "secondary_review_unconfigured", "secondary_review_disabled", "secondary_review_unavailable",
+    SECONDARY_REVIEW_SKIP_REASON_POLICY_OFF,
 )
 ZJW_MINERU_PROMPT_VERSION = "zjw-question-vision-v6"
 ZJW_SOLUTION_LOCATOR = "zjw-mineru-v1"
@@ -242,12 +247,22 @@ def ai_review_enabled(inputs: object) -> bool:
         if (review["resolution_policy"] != ZJW_RESOLUTION_POLICY
                 or schema != TRANSCRIPTION_V7_SCHEMA or not uses_solution_locator(inputs)):
             raise _invalid("参考解析复核仅支持组卷网解析版 V6 + V7 策略")
+    if "secondary_review_policy" in review:
+        from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
+
+        sec_policy = review["secondary_review_policy"]
+        if sec_policy not in SECONDARY_REVIEW_POLICIES or schema != TRANSCRIPTION_V7_SCHEMA:
+            raise _invalid("二次审核策略不受支持")
     _validate_binding(review.get("binding"))
     if "secondary_review" in review:
         secondary = review["secondary_review"]
         skip_reason = review.get("secondary_review_skip_reason")
-        if secondary is None:
-            if skip_reason not in SECONDARY_REVIEW_SKIP_REASONS:
+        sec_policy = review.get("secondary_review_policy")
+        if sec_policy == SECONDARY_REVIEW_POLICY_OFF:
+            if secondary is not None or skip_reason != SECONDARY_REVIEW_SKIP_REASON_POLICY_OFF:
+                raise _invalid("已关闭导入自动二次审核时不应绑定二审模型")
+        elif secondary is None:
+            if skip_reason not in SECONDARY_REVIEW_SKIP_REASONS or skip_reason == SECONDARY_REVIEW_SKIP_REASON_POLICY_OFF:
                 raise _invalid("缺少二次审核跳过原因")
         else:
             _validate_binding(secondary, purpose=SECONDARY_REVIEW_PURPOSE)

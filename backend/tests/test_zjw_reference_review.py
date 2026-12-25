@@ -45,6 +45,8 @@ async def frozen(db, db_session, monkeypatch):
     await _seed_models(db_session, secondary=True)
     _patch_credentials(monkeypatch)
     config = await _freeze(db_session, None, version=PIPELINE_ZJW_QUESTION, source_edition="annotated")
+    # 本文件专门验证历史只读 zjw-reference-v1 契约与篡改重放兼容性。
+    config["ai_review"].pop("secondary_review_policy", None)
     await db_session.commit()
     return config
 

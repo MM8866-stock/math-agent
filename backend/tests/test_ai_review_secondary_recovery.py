@@ -25,9 +25,22 @@ from app.utils.errors import BusinessError, ErrorCode
 from tests.test_ai_review_current_model_recovery import _submit as _recover_current
 from tests.test_ai_review_recovery import _counts, _submit
 from tests.test_ai_review_zjw_flow import _embed_and_route, _zjw_v7_response
-from tests.test_zjw_reference_review import _extract, _observation, _verified, frozen as frozen
+from tests.test_zjw_reference_review import _extract, _observation, _verified as _legacy_verified, frozen as base_frozen  # noqa: F401
 from tests.test_zjw_solution_batches import db as db
 from tests.test_zjw_solution_mineru import _block
+
+
+@pytest.fixture(name="frozen")
+def _adjudicate_frozen(base_frozen):  # noqa: F811
+    config = deepcopy(base_frozen)
+    config["ai_review"]["secondary_review_policy"] = "adjudicate-v1"
+    return config
+
+
+def _verified(request):
+    if request.get("adjudication_mode") == "adjudicate-v1":
+        return {**_zjw_v7_response(request), "solution_figure_required": False}
+    return _legacy_verified(request)
 
 
 def _repair(request):
@@ -193,17 +206,31 @@ def test_invalid_or_rejected_secondary_is_never_reissued_or_recoverable(db, froz
     frozen["ai_review"]["secondary_review"]["request_parameters"].update(max_attempts=3, retry_delay_seconds=0)
     job, rows = _extract(db, monkeypatch, frozen, [_block("text", i) for i in range(4)], 4)
     cases = dict(zip((str(row.id) for row in rows), [
-        {"verified": False, "issues": [{"field": "stem_text", "message": "原图缺少末尾句号"}]},
-        {"echo_token": "123456789abc"}, {"inspected_image_ids": ["part:stem"]}, {"verified": "bad"},
+        {"fields": {
+            "stem_text": {"problem": "ambiguous", "evidence": {"image_ids": ["part:stem"], "observation": "原图缺少末尾句号"}},
+            "options_json": "absent", "answer_text": "match", "solution_text": "match",
+            "notes_text": "absent", "formulas": "absent", "figures": "absent",
+        }},
+        {"echo_token": "123456789abc"},
+        {"inspected_image_ids": ["part:stem"]},
+        {"material": "bad"},
     ], strict=True))
     calls = []
 
     def verify(request):
         calls.append(request["candidate_id"])
-        return {**_verified(request), **cases[request["candidate_id"]]}
+        override = cases[request["candidate_id"]]
+        base = _verified(request)
+        if "fields" in override:
+            return {**base, "fields": {**base["fields"], "stem_text": override["fields"]["stem_text"]}}
+        return {**base, **override}
 
     _run(db, job, monkeypatch, _repair, verify, parallel=True)
-    assert sorted(calls) == sorted(cases)
+    # 前三题各 1 次；第四题（格式错误）在 adjudicate-v1 下最多纠错重试 1 次（共 2 次，绝不扩到 3 次）。
+    assert calls.count(str(rows[0].id)) == 1
+    assert calls.count(str(rows[1].id)) == 1
+    assert calls.count(str(rows[2].id)) == 1
+    assert calls.count(str(rows[3].id)) == 2
     for index, row in enumerate(rows):
         record = row.split_evidence["ai_review"]
         assert record["status"] == "needs_review" and row.stem_text != "试题正文。"

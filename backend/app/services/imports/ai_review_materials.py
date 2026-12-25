@@ -136,6 +136,8 @@ def source_context(job) -> dict:
                 context[key] = review[key]
     if review.get("resolution_policy") == ZJW_RESOLUTION_POLICY:
         context["resolution_policy"] = ZJW_RESOLUTION_POLICY
+    if "secondary_review_policy" in review:
+        context["secondary_review_policy"] = review["secondary_review_policy"]
     return context
 
 

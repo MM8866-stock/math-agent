@@ -31,6 +31,7 @@ from app.schemas.settings import (
     QuestionLayoutParameters,
     QuestionReviewParameters,
     QuestionSplitParameters,
+    SecondaryReviewParameters,
 )
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -87,8 +88,10 @@ def parameter_defaults(purpose: str) -> dict:
     schema = (
         QuestionReviewParameters
         if purpose == REVIEW_PURPOSE
+        else SecondaryReviewParameters
+        if purpose == SECONDARY_REVIEW_PURPOSE
         else MetadataChatParameters
-        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE, ENGLISH_GRADING_PURPOSE)
+        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SOLUTION_GENERATION_PURPOSE, ENGLISH_GRADING_PURPOSE)
         else QuestionLayoutParameters
         if purpose == LAYOUT_PURPOSE
         else QuestionSplitParameters
@@ -105,7 +108,7 @@ def parameter_defaults(purpose: str) -> dict:
 def validate_parameters(purpose: str, values: dict) -> dict:
     defaults = parameter_defaults(purpose)
     fixed = fixed_parameters(purpose)
-    if any(type(value) is bool and key != "pdf_dynamic_thinking" for key, value in values.items()):
+    if any(type(value) is bool and key not in {"pdf_dynamic_thinking", "import_secondary_review_enabled"} for key, value in values.items()):
         raise BusinessError(ErrorCode.PROCESS_POLICY_INVALID, "非开关参数不能使用布尔值")
     if set(values) - set(defaults) or any(
         key in values and values[key] != value for key, value in fixed.items()
@@ -116,8 +119,10 @@ def validate_parameters(purpose: str, values: dict) -> dict:
     schema = (
         QuestionReviewParameters
         if purpose == REVIEW_PURPOSE
+        else SecondaryReviewParameters
+        if purpose == SECONDARY_REVIEW_PURPOSE
         else MetadataChatParameters
-        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE, SOLUTION_GENERATION_PURPOSE, ENGLISH_GRADING_PURPOSE)
+        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SOLUTION_GENERATION_PURPOSE, ENGLISH_GRADING_PURPOSE)
         else QuestionSplitParameters
     )
     try:

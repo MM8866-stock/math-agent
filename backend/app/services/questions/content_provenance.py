@@ -211,6 +211,14 @@ def _public_verification(value: dict) -> tuple[dict | None, str | None, str | No
         public_verify["failure_kind"] = failure_kind
     if isinstance(raw_verify.get("model_name"), str):
         public_verify["model_name"] = raw_verify["model_name"]
+    if isinstance(raw_verify.get("mode"), str):
+        public_verify["mode"] = raw_verify["mode"]
+    if type(raw_verify.get("overturned_primary_needs_review")) is bool:
+        public_verify["overturned_primary_needs_review"] = raw_verify["overturned_primary_needs_review"]
+    if isinstance(raw_verify.get("secondary_modified_fields"), list):
+        public_verify["secondary_modified_fields"] = [
+            item for item in raw_verify["secondary_modified_fields"] if isinstance(item, str)
+        ]
     return public_verify, failure_code, failure_kind
 
 
