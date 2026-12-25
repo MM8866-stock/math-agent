@@ -144,7 +144,8 @@ export function PaperReviewDetail({ paperId, listHref = '/reviews' }: { paperId:
     return null
   }
   const approvalPercent = paperSummary ? paperApprovalPercent(paperSummary) : null
-  const approvedTotal = paperSummary ? paperSummary.approved_count + (paperSummary.manual_approved_count ?? 0) : 0
+  // approved_count 已包含人工复审通过的题，不能再与 manual_approved_count 相加。
+  const approvedTotal = paperSummary?.approved_count ?? 0
   const unresolvedTotal = paperSummary ? paperSummary.pending_count + paperSummary.rejected_count : 0
   const canRegisterPartial = approvedTotal > 0 && unresolvedTotal > 0
 

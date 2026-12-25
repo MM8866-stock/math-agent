@@ -29,7 +29,10 @@ export function isBatchCancelled(batch: { status: string; execution_status?: str
   return batch.status === 'cancelled' || batch.execution_status === 'cancelled'
 }
 
-export function batchStatusLabel(batch: { status: string; execution_status?: string }) {
+export function batchStatusLabel(batch: { status: string; execution_status?: string; counts?: Record<string, number> }) {
+  // 单份试卷失败不暂停批次，跑完后只写「已完成」会让失败看不出来。
+  const failed = batch.counts?.failed ?? 0
+  if (batch.execution_status === 'completed' && failed > 0) return `已完成（${failed} 份失败）`
   if (batch.execution_status && batch.execution_status !== 'idle') {
     return ({ running: '处理中', paused: '已暂停', completed: '已完成', cancelled: '已取消' } as Record<string, string>)[batch.execution_status] ?? batch.execution_status
   }

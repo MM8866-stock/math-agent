@@ -40,6 +40,12 @@ describe('部分登记入口', () => {
     expect(calls).toEqual([PAPER])
   })
 
+  it('人工复审通过数包含在已通过数内，不重复相加', async () => {
+    serve(summary({ approved_count: 3, manual_approved_count: 2, pending_count: 2 }))
+    render(<PaperReviewDetail paperId={PAPER} />)
+    expect(await screen.findByText(/可以先登记已通过的 3 题/)).toBeVisible()
+  })
+
   it('取消确认不发请求', async () => {
     const calls = serve(summary())
     render(<PaperReviewDetail paperId={PAPER} />)
