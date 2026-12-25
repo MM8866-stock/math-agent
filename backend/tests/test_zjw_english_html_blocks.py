@@ -73,11 +73,11 @@ def test_cloze_span_item_numbers_captured_as_blocks():
     assert len(blocks) == 78
     assert "___41___" in blocks[0].text
     assert blocks[3] == Block("b0004", "p", "41.")
-    assert blocks[4] == Block("b0005", "cell", "A．combination", row=0, col=0)
-    assert blocks[7] == Block("b0008", "cell", "D．coincidence", row=0, col=3)
+    assert blocks[4] == Block("b0005", "cell", "A．combination", row=0, col=0, table_id=1)
+    assert blocks[7] == Block("b0008", "cell", "D．coincidence", row=0, col=3, table_id=1)
     assert blocks[8] == Block("b0009", "p", "42.")
     assert blocks[-5] == Block("b0074", "p", "55.")
-    assert blocks[-1] == Block("b0078", "cell", "D．Instead", row=0, col=3)
+    assert blocks[-1] == Block("b0078", "cell", "D．Instead", row=0, col=3, table_id=15)
 
 
 def test_images_bind_to_assets_and_unregistered_raises():
@@ -99,8 +99,8 @@ def test_images_bind_to_assets_and_unregistered_raises():
     assert blocks == [
         Block("b0001", "p", "Look at the picture:"),
         Block("b0002", "img", "", None, None, "q0018-f0001"),
-        Block("b0003", "cell", "A．", 0, 0, None),
-        Block("b0004", "img", "", 0, 0, "q0018-f0002"),
+        Block("b0003", "cell", "A．", 0, 0, None, table_id=1),
+        Block("b0004", "img", "", 0, 0, "q0018-f0002", table_id=1),
     ]
 
     with pytest.raises(ImportStageError) as exc_info:
@@ -108,9 +108,33 @@ def test_images_bind_to_assets_and_unregistered_raises():
     assert exc_info.value.code == "ZJW_HTML_BLOCKS_INVALID"
     assert exc_info.value.retryable is False
 
+    # 不按出现顺序猜：即使传入了 asset，没有匹配的 URL 或 sha256 也必须报错。
     with pytest.raises(ImportStageError) as url_exc:
-        extract_blocks("<p><img src='https://staticzujuan.xkw.com/a.png'/></p>", [])
+        extract_blocks(
+            "<p><img src='https://staticzujuan.xkw.com/a.png'/></p>",
+            [{"figure_id": "q0001-f0001", "source_part_id": "stem", "kind": "content_asset"}],
+        )
     assert url_exc.value.code == "ZJW_HTML_BLOCKS_INVALID"
+
+
+def test_table_blocks_preserve_table_id_spans_and_header():
+    html = (
+        "<table>"
+        "<tr><th colspan='2'>Header</th></tr>"
+        "<tr><td rowspan='2'>Left</td><td>Top</td></tr>"
+        "<tr><td>Bottom</td></tr>"
+        "</table>"
+        "<table><tr><td>Second</td><td>Table</td></tr></table>"
+    )
+    blocks = extract_blocks(html, [])
+    assert [(b.table_id, b.row, b.col, b.colspan, b.rowspan, b.header, b.text) for b in blocks] == [
+        (1, 0, 0, 2, 1, True, "Header"),
+        (1, 1, 0, 1, 2, False, "Left"),
+        (1, 1, 1, 1, 1, False, "Top"),
+        (1, 2, 0, 1, 1, False, "Bottom"),
+        (2, 0, 0, 1, 1, False, "Second"),
+        (2, 0, 1, 1, 1, False, "Table"),
+    ]
 
 
 def test_block_ids_are_deterministic():
@@ -142,8 +166,13 @@ def test_real_samples_full_visible_text_coverage():
         html = path.read_text(encoding="utf-8")
         soup = BeautifulSoup(html, "html.parser")
         assets = [
-            {"figure_id": f"q0001-f{idx:04d}", "source_part_id": "stem", "kind": "content_asset"}
-            for idx, _ in enumerate(soup.select("img"), start=1)
+            {
+                "figure_id": f"q0001-f{idx:04d}",
+                "source_part_id": "stem",
+                "kind": "content_asset",
+                "url": img.get("src"),
+            }
+            for idx, img in enumerate(soup.select("img"), start=1)
         ]
         blocks = extract_blocks(html, assets)
         assert _compact_blocks_text(blocks) == _compact_dom_text(html), f"coverage mismatch on {path.name}"

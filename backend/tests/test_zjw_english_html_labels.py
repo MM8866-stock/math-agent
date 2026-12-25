@@ -725,3 +725,148 @@ def test_concurrent_pipeline_uses_html_route_and_disables_format_retry(monkeypat
     assert ordered[1]["english_question_kind"] == "translation"
     assert ordered[1]["stem_markdown"] == "73. Second translation."
     assert set(saved.keys()) == {"q0001", "q0002"}
+
+
+def test_assemble_passage_ad_table_with_colspan_rowspan_and_breaks():
+    html = (
+        "<div>"
+        "<p>Read the camp schedule below:</p>"
+        "<table><tbody>"
+        "<tr><th colspan='2'>Summer Camp <i>2025</i></th></tr>"
+        "<tr><td rowspan='2'>Session A<br/>July 1-7</td><td>Fee: $120 &amp; up</td></tr>"
+        "<tr><td>Bring <u>mint</u> badge</td></tr>"
+        "</tbody></table>"
+        "<p>56. How much does Session A cost?</p>"
+        "<table><tbody><tr><td>A．$120 &amp; up</td><td>B．$80</td><td>C．$50</td><td>D．Free</td></tr></tbody></table>"
+        "</div>"
+    )
+    blocks = extract_blocks(html, [])
+    raw = {
+        "schema_version": LABELS_SCHEMA_VERSION,
+        "english_question_kind": "reading_comprehension",
+        "blocks": [
+            {"block_id": "b0001", "field": "directions"},
+            {"block_id": "b0002", "field": "passage"},
+            {"block_id": "b0003", "field": "passage"},
+            {"block_id": "b0004", "field": "passage"},
+            {"block_id": "b0005", "field": "passage"},
+            {"block_id": "b0006", "field": "item_stem", "item_no": 56},
+            {"block_id": "b0007", "field": "option", "item_no": 56, "option_label": "A"},
+            {"block_id": "b0008", "field": "option", "item_no": 56, "option_label": "B"},
+            {"block_id": "b0009", "field": "option", "item_no": 56, "option_label": "C"},
+            {"block_id": "b0010", "field": "option", "item_no": 56, "option_label": "D"},
+        ],
+        "figures": [],
+    }
+    labels = parse_labels(raw, blocks, [])
+    assembled = assemble(blocks, labels, bundle=_bundle("q0017", "56"))
+    expected_table = (
+        "<table>"
+        '<tr><th colspan="2">Summer Camp &lt;i&gt;2025&lt;/i&gt;</th></tr>'
+        '<tr><td rowspan="2">Session A<br>July 1-7</td><td>Fee: $120 &amp; up</td></tr>'
+        "<tr><td>Bring &lt;u&gt;mint&lt;/u&gt; badge</td></tr>"
+        "</table>"
+    )
+    assert expected_table in assembled["stem_markdown"]
+    group = parse_english_group("reading_comprehension", assembled["stem_markdown"])
+    assert group is not None
+    assert expected_table in group["passage"]
+    assert group["items"][0]["number"] == "56"
+
+
+def test_assemble_table_cell_icons_do_not_split_table_and_follow_table():
+    icon1 = b"\x89PNG\r\n\x1a\nicon1"
+    icon2 = b"\x89PNG\r\n\x1a\nicon2"
+    sha1 = hashlib.sha256(icon1).hexdigest()
+    sha2 = hashlib.sha256(icon2).hexdigest()
+    src1 = "data:image/png;base64," + base64.b64encode(icon1).decode("ascii")
+    src2 = "data:image/png;base64," + base64.b64encode(icon2).decode("ascii")
+    assets = [
+        {"figure_id": "q0019-f0001", "source_part_id": "stem", "sha256": sha1, "kind": "content_asset"},
+        {"figure_id": "q0019-f0002", "source_part_id": "stem", "sha256": sha2, "kind": "content_asset"},
+    ]
+    html = (
+        "<div>"
+        "<table><tbody>"
+        "<tr><th>Item</th><th>Details</th></tr>"
+        f"<tr><td><img src='{src1}'/></td><td>Open daily</td></tr>"
+        f"<tr><td>Bus <img src='{src2}'/> Line 5</td><td>Every 10 mins</td></tr>"
+        "</tbody></table>"
+        "</div>"
+    )
+    blocks = extract_blocks(html, assets)
+    raw = {
+        "schema_version": LABELS_SCHEMA_VERSION,
+        "english_question_kind": "guided_writing",
+        "blocks": [
+            {"block_id": b.block_id, "field": "directions"}
+            for b in blocks
+            if b.kind != "img"
+        ],
+        "figures": [
+            {"figure_id": "q0019-f0001", "placement": "directions"},
+            {"figure_id": "q0019-f0002", "placement": "directions"},
+        ],
+    }
+    labels = parse_labels(raw, blocks, assets)
+    assembled = assemble(blocks, labels, bundle=_bundle("q0019", "76", assets=assets))
+    stem = assembled["stem_markdown"]
+    assert stem.count("<table>") == 1
+    expected_table = (
+        "<table>"
+        "<tr><th>Item</th><th>Details</th></tr>"
+        "<tr><td></td><td>Open daily</td></tr>"
+        "<tr><td>Bus Line 5</td><td>Every 10 mins</td></tr>"
+        "</table>"
+    )
+    assert stem == f"{expected_table}\n\n![](q0019-f0001)\n\n![](q0019-f0002)"
+
+
+def test_assemble_consecutive_tables_and_single_cell_box_as_paragraph():
+    html = (
+        "<div>"
+        "<table><tbody><tr><td>Boxed instruction line 1<br/>Line 2</td></tr></tbody></table>"
+        "<table><tbody><tr><td>A1</td><td>B1</td></tr></tbody></table>"
+        "<table><tbody><tr><td>A2</td><td>B2</td></tr></tbody></table>"
+        "</div>"
+    )
+    blocks = extract_blocks(html, [])
+    raw = {
+        "schema_version": LABELS_SCHEMA_VERSION,
+        "english_question_kind": "guided_writing",
+        "blocks": [
+            {"block_id": "b0001", "field": "directions"},
+            {"block_id": "b0002", "field": "passage"},
+            {"block_id": "b0003", "field": "passage"},
+            {"block_id": "b0004", "field": "passage"},
+            {"block_id": "b0005", "field": "passage"},
+        ],
+        "figures": [],
+    }
+    labels = parse_labels(raw, blocks, [])
+    assembled = assemble(blocks, labels, bundle=_bundle("q0020", "76"))
+    assert assembled["stem_markdown"] == (
+        "Boxed instruction line 1\nLine 2\n\n"
+        "<table><tr><td>A1</td><td>B1</td></tr></table>\n\n"
+        "<table><tr><td>A2</td><td>B2</td></tr></table>"
+    )
+
+
+def test_assemble_rejects_figure_without_img_block():
+    blocks = [Block("b0001", "p", "Write a letter based on the poster.")]
+    assets = [{"figure_id": "q0026-f0001", "source_part_id": "stem", "kind": "content_asset"}]
+    labels = parse_labels(
+        {
+            "schema_version": LABELS_SCHEMA_VERSION,
+            "english_question_kind": "guided_writing",
+            "blocks": [{"block_id": "b0001", "field": "directions"}],
+            "figures": [{"figure_id": "q0026-f0001", "placement": "directions"}],
+        },
+        blocks,
+        assets,
+    )
+    with pytest.raises(ImportStageError) as exc:
+        assemble(blocks, labels)
+    assert exc.value.code == ZJW_HTML_LABELS_INVALID
+    assert "图片块" in exc.value.safe_message
+

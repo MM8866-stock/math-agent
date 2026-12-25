@@ -37,6 +37,10 @@ class Block:
     row: int | None = None
     col: int | None = None
     figure_id: str | None = None
+    table_id: int | None = None
+    colspan: int = 1
+    rowspan: int = 1
+    header: bool = False
 
 
 def _invalid_blocks(message: str) -> ImportStageError:
@@ -69,22 +73,27 @@ def _decode_data_uri_sha256(src: str) -> str | None:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _parse_span(value: object) -> int:
+    if isinstance(value, str) and value.strip().isdigit():
+        num = int(value.strip())
+        if 1 <= num <= 100:
+            return num
+    return 1
+
+
 class _AssetResolver:
-    """确定性匹配 HTML 中的 <img> 到已登记 assets 项；未登记图片一律报错。"""
+    """确定性匹配 HTML 中的 <img> 到已登记 assets 项；仅按显式 ID、data URI 摘要或 URL 匹配，不按顺序猜。"""
 
     def __init__(self, assets: list[dict]) -> None:
         self._by_id: dict[str, dict] = {}
         self._by_sha256: dict[str, dict] = {}
         self._by_url: dict[str, dict] = {}
-        self._ordered: list[dict] = []
-        self._next_index = 0
         for item in assets or []:
             if not isinstance(item, dict):
                 continue
             fid = item.get("figure_id")
             if not isinstance(fid, str) or not fid.strip():
                 continue
-            self._ordered.append(item)
             self._by_id[fid] = item
             sha = item.get("sha256")
             if isinstance(sha, str) and sha.strip():
@@ -114,23 +123,24 @@ class _AssetResolver:
             if digest is None or digest not in self._by_sha256:
                 raise _invalid_blocks("题目 HTML 中的内联图片未在 assets 中登记")
             return self._by_sha256[digest]
-        if self._by_url:
-            abs_src = urljoin("https://zujuan.xkw.com/", src)
-            matched = self._by_url.get(src) or self._by_url.get(abs_src)
-            if matched is None:
-                raise _invalid_blocks(f"题目 HTML 中的图片未在 assets 中登记: {src}")
-            return matched
-        if self._next_index >= len(self._ordered):
-            raise _invalid_blocks("题目 HTML 中的图片数量超过已登记的 assets")
-        matched = self._ordered[self._next_index]
-        self._next_index += 1
+        abs_src = urljoin("https://zujuan.xkw.com/", src)
+        matched = self._by_url.get(src) or self._by_url.get(abs_src)
+        if matched is None:
+            raise _invalid_blocks(f"题目 HTML 中的图片未在 assets 中登记: {src}")
         return matched
 
 
 class _BlockBuilder:
     def __init__(self, assets: list[dict]) -> None:
         self._resolver = _AssetResolver(assets)
-        self._items: list[tuple[Literal["p", "cell", "img"], str, int | None, int | None, str | None]] = []
+        self._table_seq = 0
+        self._items: list[
+            tuple[Literal["p", "cell", "img"], str, int | None, int | None, str | None, int | None, int, int, bool]
+        ] = []
+
+    def next_table_id(self) -> int:
+        self._table_seq += 1
+        return self._table_seq
 
     def emit_text(
         self,
@@ -139,15 +149,30 @@ class _BlockBuilder:
         *,
         row: int | None = None,
         col: int | None = None,
+        table_id: int | None = None,
+        colspan: int = 1,
+        rowspan: int = 1,
+        header: bool = False,
     ) -> None:
         if not buf:
             return
         text = _normalize_text("".join(buf))
         buf.clear()
         if text:
-            self._items.append((kind, text, row, col, None))
+            self._items.append((kind, text, row, col, None, table_id, colspan, rowspan, header))
 
-    def emit_img(self, img: Tag, *, row: int | None = None, col: int | None = None, buf: list[str] | None = None) -> None:
+    def emit_img(
+        self,
+        img: Tag,
+        *,
+        row: int | None = None,
+        col: int | None = None,
+        table_id: int | None = None,
+        colspan: int = 1,
+        rowspan: int = 1,
+        header: bool = False,
+        buf: list[str] | None = None,
+    ) -> None:
         asset = self._resolver.resolve(img)
         if asset.get("kind") == "formula_asset":
             latex = img.get("data-latex") or img.get("latex")
@@ -155,7 +180,7 @@ class _BlockBuilder:
                 buf.append(latex.strip())
                 return
             raise _invalid_blocks(f"题目 HTML 包含无法按文本表示的公式图片: {asset['figure_id']}")
-        self._items.append(("img", "", row, col, asset["figure_id"]))
+        self._items.append(("img", "", row, col, asset["figure_id"], table_id, colspan, rowspan, header))
 
     def build(self) -> list[Block]:
         return [
@@ -166,8 +191,14 @@ class _BlockBuilder:
                 row=row,
                 col=col,
                 figure_id=figure_id,
+                table_id=table_id,
+                colspan=colspan,
+                rowspan=rowspan,
+                header=header,
             )
-            for idx, (kind, text, row, col, figure_id) in enumerate(self._items, start=1)
+            for idx, (kind, text, row, col, figure_id, table_id, colspan, rowspan, header) in enumerate(
+                self._items, start=1
+            )
         ]
 
 
@@ -214,7 +245,17 @@ def _has_structural_descendant(tag: Tag, *, inside_cell: bool) -> bool:
     return False
 
 
-def _walk_cell(cell: Tag, builder: _BlockBuilder, *, row: int, col: int) -> None:
+def _walk_cell(
+    cell: Tag,
+    builder: _BlockBuilder,
+    *,
+    table_id: int,
+    row: int,
+    col: int,
+) -> None:
+    colspan = _parse_span(cell.get("colspan"))
+    rowspan = _parse_span(cell.get("rowspan"))
+    header = (cell.name or "").lower() == "th"
     buf: list[str] = []
 
     def _visit(node: Tag | NavigableString) -> None:
@@ -230,11 +271,20 @@ def _walk_cell(cell: Tag, builder: _BlockBuilder, *, row: int, col: int) -> None
             buf.append("\n")
             return
         if name == "img":
-            builder.emit_text("cell", buf, row=row, col=col)
-            builder.emit_img(node, row=row, col=col, buf=buf)
+            builder.emit_text(
+                "cell", buf, row=row, col=col, table_id=table_id,
+                colspan=colspan, rowspan=rowspan, header=header,
+            )
+            builder.emit_img(
+                node, row=row, col=col, table_id=table_id,
+                colspan=colspan, rowspan=rowspan, header=header, buf=buf,
+            )
             return
         if name == "table":
-            builder.emit_text("cell", buf, row=row, col=col)
+            builder.emit_text(
+                "cell", buf, row=row, col=col, table_id=table_id,
+                colspan=colspan, rowspan=rowspan, header=header,
+            )
             _walk_table(node, builder)
             return
         if name in {"u", *_PRESERVED_INLINE_TAGS} and not _has_structural_descendant(node, inside_cell=True):
@@ -253,10 +303,14 @@ def _walk_cell(cell: Tag, builder: _BlockBuilder, *, row: int, col: int) -> None
 
     for child in cell.children:
         _visit(child)
-    builder.emit_text("cell", buf, row=row, col=col)
+    builder.emit_text(
+        "cell", buf, row=row, col=col, table_id=table_id,
+        colspan=colspan, rowspan=rowspan, header=header,
+    )
 
 
 def _walk_table(table: Tag, builder: _BlockBuilder) -> None:
+    table_id = builder.next_table_id()
     rows: list[Tag] = []
     # 按 DOM 顺序收集直接行，并捕获 caption 或游离文本，避免静默丢字。
     for child in table.children:
@@ -297,7 +351,7 @@ def _walk_table(table: Tag, builder: _BlockBuilder) -> None:
                 continue
             name = (child.name or "").lower()
             if name in {"td", "th"}:
-                _walk_cell(child, builder, row=row_idx, col=col_idx)
+                _walk_cell(child, builder, table_id=table_id, row=row_idx, col=col_idx)
                 col_idx += 1
             else:
                 _walk_flow(child, builder)

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Mapping
+from dataclasses import dataclass
+import html as html_lib
 import json
 import re
 from typing import Literal
@@ -192,11 +194,24 @@ def build_labels_prompt(
     block_lines: list[str] = ["以下为本题按 DOM 顺序切分的全部块（正文只按 block_id 引用，禁止在输出中重复或改写块文本）："]
     for blk in blocks:
         if blk.kind == "img":
-            pos = f" row={blk.row} col={blk.col}" if blk.row is not None and blk.col is not None else ""
+            parts = []
+            if blk.table_id is not None:
+                parts.append(f"table={blk.table_id}")
+            if blk.row is not None and blk.col is not None:
+                parts.append(f"row={blk.row} col={blk.col}")
+            pos = (" " + " ".join(parts)) if parts else ""
             block_lines.append(f"- block_id={blk.block_id} kind=img figure_id={blk.figure_id}{pos}（图片仅在 figures 中按 figure_id 标注，不要写入 blocks）")
         elif blk.kind == "cell":
+            parts = []
+            if blk.table_id is not None:
+                parts.append(f"table={blk.table_id}")
+            parts.append(f"row={blk.row} col={blk.col}")
+            if blk.colspan > 1:
+                parts.append(f"colspan={blk.colspan}")
+            if blk.rowspan > 1:
+                parts.append(f"rowspan={blk.rowspan}")
             block_lines.append(
-                f"- block_id={blk.block_id} kind=cell row={blk.row} col={blk.col} text={json.dumps(blk.text, ensure_ascii=False)}"
+                f"- block_id={blk.block_id} kind=cell {' '.join(parts)} text={json.dumps(blk.text, ensure_ascii=False)}"
             )
         else:
             block_lines.append(
@@ -351,62 +366,123 @@ def _render_figure_inline(figure_id: str, image_text_by_id: Mapping[str, str]) -
     return f"{marker}\n{extra}" if extra else marker
 
 
-def _format_bank_blocks(bank_blocks: list[Block]) -> str:
-    """将共享词库/句库块确定性渲染为保留全部标签的 Markdown 表格，不编造表头。"""
-    cell_blocks = [b for b in bank_blocks if b.kind == "cell"]
-    text_blocks = [b for b in bank_blocks if b.kind != "cell"]
-    parts: list[str] = []
+@dataclass
+class _TableCellAcc:
+    texts: list[str]
+    colspan: int = 1
+    rowspan: int = 1
+    header: bool = False
 
+
+def _render_table_run(
+    cell_blocks: list[Block],
+    img_blocks: list[Block],
+    image_text_by_id: Mapping[str, str],
+) -> list[str]:
+    """将同一 table_id 的单元格还原为前端 question-tables.ts 可渲染的 HTML 表格；1x1 框按段落；表内图片置于表后。"""
+    output: list[str] = []
     if cell_blocks:
-        # 按表格连续段切分（遇到 row 回到 0 且已有行时视为新表）
-        tables: list[list[Block]] = []
-        current: list[Block] = []
-        prev_row: int | None = None
+        rows_map: dict[int, dict[int, _TableCellAcc]] = {}
         for blk in cell_blocks:
             r = blk.row if blk.row is not None else 0
-            if current and prev_row is not None and r < prev_row:
-                tables.append(current)
-                current = []
-            current.append(blk)
-            prev_row = r
-        if current:
-            tables.append(current)
-
-        for tbl_cells in tables:
-            rows_map: dict[int, list[tuple[int, str]]] = {}
-            for blk in tbl_cells:
-                r = blk.row if blk.row is not None else 0
-                c = blk.col if blk.col is not None else 0
-                rows_map.setdefault(r, []).append((c, blk.text))
-            ordered_rows: list[list[str]] = []
-            for r in sorted(rows_map):
-                cols = sorted(rows_map[r], key=lambda pair: pair[0])
-                ordered_rows.append([text for _, text in cols])
-
-            # 1x1 单元格内含 <br> 多行（如上海选词填空 A-K 框）：按行拆为单列表格行，保留全部原词
-            if len(ordered_rows) == 1 and len(ordered_rows[0]) == 1 and "\n" in ordered_rows[0][0]:
-                lines = [ln.strip() for ln in ordered_rows[0][0].splitlines() if ln.strip()]
-                ordered_rows = [[ln] for ln in lines]
-
-            num_cols = max(len(r) for r in ordered_rows)
-            if len(ordered_rows) == 1 and num_cols == 1:
-                parts.append(ordered_rows[0][0])
+            c = blk.col if blk.col is not None else 0
+            row_cells = rows_map.setdefault(r, {})
+            acc = row_cells.get(c)
+            if acc is None:
+                row_cells[c] = _TableCellAcc(
+                    texts=[blk.text],
+                    colspan=blk.colspan,
+                    rowspan=blk.rowspan,
+                    header=blk.header,
+                )
             else:
-                md_lines: list[str] = []
-                for idx, row_vals in enumerate(ordered_rows):
-                    padded = [
-                        val.replace("|", "\\|").replace("\n", "<br>")
-                        for val in row_vals
-                    ] + [""] * (num_cols - len(row_vals))
-                    md_lines.append("| " + " | ".join(padded) + " |")
-                    if idx == 0:
-                        md_lines.append("| " + " | ".join(["---"] * num_cols) + " |")
-                parts.append("\n".join(md_lines))
+                acc.texts.append(blk.text)
 
-    for blk in text_blocks:
-        if blk.text.strip():
+        # 若某行有纯图单元格（图像移到表后），保留该空单元格以维持列对齐。
+        for img_blk in img_blocks:
+            if img_blk.row is None or img_blk.col is None:
+                continue
+            row_cells = rows_map.get(img_blk.row)
+            if row_cells is not None and img_blk.col not in row_cells:
+                row_cells[img_blk.col] = _TableCellAcc(
+                    texts=[],
+                    colspan=img_blk.colspan,
+                    rowspan=img_blk.rowspan,
+                    header=img_blk.header,
+                )
+
+        ordered_rows: list[list[tuple[str, int, int, bool]]] = []
+        for r in sorted(rows_map):
+            row_cells = rows_map[r]
+            max_col = max(row_cells)
+            row_out: list[tuple[str, int, int, bool]] = []
+            for c in range(max_col + 1):
+                acc = row_cells.get(c)
+                if acc is None:
+                    row_out.append(("", 1, 1, False))
+                else:
+                    text = " ".join(part for part in acc.texts if part)
+                    row_out.append((text, acc.colspan, acc.rowspan, acc.header))
+            ordered_rows.append(row_out)
+
+        if len(ordered_rows) == 1 and len(ordered_rows[0]) == 1:
+            single_text = ordered_rows[0][0][0].strip()
+            if single_text:
+                output.append(single_text)
+        else:
+            tr_parts: list[str] = []
+            for row_cells in ordered_rows:
+                td_parts: list[str] = []
+                for text, colspan, rowspan, header in row_cells:
+                    tag = "th" if header else "td"
+                    attrs = ""
+                    if colspan > 1:
+                        attrs += f' colspan="{colspan}"'
+                    if rowspan > 1:
+                        attrs += f' rowspan="{rowspan}"'
+                    inner = html_lib.escape(text, quote=False).replace("\n", "<br>")
+                    td_parts.append(f"<{tag}{attrs}>{inner}</{tag}>")
+                tr_parts.append("<tr>" + "".join(td_parts) + "</tr>")
+            output.append("<table>" + "".join(tr_parts) + "</table>")
+
+    seen_figs: set[str] = set()
+    for img_blk in img_blocks:
+        if img_blk.figure_id and img_blk.figure_id not in seen_figs:
+            seen_figs.add(img_blk.figure_id)
+            output.append(_render_figure_inline(img_blk.figure_id, image_text_by_id))
+    return output
+
+
+def _render_block_stream(
+    stream: list[Block],
+    image_text_by_id: Mapping[str, str],
+) -> list[str]:
+    """按 DOM 顺序渲染段落、图片与按 table_id 分组的表格，保证表内图片不拆断表格。"""
+    parts: list[str] = []
+    idx = 0
+    total = len(stream)
+    while idx < total:
+        blk = stream[idx]
+        if blk.table_id is not None and blk.kind in {"cell", "img"}:
+            tid = blk.table_id
+            table_cells: list[Block] = []
+            table_imgs: list[Block] = []
+            while idx < total and stream[idx].table_id == tid and stream[idx].kind in {"cell", "img"}:
+                cur = stream[idx]
+                if cur.kind == "cell":
+                    table_cells.append(cur)
+                else:
+                    table_imgs.append(cur)
+                idx += 1
+            parts.extend(_render_table_run(table_cells, table_imgs, image_text_by_id))
+            continue
+        if blk.kind == "img":
+            if blk.figure_id:
+                parts.append(_render_figure_inline(blk.figure_id, image_text_by_id))
+        elif blk.text.strip():
             parts.append(blk.text.strip())
-    return "\n\n".join(parts)
+        idx += 1
+    return parts
 
 
 def _assert_contiguous_numbers(numbers: list[int], label: str) -> None:
@@ -440,10 +516,15 @@ def assemble(blocks: list[Block], labels: Labels, *, bundle: Mapping[str, object
     if missing_blocks := sorted(text_block_ids - set(block_label_by_id)):
         raise _labels_error("存在未标注的块：" + ", ".join(missing_blocks))
 
+    img_block_figure_ids = {
+        blk.figure_id for blk in blocks if blk.kind == "img" and blk.figure_id
+    }
     fig_label_by_id: dict[str, FigureLabel] = {}
     for fig in labels.figures:
         if fig.figure_id in fig_label_by_id:
             raise _labels_error(f"图片 {fig.figure_id} 被重复标注")
+        if fig.figure_id not in img_block_figure_ids:
+            raise _labels_error(f"图片 {fig.figure_id} 未对应 HTML 中的图片块")
         fig_label_by_id[fig.figure_id] = fig
     for blk in blocks:
         if blk.kind == "img" and blk.figure_id and blk.figure_id not in fig_label_by_id:
@@ -464,66 +545,73 @@ def assemble(blocks: list[Block], labels: Labels, *, bundle: Mapping[str, object
                 raise _labels_error(f"第 {fig.item_no} 题选项 {fig.option_label} 重复绑定了多张图片")
             option_figures[key] = fig.figure_id
 
-    directions_parts: list[str] = []
-    passage_parts: list[str] = []
-    bank_blocks: list[Block] = []
+    # 记录非选项表格所属区域，确保表内图片随所在表格一起渲染、不拆断表格。
+    table_section_by_id: dict[int, str] = {}
+    for blk in blocks:
+        if blk.kind == "cell" and blk.table_id is not None:
+            bl = block_label_by_id[blk.block_id]
+            if bl.field in {"directions", "passage", "bank"} and blk.table_id not in table_section_by_id:
+                table_section_by_id[blk.table_id] = bl.field
+
+    directions_stream: list[Block] = []
+    passage_stream: list[Block] = []
+    bank_stream: list[Block] = []
+    ordered_other_stream: list[Block] = []
     item_stems: dict[int, list[str]] = {}
     item_options: dict[int, dict[str, str]] = {}
     placed_figures: set[str] = set()
-    ordered_other_parts: list[str] = []
 
     for blk in blocks:
         if blk.kind == "img":
             if not blk.figure_id or blk.figure_id in placed_figures:
                 continue
             fl = fig_label_by_id[blk.figure_id]
-            if fl.placement == "directions":
-                rendered = _render_figure_inline(blk.figure_id, image_text_by_id)
-                directions_parts.append(rendered)
-                ordered_other_parts.append(rendered)
+            if fl.placement == "option":
                 placed_figures.add(blk.figure_id)
-            elif fl.placement == "passage":
-                rendered = _render_figure_inline(blk.figure_id, image_text_by_id)
-                passage_parts.append(rendered)
-                ordered_other_parts.append(rendered)
-                placed_figures.add(blk.figure_id)
+                continue
+            target_section = (
+                table_section_by_id.get(blk.table_id, fl.placement)
+                if blk.table_id is not None
+                else fl.placement
+            )
+            if target_section == "directions":
+                directions_stream.append(blk)
+            elif target_section == "bank":
+                bank_stream.append(blk)
+            else:
+                passage_stream.append(blk)
+            ordered_other_stream.append(blk)
+            placed_figures.add(blk.figure_id)
             continue
 
         bl = block_label_by_id[blk.block_id]
         if bl.field == "excluded":
             continue
         if bl.field == "directions":
-            directions_parts.append(blk.text)
-            ordered_other_parts.append(blk.text)
+            directions_stream.append(blk)
+            ordered_other_stream.append(blk)
         elif bl.field == "passage":
-            passage_parts.append(blk.text)
-            ordered_other_parts.append(blk.text)
+            passage_stream.append(blk)
+            ordered_other_stream.append(blk)
         elif bl.field == "bank":
-            bank_blocks.append(blk)
-            ordered_other_parts.append(blk.text)
+            bank_stream.append(blk)
+            ordered_other_stream.append(blk)
         elif bl.field == "item_stem":
             assert bl.item_no is not None
             item_stems.setdefault(bl.item_no, []).append(blk.text)
-            ordered_other_parts.append(blk.text)
+            ordered_other_stream.append(blk)
         elif bl.field == "option":
             assert bl.item_no is not None and bl.option_label is not None
             item_map = item_options.setdefault(bl.item_no, {})
             if bl.option_label in item_map:
                 raise _labels_error(f"第 {bl.item_no} 题选项 {bl.option_label} 被重复标注")
             item_map[bl.option_label] = _strip_option_prefix(blk.text, bl.option_label)
-            ordered_other_parts.append(blk.text)
+            ordered_other_stream.append(blk)
 
-    # 兜底：若某非 option 图片未对应 HTML 中的 img 块（如合成单测），按声明顺序附加，保证每张图有去向。
-    for fig in labels.figures:
-        if fig.placement == "option" or fig.figure_id in placed_figures:
-            continue
-        rendered = _render_figure_inline(fig.figure_id, image_text_by_id)
-        if fig.placement == "directions":
-            directions_parts.append(rendered)
-        else:
-            passage_parts.append(rendered)
-        ordered_other_parts.append(rendered)
-        placed_figures.add(fig.figure_id)
+    directions_parts = _render_block_stream(directions_stream, image_text_by_id)
+    passage_parts = _render_block_stream(passage_stream, image_text_by_id)
+    bank_parts = _render_block_stream(bank_stream, image_text_by_id)
+    ordered_other_parts = _render_block_stream(ordered_other_stream, image_text_by_id)
 
     kind = labels.english_question_kind
     all_item_nos = sorted(
@@ -607,11 +695,7 @@ def assemble(blocks: list[Block], labels: Labels, *, bundle: Mapping[str, object
                     raise _labels_error(f"阅读理解第 {item_no} 题选项 {lbl} 内容为空")
                 lines.append(f"{lbl}. {' '.join(parts)}")
             item_blocks.append("\n".join(lines))
-        top_sections = [*directions_parts, *passage_parts]
-        if bank_blocks:
-            bank_md = _format_bank_blocks(bank_blocks)
-            if bank_md:
-                top_sections.append(bank_md)
+        top_sections = [*directions_parts, *passage_parts, *bank_parts]
         stem_markdown = "\n\n".join(seg for seg in [*top_sections, *item_blocks] if seg.strip())
         figure_refs = [
             {"figure_id": fig.figure_id, "source_part_id": "stem", "role": "stem"}
@@ -657,11 +741,7 @@ def assemble(blocks: list[Block], labels: Labels, *, bundle: Mapping[str, object
             for fig in labels.figures
         ]
     elif kind in {"vocabulary_bank", "sentence_restoration"}:
-        sections: list[str] = [*directions_parts]
-        bank_md = _format_bank_blocks(bank_blocks)
-        if bank_md:
-            sections.append(bank_md)
-        sections.extend(passage_parts)
+        sections: list[str] = [*directions_parts, *bank_parts, *passage_parts]
         for item_no in all_item_nos:
             if item_stems.get(item_no):
                 sections.append("\n".join(item_stems[item_no]))
@@ -677,11 +757,7 @@ def assemble(blocks: list[Block], labels: Labels, *, bundle: Mapping[str, object
     else:
         # grammar_fill / blank_filling / summary_writing / translation / guided_writing / other_subjective / listening_*
         if all_item_nos and (item_options or option_figures):
-            # 若带局部选项（如听力多题组），验证各小题选项标签连续并按结构拼接。
-            sections = [*directions_parts, *passage_parts]
-            bank_md = _format_bank_blocks(bank_blocks)
-            if bank_md:
-                sections.append(bank_md)
+            sections = [*directions_parts, *passage_parts, *bank_parts]
             for item_no in all_item_nos:
                 raw_stems = item_stems.get(item_no) or []
                 lines = []
@@ -711,18 +787,7 @@ def assemble(blocks: list[Block], labels: Labels, *, bundle: Mapping[str, object
                     sections.append("\n".join(lines))
             stem_markdown = "\n\n".join(seg for seg in sections if seg.strip())
         else:
-            # 按 DOM 块顺序拼接；若含 bank 单元格，按 Markdown 表格替换。
-            if bank_blocks and any(b.kind == "cell" for b in bank_blocks):
-                sections = [*directions_parts, *passage_parts]
-                for item_no in all_item_nos:
-                    if item_stems.get(item_no):
-                        sections.append("\n".join(item_stems[item_no]))
-                bank_md = _format_bank_blocks(bank_blocks)
-                if bank_md:
-                    sections.append(bank_md)
-                stem_markdown = "\n\n".join(seg for seg in sections if seg.strip())
-            else:
-                stem_markdown = "\n\n".join(seg for seg in ordered_other_parts if seg.strip())
+            stem_markdown = "\n\n".join(seg for seg in ordered_other_parts if seg.strip())
         figure_refs = [
             {"figure_id": fig.figure_id, "source_part_id": "stem", "role": "stem"}
             for fig in labels.figures
