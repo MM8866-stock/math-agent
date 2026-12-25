@@ -262,4 +262,66 @@ describe('一次审核模型的思考强度', () => {
       'inherit', 'off', 'minimal', 'low', 'medium', 'high',
     ])
   })
+
+  it('二次审核模型的导入自动二审开关默认开启，可独立切换保存而不改动思考强度', async () => {
+    const user = userEvent.setup()
+    const requests: unknown[] = []
+    const secondaryUrl = 'http://localhost:3000/api/v1/settings/process-policies/question_secondary_review'
+    let saved: ProcessPolicyDto = {
+      purpose: 'question_secondary_review',
+      version: 3,
+      parameters: {
+        temperature: 0,
+        top_p: 1,
+        timeout_seconds: 180,
+        max_attempts: 1,
+        max_input_chars: 64_000,
+        retry_delay_seconds: 10,
+        response_format: 'json_object',
+        prompt_version: 'question-ai-review-secondary-v1',
+        thinking_level: 'low',
+        import_secondary_review_enabled: true,
+      },
+      editable_fields: ['thinking_level', 'import_secondary_review_enabled'],
+      fixed_parameters: {
+        temperature: 0,
+        top_p: 1,
+        timeout_seconds: 180,
+        max_attempts: 1,
+        max_input_chars: 64_000,
+        retry_delay_seconds: 10,
+        response_format: 'json_object',
+        prompt_version: 'question-ai-review-secondary-v1',
+      },
+      initialization_source: 'fixture',
+      created_at: '2026-10-15T00:00:00Z',
+    }
+    server.use(
+      http.get(secondaryUrl, () => HttpResponse.json(saved)),
+      http.patch(secondaryUrl, async ({ request }) => {
+        const body = await request.json() as Pick<ProcessPolicyDto, 'version' | 'parameters'>
+        requests.push(body)
+        saved = { ...saved, version: saved.version + 1, parameters: { ...saved.parameters, ...body.parameters } }
+        return HttpResponse.json(saved)
+      }),
+    )
+    render(
+      <ProcessPolicySettings
+        purpose="question_secondary_review"
+        title="二次审核模型"
+        model={modelDto('gpt-6.3-astra')}
+      />,
+    )
+    const toggle = await screen.findByRole('checkbox', { name: '导入自动二次审核' })
+    const level = screen.getByRole('combobox', { name: '二次审核思考强度' })
+    const save = screen.getByRole('button', { name: '保存思考强度' })
+    expect(toggle).toBeChecked()
+    expect(level).toHaveValue('low')
+    await user.click(toggle)
+    expect(toggle).not.toBeChecked()
+    await user.click(save)
+    expect(await screen.findByText(/不影响单题重解析和元数据条件复核/)).toBeVisible()
+    expect(requests).toEqual([{ version: 3, parameters: { import_secondary_review_enabled: false } }])
+    expect(level).toHaveValue('low')
+  })
 })

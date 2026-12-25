@@ -779,6 +779,9 @@ export interface AiReviewVerificationDto {
   failure_kind?: string | null
   issues: { code?: string; field?: string; message: string }[]
   model_name?: string | null
+  mode?: string | null
+  overturned_primary_needs_review?: boolean
+  secondary_modified_fields?: string[]
 }
 
 /** 只读 AI 审核摘要，不包含原始模型响应、提示词或凭证。 */

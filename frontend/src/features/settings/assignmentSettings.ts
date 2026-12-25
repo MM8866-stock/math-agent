@@ -37,7 +37,7 @@ export const ASSIGNMENTS: readonly AssignmentSpec[] = [
   {
     purpose: 'question_secondary_review', title: toPurposeLabel('question_secondary_review'),
     optional: true, requiresImages: true,
-    description: '用于导入交叉复核、单题重解析和元数据条件复核。',
+    description: '用于导入自动终审修复（可独立关闭）、单题重解析和元数据条件复核。',
     activateImpact: '启用后，后续新任务会在需要时独立调用此模型，可能产生模型费用。',
     deactivateImpact: '基础导入和一次审核仍可使用，不确定题项将直接进入人工复核，单题重解析与元数据条件复核将不可用或跳过。',
     deleteImpact: '删除此配置后，基础导入和一次审核仍可使用，不确定题项将直接进入人工复核，单题重解析与元数据条件复核将不可用或跳过。',
