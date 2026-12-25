@@ -652,6 +652,8 @@ STRUCTURE_FIGURES_REVIEW_SCOPE = "structure-figures-v1"
 STRUCTURE_FIGURES_REVIEW_SUPPLEMENT = (
     "\n【网页原文结构与配图审核范围（review_scope=structure-figures-v1）】"
     "本题正文直接取自组卷网网页原文，不核对文字转写，也禁止提交任何文本字段（stem_text、options_json、answer_text、analysis_text、solution_text、key_point_text、notes_text、formulas）的文字修改。"
+    "不得把候选文字与渲染图逐词比对：单词拼写、空格、标点与大小写差异一律不报 problem，对应字段照常填 match。"
+    "题干开头的原卷题号（如“71.”“73.”）由系统按设计去除，缺少它不算问题；阅读、完形内部的小题号与空位编号仍须核对。"
     "只核对：1) 题型归属与顶层 options_json 是否符合英语题组或独立单选结构；"
     "2) 语篇、小题题干、空位编号与各小题选项归属是否完整对应、无串题或漏项；"
     "3) 配图归属（figures 的 role 与 option_label，以及题干内联图 ![](figure:<figure_id>) 与原图标签旁图形是否一一对应）。"
