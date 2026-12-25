@@ -76,6 +76,31 @@ PIPELINE_LEGACY = "legacy_markdown"
 PIPELINE_MINERU_REGION = "mineru-region-v1"
 PIPELINE_ZJW_QUESTION = "zjw-question-llm-v1"
 ZJW_SOLUTION_FIGURE_PROMPT_VERSION = "zjw-question-vision-v5"
+ZJW_ENGLISH_HTML_PROMPT_VERSION = "zjw-english-html-v1"
+ZJW_EXTRACT_PROMPT_VERSIONS: frozenset[str] = frozenset({
+    "zjw-question-vision-v1",
+    "zjw-question-vision-v2",
+    "zjw-question-vision-v3",
+    "zjw-question-vision-v4",
+    ZJW_SOLUTION_FIGURE_PROMPT_VERSION,
+    ZJW_MINERU_PROMPT_VERSION,
+    ZJW_ENGLISH_HTML_PROMPT_VERSION,
+})
+
+
+def validate_zjw_extract_prompt_version(value: object) -> str:
+    """组卷网识别提示词版本白名单校验，防止拼写错误静默回退到旧路线。"""
+    if not isinstance(value, str) or value not in ZJW_EXTRACT_PROMPT_VERSIONS:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网识别提示词版本不受支持")
+    return value
+
+
+def is_zjw_english_html_route(stage_inputs: Mapping[str, object] | None) -> bool:
+    """仅当任务显式冻结 zjw-english-html-v1 时启用组卷网英语网页原文路线。"""
+    return (
+        isinstance(stage_inputs, Mapping)
+        and stage_inputs.get("extract_prompt_version") == ZJW_ENGLISH_HTML_PROMPT_VERSION
+    )
 REGION_PIPELINES = {PIPELINE_REGION, PIPELINE_MINERU_REGION}
 MODE_VISION = "vision_llm"
 MODE_MINERU = "mineru_llm"  # 历史文本识别模式，不改变旧快照含义。
@@ -277,11 +302,14 @@ def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, o
             continue
         if key in payload and key not in fields:
             fields[key] = deepcopy(payload[key])
+    if fields.get("pipeline_version") == PIPELINE_ZJW_QUESTION and "extract_prompt_version" in fields:
+        validate_zjw_extract_prompt_version(fields["extract_prompt_version"])
     return fields
 
 
 async def freeze_region_selection(db: AsyncSession, mode: str | None, *, version: str | None = None,
                                   review_mode: str | None = None, source_edition: str | None = None,
+                                  subject: str | None = None,
                                   reuse_strategy: bool = False,
                                   require_mineru_token: bool = True) -> dict[str, object]:
     """PDF 新建默认规则组装与独立 AI 审核；旧快照只通过读取/继承入口复制。"""
@@ -292,7 +320,8 @@ async def freeze_region_selection(db: AsyncSession, mode: str | None, *, version
         raise BusinessError(ErrorCode.VALIDATION_ERROR, RETIRED_REGION_SELECTION_MESSAGE)
     fields = await _freeze_region_selection(
         db, mode, version=PIPELINE_MINERU_REGION if version is None else version,
-        review_mode=review_mode, source_edition=source_edition, reuse_strategy=reuse_strategy,
+        review_mode=review_mode, source_edition=source_edition, subject=subject,
+        reuse_strategy=reuse_strategy,
         require_mineru_token=require_mineru_token,
     )
     from app.services.imports.execution_config import freeze_execution_config
@@ -381,6 +410,7 @@ async def _freeze_region_selection(
     version: str | None = None,
     review_mode: str | None = None,
     source_edition: str | None = None,
+    subject: str | None = None,
     reuse_strategy: bool = False,
     require_mineru_token: bool = True,
 ) -> dict[str, object]:
@@ -445,7 +475,7 @@ async def _freeze_region_selection(
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题导入必须选择学生版或解析版")
         if edition["source_edition"] == "annotated":
             fields.update(
-                extract_prompt_version=ZJW_MINERU_PROMPT_VERSION,
+                extract_prompt_version=validate_zjw_extract_prompt_version(ZJW_MINERU_PROMPT_VERSION),
                 solution_locator=ZJW_SOLUTION_LOCATOR,
                 mineru_config=mineru_config_snapshot(),
             )
@@ -455,7 +485,14 @@ async def _freeze_region_selection(
                 if getattr(settings, flag)
             })
         else:
-            fields["extract_prompt_version"] = "zjw-question-vision-v3"
+            from app.services.subjects import is_english_subject as _is_english_subject_code
+
+            prompt_version = (
+                ZJW_ENGLISH_HTML_PROMPT_VERSION
+                if _is_english_subject_code(subject)
+                else "zjw-question-vision-v3"
+            )
+            fields["extract_prompt_version"] = validate_zjw_extract_prompt_version(prompt_version)
         fields["extract_binding"] = await _freeze_binding(db, VISION_PURPOSE, images=True)
     from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
 

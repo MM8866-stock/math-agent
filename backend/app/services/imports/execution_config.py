@@ -64,9 +64,16 @@ async def freeze_execution_config(db, selection):
         freeze_embedding_binding_snapshot,
     )
     from app.services.imports.mineru_snapshot import mineru_config_snapshot
-    from app.services.imports.recognition import _freeze_binding, PIPELINE_LEGACY
+    from app.services.imports.recognition import (
+        PIPELINE_LEGACY,
+        PIPELINE_ZJW_QUESTION,
+        _freeze_binding,
+        validate_zjw_extract_prompt_version,
+    )
 
     result = deepcopy(selection)
+    if result.get("pipeline_version") == PIPELINE_ZJW_QUESTION and "extract_prompt_version" in result:
+        validate_zjw_extract_prompt_version(result["extract_prompt_version"])
     policy = await db.scalar(
         select(ReviewPolicy).where(ReviewPolicy.is_current.is_(True))
     )
@@ -606,11 +613,19 @@ def execution_summary(inputs):
 async def inherit_config(
     db, inputs, target_pipeline, *, requested_pipeline=None, require_mineru_token: bool = True,
 ):
-    from app.services.imports.recognition import extraction_purpose, load_frozen_model, retired_recognition_error
+    from app.services.imports.recognition import (
+        PIPELINE_ZJW_QUESTION,
+        extraction_purpose,
+        load_frozen_model,
+        retired_recognition_error,
+        validate_zjw_extract_prompt_version,
+    )
 
     retired_model = retired_recognition_error(inputs)
     if retired_model:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, retired_model)
+    if inputs.get("pipeline_version") == PIPELINE_ZJW_QUESTION and "extract_prompt_version" in inputs:
+        validate_zjw_extract_prompt_version(inputs["extract_prompt_version"])
     reason = incomplete_reason(inputs)
     if reason:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, reason)
@@ -753,17 +768,18 @@ async def current_config(
             from app.services.imports.reprocessing import _zjw_reprocess_source
 
             _zjw_reprocess_source(inputs)
+    rollout_subject = shanghai_rollout_subject_code(inputs.get("subject"))
+    frozen_subject = rollout_subject if rollout_subject is not None else "math"
     frozen = await freeze_region_selection(
         db,
         None if target_pipeline == PIPELINE_LEGACY else MODE_VISION,
         version=target_pipeline,
         source_edition=inputs.get("source_edition"),
+        subject=frozen_subject,
         require_mineru_token=require_mineru_token,
     )
     from app.services.imports.metadata_analysis import freeze_metadata_analysis, selected_course_scope
 
-    rollout_subject = shanghai_rollout_subject_code(inputs.get("subject"))
-    frozen_subject = rollout_subject if rollout_subject is not None else "math"
     # current 只刷新原先明确选择的独立分析模型，历史任务仍关闭，不扩大付费范围。
     frozen["metadata_analysis"] = await freeze_metadata_analysis(
         db, selected_course_scope(inputs), subject=frozen_subject,

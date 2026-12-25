@@ -78,8 +78,9 @@ from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTE
 from app.services.imports.mineru_snapshot import canonical_hash
 from app.services.imports.recognition_problems import problems_prompt
 from app.services.imports.recognition import (
-    PIPELINE_ZJW_QUESTION, ZJW_MINERU_PROMPT_VERSION, ZJW_SOLUTION_FIGURE_PROMPT_VERSION,
-    ZJW_SOLUTION_LOCATOR, load_frozen_model, require_zjw_solution_locator, retired_recognition_error,
+    PIPELINE_ZJW_QUESTION, ZJW_ENGLISH_HTML_PROMPT_VERSION, ZJW_MINERU_PROMPT_VERSION,
+    ZJW_SOLUTION_FIGURE_PROMPT_VERSION, ZJW_SOLUTION_LOCATOR, load_frozen_model,
+    require_zjw_solution_locator, retired_recognition_error,
 )
 from app.services.imports.stages.extract import (
     build_extract_schema,
@@ -1123,9 +1124,10 @@ def _locate_solution_figures(inputs) -> bool:
 
 
 def _input_fingerprint(bundle, content_hash, inputs):
+    prompt_version = inputs.get("extract_prompt_version")
     runtime_prompt = ZJW_SOLUTION_FIGURE_PROMPT_VERSION if _locate_solution_figures(inputs) else _PROMPT
-    if inputs.get("extract_prompt_version") == ZJW_MINERU_PROMPT_VERSION:
-        runtime_prompt = ZJW_MINERU_PROMPT_VERSION
+    if prompt_version in {ZJW_MINERU_PROMPT_VERSION, ZJW_ENGLISH_HTML_PROMPT_VERSION}:
+        runtime_prompt = prompt_version
     return hashlib.sha256(_canonical({
         "bundle_hash": bundle["bundle_hash"], "content_hash": content_hash,
         "prompt": inputs.get("extract_prompt_version") or _PROMPT,

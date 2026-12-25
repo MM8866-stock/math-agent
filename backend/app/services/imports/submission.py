@@ -589,7 +589,7 @@ async def submit_local_pdf(
     )
     selection = await freeze_region_selection(
         db, recognition_mode, version=pipeline_version, review_mode=review_mode,
-        source_edition=source_edition,
+        source_edition=source_edition, subject=metadata.subject,
     )
     selection[METADATA_NAMESPACE] = meta_selection
     rollout_subject = shanghai_rollout_subject_code(metadata.subject)
@@ -801,6 +801,7 @@ async def create_zjw_batch(
         db, recognition_mode,
         version=PIPELINE_ZJW_QUESTION if pipeline_version is None else pipeline_version,
         review_mode=review_mode, source_edition=source_edition,
+        subject=normalized_subject,
     )
     selection[METADATA_NAMESPACE] = meta_selection
     if selection.get("pipeline_version") == PIPELINE_ZJW_QUESTION:
