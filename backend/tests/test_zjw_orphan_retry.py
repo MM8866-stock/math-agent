@@ -23,13 +23,14 @@ from app.models import (
     Question,
     QuestionType,
 )
+from app.services.imports import batch_execution
 from app.services.imports.batch_execution import retry_batch_item
 from app.services.imports.execution_config import incomplete_reason
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, freeze_region_selection
 from app.tasks.batch_tasks import advance_import_batch_task
 from app.utils.errors import BusinessError, ErrorCode
 from tests.conftest import TestSessionLocal
-from tests.test_import_batch_execution import advance, finish, identity, start
+from tests.test_import_batch_execution import advance, finish, identity, skip_preflight, start
 from tests.test_import_batch_execution import manifest as manifest
 
 URL = "https://zujuan.xkw.com/11p901.html"
@@ -40,6 +41,9 @@ TITLE = "单卷清单回归"
 async def deleted_entry(manifest, sync_session_factory, client, monkeypatch, no_outbound_model_calls):
     monkeypatch.setattr(settings, "MINERU_MODEL_VERSION", "vlm")
     monkeypatch.setattr(settings, "MINERU_TOKEN", "offline-test-token")
+    skip_preflight(monkeypatch)
+    # 试卷级失败默认不暂停批次；这些用例验证暂停后的清单重试。
+    monkeypatch.setattr(batch_execution, "ITEM_FAILURE_STREAK_LIMIT", 1)
     async with TestSessionLocal() as session:
         config = await freeze_region_selection(
             session, None, version=PIPELINE_ZJW_QUESTION, source_edition="annotated", review_mode="automatic",

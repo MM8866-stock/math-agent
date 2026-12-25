@@ -11,12 +11,13 @@ from sqlalchemy import select
 from app.config import settings
 from app.models import CandidateStatus, ImportBatch, ImportBatchItem, ImportJob, ImportJobStage, ImportJobStatus, QuestionCandidate
 from app.pipeline.mineru_client import MinerUClient
+from app.services.imports import batch_execution
 from app.services.imports.mineru_snapshot import mineru_config_snapshot
 from app.services.zjw import question_llm as pipeline
 from app.services.zjw.question_cookie import ZjwCookieJar
 from app.services.zjw.solution_figure_detection import SOLUTION_FIGURE_FIELD
 from tests.conftest import TestSessionLocal
-from tests.test_import_batch_execution import advance, finish, identity, retry_batch_item, start
+from tests.test_import_batch_execution import advance, finish, identity, retry_batch_item, skip_preflight, start
 from tests.test_import_batch_execution import manifest as manifest
 from tests.test_zjw_question_mvp import make_job
 from tests.test_zjw_solution_figure_detection import _response
@@ -157,6 +158,9 @@ def test_student_and_v5_do_not_submit(db, monkeypatch, version):
 
 
 async def _failed_manifest(manifest, sync_session_factory, monkeypatch):
+    skip_preflight(monkeypatch)
+    # 试卷级失败默认不暂停批次；这些用例验证暂停后的清单重试。
+    monkeypatch.setattr(batch_execution, "ITEM_FAILURE_STREAK_LIMIT", 1)
     monkeypatch.setattr(settings, "MINERU_MODEL_VERSION", "vlm")
     monkeypatch.setattr(settings, "MINERU_TOKEN", "offline-test-token")
     with sync_session_factory() as db:

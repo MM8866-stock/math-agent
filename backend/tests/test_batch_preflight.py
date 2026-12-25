@@ -13,7 +13,8 @@ NOW = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
 
 
 def _view(**overrides):
-    base = dict(status="valid", reason=None, refreshed_at=NOW - timedelta(hours=1), cookie_updated_at=NOW - timedelta(hours=2))
+    base = dict(status="valid", reason=None, authenticated_at=NOW - timedelta(hours=1),
+                refreshed_at=NOW, cookie_updated_at=NOW)
     return SimpleNamespace(**{**base, **overrides})
 
 
@@ -33,22 +34,23 @@ def test_invalid_login_is_refused_with_the_session_reason(monkeypatch):
 
 def test_login_about_to_expire_is_refused(monkeypatch):
     # 最近一次登录在 5 小时 50 分钟前，服务端 6 小时过期，只剩 10 分钟。
-    check = _login(monkeypatch, _view(refreshed_at=NOW - timedelta(hours=5, minutes=50), cookie_updated_at=NOW - timedelta(hours=6)))
+    # 巡检和 Cookie 改写时间都很新，但真实登录在 5 小时 50 分钟前。
+    check = _login(monkeypatch, _view(authenticated_at=NOW - timedelta(hours=5, minutes=50)))
     assert check.status == "fail" and "10 分钟" in check.message
 
 
 def test_login_too_short_for_the_whole_batch_only_warns(monkeypatch):
     # 剩余 1 小时，30 份预计 90 分钟：提示但不阻止。
-    check = _login(monkeypatch, _view(refreshed_at=NOW - timedelta(hours=5), cookie_updated_at=NOW - timedelta(hours=5)), pending=30)
+    check = _login(monkeypatch, _view(authenticated_at=NOW - timedelta(hours=5)), pending=30)
     assert check.status == "warn"
 
 
 def test_fresh_login_passes(monkeypatch):
-    assert _login(monkeypatch, _view(refreshed_at=NOW - timedelta(minutes=5))).status == "ok"
+    assert _login(monkeypatch, _view(authenticated_at=NOW - timedelta(minutes=5))).status == "ok"
 
 
 def test_unknown_login_time_warns_instead_of_guessing(monkeypatch):
-    assert _login(monkeypatch, _view(refreshed_at=None, cookie_updated_at=None)).status == "warn"
+    assert _login(monkeypatch, _view(authenticated_at=None)).status == "warn"
 
 
 def test_paused_source_blocks(monkeypatch):

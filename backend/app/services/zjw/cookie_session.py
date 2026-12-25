@@ -128,6 +128,8 @@ class ZjwSessionResponse(BaseModel):
     refreshed_at: datetime | None = None
     cookie_updated_at: datetime | None = None
     auth_expires_at: AwareDatetime | None = None
+    # 本次登录（网页登录或自动续登）成功的时间；巡检与 Cookie 刷新不更新它。
+    authenticated_at: AwareDatetime | None = None
     maintenance: upkeep.MaintenanceView | None = None
     login_command: str = LOGIN_COMMAND
     auto_check_enabled: bool = False
@@ -447,6 +449,7 @@ def _projection(
         view.renew_attempted_at = state.renew_attempted_at
         if _matches_cookie(state, version):
             view.auth_expires_at = state.auth_expires_at
+            view.authenticated_at = state.authenticated_at
             now = datetime.now(UTC)
             if state.status == "valid" and state.auth_expires_at is not None and now >= state.auth_expires_at:
                 view.status = "pending"

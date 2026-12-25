@@ -431,7 +431,7 @@ async def test_settings_endpoints_enforce_admin_and_owner_and_do_not_cache_or_le
                 "renew_attempted_at",
                 "interactive_login_status", "interactive_login_reason",
                 "interactive_login_started_at", "interactive_login_finished_at",
-                "auth_expires_at", "maintenance",
+                "auth_expires_at", "authenticated_at", "maintenance",
             }
             assert result.json()["configured"] is True
             assert result.json()["owner_matches"] is True
@@ -2056,7 +2056,11 @@ async def test_student_cookie_tracks_verified_file_and_real_expiry(cookie_file, 
     state["authenticated_at"] = (datetime.now(UTC) - timedelta(hours=6)).isoformat()
     _state(cookie_file).write_text(json.dumps(state))
     network.reply(headers=[("Set-Cookie", "stale=new; Path=/; Secure")])
-    assert (await cookie_session.check_cookie_session(OWNER, force=True)).status == "valid"
+    refreshed = await cookie_session.check_cookie_session(OWNER, force=True)
+    assert refreshed.status == "valid"
+    # 巡检改写了 Cookie 文件，但对外给出的仍是那次登录的时间。
+    assert refreshed.authenticated_at == datetime.fromisoformat(state["authenticated_at"])
+    assert refreshed.refreshed_at > refreshed.authenticated_at
     assert optional().header_for("zujuan.xkw.com") == f"user_token={ORIGINAL}; stale=new"
     state = json.loads(_state(cookie_file).read_text())
     state["checked_at"] = (datetime.now(UTC) - timedelta(hours=7)).isoformat()

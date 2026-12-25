@@ -21,6 +21,7 @@ from app.models import (
 )
 from app.services.imports import batch_execution, deletion
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
+from tests.test_import_batch_execution import skip_preflight
 
 
 def _stage_inputs(*, extract_model: str = "vision-v1") -> dict:
@@ -172,6 +173,8 @@ async def test_retry_batch_item_keeps_job_inplace_unless_config_changed(monkeypa
         return None
 
     monkeypatch.setattr(batch_execution, "append_audit_event", fake_audit_event)
+
+    skip_preflight(monkeypatch)
 
     db = _RetryItemDb(batch=batch, item=item, paper=paper, previous=previous)
     retried = await batch_execution.retry_batch_item(

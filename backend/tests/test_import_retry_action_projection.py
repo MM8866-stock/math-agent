@@ -28,6 +28,7 @@ from app.services.imports.queries import (
     _serialize,
 )
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION
+from tests.test_import_batch_execution import skip_preflight
 from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -369,6 +370,7 @@ async def test_retry_batch_item_rejects_idle_stale_job_and_ai_recovery(monkeypat
     creator_id = uuid.uuid4()
     identity = Identity(user_id=creator_id, role=UserRole.user)
     monkeypatch.setattr(batch_execution, "restore_import_trace", lambda _sync, record: record.trace_id)
+    skip_preflight(monkeypatch)
 
     # 1. idle 批次禁止重试条目
     idle_batch = _batch(creator_id=creator_id, execution_status=ImportBatchExecutionStatus.idle)

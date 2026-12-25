@@ -46,6 +46,14 @@ from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal, USER_ID, _make_se
 identity = Identity(user_id=USER_ID, role=UserRole.admin)
 
 
+def skip_preflight(monkeypatch):
+    """开跑前检查由 test_batch_preflight.py 覆盖；不验证它的用例无需配置组卷网登录态。"""
+    async def passed(_db, _batch):
+        return []
+
+    monkeypatch.setattr(batch_execution, "run_preflight", passed)
+
+
 @pytest.fixture
 def sync_factory():
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
@@ -1316,3 +1324,74 @@ async def test_fix1_historical_failed_job_keeps_original_dispatch(
     )
     parse_tasks.dispatch_import_job(str(job_id))
     assert calls == [job_id]
+
+
+def _items(db, batch_id):
+    return list(db.scalars(
+        select(ImportBatchItem).where(ImportBatchItem.batch_id == batch_id).order_by(ImportBatchItem.source_order)
+    ))
+
+
+@pytest.mark.asyncio
+async def test_failure_streak_follows_finish_order_not_transaction_start(manifest, sync_factory):
+    """并发收尾时事务开始得早不代表结束得早，连续失败要按真实完成顺序判断。"""
+    with sync_factory() as early:
+        early.execute(select(1))  # 先开事务，最后才收尾
+        with sync_factory() as later:
+            success = _items(later, manifest)[0]
+            batch_execution.mark_item_finished(success, ItemStatus.awaiting_review)
+            later.commit()
+        failed = _items(early, manifest)[1]
+        batch_execution.mark_item_finished(failed, ItemStatus.failed)
+        early.commit()
+    with sync_factory() as db:
+        first, second = _items(db, manifest)[:2]
+        assert second.updated_at > first.updated_at
+
+
+@pytest.mark.asyncio
+async def test_skipped_duplicate_does_not_break_the_failure_streak(manifest, sync_factory):
+    with sync_factory() as db:
+        template = _items(db, manifest)[0]
+        for order in range(10, 14):
+            db.add(ImportBatchItem(batch_id=manifest, source_order=order, source_url=template.source_url,
+                                   status=ItemStatus.queued))
+        db.commit()
+    with sync_factory() as db:
+        batch = db.get(ImportBatch, manifest)
+        rows = [row for row in _items(db, manifest) if row.source_order >= 10]
+        for row, status in zip(rows, (ItemStatus.failed, ItemStatus.failed, ItemStatus.duplicate, ItemStatus.failed)):
+            row.error_code = "AI_REVIEW_FAILED" if status is ItemStatus.failed else None
+            batch_execution.mark_item_finished(row, status)
+            db.flush()
+        assert batch_execution._failure_pauses_batch(db, batch, rows[-1]) is True
+
+
+@pytest.mark.asyncio
+async def test_preflight_guards_retry_but_not_repeated_start_of_a_running_batch(manifest, sync_factory, monkeypatch):
+    from app.services.imports.batch_preflight import PreflightCheck
+    from app.utils.errors import BusinessError
+
+    async def failing(*_args, **_kwargs):
+        return [PreflightCheck("source_gate", "fail", "来源已暂停")]
+
+    await start(manifest)
+    first = advance(sync_factory, manifest)
+    finish(sync_factory, first, ImportJobStatus.failed, code="ZJW_SOURCE_RESTRICTED")
+    with sync_factory() as db:
+        item_id = db.scalar(select(ImportBatchItem.id).where(ImportBatchItem.job_id == first))
+        observed = db.get(ImportBatchItem, item_id).updated_at
+    monkeypatch.setattr(batch_execution, "run_preflight", failing)
+    async with TestSessionLocal() as db:
+        with pytest.raises(BusinessError, match="来源已暂停"):
+            await batch_execution.retry_batch_item(db, item_id=item_id, identity=identity, acknowledged_failure_at=observed)
+        await db.rollback()
+    with sync_factory() as db:
+        assert db.get(ImportBatch, manifest).execution_status == Execution.paused
+        assert db.get(ImportBatchItem, item_id).status == ItemStatus.failed
+        db.get(ImportBatch, manifest).execution_status = Execution.running
+        db.commit()
+    # 已在运行的批次重复点启动或恢复保持幂等，不因检查失败而报错。
+    await start(manifest)
+    async with TestSessionLocal() as db:
+        await resume_batch_execution(db, batch_id=manifest, identity=identity)

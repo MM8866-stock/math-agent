@@ -47,11 +47,12 @@ def _login_check(batch_payload: dict, owner_id, pending: int, now: datetime) -> 
             "zjw_login", "fail",
             view.reason or "组卷网登录态不可用，请先在设置页重新登录并检测。",
         )
-    logged_in = max(
-        (stamp for stamp in (view.refreshed_at, view.cookie_updated_at) if stamp is not None), default=None,
-    )
+    # 只认真实登录时间：巡检刷新与 Cookie 文件改写都会推后修改时间，却不会延长服务端会话。
+    logged_in = view.authenticated_at
     if logged_in is None:
-        return PreflightCheck("zjw_login", "warn", "无法确定上次登录时间，无法估算登录态还能保持多久。")
+        return PreflightCheck(
+            "zjw_login", "warn", "无法确定本次登录时间，无法估算登录态还能保持多久；重新登录后即可估算。",
+        )
     remaining = logged_in + SERVER_SESSION_TTL - now
     if remaining < MIN_REMAINING:
         minutes = max(0, int(remaining.total_seconds() // 60))

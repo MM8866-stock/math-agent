@@ -37,6 +37,11 @@ def test_paper_level_failure_does_not_pause_a_single_time(code):
     assert be._failure_pauses_batch(session, SimpleNamespace(id=1), current) is False
 
 
+def test_internal_consistency_errors_pause_on_both_advance_and_reconcile_paths():
+    # 对账任务直接暂停这两类；准入路径按分类判断，两边必须一致。
+    assert {"BATCH_ITEM_ORPHANED", "BATCH_ITEM_UNEXPECTED_JOB_STATUS"} <= be.PAUSING_FAILURES
+
+
 def test_same_code_three_in_a_row_is_treated_as_systemic():
     current = _item(S.failed, "AI_REVIEW_FAILED")
     session = Session([current, _item(S.failed, "AI_REVIEW_FAILED"), _item(S.failed, "AI_REVIEW_FAILED")])

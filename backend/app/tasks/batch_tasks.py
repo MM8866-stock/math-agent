@@ -19,6 +19,7 @@ from app.models import (
 from app.services.imports.batch_execution import (
     advance_batch,
     sync_item_from_job,
+    mark_item_finished,
     _pause,
 )
 from app.services.imports.zjw_admission import (
@@ -114,7 +115,7 @@ def reconcile_import_batch_executions(session, *, dispatcher=None) -> dict[str, 
             for item in items:
                 job = session.get(ImportJob, item.job_id) if item.job_id else None
                 if job is None:
-                    item.status = ImportBatchItemStatus.failed
+                    mark_item_finished(item, ImportBatchItemStatus.failed)
                     item.error_code = "BATCH_ITEM_ORPHANED"
                     _pause(batch, item)
                     continue
@@ -126,7 +127,7 @@ def reconcile_import_batch_executions(session, *, dispatcher=None) -> dict[str, 
                     ImportJobStatus.running,
                     ImportJobStatus.awaiting_region_review,
                 ):
-                    item.status = ImportBatchItemStatus.failed
+                    mark_item_finished(item, ImportBatchItemStatus.failed)
                     item.error_code = "BATCH_ITEM_UNEXPECTED_JOB_STATUS"
                     item.error_detail = {"message": f"Job is terminal: {job.status.value}"}
                     _pause(batch, item)

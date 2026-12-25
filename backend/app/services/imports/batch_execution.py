@@ -132,6 +132,8 @@ def _pause(batch, item):
 PAUSING_FAILURES = frozenset({
     "IMPORT_STAGE_UNEXPECTED",
     "PIPELINE_STAGE_UNSUPPORTED",
+    "BATCH_ITEM_ORPHANED",
+    "BATCH_ITEM_UNEXPECTED_JOB_STATUS",
     "ZJW_SOURCE_RESTRICTED",
     "ZJW_RATE_LIMITED",
     "ZJW_COOKIE_UNAVAILABLE",
@@ -147,7 +149,17 @@ PAUSING_FAILURES = frozenset({
 })
 # 同一错误码连续失败这么多个条目，视为系统性故障而非偶发，仍暂停批次。
 ITEM_FAILURE_STREAK_LIMIT = 3
-_IN_PROGRESS = (ItemStatus.discovered, ItemStatus.queued, ItemStatus.running)
+_EXECUTED = (ItemStatus.awaiting_review, ItemStatus.failed)
+
+
+def mark_item_finished(item, status) -> None:
+    """条目进入执行终态。
+
+    updated_at 默认取事务开始时间，并发收尾时与实际完成顺序不一致；调用方此时已持有批次锁，
+    用语句执行时刻即为真实结束顺序，连续失败判断依赖它。
+    """
+    item.status = status
+    item.updated_at = func.clock_timestamp()
 
 
 def failure_scope(error_code: str | None) -> str:
@@ -161,7 +173,8 @@ def _failure_pauses_batch(session, batch, item) -> bool:
         return True
     recent = session.scalars(
         select(ImportBatchItem)
-        .where(ImportBatchItem.batch_id == batch.id, ImportBatchItem.status.notin_(_IN_PROGRESS))
+        # 只看真正执行过的结果；跳过的重复卷、受限与取消条目既不算成功也不打断连续失败。
+        .where(ImportBatchItem.batch_id == batch.id, ImportBatchItem.status.in_(_EXECUTED))
         .order_by(ImportBatchItem.updated_at.desc(), ImportBatchItem.source_order.desc())
         .limit(ITEM_FAILURE_STREAK_LIMIT)
     ).all()
@@ -245,14 +258,14 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
         if item.paper_id else None
     )
     if paper is None:
-        item.status = ItemStatus.failed
+        mark_item_finished(item, ItemStatus.failed)
         item.error_code = "BATCH_ITEM_ORPHANED"
         _pause_if_systemic(session, batch, item)
         session.commit()
         return None
     batch_subject = zjw_batch_subject(batch.input_payload or {})
     if not same_subject(paper.subject, batch_subject):
-        item.status = ItemStatus.failed
+        mark_item_finished(item, ItemStatus.failed)
         item.error_code = "PAPER_SUBJECT_CONFLICT"
         item.error_detail = {
             "message": f"试卷学科（{paper.subject}）与批次学科（{batch_subject}）不一致，已阻止执行",
@@ -272,7 +285,7 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
             existing_grade=paper.grade,
         )
         if conflict_grade is not None:
-            item.status = ItemStatus.failed
+            mark_item_finished(item, ItemStatus.failed)
             item.error_code = "ZJW_SOURCE_GRADE_CONFLICT"
             item.error_detail = {
                 "message": f"试卷年级（{conflict_grade}）与批次指定年级（{batch_grade}）冲突，已阻止执行",
@@ -307,7 +320,7 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
             if prior_region_rejected is not None:
                 conflict_region = "非上海地区"
         if conflict_region is not None:
-            item.status = ItemStatus.failed
+            mark_item_finished(item, ItemStatus.failed)
             item.error_code = "ZJW_SOURCE_REGION_CONFLICT"
             item.error_detail = {
                 "message": f"试卷地区（{conflict_region}）不在{shanghai_rollout_label(batch_subject)}收卷范围内，已阻止执行",
@@ -394,7 +407,7 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
                 stage_outputs={},
             )
     except BusinessError as exc:
-        item.status = ItemStatus.failed
+        mark_item_finished(item, ItemStatus.failed)
         item.error_code = (
             exc.code.value if hasattr(exc.code, "value") else str(exc.code)
         )
@@ -464,10 +477,10 @@ def sync_item_from_job(session, job: ImportJob) -> tuple[uuid.UUID | None, bool]
         if (item is not None and str(item.id) == recovery.get("manifest_item_id")
                 and item.status in {ItemStatus.failed, ItemStatus.awaiting_review}):
             if job.status == ImportJobStatus.succeeded:
-                item.status = ItemStatus.awaiting_review
+                mark_item_finished(item, ItemStatus.awaiting_review)
                 item.error_code, item.error_detail = None, None
             elif job.status == ImportJobStatus.failed:
-                item.status = ItemStatus.failed
+                mark_item_finished(item, ItemStatus.failed)
                 item.error_code, item.error_detail = job.error_code, job.error_detail
             elif job.status == ImportJobStatus.cancelled:
                 item.status = ItemStatus.cancelled
@@ -482,7 +495,7 @@ def sync_item_from_job(session, job: ImportJob) -> tuple[uuid.UUID | None, bool]
     )
     if item is None:
         return None, False
-    item.status = states[job.status]
+    mark_item_finished(item, states[job.status])
     if job.status == ImportJobStatus.failed:
         item.error_code, item.error_detail = job.error_code, job.error_detail
         session.flush()
@@ -550,7 +563,8 @@ async def start_batch_execution(db, *, batch_id, identity) -> ImportBatch:
             "Use resume for paused batches; completed/cancelled batches cannot start"
         )
     await _reject_retired_pending_items(db, batch)
-    assert_preflight(await run_preflight(db, batch))
+    if batch.execution_status == Execution.idle:
+        assert_preflight(await run_preflight(db, batch))
     await db.execute(
         update(ImportBatch)
         .where(
@@ -579,7 +593,8 @@ async def resume_batch_execution(db, *, batch_id, identity) -> ImportBatch:
     if batch.execution_status not in (Execution.paused, Execution.running):
         _conflict("Only paused batches can resume")
     await _reject_retired_pending_items(db, batch)
-    assert_preflight(await run_preflight(db, batch))
+    if batch.execution_status == Execution.paused:
+        assert_preflight(await run_preflight(db, batch))
     await db.execute(
         update(ImportBatch)
         .where(
@@ -849,6 +864,9 @@ async def retry_batch_item(
     payload = item_execution_payload(batch.input_payload or {}, item.id)
     if reason := _batch_execution_error(payload):
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, reason)
+    if batch.execution_status in (Execution.paused, Execution.completed):
+        # 重试会让停下的批次重新运行，与启动、恢复使用同一套开跑前检查。
+        assert_preflight(await run_preflight(db, batch))
     if rebuild_missing:
         paper, created = await _restore_item_paper(db, batch, item, payload)
     else:
