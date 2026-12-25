@@ -7,12 +7,17 @@ import json
 from app.services.imports.stages.prepare_pdf import ImportStageError
 
 
+CONTENT_FILTERED_MESSAGE = "识别模型的内容安全过滤拦截了本题输出；同一模型重试结果相同，请换用其他识别模型重解析或人工补录"
+
+
 class QuestionResponseError(ImportStageError):
     def __init__(self, reason: str, diagnostics: dict, *, retryable: bool = True):
         if reason == "invalid_envelope":
             code, message, retryable = "ZJW_QUESTION_PROTOCOL_INVALID", "单题识别上游响应协议无效，已停止自动调用", False
         elif reason == "truncated":
             code, message = "ZJW_QUESTION_RESPONSE_TRUNCATED", "单题视觉识别响应未完整返回"
+        elif reason == "content_filtered":
+            code, message = "ZJW_QUESTION_CONTENT_FILTERED", CONTENT_FILTERED_MESSAGE
         else:
             code, message = "ZJW_QUESTION_RESPONSE_INVALID", "单题视觉识别响应格式无效"
         super().__init__(code, message, retryable=retryable)
@@ -45,7 +50,7 @@ def _checked_object(content: dict, details: dict) -> dict:
 
 
 _STOP_FINISH_REASONS = frozenset({"stop", "end_turn", "stop_sequence", "completed"})
-_LENGTH_FINISH_REASONS = frozenset({"length", "max_tokens"})
+_LENGTH_FINISH_REASONS = frozenset({"length", "max_tokens", "max_output_tokens"})
 _FILTER_FINISH_REASONS = frozenset({"content_filter", "safety", "recitation"})
 _TOOL_FINISH_REASONS = frozenset({"tool_calls", "function_call"})
 
@@ -82,6 +87,8 @@ def parse_question_response(payload: object) -> dict:
     details["finish_reason"] = finish if finish in (None, "stop", "length", "content_filter", "tool_calls") else "other"
     if finish == "length" or payload.get("status") == "incomplete":
         raise QuestionResponseError("truncated", details, retryable=False)
+    if finish == "content_filter":
+        raise QuestionResponseError("content_filtered", details, retryable=False)
     if finish not in (None, "stop"):
         raise QuestionResponseError("unfinished_response", details, retryable=False)
     content = message["content"]

@@ -263,6 +263,16 @@ def _human_touched(candidate, *, include_decisions: bool = True) -> bool:
     )
 
 
+def _manual_content_message(candidate) -> str:
+    """主识别未交付正文时说明原因；内容安全过滤换模型可解，其他情况保留来源待人工补录。"""
+    from app.services.zjw.question_response import CONTENT_FILTERED_MESSAGE
+
+    failure = _mapping(_mapping(candidate.split_evidence).get("recognition_failure"))
+    if failure.get("code") == "ZJW_QUESTION_CONTENT_FILTERED":
+        return f"本题主识别未交付正文：{CONTENT_FILTERED_MESSAGE}；未调用审核模型"
+    return "本题主识别未交付正文，已保留来源待人工补录；未调用审核模型"
+
+
 def _write_protected(candidate) -> bool:
     return bool(
         not is_active_candidate(candidate) or _human_touched(candidate)
@@ -1429,6 +1439,7 @@ def _prepare(db, run: _Run, claim: _Claim, *, injected: bool):
         return request, None
     if is_zjw_manual_candidate(candidate) and manual_content_missing(candidate):
         request["manual_content_required"] = True
+        request["manual_content_message"] = _manual_content_message(candidate)
         db.commit()
         return request, None
     model = None
@@ -2393,7 +2404,7 @@ def _run_candidate(db, run: _Run, claim: _Claim, reviewer, *, post_repair_verifi
             raise ReviewFailure("ai_review_source_invalid", "审核来源图片或输入无法完整核验") from exc
         if request.get("manual_content_required") is True:
             decision = replace(failure_decision(ReviewFailure(
-                "ai_review_manual_content_required", "本题主识别未交付正文，已保留来源待人工补录；未调用审核模型",
+                "ai_review_manual_content_required", request["manual_content_message"],
             )), status="needs_review")
             return bool(_save(db, run, claim, request, decision, []))
         if getattr(claim, "primary_attempt", None) is not None:
@@ -2889,7 +2900,7 @@ def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
             return
         if request.get("manual_content_required") is True:
             decision = replace(failure_decision(ReviewFailure(
-                "ai_review_manual_content_required", "本题主识别未交付正文，已保留来源待人工补录；未调用审核模型",
+                "ai_review_manual_content_required", request["manual_content_message"],
             )), status="needs_review")
             try:
                 _save(db, run, claim, request, decision, [])

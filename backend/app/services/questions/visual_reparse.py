@@ -319,7 +319,7 @@ def _invoke_reserved_reparse(
     extractor=None,
 ):
     """校验输入字符上限与冻结用途，占位单次出站权后执行重解析调用。"""
-    from app.services.imports.recognition_execution import call_json
+    from app.services.imports.recognition_execution import VISUAL_RESPONSE_CODES, call_json
 
     text_chars = sum(len(block["text"]) for message in messages for block in message["content"] if block["type"] == "text")
     if text_chars > request["operation_snapshot"]["request_parameters"]["max_input_chars"]:
@@ -330,6 +330,11 @@ def _invoke_reserved_reparse(
     model = reserve_call(db, candidate_id, request, expected_version=expected_version)
     try:
         return extractor(bundle, images, messages) if extractor is not None else call_json(model, messages, purpose=snapshot_purpose)
+    except ImportStageError as exc:
+        # 响应已收到但不可用：报出拦截/未完成/非 JSON 的真实原因，而不是笼统的调用失败。
+        if exc.code in VISUAL_RESPONSE_CODES:
+            raise
+        raise ImportStageError("VISUAL_CALL_FAILED", "重解析模型调用失败或超时；本次调用权已使用，请显式重解析", retryable=False) from exc
     except Exception as exc:
         # Even upstream BusinessErrors are not trusted public error messages.
         raise ImportStageError("VISUAL_CALL_FAILED", "重解析模型调用失败或超时；本次调用权已使用，请显式重解析", retryable=False) from exc

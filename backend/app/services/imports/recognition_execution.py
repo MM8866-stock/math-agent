@@ -43,6 +43,32 @@ def read_asset(db, job, ref, *, context=None):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, 'Recognition source asset verification failed') from None
 
 
+VISUAL_RESPONSE_CODES = frozenset({"VISUAL_CONTENT_FILTERED", "VISUAL_RESPONSE_INCOMPLETE", "VISUAL_RESPONSE_INVALID"})
+
+
+def _json_object(payload):
+    """只接受完整结束的单个 JSON 对象；拦截、未完成与非 JSON 各自报出真实原因，不交给下游当作空题干。"""
+    from app.services.imports.stages.prepare_pdf import ImportStageError
+    from app.services.zjw.question_response import CONTENT_FILTERED_MESSAGE, normalize_finish_reason
+
+    choices = payload.get('choices') if isinstance(payload, dict) else None
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        raise ImportStageError("VISUAL_RESPONSE_INVALID", "重解析模型响应结构无效，未生成结果", retryable=False)
+    finish = normalize_finish_reason(choices[0].get('finish_reason'))
+    if finish == "content_filter":
+        raise ImportStageError("VISUAL_CONTENT_FILTERED", CONTENT_FILTERED_MESSAGE, retryable=False)
+    if finish not in (None, 'stop') or payload.get('status') in {'incomplete', 'failed'}:
+        raise ImportStageError("VISUAL_RESPONSE_INCOMPLETE", "重解析模型输出未完整结束，未生成结果", retryable=False)
+    content = (choices[0].get('message') or {}).get('content')
+    try:
+        parsed = json.loads(content) if isinstance(content, str) else content
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        raise ImportStageError("VISUAL_RESPONSE_INVALID", "重解析模型未返回 JSON 对象，未生成结果", retryable=False)
+    return parsed
+
+
 def call_json(model, messages, *, purpose):
     """使用该识别动作的限流与备用审批规则发送 JSON 请求。"""
     async def call():
@@ -55,23 +81,7 @@ def call_json(model, messages, *, purpose):
             **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
             context=_model_context(model, purpose),
         )
-        # 保留收到的完整响应，即使截断/非 JSON；下游严格 schema 会拒绝，
-        # 但证据不能因解析失败而消失，也不能把截断内容当作可用建议。
-        try:
-            choices = payload.get('choices') if isinstance(payload, dict) else None
-            if not isinstance(choices, list) or len(choices) != 1:
-                raise ValueError('invalid model choices')
-            if choices[0].get('finish_reason') not in (None, 'stop'):
-                raise ValueError('truncated model response')
-            if payload.get('status') in {'incomplete', 'failed'}:
-                raise ValueError('incomplete model response')
-            content = (choices[0].get('message') or {}).get('content')
-            parsed = json.loads(content) if isinstance(content, str) else content
-            if not isinstance(parsed, dict):
-                raise ValueError('model response must be a JSON object')
-            return parsed
-        except (ValueError, TypeError, AttributeError):
-            return {'invalid_response': payload}
+        return _json_object(payload)
     return _run_async(call())
 
 

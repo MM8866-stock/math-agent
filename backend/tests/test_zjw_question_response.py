@@ -62,13 +62,22 @@ def test_invalid_json_has_only_safe_metadata(content, reason):
         assert error.diagnostics["content_length"] == len(content)
 
 
-@pytest.mark.parametrize("finish,reason", [("length", "truncated"), ("max_tokens", "truncated"), ("content_filter", "unfinished_response"), ("tool_calls", "unfinished_response"), ({"PRIVATE": "secret"}, "unfinished_response")])
+@pytest.mark.parametrize("finish,reason", [("length", "truncated"), ("max_tokens", "truncated"), ("content_filter", "content_filtered"), ("safety", "content_filtered"), ("tool_calls", "unfinished_response"), ({"PRIVATE": "secret"}, "unfinished_response")])
 def test_incomplete_or_filtered_response_is_not_blindly_retried(finish, reason):
     with pytest.raises(QuestionResponseError) as caught:
         parse_question_response(envelope('{"ok":true}', finish))
     assert not caught.value.retryable
     assert caught.value.diagnostics["reason"] == reason
     assert "PRIVATE" not in json.dumps(caught.value.diagnostics)
+
+
+def test_content_filter_has_its_own_code_and_actionable_message():
+    with pytest.raises(QuestionResponseError) as caught:
+        parse_question_response(envelope('{"ok":true}', "content_filter"))
+    error = caught.value
+    assert error.code == "ZJW_QUESTION_CONTENT_FILTERED" and not error.retryable
+    assert "内容安全过滤" in error.safe_message
+    assert error.code in pipeline._RECOVERABLE_RESPONSE_CODES
 
 
 @pytest.mark.parametrize("finish", ["stop", "STOP", "end_turn", "stop_sequence", "completed", " STOP "])
@@ -227,3 +236,29 @@ def test_review_item_empty_stem_uses_accurate_format_fallback_copy():
     item = _review_item(candidate, paper, None, None)
     assert item["stem_text"] == "识别结果格式异常，待重新识别或对照原图补录"
     assert item["manual_content_required"] is True
+
+
+def test_review_list_names_content_filter_instead_of_format_error():
+    import uuid
+    from app.api.reviews import _review_item
+    from app.models import CandidateStatus, QuestionType
+
+    candidate = SimpleNamespace(
+        id=uuid.uuid4(), status=CandidateStatus.review_required, question_type=QuestionType.unknown,
+        stem_text="", options_json=None, figures=[], question_no=None, version=3,
+        split_evidence={
+            "pipeline_version": "zjw-question-llm-v1", "source_type": "zjw_question",
+            "recognition_failure": {"schema": "zjw-question-response-v1", "code": "ZJW_QUESTION_CONTENT_FILTERED"},
+        },
+    )
+    item = _review_item(candidate, SimpleNamespace(id=uuid.uuid4(), paper_title="2018年上海高考英语真题"), None, None)
+    assert "内容安全过滤" in item["stem_text"]
+
+
+def test_ai_review_manual_message_names_content_filter():
+    from app.services.imports.ai_review import _manual_content_message
+
+    filtered = SimpleNamespace(split_evidence={"recognition_failure": {"code": "ZJW_QUESTION_CONTENT_FILTERED"}})
+    other = SimpleNamespace(split_evidence={"recognition_failure": {"code": "ZJW_QUESTION_RESPONSE_INVALID"}})
+    assert "内容安全过滤" in _manual_content_message(filtered)
+    assert "内容安全过滤" not in _manual_content_message(other)

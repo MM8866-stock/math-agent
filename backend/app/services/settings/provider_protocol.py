@@ -705,6 +705,13 @@ def _responses_part(part: object) -> dict[str, object]:
     return {"type": "input_image", "image_url": url}
 
 
+def _responses_incomplete_reason(payload: dict, finish: str) -> str:
+    """incomplete 时优先采用供应商给出的具体原因（如 content_filter、max_output_tokens），下游才能区分拦截与截断。"""
+    details = payload.get("incomplete_details")
+    reason = details.get("reason") if isinstance(details, dict) else None
+    return reason if finish == "incomplete" and isinstance(reason, str) and reason else finish
+
+
 def _strict_responses_choice(payload: dict) -> dict:
     """只从最终助手消息取审核正文；保留失败标志，供用量记账后的审核入口裁决。"""
     finish = payload.get("status") or "completed"
@@ -733,6 +740,7 @@ def _strict_responses_choice(payload: dict) -> dict:
         finish = "failed"
     elif payload.get("incomplete_details") is not None and finish == "completed":
         finish = "incomplete"
+    finish = _responses_incomplete_reason(payload, finish)
     return {"finish_reason": "stop" if finish == "completed" else finish,
             "message": {"role": "assistant", "content": content, "refusal": refused}}
 
@@ -772,7 +780,8 @@ def _normalize_chat_payload(payload: object, api_style: str, model: str, *, stri
                 )
     # 不丢弃供应商的截断/失败标志：严格识别调用方不能将截断 JSON 当作成功。
     if api_style == "responses":
-        finish_reason = "stop" if payload.get("status") in (None, "completed") else str(payload["status"])
+        finish_reason = ("stop" if payload.get("status") in (None, "completed")
+                         else _responses_incomplete_reason(payload, str(payload["status"])))
     elif api_style == "anthropic_messages":
         reason = payload.get("stop_reason")
         finish_reason = "stop" if reason in (None, "end_turn", "stop_sequence") else str(reason)

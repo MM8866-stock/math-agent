@@ -869,7 +869,11 @@ def _review_item(candidate, paper, relation, question):
         "review_route": "provisional" if provisional else "required",
         "status": candidate.status.value,
         "question_type": candidate.question_type.value,
-        "stem_text": presented["stem_text"] or "识别结果格式异常，待重新识别或对照原图补录",
+        "stem_text": presented["stem_text"] or (
+            "识别模型的内容安全过滤拦截了本题，请换用其他识别模型重解析或对照原图补录"
+            if (evidence.get("recognition_failure") or {}).get("code") == "ZJW_QUESTION_CONTENT_FILTERED"
+            else "识别结果格式异常，待重新识别或对照原图补录"
+        ),
         "question_no": candidate.question_no,
         "paper_id": paper.id,
         "paper_title": paper.paper_title,
