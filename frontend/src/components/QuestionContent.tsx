@@ -337,7 +337,7 @@ function renderMath(text: string, legacySourceArcs: boolean, legacySourceSqrtFra
     const left = text[index - 1]
     const paired = !block && ((left === '（' && text[end] === '）') || (left === '(' && text[end] === ')'))
     const start = paired ? index - 1 : index
-    if (start > cursor) nodes.push(unescapePlainText(text.slice(cursor, start)))
+    if (start > cursor) nodes.push(...renderPlainText(unescapePlainText(text.slice(cursor, start)), `t-${cursor}`))
     cursor = end
     if (block) {
       nodes.push(<QuestionMath block key={index}><BlockMath math={source} renderError={() => <code>{token}</code>} /></QuestionMath>)
@@ -351,8 +351,93 @@ function renderMath(text: string, legacySourceArcs: boolean, legacySourceSqrtFra
       }
     }
   }
-  if (cursor < text.length) nodes.push(unescapePlainText(text.slice(cursor)))
+  if (cursor < text.length) nodes.push(...renderPlainText(unescapePlainText(text.slice(cursor)), `t-${cursor}`))
   return nodes
+}
+
+type AllowedInlineTag = 'u' | 'i' | 'sup' | 'sub'
+const ALLOWED_INLINE_TAG_RE = /<(\/?)(u|i|sup|sub)>/g
+const MAX_INLINE_TAG_DEPTH = 16
+
+function createInlineTagElement(tag: AllowedInlineTag, key: string, children: ReactNode[]): ReactNode {
+  switch (tag) {
+    case 'u':
+      return <u key={key}>{children}</u>
+    case 'i':
+      return <i key={key}>{children}</i>
+    case 'sup':
+      return <sup key={key}>{children}</sup>
+    case 'sub':
+      return <sub key={key}>{children}</sub>
+  }
+}
+
+/** 仅对无属性的 u/i/sup/sub 做白名单渲染，不使用 dangerouslySetInnerHTML；带属性、未闭合或其他标签原样保留。 */
+function renderPlainText(value: string, keyPrefix: string): ReactNode[] {
+  if (!value.includes('<')) return [value]
+
+  interface Frame {
+    tag: AllowedInlineTag
+    openRaw: string
+    children: ReactNode[]
+  }
+
+  const root: ReactNode[] = []
+  const stack: Frame[] = []
+  let cursor = 0
+  let elementSeq = 0
+
+  const currentChildren = () => (stack.length > 0 ? stack[stack.length - 1].children : root)
+
+  for (const match of value.matchAll(ALLOWED_INLINE_TAG_RE)) {
+    const start = match.index
+    const raw = match[0]
+    const isClosing = match[1] === '/'
+    const tag = match[2] as AllowedInlineTag
+
+    if (start > cursor) currentChildren().push(value.slice(cursor, start))
+    cursor = start + raw.length
+
+    if (!isClosing) {
+      if (stack.length >= MAX_INLINE_TAG_DEPTH) {
+        currentChildren().push(raw)
+      } else {
+        stack.push({ tag, openRaw: raw, children: [] })
+      }
+      continue
+    }
+
+    let matchIndex = -1
+    for (let idx = stack.length - 1; idx >= 0; idx -= 1) {
+      if (stack[idx].tag === tag) {
+        matchIndex = idx
+        break
+      }
+    }
+    if (matchIndex === -1) {
+      currentChildren().push(raw)
+      continue
+    }
+
+    // 拆回未闭合的中间层为字面文本，确保外层合法配对不被错位吞掉。
+    while (stack.length - 1 > matchIndex) {
+      const unclosed = stack.pop()
+      if (unclosed) currentChildren().push(unclosed.openRaw, ...unclosed.children)
+    }
+    const frame = stack.pop()
+    if (frame) {
+      currentChildren().push(createInlineTagElement(frame.tag, `${keyPrefix}-${elementSeq++}`, frame.children))
+    }
+  }
+
+  if (cursor < value.length) currentChildren().push(value.slice(cursor))
+
+  while (stack.length > 0) {
+    const unclosed = stack.pop()
+    if (unclosed) currentChildren().push(unclosed.openRaw, ...unclosed.children)
+  }
+
+  return root
 }
 
 // 还原 OCR 转义过的填空下划线。

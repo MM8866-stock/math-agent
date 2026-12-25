@@ -77,4 +77,27 @@ describe('question data tables', () => {
     expect(markup).not.toContain('<table')
     expect(markup).toContain('&lt;table&gt;')
   })
+
+  it('renders whitelisted inline tags inside both HTML and Markdown table cells while preserving literal tags', async () => {
+    const htmlAdTable =
+      '<table>' +
+      '<tr><th colspan="2">Summer Camp &lt;i&gt;2025&lt;/i&gt;</th></tr>' +
+      '<tr><td>Bring &lt;u&gt;mint&lt;/u&gt; ID<br>H&lt;sub&gt;2&lt;/sub&gt;O&lt;sup&gt;2&lt;/sup&gt;</td><td>&lt;u class="x"&gt;raw&lt;/u&gt; &lt;b&gt;lit&lt;/b&gt;</td></tr>' +
+      '</table>'
+    const view = render(<QuestionContent text={htmlAdTable} />)
+    const htmlTableEl = await screen.findByRole('table')
+    expect(htmlTableEl.querySelector('th')?.getAttribute('colspan')).toBe('2')
+    expect(htmlTableEl.querySelector('th i')?.textContent).toBe('2025')
+    expect(htmlTableEl.querySelector('td u')?.textContent).toBe('mint')
+    expect(htmlTableEl.querySelector('td sub')?.textContent).toBe('2')
+    expect(htmlTableEl.querySelector('td sup')?.textContent).toBe('2')
+    expect(htmlTableEl.querySelector('td b')).toBeNull()
+    expect(htmlTableEl.textContent).toContain('<u class="x">raw</u>')
+    expect(htmlTableEl.textContent).toContain('<b>lit</b>')
+
+    view.rerender(<QuestionContent text={'| Item | Value |\n| --- | --- |\n| <i>Note</i> | <u>key</u> |'} />)
+    const mdTableEl = await screen.findByRole('table')
+    expect(mdTableEl.querySelector('td i')?.textContent).toBe('Note')
+    expect(mdTableEl.querySelector('td u')?.textContent).toBe('key')
+  })
 })

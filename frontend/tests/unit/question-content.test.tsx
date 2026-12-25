@@ -81,6 +81,30 @@ describe('QuestionContent', () => {
 
     expect(markup).toContain('a\\_b')
   })
+
+  it('renders only attribute-less u, i, sup and sub tags while keeping other tags and math untouched', () => {
+    const { container } = render(
+      <QuestionContent
+        text={'The <u>mint</u> coin in <i>The Fabelmans</i> uses H<sub>2</sub>O<sup>2</sup> and <u><i>nested</i></u>. Keep <u class="x">attr</u>, <b>bold</b>, <script>alert(1)</script>, unclosed <u>word and $x^2 + y_1$.'}
+      />,
+    )
+
+    try {
+      expect(Array.from(container.querySelectorAll('u')).map((el) => el.textContent)).toEqual(['mint', 'nested'])
+      expect(Array.from(container.querySelectorAll('i')).map((el) => el.textContent)).toEqual(['The Fabelmans', 'nested'])
+      expect(container.querySelector('sub')?.textContent).toBe('2')
+      expect(container.querySelector('sup')?.textContent).toBe('2')
+      expect(container.querySelector('b')).toBeNull()
+      expect(container.querySelector('script')).toBeNull()
+      expect(container.textContent).toContain('<u class="x">attr</u>')
+      expect(container.textContent).toContain('<b>bold</b>')
+      expect(container.textContent).toContain('<script>alert(1)</script>')
+      expect(container.textContent).toContain('unclosed <u>word')
+      expect(container.querySelector('.katex')).not.toBeNull()
+    } finally {
+      cleanup()
+    }
+  })
 })
 
 
