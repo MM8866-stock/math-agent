@@ -792,5 +792,61 @@ describe('AI 审核固定模板展示', () => {
       )
       expect(panel().queryByRole('button', { name: /重新 AI 审核/ })).toBeNull()
     })
+
+    it('增强二审平反放行与直接修正展示对应徽标和说明', () => {
+      const { rerender } = renderDisplay(
+        { status: 'passed', items: [{ action: 'none', outcome: 'verified' }] },
+        {
+          extra: {
+            post_repair_verification: {
+              triggered: true,
+              verified: true,
+              reasons: ['primary_review_uncertain'],
+              issues: [],
+              mode: 'adjudicate-v1',
+              overturned_primary_needs_review: true,
+              secondary_modified_fields: [],
+            },
+          },
+        },
+      )
+      expect(panel().getByText('二审终审放行')).toBeVisible()
+      expect(panel().getByText('初审存在疑点，独立二审对照原图确认内容无误并自动放行。')).toBeVisible()
+
+      rerender(
+        <AiReviewStatus
+          review={makeReview(
+            {
+              status: 'corrected',
+              items: [
+                {
+                  field: 'stem_text',
+                  issue_type: 'text_incorrect',
+                  action: 'replace',
+                  outcome: 'applied',
+                  before: '旧题干',
+                  after: '新题干',
+                  evidence: DEFAULT_EVIDENCE,
+                },
+                { action: 'none', outcome: 'verified' },
+              ],
+            },
+            {
+              post_repair_verification: {
+                triggered: true,
+                verified: true,
+                reasons: ['primary_review_uncertain'],
+                issues: [],
+                mode: 'adjudicate-v1',
+                overturned_primary_needs_review: true,
+                secondary_modified_fields: ['stem_text'],
+              },
+            },
+          )}
+        />,
+      )
+      expect(panel().getByText('二审已直接修正')).toBeVisible()
+      expect(panel().getByText('独立二审已对照原图完成终审并直接修正差异。')).toBeVisible()
+    })
   })
 })

@@ -246,6 +246,9 @@ export function resolveDisplayHeader(
   const verification = review.post_repair_verification
   const secondaryVerified = classified.verified.length > 0
     || (verification?.triggered === true && verification.verified === true)
+  const isAdjudicate = verification?.mode === 'adjudicate-v1' && verification.verified === true
+  const secondaryOverturned = isAdjudicate && verification?.overturned_primary_needs_review === true
+  const secondaryDirectModified = isAdjudicate && (verification?.secondary_modified_fields?.length ?? 0) > 0
   const secondaryTechFailed = display.failure_reason === 'secondary_failed'
     || (verification?.triggered === true
       && verification.verified === false
@@ -278,6 +281,14 @@ export function resolveDisplayHeader(
         conclusion: '图文转录核对通过；解析已标记待后续重生成，不代表解析已验证正确。',
       }
     }
+    if (secondaryOverturned) {
+      return {
+        title: 'AI 审核通过',
+        badge: '二审终审放行',
+        tone: 'emerald',
+        conclusion: '初审存在疑点，独立二审对照原图确认内容无误并自动放行。',
+      }
+    }
     return {
       title: 'AI 审核通过',
       badge: secondaryVerified ? '独立二审通过' : '图文一致',
@@ -300,19 +311,24 @@ export function resolveDisplayHeader(
       ? '已修正 · 配图待核实'
       : solutionRegenerationRequired
         ? '已修正 · 解析待重生成'
-        : secondaryVerified
-          ? '已修正 · 二审通过'
-          : '已自动修正'
+        : secondaryDirectModified
+          ? '二审已直接修正'
+          : secondaryVerified
+            ? '已修正 · 二审通过'
+            : '已自动修正'
     const suffix = solutionFiguresPending
       ? '；当前仍有解析配图待人工核实。'
       : solutionRegenerationRequired
         ? '；解析已标记待后续重生成。'
         : '。'
+    const conclusion = secondaryDirectModified && !hasGate
+      ? '独立二审已对照原图完成终审并直接修正差异。'
+      : `已完成图文转录核对并保存 ${count} 项修正${secondaryVerified ? '，已通过独立二审复核' : ''}${suffix}`
     return {
       title,
       badge,
       tone: hasGate ? 'amber' : 'emerald',
-      conclusion: `已完成图文转录核对并保存 ${count} 项修正${secondaryVerified ? '，已通过独立二审复核' : ''}${suffix}`,
+      conclusion,
     }
   }
 
