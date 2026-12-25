@@ -65,6 +65,8 @@ def supports_visual_reparse(candidate, job) -> bool:
     inputs = job.stage_inputs if isinstance(job.stage_inputs, dict) else {}
     if "recognition_review" in inputs:
         return False
+    if recognition.is_zjw_english_html_route(inputs):
+        return False
     if not evidence.get("bundle_hash") or not evidence.get("content_hash"):
         return False
     if recognition.reuse_enabled(inputs):

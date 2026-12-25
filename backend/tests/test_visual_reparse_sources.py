@@ -696,3 +696,48 @@ def test_ineligible_sources_blocked_from_visual_reparse(sessions, tmp_path, monk
     assert can_reparse_candidate(in_progress, unrouted_job) is False
     with pytest.raises(BusinessError, match="分流"):
         assert_available(in_progress, unrouted_job)
+
+
+def test_zjw_english_html_route_disables_visual_reparse():
+    """组卷网英语网页原文路线不进入人工视觉重解析，审核页不显示重解析入口。"""
+    from types import SimpleNamespace
+    from app.services.imports.recognition import ZJW_ENGLISH_HTML_PROMPT_VERSION
+
+    confirmed = {"bundle_hash": "a" * 64, "content_hash": "b" * 64, "source_type": "zjw_question"}
+    ready_state = {"routing": {"status": "awaiting_human_review"}}
+    html_job = SimpleNamespace(
+        status=ImportJobStatus.succeeded,
+        cancel_requested=False,
+        stage_inputs={
+            "pipeline_version": PIPELINE_ZJW_QUESTION,
+            "source_edition": "student",
+            "subject": "english",
+            "extract_prompt_version": ZJW_ENGLISH_HTML_PROMPT_VERSION,
+        },
+        stage_states=ready_state,
+    )
+    legacy_job = SimpleNamespace(
+        status=ImportJobStatus.succeeded,
+        cancel_requested=False,
+        stage_inputs={
+            "pipeline_version": PIPELINE_ZJW_QUESTION,
+            "source_edition": "student",
+            "subject": "math",
+            "extract_prompt_version": "zjw-question-vision-v3",
+        },
+        stage_states=ready_state,
+    )
+    candidate = SimpleNamespace(
+        status=CandidateStatus.review_required,
+        source_order=1,
+        split_evidence=confirmed,
+    )
+
+    assert supports_visual_reparse(candidate, html_job) is False
+    assert can_reparse_candidate(candidate, html_job) is False
+    with pytest.raises(BusinessError, match="暂不支持"):
+        assert_available(candidate, html_job)
+
+    assert supports_visual_reparse(candidate, legacy_job) is True
+    assert can_reparse_candidate(candidate, legacy_job) is True
+
