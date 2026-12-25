@@ -1,6 +1,7 @@
 [
   {
     "answer_text": {
+      "canonical_sha256": "df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c",
       "head": "B",
       "length": 1,
       "sha256": "df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c"
@@ -9,12 +10,14 @@
     "options": 1,
     "question_type": "choice",
     "solution_text": {
+      "canonical_sha256": "ccab1fd892ac295da28290f05346e90b7df21c33e096b642192699a6af591f88",
       "head": "因为：$\\existsx\\in\\mathbf{R},x^2-",
       "length": 89,
       "sha256": "0f6aa7f809362a96f723b9cf8f9ba8bc50c14434e7d5cd3451f08c4dfa09d7c3"
     },
     "source_order": 1,
     "stem_text": {
+      "canonical_sha256": "4f6818627208deb1102cf2000a44c085860ebd2240d961b8dea00433a7e0f6f5",
       "head": "命题“$\\existsx\\in\\mathbf{R}$，$x^",
       "length": 46,
       "sha256": "b2f3d8c525374814f5842d8c64422021ff1d68f5482c7dac81787f5bd0d13a22"
@@ -23,6 +26,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "6b23c0d5f35d1b11f9b683f0b0a617355deb11277d91ae091d399c655b87940d",
       "head": "C",
       "length": 1,
       "sha256": "6b23c0d5f35d1b11f9b683f0b0a617355deb11277d91ae091d399c655b87940d"
@@ -31,12 +35,14 @@
     "options": 1,
     "question_type": "choice",
     "solution_text": {
+      "canonical_sha256": "c92484bc34da1ffcc832d0ff10f5ae1056e4e6f6d774c957049b061e277a058e",
       "head": "逐一考查所给的函数：A.$y=|x|$的定义域为$R$，$y",
       "length": 246,
       "sha256": "a47ee77b11f24251da6c38f41ccdc39de13567036460431c13875166a6bea021"
     },
     "source_order": 2,
     "stem_text": {
+      "canonical_sha256": "f19feebc2dcaacf2938991f2d09a60fdb8423b3e2b84ed713ad0099d126809b2",
       "head": "下列各组函数中，表示相等函数的是",
       "length": 16,
       "sha256": "66d1f42066f2d9c05c4011df79b306946e388be6a96f9b7012c94d83d2bef7ec"
@@ -45,6 +51,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c",
       "head": "B",
       "length": 1,
       "sha256": "df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c"
@@ -53,12 +60,14 @@
     "options": 1,
     "question_type": "choice",
     "solution_text": {
+      "canonical_sha256": "752ee08284b103d9340a41e1212ee31e7d5d4fb46c55082b3e52ada202cb344c",
       "head": "由$f(2a-3)<f(a-2)$，且函数$y=f(x)$是",
       "length": 101,
       "sha256": "668f7f8ab28373a4b944756313a5cbbb08444af7d23761ba0441b59cc24421ab"
     },
     "source_order": 3,
     "stem_text": {
+      "canonical_sha256": "1e96fc396eeb3d2243e22732183ca9c04bae9c8a67a73f2809f56d1dadb1df96",
       "head": "已知函数$y=f(x)$是定义在$\\mathbf{R}$上的",
       "length": 66,
       "sha256": "786477fbcaaf52a3625573ec3b636baa117e06f28eaba45c0d3065a5dd8a3bef"
@@ -67,6 +76,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
       "head": "A",
       "length": 1,
       "sha256": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd"
@@ -75,12 +85,14 @@
     "options": 1,
     "question_type": "choice",
     "solution_text": {
+      "canonical_sha256": "2995af9d17c4c59e58ee97f8af58dc980537c7d8197645fb72361d9e2b85f486",
       "head": "若$a>1$，则$\\frac{1}{a}<1$，充分性成立；",
       "length": 130,
       "sha256": "b752bb904787416ac30a5686b001a86efdf273856c7f09fa93e5c626ab8c36c0"
     },
     "source_order": 4,
     "stem_text": {
+      "canonical_sha256": "9b05f7ea6006f1cf77d867a6fc558c0f67a1cd10848fbebdc75560d62d7989ce",
       "head": "已知$a\\in\\mathbf{R}$，则“$a>1$”是“$",
       "length": 48,
       "sha256": "8eb8a2d1a19f393291d39756c4c923c5161c57d4d15f7450b6ac9841f2c7d7f2"
@@ -89,6 +101,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "3f39d5c348e5b79d06e842c114e6cc571583bbf44e4b0ebfda1a01ec05745d43",
       "head": "D",
       "length": 1,
       "sha256": "3f39d5c348e5b79d06e842c114e6cc571583bbf44e4b0ebfda1a01ec05745d43"
@@ -97,12 +110,14 @@
     "options": 1,
     "question_type": "choice",
     "solution_text": {
+      "canonical_sha256": "d7321916d1885aa10f8fca7eeb05b2c93490989693dc2b4ceaadae961af80d0d",
       "head": "由$f(x)=x^2-8x+15=(x-4)^2-1\\ge-",
       "length": 94,
       "sha256": "80c357537a4f034d401fa36ca782d65638380566a21a0652cae3537b439041b8"
     },
     "source_order": 5,
     "stem_text": {
+      "canonical_sha256": "1e977c4838c61a7d7d78d7a55af437a9e521d44a3678aed9102b47c912c39923",
       "head": "若函数$f(x)=x^2-8x+15$的定义域为$[1,\\a",
       "length": 60,
       "sha256": "8b7e6104e38725e7a89888076eb0e4b743ad1cc3905965f0ae135616a7fbeff9"
@@ -111,6 +126,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "3f39d5c348e5b79d06e842c114e6cc571583bbf44e4b0ebfda1a01ec05745d43",
       "head": "D",
       "length": 1,
       "sha256": "3f39d5c348e5b79d06e842c114e6cc571583bbf44e4b0ebfda1a01ec05745d43"
@@ -119,12 +135,14 @@
     "options": 1,
     "question_type": "choice",
     "solution_text": {
+      "canonical_sha256": "8b26f827896ccf18b8de484cd7d08e74b7dea4eb570bebd5e1495a860d343ad5",
       "head": "由$ax^2+bx+c>0(a,b,c\\in\\mathbf{",
       "length": 434,
       "sha256": "e08f5f7a13fb791ea488312a306294578a19da0ff3766d05198a96bdbe5f1d7a"
     },
     "source_order": 6,
     "stem_text": {
+      "canonical_sha256": "05b24fed96d8bbbf3cbd93fe07f2098b0b4fa37d9701076b35e83f3941c552ba",
       "head": "已知关于$x$的不等式$ax^2+bx+c>0(a,b,c\\",
       "length": 85,
       "sha256": "373a389aac1627b4da620d93da1487fd36a263c01ba3ee4126f10097c570abca"
@@ -133,6 +151,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "00e66854ddc46722ac3db985136265f4a24bcbbf0b45103d80cfea510e9217bf",
       "head": "ACD",
       "length": 3,
       "sha256": "00e66854ddc46722ac3db985136265f4a24bcbbf0b45103d80cfea510e9217bf"
@@ -141,12 +160,14 @@
     "options": 1,
     "question_type": "choice",
     "solution_text": {
+      "canonical_sha256": "ca6e09fde26376b946121d5b6306e44e69ee8888fc2e33bb51bf3803406a0f04",
       "head": "对A，由图知$M\\subseteqN$，故A正确；对B，由图",
       "length": 118,
       "sha256": "94af67c6dec8ccb46f8fa645f0c64ac4aeed1857f5e0f576de9f88ef10584448"
     },
     "source_order": 7,
     "stem_text": {
+      "canonical_sha256": "2477da34a7694a75e122f72b798c711b3451d27b10f3f1c1be47a82180d63e21",
       "head": "设全集为$U$，集合$M$，$N$如图所示，则（）",
       "length": 25,
       "sha256": "cf0d6febd0f0b760f4508ce6c8a0d1153d9f07ba3627c5f1585edf2682417f50"
@@ -155,6 +176,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "38164fbd17603d73f696b8b4d72664d735bb6a7c88577687fd2ae33fd6964153",
       "head": "AB",
       "length": 2,
       "sha256": "38164fbd17603d73f696b8b4d72664d735bb6a7c88577687fd2ae33fd6964153"
@@ -163,12 +185,14 @@
     "options": 1,
     "question_type": "choice",
     "solution_text": {
+      "canonical_sha256": "95b4f2f29f3951cbcc7c8b0ed53f2c1d2a544a496377766781a91efde1bacaf1",
       "head": "对于A项，$f(-1.8)=-1.8-[-1.8]=-1.8",
       "length": 291,
       "sha256": "d000825e855f53a754b6e555d361971f1d75a1f5b592b0bf4d8a98b867a677f7"
     },
     "source_order": 8,
     "stem_text": {
+      "canonical_sha256": "48640922da9831bc5af47f81d58cc8081bb5b9d98dccc95602fbab4cbb304674",
       "head": "符号$[x]$表示不超过$x$的最大整数，如$[3.14]=",
       "length": 74,
       "sha256": "f9d896033cf7c8a87622446ac57745f300e5258db4acd3916381d78370792c7f"
@@ -177,6 +201,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "fd964c366484391258305688fa4de7f321018bf89dfd9b470243c9f41612a714",
       "head": "$\\{-1,0,1\\}$",
       "length": 12,
       "sha256": "51f4a26689fad0996c523fc0e1ace4fbd3f8a2a56ba9f35d242f2cf0142e98ea"
@@ -185,12 +210,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "8c2d8c1a68cd9acbb31fc51e0babeba55b542d3b4935fe3c214f9c1b7a18b925",
       "head": "依题意，$B=\\{-1,0,1\\}$。因$x^2+x-6\\l",
       "length": 129,
       "sha256": "3e70edea17860faf08dea9d88eb59185d0d0bfb99494ae35e20b2cafe2dde9a6"
     },
     "source_order": 9,
     "stem_text": {
+      "canonical_sha256": "69677418e9023fd59c894215b91dc3fc72085863ac0bec680d2c3d9831ea1404",
       "head": "已知集合$A=\\{x|x^2+x-6\\le0\\}$，$B=\\",
       "length": 84,
       "sha256": "6d7542df2d1a82e16eae794a50515afff5cc1ffec6d630f6508c34a0e3637159"
@@ -199,6 +226,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "1b59983df7c75d8970ada61d9d493c4f45b9c3096ffb2158c276a6eb275258d3",
       "head": "$(-\\infty,-2]$和$[2,+\\infty)$$(",
       "length": 36,
       "sha256": "f13c753815e93ca3e7b10834e33a8cc23a8eb7cf9bef9b79d069c3deb0300d2b"
@@ -207,12 +235,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "2658025ddfad6876fe50b7483b416d9e020ee6b3ad42df3d0c86a98477d82059",
       "head": "解：由函数$f(x)=x\\cdot|x|-4x=\\begin",
       "length": 178,
       "sha256": "4fba1e19ed03b3a22b0021d25d401b1e988edc35928bd518feb5b823c0020515"
     },
     "source_order": 10,
     "stem_text": {
+      "canonical_sha256": "bb429559cde498622f311757dd874434b81edc8f411f61a4fc46415004fb4aca",
       "head": "已知函数$f(x)=x\\cdot|x|-4x$，则该函数的单",
       "length": 82,
       "sha256": "04ee0b37f49b1ea01bbfd7fa1a1f002f40b60088a31b86226b39e332af3e3847"
@@ -221,6 +251,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "3c586cd26324f67e40ddadf5a811702e5c157da11463873b87a6e803ce3adb94",
       "head": "(1)$f(x)=x-1$(2)减函数，证明如下：任取$x_",
       "length": 312,
       "sha256": "d4e6ef1f88e7f5274efb0794d9daca0b7b49aa974b339b78053b60e288b67181"
@@ -229,12 +260,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "88848f666e7b95f585275ca03570ba3e44e19e5e8852992cdbf09febac27e225",
       "head": "(1)设一次函数$f(x)=ax+b(a\\ne0)$，则$\\",
       "length": 219,
       "sha256": "dac949abb8557b0b9e42ea57b26ecc62a68eaaed895632d4047bb42bd2587083"
     },
     "source_order": 11,
     "stem_text": {
+      "canonical_sha256": "8f57d4c596d31cd1aefc449a1381c61bf2864d1f6a7de67e09a3b920a499b9ca",
       "head": "已知函数$f(x)$是一次函数，且满足$f(1)=0$，$f",
       "length": 121,
       "sha256": "36505a65718b76bf731cd9ff18841d1130535089d4b5efc17460719cccb10fde"
@@ -243,6 +276,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "9512067ff619e7261a9f2923c06047bae011cb2f9e4b81285320757d3be73f46",
       "head": "(1)$(-3,0]$(2)①$N=(-\\infty,a]\\",
       "length": 77,
       "sha256": "f6d582e2527659abf8c8d2e75f0fca954fcc06a670aca9fe1a75f24fc7409ff8"
@@ -251,12 +285,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "a03302cd2c838c403fdd31fc975b026c76448952b428876b5bd757b92c99761d",
       "head": "(1)由关于$x$的不等式$2kx^2+kx-\\frac{3",
       "length": 425,
       "sha256": "648956d0f7c5774816b76daaa3745c13ad1b3e13128ceacb6f0f976c93ee37ef"
     },
     "source_order": 12,
     "stem_text": {
+      "canonical_sha256": "423dc5b592c277eb5696c311517a417e804e7b9dad150ab9d9d06722221e5dd2",
       "head": "已知命题$p$：“关于$x$的不等式$2kx^2+kx-\\f",
       "length": 203,
       "sha256": "e5583cb2e3fbd61e738e31a09ebf5fa70d2f3470c8a6ee6e887410801a5ba3ed"
@@ -265,6 +301,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "97ad3ef1ff0dd4f1b90b49cb327802ae558d6430a6b90e1b18f480b38c449c12",
       "head": "(1)$W(x)=\\begin{cases}-10x^2+4",
       "length": 140,
       "sha256": "f9ddc4b4256f1d83ebf0fe59afa5f8bf8703118e3b87781c0214dc41a5b3c034"
@@ -273,12 +310,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "1241e6c5111fd15e0e74818b2801564b9e66d8901e952e4efcd447e31425da01",
       "head": "(1)解：由已知$W(x)=0.6\\times1000x-[",
       "length": 715,
       "sha256": "9b06e059b5f92544a70c1081569b56f7966cc8fd638552f0fd501b0806c57065"
     },
     "source_order": 13,
     "stem_text": {
+      "canonical_sha256": "7a5208a16d0506195cd7edc09bc22b7bbdd15c2d815904c19514499159700c38",
       "head": "今年，我国某企业为了进一步增加市场竞争力，计划采用新技术生产",
       "length": 302,
       "sha256": "5a5f1d576538864a08ca48f79d87a81281b6b97437223b92c82812c4ccb992c7"

@@ -1,6 +1,7 @@
 [
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -9,12 +10,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 1,
     "stem_text": {
+      "canonical_sha256": "9cf2b45dce14e9a36a9bdfe12a1c2be780adb1cd5500fec9618e0892f78de811",
       "head": "已知$M(2,3)$，$N(-3,5)$，则$\\overri",
       "length": 51,
       "sha256": "6348961f0ecf69838e37acc26ec87a2643e4e02a8b3d2dece1f9403929ea8351"
@@ -23,6 +26,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -31,12 +35,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 2,
     "stem_text": {
+      "canonical_sha256": "c878fd446f92df13aaff893148ff64e66917dc35e8e924d396538234faa40ece",
       "head": "若$\\vec{a}$与$\\vec{b}$是互为相反向量，则$",
       "length": 51,
       "sha256": "7bc246f65d8f3c2d964f2864fe3f861120a5f994261f0b8e90fe37400417a200"
@@ -45,6 +51,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -53,12 +60,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 3,
     "stem_text": {
+      "canonical_sha256": "b5ea6ceaf0a9a3aaeafad8302f419679151a2084a54fbf679e7d49059b60ce50",
       "head": "如果$|\\overrightarrow{AB}|=8,\\qu",
       "length": 92,
       "sha256": "702adb458cddd4fef33f321cef88382dc2d9f6afb1de8c04d4241822f6d3a00b"
@@ -67,6 +76,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -75,12 +85,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 4,
     "stem_text": {
+      "canonical_sha256": "8caa46ac7ae9e800781937fe01615252b3bf707b7f041757b92ef4074f66c675",
       "head": "已知$|\\overrightarrow{OA}|=|\\ove",
       "length": 123,
       "sha256": "4c7b44ed1a0926c298453a23e727d0ef1296134e2e7ffce83828f746a54c6342"
@@ -89,6 +101,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -97,12 +110,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 5,
     "stem_text": {
+      "canonical_sha256": "7809e3829f9c4b99a662fe098a330a7c32e663830a1e0347c75bfc005281b6d1",
       "head": "在菱形ABCD中，$\\angleDAB=60^{\\circ}",
       "length": 109,
       "sha256": "4225ab6071b76977cdc74d8abc619c338521beed2080a69a6953d41c5bc8ca60"
@@ -111,6 +126,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -119,12 +135,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 6,
     "stem_text": {
+      "canonical_sha256": "015dfce4b1a06799b046fce89dfc49ccf08aebdf767e532cbaa87fd76c7105b1",
       "head": "已知G是$\\triangleABC$的重心，则$\\overr",
       "length": 89,
       "sha256": "f1aa83f28f55ca6f8f3014da4be55b1544f4a6af1d3e316525701e7a70570e87"
@@ -133,6 +151,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -141,12 +160,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 7,
     "stem_text": {
+      "canonical_sha256": "0846d4a8959f831e37dd2ad85b06e6636211ae4e53d26476d8bbd9001c67f3fd",
       "head": "若非零向量$\\overrightarrow{a}$，$\\ov",
       "length": 187,
       "sha256": "ac16c676a61cb07e223fde2e2a1b4cabee0b0d395157e267cddff7851e35f672"
@@ -155,6 +176,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -163,12 +185,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 8,
     "stem_text": {
+      "canonical_sha256": "470aaf1e9c051a6f5fb848eac86f2d4ea4afd5ee54da4904cf6ec90e6fb6f998",
       "head": "若向量$\\vec{a}=(k,3)$,$\\vec{b}=(1",
       "length": 99,
       "sha256": "0591eeb0efd25b5bdf95f7fc86e6c3cca84facf76262b929d54ba60daec2b262"
@@ -177,6 +201,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -185,12 +210,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 9,
     "stem_text": {
+      "canonical_sha256": "f83b56429ddc214cd919f676c1ddfd709412669e1e946c18a3a31c8b62a949fb",
       "head": "小顾同学在用向量法研究解三角形面积问题时有如下研究成果：若$",
       "length": 204,
       "sha256": "de4a9e3557adf10db3dab419368e2774be585bb5d208799a6a1178f8055d60c5"
@@ -199,6 +226,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -207,12 +235,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 10,
     "stem_text": {
+      "canonical_sha256": "ba6d712a4142a793c11d9352f67289a4b755d57834852b4de0c9b2c9c457f266",
       "head": "已知$\\vec{a}$,$\\vec{b}$是平面内两个互相垂",
       "length": 112,
       "sha256": "769352d8f8b599b94a9d336347bdf6d6b12369ce77d00c3d8a277a48afe84fcb"
@@ -221,6 +251,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -229,12 +260,14 @@
     "options": 1,
     "question_type": "choice",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 11,
     "stem_text": {
+      "canonical_sha256": "93e8f1064999aeb21b4531aa25bb5d7454267016e66ae8ee33a0357eecc1284b",
       "head": "在$\\triangleABC$中，$\\overrightar",
       "length": 164,
       "sha256": "63c3366f58bcd6ebcad9c1eb671c18f7e79a96c5ebf7655e4f00329ee5bb778b"
@@ -243,6 +276,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -251,12 +285,14 @@
     "options": 1,
     "question_type": "choice",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 12,
     "stem_text": {
+      "canonical_sha256": "dc22d50c36ecf969858e5915c57538fcaa0849bbd966df04316414c76c420292",
       "head": "已知向量$\\vec{a}//\\vec{b}$，且$|\\vec",
       "length": 73,
       "sha256": "05d58f458ed73ccc2f680ace03bd478cb8501985b22617db72fd034d4865f031"
@@ -265,6 +301,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -273,12 +310,14 @@
     "options": 1,
     "question_type": "choice",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 13,
     "stem_text": {
+      "canonical_sha256": "1202ceec4cdbc404869f210cdbe4a2a4f608a669cb7aac4547a2410bf351b257",
       "head": "若O为$\\triangleABC$所在平面内任一点，且满足$",
       "length": 163,
       "sha256": "0806d06f92ad98d5d93d1b349ab79b7e7bdeef1127f16c07304a7c45587a4964"
@@ -287,6 +326,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -295,12 +335,14 @@
     "options": 1,
     "question_type": "choice",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 14,
     "stem_text": {
+      "canonical_sha256": "1d11e1187d42532eaf4e26da52b49508317a1e0ad296a5ec217c12ecf7d0536a",
       "head": "已知$\\vec{a}$,$\\vec{b}$是单位向量,$\\v",
       "length": 108,
       "sha256": "5cd953d5765b8f12b10eb7978719f6dc72c0ec990c75aab24c60a09ec3f70fc3"
@@ -309,6 +351,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -317,12 +360,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 15,
     "stem_text": {
+      "canonical_sha256": "8f68bafc76340144798864d9511992b4eb6678929f475265096ea73c2ea6e5e7",
       "head": "（本题8分）如图，已知向量$\\vec{a}$，$\\vec{b",
       "length": 150,
       "sha256": "896e99dd0dfc64712298cd4152bd1920725468632f6d4f0376881132d5efac31"
@@ -331,6 +376,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -339,12 +385,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 16,
     "stem_text": {
+      "canonical_sha256": "029970ed2bc955616e1961946fb8a4ffbf6456c089715db8760f4367edb0d2ba",
       "head": "（本题10分）已知向量$\\vec{a}$，$\\vec{b}$",
       "length": 108,
       "sha256": "d393f0de8a986370102d1ece9270ce782f4d577146b9ac4d8a48f82f2ac21104"
@@ -353,6 +401,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -361,12 +410,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 17,
     "stem_text": {
+      "canonical_sha256": "bc23be138d42a4a06ade5c35afc35564f164884f03bdba52d082c72de17ca74f",
       "head": "（本题满分12分）已知三个点$A(2,1)$，$B(3,2)",
       "length": 106,
       "sha256": "6b4a641308ba97e34542aab7f6c60bb57b28902ed00ee6729381318826abae69"
@@ -375,6 +426,7 @@
   },
   {
     "answer_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
@@ -383,12 +435,14 @@
     "options": 0,
     "question_type": "subjective",
     "solution_text": {
+      "canonical_sha256": "",
       "head": "",
       "length": 0,
       "sha256": ""
     },
     "source_order": 18,
     "stem_text": {
+      "canonical_sha256": "848548b9ba6221dfb708d07a2bd6dfeb071250fa24b935528d6137e7694bd555",
       "head": "（本题满分14分）在如图所示的平面直角坐标系中，已知点$A(",
       "length": 362,
       "sha256": "7d85111cce2b86c62ff51c9a06a7f0112720b0e9e0b0d4c0e6bd50c2b209d21a"

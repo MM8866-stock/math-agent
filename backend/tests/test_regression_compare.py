@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.services.imports.regression_compare import capture, compare, dumps, summarize
+from app.services.imports.regression_compare import canonical, capture, compare, dumps, summarize
 
 SAMPLES = Path(__file__).parent / "regression_samples"
 REPO = Path(__file__).resolve().parents[2]
@@ -23,7 +23,7 @@ def test_summary_ignores_whitespace_and_keeps_only_a_digest_not_the_text():
     first = summarize(row(1, stem_text="已知 x = 1，\n求值"))
     second = summarize(row(1, stem_text="已知x=1，求值"))
     assert first["stem_text"] == second["stem_text"]
-    assert set(first["stem_text"]) == {"length", "head", "sha256"}
+    assert set(first["stem_text"]) == {"length", "head", "sha256", "canonical_sha256"}
     assert "求值" in first["stem_text"]["head"] and len(first["stem_text"]["head"]) <= 30
 
 
@@ -50,6 +50,44 @@ def test_missing_and_extra_questions_are_regressions():
 def test_structural_loss_is_a_regression(override, expected):
     result = compare(capture([row(1)]), [row(1, **override)])
     assert not result.passed and any(expected in item for item in result.regressions)
+
+
+@pytest.mark.parametrize("before, after", [
+    (r"求 $\left(x+1\right)$ 的值。", r"求 $(x + 1)$ 的值."),
+    (r"已知 $a\geq 1$，$b\neq 0$", r"已知 $a\ge 1$，$b\ne 0$"),
+    (r"解得 x=______", r"解得 x=$\underline{\qquad\qquad}$"),
+    (r"$x\,y$", r"$x y$"),
+])
+def test_layout_only_differences_share_a_canonical_form(before, after):
+    assert canonical(before) == canonical(after)
+
+
+@pytest.mark.parametrize("before, after", [
+    (r"$\mathbf{R}$", r"$\mathbb{R}$"),
+    (r"$x\ge 0$", r"$x\le 0$"),
+    ("x=1", "x=2"),
+])
+def test_content_differences_survive_canonicalization(before, after):
+    assert canonical(before) != canonical(after)
+
+
+def test_layout_only_difference_is_counted_separately_and_content_difference_is_reported():
+    gold = capture([row(1), row(2, stem_text=r"求 $\left(x\right)$ 的值"), row(3)])
+    result = compare(gold, [
+        row(1),
+        row(2, stem_text=r"求 $(x)$ 的值"),
+        row(3, stem_text="已知 x=9，求值"),
+    ])
+    assert result.passed and (result.identical, result.format_only) == (1, 1)
+    assert len(result.changes) == 1 and "第 3 题" in result.changes[0]
+
+
+def test_old_gold_without_canonical_digest_does_not_loosen_the_comparison():
+    gold = capture([row(1, stem_text=r"求 $\left(x\right)$ 的值")])
+    for field in ("stem_text", "answer_text", "solution_text"):
+        del gold[0][field]["canonical_sha256"]
+    result = compare(gold, [row(1, stem_text=r"求 $(x)$ 的值")])
+    assert len(result.changes) == 1 and result.format_only == 0
 
 
 def test_changed_text_is_reported_but_does_not_fail_the_comparison():
