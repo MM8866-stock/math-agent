@@ -100,4 +100,14 @@ describe('question data tables', () => {
     expect(mdTableEl.querySelector('td i')?.textContent).toBe('Note')
     expect(mdTableEl.querySelector('td u')?.textContent).toBe('key')
   })
+
+  it('wraps long or multi-line cells while keeping short data cells on one line', () => {
+    const long = 'Realizing the importance of having fun with writing, and exploring essential elements'
+    const { container } = render(<QuestionContent text={`<table><tr><td>x</td><td>${long}</td><td>A<br>B</td></tr></table>`} />)
+    const [short, prose, lines] = Array.from(container.querySelectorAll('td'))
+    expect(short.className).toContain('whitespace-nowrap')
+    expect(prose.className).toContain('whitespace-pre-wrap')
+    expect(prose.className).not.toContain('whitespace-nowrap')
+    expect(lines.className).toContain('whitespace-pre-wrap')
+  })
 })

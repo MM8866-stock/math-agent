@@ -19,6 +19,14 @@ const clientSnapshot = () => true
 const serverSnapshot = () => false
 
 
+/** 短数据单元格保持单行便于对齐；成段文字或含换行的单元格换行左对齐，避免整表横向滚动才能读完。 */
+const LONG_CELL_CHARS = 40
+
+function tableCellLayout(text: string, cellIndex: number): string {
+  if (text.length > LONG_CELL_CHARS || text.includes('\n')) return 'whitespace-pre-wrap min-w-56 max-w-md text-left'
+  return `whitespace-nowrap ${cellIndex === 0 ? 'text-left' : 'text-center'}`
+}
+
 /** 渲染题干内容：客户端就绪后解析数据表格，并把公式交给 KaTeX 渲染。 */
 export const QuestionContent = memo(function QuestionContent({
   text,
@@ -47,7 +55,7 @@ export const QuestionContent = memo(function QuestionContent({
                 {row.map((cell, cellIndex) => {
                   const Cell = cell.header ? 'th' : 'td'
                   return (
-                    <Cell key={cellIndex} colSpan={cell.colSpan} rowSpan={cell.rowSpan} className={`border border-slate-200 px-3 py-2 align-middle whitespace-nowrap ${cell.header ? 'bg-slate-50 font-semibold' : 'font-normal'} ${cellIndex === 0 ? 'text-left' : 'text-center'}`}>
+                    <Cell key={cellIndex} colSpan={cell.colSpan} rowSpan={cell.rowSpan} className={`border border-slate-200 px-3 py-2 align-middle ${tableCellLayout(cell.text, cellIndex)} ${cell.header ? 'bg-slate-50 font-semibold' : 'font-normal'}`}>
                       {renderMath(cell.text, legacySourceArcs, legacySourceSqrtFraction)}
                     </Cell>
                   )
