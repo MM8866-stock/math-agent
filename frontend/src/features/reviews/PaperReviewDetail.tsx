@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Pagination } from '@/components/Pagination'
 import { QuestionContent } from '@/components/QuestionContent'
-import { listPaperCandidates, type PaperCandidateDto, type PaperCandidateFilter, type PaperReviewSummaryDto } from '@/lib/api/paper-reviews'
+import { finalizePaperPartial, listPaperCandidates, type PaperCandidateDto, type PaperCandidateFilter, type PaperReviewSummaryDto } from '@/lib/api/paper-reviews'
 import { replaceQueryParams } from '@/lib/browser-url'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { PaperReviewProblem, paperReviewError } from './paperReviewErrors'
@@ -48,6 +48,8 @@ export function PaperReviewDetail({ paperId, listHref = '/reviews' }: { paperId:
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [confirmPartial, setConfirmPartial] = useState(false)
+  const [partialBusy, setPartialBusy] = useState(false)
   const controller = useRef<AbortController | null>(null)
 
   const load = useCallback(async (status: PaperCandidateFilter, nextPage: number, silent = false) => {
@@ -89,6 +91,27 @@ export function PaperReviewDetail({ paperId, listHref = '/reviews' }: { paperId:
   )
   usePolling(shouldPoll, () => load(filter, page, true), { intervalMs: 5000 })
 
+  const registerPartial = async () => {
+    setPartialBusy(true)
+    setError(null)
+    try {
+      const result = await finalizePaperPartial(paperId)
+      if (result.status === 'awaiting') {
+        setError('目前没有已通过且凭证有效的题可登记。')
+      } else {
+        setNotice(result.held_count > 0
+          ? `已登记 ${result.published_count} 题；另有 ${result.held_count} 题待审核，通过后会自动补入。`
+          : `已登记 ${result.published_count} 题，本卷已全部登记。`)
+        setRevision((value) => value + 1)
+      }
+    } catch (cause) {
+      setError(paperReviewError(cause))
+    } finally {
+      setConfirmPartial(false)
+      setPartialBusy(false)
+    }
+  }
+
   const returnToPaper = useCallback(() => { setSelected(null); setRevision((value) => value + 1) }, [])
   const changeFilter = (nextFilter: PaperCandidateFilter) => {
     setFilter(nextFilter)
@@ -121,6 +144,9 @@ export function PaperReviewDetail({ paperId, listHref = '/reviews' }: { paperId:
     return null
   }
   const approvalPercent = paperSummary ? paperApprovalPercent(paperSummary) : null
+  const approvedTotal = paperSummary ? paperSummary.approved_count + (paperSummary.manual_approved_count ?? 0) : 0
+  const unresolvedTotal = paperSummary ? paperSummary.pending_count + paperSummary.rejected_count : 0
+  const canRegisterPartial = approvedTotal > 0 && unresolvedTotal > 0
 
   return <main className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
     <header className="flex flex-wrap items-start justify-between gap-4">
@@ -152,6 +178,19 @@ export function PaperReviewDetail({ paperId, listHref = '/reviews' }: { paperId:
         <Link href="/papers" className="rounded-xl bg-slate-950 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800">前往试卷库</Link>
       </div>
     </header>
+    {canRegisterPartial ? (
+      <section aria-label="部分登记" className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-700">
+        <p>还有 {unresolvedTotal} 题未审完。可以先登记已通过的 {approvedTotal} 题，其余题通过后会自动按原题序补入。仅组卷网试卷支持。</p>
+        {confirmPartial ? (
+          <div className="mt-3 flex gap-2">
+            <button type="button" disabled={partialBusy} onClick={() => void registerPartial()} className="rounded-lg bg-indigo-600 px-3 py-2 font-medium text-white hover:bg-indigo-700 disabled:opacity-50">确认登记已通过的题</button>
+            <button type="button" disabled={partialBusy} onClick={() => setConfirmPartial(false)} className="rounded-lg border border-slate-300 px-3 py-2 disabled:opacity-50">取消</button>
+          </div>
+        ) : (
+          <button type="button" onClick={() => setConfirmPartial(true)} className="mt-3 rounded-lg border border-slate-300 bg-white px-3 py-2 font-medium hover:bg-slate-50">先登记已通过的题</button>
+        )}
+      </section>
+    ) : null}
     {notice ? <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">{notice}</p> : null}
     {error ? <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-800">{error}</p> : null}
     <div className="flex flex-wrap items-center justify-between gap-3">

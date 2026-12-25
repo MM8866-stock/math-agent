@@ -97,3 +97,17 @@ export async function reparseCandidate(candidateId: string, payload: ReviewActio
   const { data } = await api.post<CandidateDto>(`/question-candidates/${encodeURIComponent(candidateId)}/reparse`, payload)
   return data
 }
+
+export interface PartialFinalizeDto {
+  status: string
+  partial: boolean
+  published_count: number
+  held_count: number
+  rejected_count: number
+}
+
+/** 先登记已通过的题，其余待审题通过后由服务端按原题序自动补入；仅组卷网试卷。 */
+export async function finalizePaperPartial(paperId: string) {
+  const { data } = await api.post<PartialFinalizeDto>(`/reviews/papers/${encodeURIComponent(paperId)}/finalize-partial`)
+  return data
+}
