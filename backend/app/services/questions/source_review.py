@@ -97,6 +97,19 @@ def is_mineru_region_candidate(candidate: object) -> bool:
     return "recognition_review" in evidence or evidence.get("pipeline_version") in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION} or evidence.get("review_policy") == REVIEW_POLICY
 
 
+def assert_registered_content_editable(db: Session, candidate) -> None:
+    """已登记的原卷题在题库中修改：审核页改过后与正式题不一致，定稿无法再通过。
+
+    解析回填会把已登记题退回待审、通过时同步正式题，旧式候选通过时直接覆盖正式题，两者保留修改入口。
+    """
+    if not is_mineru_region_candidate(candidate) or isinstance(
+        (candidate.split_evidence or {}).get("zjw_solution_backfill"), dict
+    ):
+        return
+    if db.scalar(select(PaperQuestion.id).where(PaperQuestion.candidate_id == candidate.id).limit(1)) is not None:
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "本题已登记为正式题，请到题库中修改")
+
+
 def private_review_candidate(candidate: object, job: object) -> bool:
     """判断候选题是否属于需授权才能查看的未发布材料。"""
     stage_inputs = getattr(job, "stage_inputs", None)
@@ -1708,6 +1721,7 @@ def supplement_candidate_figure(
         assert_mineru_actor(db, job, identity)
     if getattr(job, "cancel_requested", False) or getattr(job, "status", None) == ImportJobStatus.cancelled:
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Import job is no longer reviewable")
+    assert_registered_content_editable(db, candidate)
     bundle = load_current_bundle(db, job, candidate, expected_hash=bundle_hash)
     if bundle.get("source_type") == "zjw_question":
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "逐题来源没有 PDF 坐标，请使用已有来源配图")

@@ -11,13 +11,14 @@ import pytest
 from sqlalchemy import select
 
 from app.api.dependencies import Identity, UserRole
-from app.models import ImportBatch, ImportJob, PaperQuestion, QuestionCandidate
+from app.models import CandidateStatus, ImportBatch, ImportJob, PaperQuestion, QuestionCandidate
+from app.utils.errors import BusinessError
 from app.services.imports import ai_review
 from app.services.imports.ai_review_recovery import can_retry_candidate_ai_review, retry_candidate_ai_review
 from app.services.imports.batches import batch_manifest
 from app.services.questions.paper_review import count_actionable_review_papers, finalize_paper_partial
 from app.services.questions.regeneration import queue_regeneration, run_regeneration
-from app.services.questions.review import approve_candidate, candidate_for_mutation, reject_candidate
+from app.services.questions.review import approve_candidate, candidate_for_mutation, reject_candidate, update_candidate
 from tests.conftest import TestSessionLocal, USER_ID
 from tests.test_ai_review_zjw_flow import _embed_and_route, _zjw_v7_response
 from tests.test_zjw_reference_review import _extract, _verified as _legacy_verified, frozen as base_frozen  # noqa: F401
@@ -75,6 +76,37 @@ async def _register_partially(job):
         result = await finalize_paper_partial(session, ADMIN, job.paper_id)
         await session.commit()
     return result
+
+
+def test_registered_question_is_edited_in_the_bank_unless_solution_backfill(db, frozen, monkeypatch):
+    job, (c1, c2, c3) = _import_with_timeout(db, monkeypatch, frozen, 3, 2)
+
+    async def edit(candidate_id, text):
+        async with TestSessionLocal() as session:
+            candidate = await candidate_for_mutation(session, candidate_id, ADMIN)
+            evidence = candidate.split_evidence
+            await update_candidate(
+                session, candidate=candidate, values={"stem_text": text}, identity=ADMIN,
+                bundle_hash=evidence["bundle_hash"], content_hash=evidence["content_hash"],
+            )
+            await session.commit()
+
+    async def run():
+        await _register_partially(job)
+        with pytest.raises(BusinessError, match="请到题库中修改"):
+            await edit(c1.id, "已登记题的新题干")
+        await edit(c3.id, "遗留题补录的题干")
+        async with TestSessionLocal() as session:
+            backfilled = await session.get(QuestionCandidate, c2.id)
+            backfilled.split_evidence = {**backfilled.split_evidence, "zjw_solution_backfill": {}}
+            await session.commit()
+        await edit(c2.id, "回填复审时修订的题干")
+
+    asyncio.run(run())
+    db.expire_all()
+    assert db.get(QuestionCandidate, c1.id).status is CandidateStatus.approved
+    assert db.get(QuestionCandidate, c2.id).stem_text == "回填复审时修订的题干"
+    assert db.get(QuestionCandidate, c3.id).stem_text == "遗留题补录的题干"
 
 
 def test_held_question_stays_unfinished_and_can_be_rereviewed_into_the_paper(db, frozen, monkeypatch):

@@ -249,6 +249,10 @@ class _FakeDB:
     def __init__(self):
         self.statements = []
 
+    async def run_sync(self, function):
+        """同步段只查原卷题登记关系；假会话中的候选均未登记。"""
+        return function(SimpleNamespace(scalar=lambda _statement: None))
+
     async def execute(self, statement):
         """记录传入的语句。"""
         self.statements.append(statement)

@@ -57,6 +57,7 @@ from app.services.questions.source_review import (
     private_review_candidate,
     refresh_routing_counts,
     remember_human_decision,
+    assert_registered_content_editable,
     require_written_kind,
     reviewable_job_clause,
     revoke_content_approval,
@@ -221,6 +222,8 @@ async def update_candidate(
 ) -> tuple[QuestionCandidate, bool]:
     """更新候选题字段（含配图校验）并记录审核审计，返回是否影响向量内容。"""
     locked = await _authorize_candidate_write(db, candidate, identity)
+    if is_mineru_region_candidate(candidate):
+        await db.run_sync(lambda sync: assert_registered_content_editable(sync, candidate))
     if (candidate.split_evidence or {}).get("source_type") == "pdf_manual":
         if locked is None:
             # Public service calls must acquire the same job -> paper -> candidate
