@@ -297,7 +297,6 @@ def test_assemble_cloze_matches_group_format():
             "english_question_kind": "cloze",
             "blocks": block_labels,
             "figures": [],
-            "image_text": [],
             "problems": [],
         },
         blocks,
@@ -322,7 +321,6 @@ def test_assemble_cloze_matches_group_format():
             "english_question_kind": "cloze",
             "blocks": block_labels,
             "figures": [],
-            "image_text": [],
             "problems": [],
         }, source_order=1, edition="student",
     )
@@ -366,7 +364,6 @@ def test_assemble_reading_inlines_option_figures():
             {"figure_id": "q0018-f0004", "placement": "option", "item_no": 62, "option_label": "C"},
             {"figure_id": "q0018-f0005", "placement": "option", "item_no": 62, "option_label": "D"},
         ],
-        "image_text": [],
         "problems": [],
     }
     bundle = _bundle("q0018", "62", assets=assets)
@@ -425,7 +422,6 @@ def test_unlabeled_or_duplicate_block_goes_manual():
                 "english_question_kind": "summary_writing",
                 "blocks": payload_blocks,
                 "figures": [],
-                "image_text": [],
                 "problems": [],
             }
 
@@ -520,34 +516,30 @@ def test_option_order_follows_labels_not_columns():
     ]
 
 
-def test_image_text_follows_its_figure():
+def test_image_is_shown_and_model_transcription_is_rejected():
     assets = [{"figure_id": "q0026-f0001", "source_part_id": "stem", "kind": "content_asset"}]
     blocks = [
         Block("b0001", "p", "Directions: Write an essay based on the poster below."),
         Block("b0002", "img", "", None, None, "q0026-f0001"),
         Block("b0003", "p", "Write 120-150 words."),
     ]
-    labels = parse_labels(
-        {
-            "schema_version": LABELS_SCHEMA_VERSION,
-            "english_question_kind": "guided_writing",
-            "blocks": [
-                {"block_id": "b0001", "field": "directions"},
-                {"block_id": "b0003", "field": "directions"},
-            ],
-            "figures": [{"figure_id": "q0026-f0001", "placement": "directions"}],
-            "image_text": [
-                {"figure_id": "q0026-f0001", "text": "Poster Title: Green Campus Week\nDate: May 10"}
-            ],
-        },
-        blocks,
-        assets,
+    raw = {
+        "schema_version": LABELS_SCHEMA_VERSION,
+        "english_question_kind": "guided_writing",
+        "blocks": [
+            {"block_id": "b0001", "field": "directions"},
+            {"block_id": "b0003", "field": "directions"},
+        ],
+        "figures": [{"figure_id": "q0026-f0001", "placement": "directions"}],
+    }
+    stem = assemble(blocks, parse_labels(raw, blocks, assets))["stem_markdown"]
+    assert stem == (
+        "Directions: Write an essay based on the poster below.\n\n![](q0026-f0001)\n\nWrite 120-150 words."
     )
-    assembled = assemble(blocks, labels)
-    expected_chunk = "![](q0026-f0001)\nPoster Title: Green Campus Week\nDate: May 10"
-    assert expected_chunk in assembled["stem_markdown"]
-    assert assembled["stem_markdown"].index("Directions:") < assembled["stem_markdown"].index(expected_chunk)
-    assert assembled["stem_markdown"].index(expected_chunk) < assembled["stem_markdown"].index("Write 120-150 words.")
+    with pytest.raises(ImportStageError):
+        parse_labels(
+            {**raw, "image_text": [{"figure_id": "q0026-f0001", "text": "Green Campus Week"}]}, blocks, assets,
+        )
 
 
 def test_vocabulary_bank_and_single_choice_full_validation():
@@ -665,7 +657,6 @@ def test_concurrent_pipeline_uses_html_route_and_disables_format_retry(monkeypat
                             "english_question_kind": "translation",
                             "blocks": [{"block_id": "b0001", "field": "passage"}],
                             "figures": [],
-                            "image_text": [],
                             "problems": [],
                         },
                     },
@@ -881,7 +872,7 @@ def test_excluding_a_block_with_words_goes_manual():
         Block(block_id="b0003", kind="p", text="____________"),
     ]
     raw = {
-        "schema_version": "zjw-english-html-labels-v1", "english_question_kind": "summary_writing",
+        "schema_version": LABELS_SCHEMA_VERSION, "english_question_kind": "summary_writing",
         "blocks": [
             {"block_id": "b0001", "field": "excluded", "reason": "标题"},
             {"block_id": "b0002", "field": "passage"},
@@ -893,3 +884,81 @@ def test_excluding_a_block_with_words_goes_manual():
     assert caught.value.code == "ZJW_HTML_LABELS_INVALID" and "b0001" in caught.value.safe_message
     raw["blocks"][0] = {"block_id": "b0001", "field": "passage"}
     assert assemble(blocks, parse_labels(raw, blocks, []))["stem_markdown"] == "Fiction Reading\n\nSummarize the passage."
+
+
+def test_inline_tags_do_not_make_an_answer_line_count_as_text():
+    blocks = [Block("b0001", "p", "Summarize the passage."), Block("b0002", "p", "<i>____________</i>")]
+    raw = {
+        "schema_version": LABELS_SCHEMA_VERSION, "english_question_kind": "summary_writing",
+        "blocks": [
+            {"block_id": "b0001", "field": "passage"},
+            {"block_id": "b0002", "field": "excluded", "reason": "作答横线"},
+        ],
+    }
+    assert assemble(blocks, parse_labels(raw, blocks, []))["stem_markdown"] == "Summarize the passage."
+
+
+def test_option_letter_and_caption_split_by_picture_merge_only_within_one_cell():
+    assets = [{"figure_id": f"q0011-f{i:04d}", "source_part_id": "stem", "kind": "content_asset"} for i in (1, 2)]
+    blocks = [Block("b0001", "p", "A governess story."), Block("b0002", "p", "40. Which picture fits?")]
+    labels = [
+        {"block_id": "b0001", "field": "passage"},
+        {"block_id": "b0002", "field": "item_stem", "item_no": 40},
+    ]
+    for col, letter in enumerate("AB"):
+        base = 3 + col * 3
+        blocks += [
+            Block(f"b{base:04d}", "cell", f"{letter}．", 0, col, table_id=1),
+            Block(f"b{base + 1:04d}", "img", "", 0, col, f"q0011-f{col + 1:04d}", table_id=1),
+            Block(f"b{base + 2:04d}", "cell", f"caption {letter}", 0, col, table_id=1),
+        ]
+        labels += [
+            {"block_id": f"b{n:04d}", "field": "option", "item_no": 40, "option_label": letter}
+            for n in (base, base + 2)
+        ]
+    raw = {
+        "schema_version": LABELS_SCHEMA_VERSION, "english_question_kind": "reading_comprehension",
+        "blocks": labels,
+        "figures": [
+            {"figure_id": f"q0011-f{i:04d}", "placement": "option", "item_no": 40, "option_label": letter}
+            for i, letter in ((1, "A"), (2, "B"))
+        ],
+    }
+    stem = assemble(blocks, parse_labels(raw, blocks, assets))["stem_markdown"]
+    assert "A. caption A ![](q0011-f0001)\nB. caption B ![](q0011-f0002)" in stem
+
+    blocks[4] = Block("b0005", "cell", "caption A", 1, 0, table_id=1)
+    with pytest.raises(ImportStageError) as caught:
+        assemble(blocks, parse_labels(raw, blocks, assets))
+    assert "被重复标注" in caught.value.safe_message
+
+
+def test_repeated_picture_is_registered_at_every_occurrence_for_the_html_route():
+    import fitz
+
+    picture = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 4, 4), False).tobytes("png")
+    src = "https://img.xkw.com/dksih/logo.png"
+    question = {
+        "question_key": "q0005", "source_order": 1, "question_no": "41", "detail_url": None, "content_hash": "0" * 64,
+        "content_html": f'<p>41.</p><img src="{src}"/><p>42.</p><img src="{src}"/>',
+    }
+
+    def material(per_occurrence):
+        return question_llm._prepare_question_material(
+            question, edition="student", jar=None, fetcher=None, cancel_requested=lambda: False,
+            image_cache={src: picture}, per_occurrence_figures=per_occurrence,
+        )
+
+    assert [a["figure_id"] for a in material(False)["assets"]] == ["q0005-f0001"]
+    each = material(True)
+    assert [a["figure_id"] for a in each["assets"]] == ["q0005-f0001", "q0005-f0002"]
+    blocks = extract_blocks(each["localized_html"], each["assets"])
+    assert [b.figure_id for b in blocks if b.kind == "img"] == ["q0005-f0001", "q0005-f0002"]
+
+
+def test_decimal_resize_width_is_rounded_before_download():
+    from app.services.zjw.question_fetch import _integer_resize_width
+
+    url = "https://img.xkw.com/a/b.png?resizew=96.998"
+    assert _integer_resize_width(url) == "https://img.xkw.com/a/b.png?resizew=97"
+    assert _integer_resize_width(url.replace("96.998", "120")) == url.replace("96.998", "120")

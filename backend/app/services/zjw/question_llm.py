@@ -838,6 +838,7 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
                 renderer=active_renderer,
                 cancel_requested=lambda: _cancel_requested(db, job_id),
                 image_cache=image_cache,
+                per_occurrence_figures=is_zjw_english_html_route(frozen_inputs),
             )
             job = _locked(db, job_id, token)
             if job.stage_inputs != frozen_inputs:
@@ -963,7 +964,10 @@ def _detail_url(node, source_url: str) -> str | None:
     return absolute
 
 
-def _prepare_question(question, *, edition, jar, fetcher, renderer, cancel_requested, image_cache: dict[str, bytes] | None = None) -> dict:
+def _prepare_question(
+    question, *, edition, jar, fetcher, renderer, cancel_requested, image_cache: dict[str, bytes] | None = None,
+    per_occurrence_figures: bool = False,
+) -> dict:
     material = _prepare_question_material(
         question,
         edition=edition,
@@ -971,6 +975,7 @@ def _prepare_question(question, *, edition, jar, fetcher, renderer, cancel_reque
         fetcher=fetcher,
         cancel_requested=cancel_requested,
         image_cache=image_cache,
+        per_occurrence_figures=per_occurrence_figures,
     )
     stem_png = renderer(material["document"], cancel_requested=cancel_requested)
     return _finalize_prepared(question, material, stem_png)
@@ -984,8 +989,12 @@ def _prepare_question_material(
     fetcher,
     cancel_requested,
     image_cache: dict[str, bytes] | None = None,
+    per_occurrence_figures: bool = False,
 ) -> dict:
-    """仅在主线程抓取并内联素材；渲染可在整批素材就位后统一执行。"""
+    """仅在主线程抓取并内联素材；渲染可在整批素材就位后统一执行。
+
+    per_occurrence_figures：同一图片在题中多处出现时逐处登记，供结构标注分别指定去向。
+    """
     sanitized = sanitize_html_fragment(question["content_html"], base_url="https://zujuan.xkw.com/")
     if "data-zjw-missing-asset" in sanitized.html:
         raise ImportStageError("ZJW_ASSET_UNAVAILABLE", "题目包含无法安全获取的图片", retryable=False)
@@ -1026,8 +1035,11 @@ def _prepare_question_material(
         node["src"] = "data:image/png;base64," + _b64(image)
         kind = source_image_kind(source)
         duplicate = next((item for item in assets if item["sha256"] == digest), None)
-        if duplicate is None:
-            assets.append({"figure_id": f"{question['question_key']}-f{index:04d}", "source_part_id": "stem", "sha256": digest, "image": image, "kind": kind})
+        if duplicate is None or (per_occurrence_figures and kind != "formula_asset"):
+            figure_id = f"{question['question_key']}-f{index:04d}"
+            if per_occurrence_figures:
+                node["data-figure-id"] = figure_id
+            assets.append({"figure_id": figure_id, "source_part_id": "stem", "sha256": digest, "image": image, "kind": kind})
         elif kind != "formula_asset":
             duplicate["kind"] = kind  # 相同字节若来源语义冲突，保守交给视觉判别。
     html = str(localized)
@@ -2041,6 +2053,7 @@ def _run_concurrent_pipeline(
                             fetcher=source,
                             cancel_requested=lambda: _cancel_requested(db, job_id),
                             image_cache=image_cache,
+                            per_occurrence_figures=is_html_route,
                         )
                         batch_questions.append(question)
                         batch_materials.append(material)

@@ -76,6 +76,9 @@ _FETCH_TIMEOUT_SECONDS = 50.0
 _CHALLENGE_RETRY_INTERVAL_SECONDS = MIN_CHALLENGE_RETRY_INTERVAL_SECONDS
 
 
+_DECIMAL_RESIZE_WIDTH = re.compile(r"([?&]resizew=)([0-9]+\.[0-9]+)")
+
+
 @dataclass(frozen=True)
 class _HttpResponse:
     """内部受限响应载体；正文与 Set-Cookie 不参与 repr，防止日志意外泄露。"""
@@ -1466,11 +1469,16 @@ async def fetch_html(url, *, cookie_header: str | None = None, transport=None, r
     return await QuestionFetcher(transport=transport, resolver=resolver)._html(url, cookie_header, paper=True)
 
 
+def _integer_resize_width(url: str) -> str:
+    """组卷网网页会给出小数缩放宽度（resizew=96.998…），图片服务器对此返回 400。"""
+    return _DECIMAL_RESIZE_WIDTH.sub(lambda m: f"{m[1]}{max(1, round(float(m[2])))}", url)
+
+
 async def fetch_image(url, *, cookie_header: _CookieHeader = None, transport=None, resolver=None,
                       deadline=None, cancel_requested=None):
     """抓取图片字节并校验响应类型确实是图片。"""
     body, content_type, status = await _request(
-        url, cookie_header=cookie_header, kind="image", transport=transport, resolver=resolver,
+        _integer_resize_width(url), cookie_header=cookie_header, kind="image", transport=transport, resolver=resolver,
         deadline=deadline, cancel_requested=cancel_requested,
     )
     if not content_type.startswith("image/"):
