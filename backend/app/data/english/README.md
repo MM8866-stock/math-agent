@@ -78,4 +78,4 @@ Wiktionary 使用 [kaikki.org 英语分词性导出](https://kaikki.org/dictiona
 
 ## 6. 逐词复判覆盖与词形修正
 
-`.runtime/english-family-audit/reviewed_families.csv` 是 AI 逐词复判结果，`reviewed=1` 的行编译为 `reviewed_families.json.gz`，运行时优先于通用词典规则。该复判尚未经教师复核，仅用于本项目内部审计和统计。`lemma_fixes.csv` 与 D01 分类共同生成 `english_audit_lemma_fixes.json.gz`，排除明确标记为“拼写错误”及非纯字母目标，其余词形修正用于分析层原形校正。审计表不随编译结果对外分发，更新后需重新运行 `scripts/compile_english_family_audit.py`。
+`reviewed_families.json.gz`（原形 → 词头）和 `english_audit_lemma_fixes.json.gz`（错误原形 → 正确写法）由 `scripts/compile_english_family_audit.py` 从本机 `.runtime/english-family-audit/` 的 `reviewed_families.csv`、`lemma_fixes.csv` 编译。判断均由 AI 完成，未经教师复核。`out/D01.csv` 中标为“拼写错误”的原卷错字不作原形订正。修改审计表后重新编译、重建排行投影并重启应用；改动原形订正还需递增分析版本并回填。回填后用 `scripts/validate_english_family_audit.py` 只读验收。

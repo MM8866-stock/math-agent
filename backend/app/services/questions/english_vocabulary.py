@@ -24,10 +24,10 @@ from app.services.subjects import is_english_subject
 
 if TYPE_CHECKING:
     from spacy.language import Language
-    from spacy.tokens import Token
+    from spacy.tokens import Doc, Token
 
 # 清洗规则、题面角色划分、词性过滤、显式修正表或固定搭配规则变化时必须递增，驱动幂等重算。
-ANALYZER_VERSION = 10
+ANALYZER_VERSION = 11
 
 SegmentRole = Literal[
     "passage",
@@ -65,6 +65,11 @@ LEMMA_OVERRIDES: dict[tuple[str, str], str] = {
     ("NOUN", "clothes"): "clothes",
     # 高中英语词表与现代英语以 data 为独立名词词条，避免归入罕见单数 datum。
     ("NOUN", "data"): "data",
+    # spaCy 把 singing / swinging 还原成 singe（烧焦）/ swinge，二者的现在分词实际写作 -eing。
+    ("VERB", "singing"): "sing",
+    ("VERB", "swinging"): "swing",
+    ("VERB", "fling"): "fling",
+    ("NOUN", "fling"): "fling",
     # 以 -ics 结尾的学科/不可数名词并非形容词词根的复数。
     ("NOUN", "physics"): "physics",
     ("NOUN", "mathematics"): "mathematics",
@@ -245,6 +250,7 @@ _PTB_TO_UPOS: dict[str, str] = {
     "TO": "PART",
     "UH": "INTJ",
 }
+_HYPHEN_PARTICLES = frozenset({"by", "in", "law", "off", "on", "out", "up"})
 _UPOS_TO_WN_KEY: dict[str, str] = {
     "NOUN": "noun",
     "VERB": "verb",
@@ -358,6 +364,7 @@ def _recover_titlecase_single_option(
 
     lower_word = raw_word.lower()
     lower_doc = nlp(lower_word)
+    _merge_hyphen_tokens(lower_doc)
     if len(lower_doc) != 1:
         _ISOLATED_TITLE_OPTION_CACHE[raw_word] = None
         return None
@@ -923,7 +930,7 @@ def _clean_role_block_to_prepared_segments(
     text, spans = _apply_regex_tracked(text, spans, _PARA_REF_RE, " ")
     text, spans = _apply_regex_tracked(text, spans, _CJK_PAREN_RE, " ")
     text, spans = _apply_regex_tracked(text, spans, _BLANK_MARKER_RE, " ")
-    text, spans = _apply_regex_tracked(text, spans, _CIRCLED_NUMBER_RE, "")
+    text, spans = _apply_regex_tracked(text, spans, _CIRCLED_NUMBER_RE, " ")
     text, spans = _apply_regex_tracked(text, spans, re.compile("\u3000"), " ")
     text, spans = _apply_regex_tracked(text, spans, _CJK_CHARS_RE, " ")
     text, spans = _apply_regex_tracked(text, spans, _MD_TABLE_SEP_OR_HR_RE, "\n")
@@ -1100,27 +1107,69 @@ def _inflections():
     return data["ie"], data["comparatives"], frozenset(data["unambiguous"]), fixes
 
 
-def _merge_hyphen_tokens(doc, sent):
-    """仅在当前 Doc 内合并连字符词，不修改共享 tokenizer。"""
-    spans = []
-    tokens = list(sent)
-    i = 0
-    while i + 2 < len(tokens):
-        if (tokens[i].text.isalpha() and tokens[i + 1].text == "-" and tokens[i + 2].text.isalpha()):
-            end = i + 3
-            while end + 1 < len(tokens) and tokens[end].text == "-" and tokens[end + 1].text.isalpha():
-                end += 2
-            spans.append((tokens[i].i, tokens[end - 1].i + 1))
-            i = end
-        else:
-            i += 1
-    if not spans:
-        return
+@cache
+def _attested_lemmas() -> frozenset[str]:
+    """spaCy 内置 WordNet 词表与复判表里确实存在的原形。"""
+    index = _get_nlp().get_pipe("lemmatizer").lookups.get_table("lemma_index")
+    data_dir = Path(__file__).resolve().parents[2] / "data/english"
+    with gzip.open(data_dir / "reviewed_families.json.gz", "rt", encoding="utf-8") as stream:
+        words = set(json.load(stream))
+    words.update(_inflections()[3].values())
+    for pos in _UPOS_TO_WN_KEY.values():
+        words.update(index.get(pos, ()))
+    return frozenset(words)
+
+
+def _merge_hyphen_tokens(doc: Doc) -> None:
+    """把无空格连写的连字符词并成一个词，并只还原其中发生屈折的部分。"""
+    spans: list[tuple[int, int]] = []
+    start = 0
+    while start < len(doc):
+        end = start + 1
+        while (
+            end + 1 < len(doc)
+            and doc[end - 1].is_alpha
+            and not doc[end - 1].whitespace_
+            and doc[end].text == "-"
+            and not doc[end].whitespace_
+            and doc[end + 1].is_alpha
+        ):
+            end += 2
+        if end > start + 1:
+            spans.append((start, end))
+        start = end
+
     with doc.retokenize() as retokenizer:
-        for start, end in reversed(spans):
-            span = doc[start:end]
-            root = span.root
-            retokenizer.merge(span, attrs={"LEMMA": span.text.lower(), "POS": root.pos, "TAG": root.tag})
+        for start, end in spans:
+            parts = [doc[i] for i in range(start, end, 2)]
+            words = [part.lower_ for part in parts]
+            # passers-by、brothers-in-law 的复数落在第一个词上；hands-on 不是这种结构。
+            at = len(parts) - 1
+            if (
+                words[at] in _HYPHEN_PARTICLES
+                and words[0].endswith("ers")
+                and parts[0].tag_ == "NNS"
+            ):
+                at = 0
+            inflected = parts[at]
+            base = _resolve_token_lemma(
+                inflected.pos_, inflected.tag_, words[at], inflected.lemma_
+            )
+            # 作定语的 high-stakes、custom-made 是固定写法，保留原样。
+            if doc[start:end].root.dep_ in {"acomp", "amod", "compound", "nmod", "npadvmod"}:
+                pass
+            elif inflected.tag_ == "NNS":
+                words[at] = base
+            elif inflected.pos_ == "VERB" and at == len(parts) - 1:
+                # well-known 之类的复合形容词不能切回 well-know，仅还原词典里确有的复合动词。
+                index = _get_nlp().get_pipe("lemmatizer").lookups.get_table("lemma_index")
+                if "-".join([*words[:-1], base]) in index.get("verb", ()):
+                    words[at] = base
+            head = inflected if inflected.pos_ in CONTENT_POS_TAGS else doc[start:end].root
+            retokenizer.merge(
+                doc[start:end],
+                attrs={"LEMMA": "-".join(words), "POS": head.pos, "TAG": head.tag},
+            )
 
 
 def _resolve_token_lemma(pos: str, tag: str, surface: str, raw_lemma: str) -> str:
@@ -1147,6 +1196,17 @@ def _resolve_token_lemma(pos: str, tag: str, surface: str, raw_lemma: str) -> st
     # 被标为原级形容词（JJ）的分词形容词（如 interested / surprising）保持原词形，不回退到动词。
     if pos == "ADJ" and tag not in {"JJR", "JJS"}:
         return surface
+    # spaCy 对词表外词按后缀规则硬切，会拼出不存在的 -e 原形（storytelle、woode）。
+    if (
+        lemma.endswith("e")
+        and surface.endswith(("ing", "ed"))
+        and surface in (lemma + "d", lemma[:-1] + "ing")
+        and lemma not in _attested_lemmas()
+    ):
+        stem = lemma[:-1]
+        if stem[-1:] == stem[-2:-1] and stem not in _attested_lemmas():
+            stem = stem[:-1]
+        return stem if stem in _attested_lemmas() else surface
     return lemma or surface
 
 
@@ -1223,7 +1283,7 @@ def analyze_english_question_content(
     collocations: list[CollocationOccurrence] = []
 
     for seg, doc in zip(prepared, nlp.pipe([item.text for item in prepared]), strict=True):
-        _merge_hyphen_tokens(doc, doc[:])
+        _merge_hyphen_tokens(doc)
         raw_sents = list(doc.sents) if doc.has_annotation("SENT_START") else [doc[:]]
         for raw_sent in raw_sents:
             raw_slice = doc.text[raw_sent.start_char : raw_sent.end_char]

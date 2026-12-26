@@ -622,6 +622,40 @@ def test_audited_lemma_fixes_and_hyphen_words_are_stable():
     assert any(x.surface == "co-worker" for x in analysis.word_occurrences)
 
 
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("They were singing loudly.", {"sing"}),
+        ("The team loves storytelling and zorbing.", {"storytelling", "zorbing"}),
+        ("My co-workers met the passers-by.", {"co-worker", "passer-by"}),
+        ("A well-known guide wrote it.", {"well-known"}),
+    ],
+)
+def test_lemmas_are_real_words(text, expected):
+    lemmas = {lemma for lemma, _ in _by_key(analyze_english_text(text))}
+    assert expected <= lemmas
+    assert not {"singe", "storytelle", "zorbe", "well-know"} & lemmas
+
+
+def test_attributive_hyphen_compounds_keep_their_form():
+    lemmas = {
+        lemma
+        for lemma, _ in _by_key(
+            analyze_english_text("Students get hands-on experience in custom-made kitchens.")
+        )
+    }
+    assert {"hands-on", "custom-made", "kitchen"} <= lemmas
+
+
+def test_spaced_dash_does_not_join_words():
+    lemmas = {
+        lemma
+        for lemma, _ in _by_key(analyze_english_text("She loves music -singing is fun."))
+    }
+    assert {"music", "fun"} <= lemmas
+    assert not any("-" in lemma for lemma in lemmas)
+
+
 def test_hyphen_tokenization_is_independent_of_previous_texts():
     first = analyze_english_question_content("A co-worker is well-known.")
     analyze_english_question_content("A self-esteem survey and a non-profit group.")

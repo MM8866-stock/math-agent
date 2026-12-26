@@ -5,6 +5,7 @@ import csv
 import gzip
 import json
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parents[2]
 AUDIT = ROOT / ".runtime/english-family-audit"
@@ -27,9 +28,7 @@ def main():
     a = p.parse_args()
     reviewed = {}
     for row in read_rows(a.audit / "reviewed_families.csv"):
-        if row["reviewed"] == "1":
-            lemma, head = row["lemma"].strip().lower(), row["head"].strip().lower()
-            reviewed[lemma] = head
+        reviewed[row["lemma"].strip().lower()] = row["head"].strip().lower()
     # A reviewed head is authoritative and cannot point through another reviewed head.
     for lemma in reviewed:
         seen = {lemma}
@@ -47,7 +46,7 @@ def main():
         correct = row["correct_lemma"].strip().lower()
         if d01.get(wrong, {}).get("category") == "拼写错误":
             continue
-        if not correct.isalpha():
+        if not re.fullmatch(r"[a-z]+(-[a-z]+)*", correct):
             continue
         fixes[wrong] = correct
     a.output.mkdir(parents=True, exist_ok=True)

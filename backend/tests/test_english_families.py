@@ -203,10 +203,7 @@ def test_compiled_forest_invariants_and_grade_fallback():
     for lemma, link in links.items():
         assert link["head"] not in links
         assert lemma in groups[link["head"]]
-        assert link["evidence"] and link["depth"] >= 1
-        if link["depth"] > 1:
-            assert links[link["root"]]["head"] == link["head"]
-            assert links[link["root"]]["depth"] == link["depth"] - 1
+        assert links.heads.get(link["root"], link["root"]) == link["head"]
     assert curriculum_level("compute") == "unlisted"
     assert family_level("compute") == "unlisted"
     assert "compute" not in excluded_heads("primary")
@@ -325,7 +322,23 @@ def test_benchmark_and_required_family_roots():
     assert result["positive"]["total"] >= 200 and result["negative"]["total"] >= 50
     assert result["recall"] >= 0.95 and result["false_link_rate"] == 0
     assert evaluate(set(), links)["false_link_rate"] is None
-    # 逐词复判表是本轮权威，旧示例中被复判拆开的 strength/strong 不再强行保留旧词头。
+    for head, members in {
+        "nature": "natural",
+        "important": "importance",
+        "economy": "economic",
+        "intelligent": "intelligence",
+        "distance": "distant",
+        "psychology": "psychological psychologist",
+        "technology": "technological",
+        "history": "historical",
+        "strong": "strength strengthen",
+        "weak": "weaken",
+        "science": "scientist scientific",
+        "allocate": "allocation",
+    }.items():
+        for word in members.split():
+            assert links.heads.get(word) == head, word
+    assert links["sustainably"]["root"] == "sustainable"
     assert links["natural"]["evidence"]["wiktionary"][0] == "surf:suf"
     assert links["psychologist"]["evidence"]["wiktionary"][0] == "ety:af"
     assert links["scientific"]["evidence"]["wiktionary"][0] == "derived"

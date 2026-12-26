@@ -38,8 +38,8 @@ class FamilyLinks(Mapping):
         return iter(self.heads)
 
     def __getitem__(self, word):
-        _, root, head, depth, evidence = json.loads(self.records[word])
-        return dict(root=root, head=head, depth=depth, evidence=evidence)
+        _, root, head, _, evidence = json.loads(self.records[word])
+        return dict(root=root, head=head, evidence=evidence)
 
 
 @cache
@@ -48,48 +48,32 @@ def family_index():
     path = data_dir / "word_families.jsonl.gz"
     with gzip.open(path, "rb") as stream:
         links = FamilyLinks(stream)
-    compiled_records = dict(links.records)
-    # 逐词复判结果是最高优先级。未复判词沿用离线词典，若其词头已复判则跟随复判词头。
     with gzip.open(data_dir / "reviewed_families.json.gz", "rt", encoding="utf-8") as stream:
-        reviewed = json.load(stream)
-    for lemma, head in reviewed.items():
-        if lemma == head:
-            links.heads.pop(lemma, None)
-            links.records.pop(lemma, None)
-        else:
-            links.heads[lemma] = head
-            old = json.loads(compiled_records[lemma]) if lemma in compiled_records else None
-            old_root = old[1] if old else None
-            old_head = old[2] if old else None
-            if old and (old_head == head or reviewed.get(old_head) == head):
-                payload = [lemma, old_root, head, old[3], old[4]]
-            else:
-                payload = [lemma, head, head, 1, {"audit": ["reviewed"]}]
-            links.records[lemma] = json.dumps(payload).encode()
-    # 未复判词只能沿离线词典的逐级父词向上，直到遇到复判成员；否则保持独立词头。
-    for lemma in list(links.heads):
-        if lemma in reviewed:
+        table = json.load(stream)
+    # 复判表是权威。表外新词沿词典父词逐级向上，遇到表内词即并入其词族，走不到则单独成族。
+    heads = {word: head for word, head in table.items() if word != head}
+    for lemma in links:
+        if lemma in table:
             continue
         current = lemma
-        seen = set()
-        while current in links.records and current not in reviewed and current not in seen:
-            seen.add(current)
-            current = json.loads(links.records[current])[1]
-        if current in reviewed:
-            links.heads[lemma] = reviewed[current]
-        else:
-            links.heads.pop(lemma, None)
-            links.records.pop(lemma, None)
-    # 对外只保留最终词头和直接证据，避免把压缩文件内部链条暴露为词头。
-    for lemma, head in links.heads.items():
-        record = json.loads(links.records[lemma])
-        links.records[lemma] = json.dumps(
-            [lemma, record[1], head, 1, record[4]], separators=(",", ":")
+        while current not in table and current in links:
+            current = links[current]["root"]
+        if current in table:
+            heads[lemma] = table[current]
+    records = {}
+    for lemma, head in heads.items():
+        root, evidence = head, {}
+        # 词典父词仍在本族时沿用父词与依据。
+        if lemma in links:
+            link = links[lemma]
+            if heads.get(link["root"], link["root"]) == head:
+                root, evidence = link["root"], link["evidence"]
+        records[lemma] = json.dumps(
+            [lemma, root, head, 1, evidence], separators=(",", ":")
         ).encode()
+    links.heads, links.records = heads, records
     groups = defaultdict(list)
-    for lemma, head in reviewed.items():
-        groups[head].append(lemma)
-    for lemma, head in links.heads.items():
+    for lemma, head in heads.items():
         groups[head].append(lemma)
     levels = {}
     for head, children in groups.items():
@@ -252,17 +236,10 @@ def detail(db: Session, head: str, filters: store.RankingFilters, category: str 
     for member in members:
         edge = links.get(member["lemma"], {})
         member["derived_from"] = edge.get("root")
-        evidence = edge.get("evidence", {})
-        if isinstance(evidence, dict):
-            member["evidence"] = [
-                f"{name}: {proof[0]} ({proof[1]})" if isinstance(proof, (list, tuple)) and len(proof) >= 2 else f"{name}: {proof}"
-                for name, proof in evidence.items()
-            ]
-        else:
-            member["evidence"] = [
-                f"{item[0]}: {item[1]}" if isinstance(item, (list, tuple)) and len(item) >= 2 else str(item)
-                for item in evidence
-            ]
+        member["evidence"] = [
+            f"{name}: {proof[0]} ({proof[1]})"
+            for name, proof in edge.get("evidence", {}).items()
+        ] or (["逐词复判"] if edge else [])
     return dict(
         headword=head,
         curriculum_level=family_level(head),

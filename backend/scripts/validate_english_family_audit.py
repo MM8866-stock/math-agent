@@ -1,92 +1,135 @@
-"""Read-only offline validation of the reviewed family audit against current questions."""
+"""只读验收：回填后的词汇索引是否符合复判表与词族规则。硬性项不通过时退出码为 1。"""
+
 from __future__ import annotations
+
 import argparse
 import csv
 import gzip
 import json
-from collections import Counter
 from pathlib import Path
-from sqlalchemy import select
+
+from sqlalchemy import func, select, text
+
 from app.database import SyncSessionLocal
-from app.models import Question
-from app.services.questions import english_vocabulary_store as store
+from app.models.english_vocabulary import (
+    EnglishQuestionVocabularyState as State,
+    EnglishWordOccurrence as Word,
+)
 from app.services.questions.english_families import family_index
-from app.services.questions.english_vocabulary import analyze_english_question_content
+from app.services.questions.english_vocabulary import ANALYZER_VERSION
 
 ROOT = Path(__file__).resolve().parents[2]
 AUDIT = ROOT / ".runtime/english-family-audit"
 DATA = ROOT / "backend/app/data/english"
 
-def rows(path):
-    with path.open(encoding="utf-8-sig", newline="") as f:
-        return list(csv.DictReader(f))
+# 这些前缀构成的词单独成词（用户确认的规则）。
+RESTRICTED = ("super", "trans", "de", "sub", "semi", "mid", "post", "fore", "counter", "up")
+SPELLINGS = (("our", "or"), ("ise", "ize"), ("isa", "iza"), ("yse", "yze"), ("tre", "ter"), ("ence", "ense"))
 
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--output", type=Path)
-    args = p.parse_args()
-    with gzip.open(DATA / "reviewed_families.json.gz", "rt", encoding="utf-8") as f:
-        reviewed = json.load(f)
-    links, _, _ = family_index()
-    fixes = json.load(gzip.open(DATA / "english_audit_lemma_fixes.json.gz", "rt", encoding="utf-8"))
-    restricted = ("super", "trans", "de", "sub", "semi", "mid", "post", "fore", "counter", "up")
-    fragments = {r["lemma"] for r in rows(AUDIT / "out/E01.csv") if r["category"] == "碎片"}
-    seen = Counter()
-    reviewed_mismatch = []
-    bad_restricted = []
-    fix_seen = set()
-    hyphen_fragments = set()
-    surfaces = {}
+
+def load(name: str):
+    with gzip.open(DATA / name, "rt", encoding="utf-8") as stream:
+        return json.load(stream)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    table = load("reviewed_families.json.gz")
+    fixes = load("english_audit_lemma_fixes.json.gz")
+    heads = family_index()[0].heads
+
+    def head(word: str) -> str:
+        return heads.get(word, word)
+
     with SyncSessionLocal() as db:
-        stmt = select(Question.stem_text, Question.options_json, Question.english_question_kind).where(*store._eligible_question_clause()).order_by(Question.id)
-        questions = db.execute(stmt).all()
-        for stem, options, kind in questions:
-            result = analyze_english_question_content(stem, options_json=options, english_question_kind=kind)
-            sentence_text = {item.sentence_index: item.text for item in result.sentences}
-            for occ in result.word_occurrences:
-                lemma = occ.lemma
-                seen[lemma] += 1
-                surfaces.setdefault(lemma, set()).add(occ.surface)
-                head = links.heads.get(lemma, lemma)
-                if lemma in reviewed and head != reviewed[lemma]:
-                    reviewed_mismatch.append((lemma, head, reviewed[lemma]))
-                if any(lemma.startswith(prefix + "-") or (lemma.startswith(prefix) and lemma[len(prefix):] == head) for prefix in restricted) and head != lemma:
-                    bad_restricted.append(lemma)
-                if lemma in fixes:
-                    fix_seen.add(lemma)
-                text = sentence_text.get(occ.sentence_index, "")
-                if lemma in fragments and ((occ.char_start > 0 and text[occ.char_start - 1] == "-") or (occ.char_end < len(text) and text[occ.char_end] == "-")):
-                    hyphen_fragments.add(lemma)
-    observed_heads = {links.heads.get(lemma, lemma) for lemma in seen}
-    zero_heads = sorted(head for head in observed_heads if head not in seen)
-    spelling_pairs = (("neighbour", "neighbor"), ("programme", "program"), ("organise", "organize"), ("centre", "center"), ("defence", "defense"))
-    spelling_mismatch = [pair for pair in spelling_pairs if all(word in links.heads or word in reviewed for word in pair) and len({links.heads.get(word, word) for word in pair}) != 1]
-    unlisted_path = AUDIT / "unlisted_lemmas.csv"
-    with unlisted_path.open("w", encoding="utf-8", newline="") as stream:
+        db.execute(text("set transaction read only"))
+        stale = db.scalar(
+            select(func.count()).select_from(State).where(State.analyzer_version < ANALYZER_VERSION)
+        )
+        observed = {
+            lemma: (count, surfaces)
+            for lemma, count, surfaces in db.execute(
+                select(Word.lemma, func.count(), func.array_agg(func.distinct(Word.surface))).group_by(Word.lemma)
+            )
+        }
+        # 紧挨连字符出现的原形，即仍被切开的连字符词碎片。
+        adjacent = set(
+            db.scalars(
+                text(
+                    "select distinct w.lemma from english_word_occurrences w "
+                    "join english_question_sentences s on s.question_id = w.question_id "
+                    "and s.sentence_index = w.sentence_index "
+                    "where (substr(s.text, w.char_end + 1, 1) = '-' "
+                    "and substr(s.text, w.char_end + 2, 1) ~ '[a-zA-Z]') "
+                    "or (w.char_start > 1 and substr(s.text, w.char_start, 1) = '-' "
+                    "and substr(s.text, w.char_start - 1, 1) ~ '[a-zA-Z]')"
+                )
+            )
+        )
+        questions, occurrences = db.execute(
+            select(func.count(func.distinct(Word.question_id)), func.count())
+        ).one()
+
+    known = set(observed) | set(table)
+    restricted = sorted(
+        word
+        for word in observed
+        for prefix in RESTRICTED
+        if word.startswith(prefix)
+        and head(word) != word
+        and len(rest := word[len(prefix) :].lstrip("-")) >= 3
+        and rest in known
+        and head(rest) == head(word)
+    )
+    spelling = sorted(
+        {
+            (word, other)
+            for word in observed
+            for british, american in SPELLINGS
+            if (at := word.find(british)) > 1
+            and (other := word[:at] + american + word[at + len(british) :]) in observed
+            and head(word) != head(other)
+        }
+    )
+    hyphen_split = sorted(
+        word
+        for word in observed
+        if "-" in word and (plain := word.replace("-", "")) in known and head(word) != head(plain)
+    )
+    hard = {
+        "stale_questions": stale,
+        "table_mismatch": sorted(w for w, h in table.items() if head(w) != h),
+        "restricted_prefix_violations": restricted,
+        "lemma_fix_still_present": sorted(set(fixes) & set(observed)),
+    }
+    result = {
+        "analyzer_version": ANALYZER_VERSION,
+        "questions": questions,
+        "occurrences": occurrences,
+        "lemmas": len(observed),
+        "families": len({head(w) for w in observed}),
+        **hard,
+        "spelling_pairs_split": spelling,
+        "hyphen_variants_split": hyphen_split,
+        "hyphen_adjacent_lemmas": sorted(adjacent & set(observed)),
+        "heads_never_observed": sorted({head(w) for w in observed} - set(observed)),
+        "unlisted_lemmas": len(set(observed) - set(table)),
+    }
+    with (AUDIT / "unlisted_lemmas.csv").open("w", encoding="utf-8", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(("lemma", "frequency", "runtime_headword", "surface_forms"))
-        for lemma in sorted(set(seen) - set(reviewed)):
-            writer.writerow((lemma, seen[lemma], links.heads.get(lemma, lemma), ", ".join(sorted(surfaces[lemma]))))
-    result = {
-        "questions": len(questions),
-        "occurrences": sum(seen.values()),
-        "lemmas": len(seen),
-        "reviewed_checked": sum(lemma in reviewed for lemma in seen),
-        "reviewed_mismatch": sorted(set(reviewed_mismatch)),
-        "restricted_prefix_violations": sorted(set(bad_restricted)),
-        "anglo_american_pairs_checked": len(spelling_pairs),
-        "anglo_american_mismatch": spelling_mismatch,
-        "lemma_fix_count": len(fixes),
-        "lemma_fix_still_present": sorted(fix_seen),
-        "lemma_fix_missing_after_correction": sorted(wrong for wrong in fixes if wrong in seen),
-        "hyphen_fragments_present": sorted(hyphen_fragments),
-        "zero_frequency_heads": zero_heads,
-        "multi_member_occurrence_ratio": round(sum(n for lemma, n in seen.items() if links.heads.get(lemma, lemma) != lemma) / sum(seen.values()), 6) if seen else 0,
-    }
-    text = json.dumps(result, ensure_ascii=False, indent=2)
+        for lemma in sorted(set(observed) - set(table)):
+            count, surfaces = observed[lemma]
+            writer.writerow((lemma, count, head(lemma), ", ".join(sorted(surfaces))))
+    output = json.dumps(result, ensure_ascii=False, indent=2)
     if args.output:
-        args.output.write_text(text + "\n", encoding="utf-8")
-    print(text)  # noqa: T201
+        args.output.write_text(output + "\n", encoding="utf-8")
+    print(output)  # noqa: T201
+    if any(hard.values()):
+        raise SystemExit(1)
+
 
 if __name__ == "__main__":
     main()
