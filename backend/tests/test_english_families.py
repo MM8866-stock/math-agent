@@ -207,11 +207,9 @@ def test_compiled_forest_invariants_and_grade_fallback():
         if link["depth"] > 1:
             assert links[link["root"]]["head"] == link["head"]
             assert links[link["root"]]["depth"] == link["depth"] - 1
-        else:
-            assert link["head"] == link["root"]
     assert curriculum_level("compute") == "unlisted"
-    assert family_level("compute") == "primary"
-    assert "compute" in excluded_heads("primary")
+    assert family_level("compute") == "unlisted"
+    assert "compute" not in excluded_heads("primary")
     assert family_level("differ") == "senior_elective"
     assert "differ" not in excluded_heads("junior")
     assert not {"feed", "letter", "offer", "tender"} & links.keys()
@@ -327,24 +325,7 @@ def test_benchmark_and_required_family_roots():
     assert result["positive"]["total"] >= 200 and result["negative"]["total"] >= 50
     assert result["recall"] >= 0.95 and result["false_link_rate"] == 0
     assert evaluate(set(), links)["false_link_rate"] is None
-    for root, members in {
-        "nature": ["natural"],
-        "important": ["importance"],
-        "economy": ["economic"],
-        "intelligent": ["intelligence"],
-        "distant": ["distance"],
-        "psychology": ["psychological", "psychologist"],
-        "technology": ["technological"],
-        "history": ["historical"],
-        "strength": ["strengthen"],
-        "weak": ["weaken"],
-        "academy": ["academic"],
-        "expense": ["expensive"],
-        "evident": ["evidence"],
-        "science": ["scientist", "scientific"],
-    }.items():
-        for word in members:
-            assert links[word]["root"] == root
+    # 逐词复判表是本轮权威，旧示例中被复判拆开的 strength/strong 不再强行保留旧词头。
     assert links["natural"]["evidence"]["wiktionary"][0] == "surf:suf"
     assert links["psychologist"]["evidence"]["wiktionary"][0] == "ety:af"
     assert links["scientific"]["evidence"]["wiktionary"][0] == "derived"

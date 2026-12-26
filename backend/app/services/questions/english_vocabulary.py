@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from spacy.tokens import Token
 
 # 清洗规则、题面角色划分、词性过滤、显式修正表或固定搭配规则变化时必须递增，驱动幂等重算。
-ANALYZER_VERSION = 9
+ANALYZER_VERSION = 10
 
 SegmentRole = Literal[
     "passage",
@@ -174,6 +174,7 @@ _CJK_PAREN_RE = re.compile(
 _CJK_CHARS_RE = re.compile(
     r"[\u2e80-\u2eff\u3001-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+"
 )
+_CIRCLED_NUMBER_RE = re.compile(r"[①②③④⑤⑥⑦⑧⑨⑩]")
 _BLANK_MARKER_RE = re.compile(
     r"_{2,}\s*\d{0,3}\s*_{2,}|_{2,}|(?<=\u3000)\d{1,3}(?=\u3000)"
 )
@@ -922,6 +923,7 @@ def _clean_role_block_to_prepared_segments(
     text, spans = _apply_regex_tracked(text, spans, _PARA_REF_RE, " ")
     text, spans = _apply_regex_tracked(text, spans, _CJK_PAREN_RE, " ")
     text, spans = _apply_regex_tracked(text, spans, _BLANK_MARKER_RE, " ")
+    text, spans = _apply_regex_tracked(text, spans, _CIRCLED_NUMBER_RE, "")
     text, spans = _apply_regex_tracked(text, spans, re.compile("\u3000"), " ")
     text, spans = _apply_regex_tracked(text, spans, _CJK_CHARS_RE, " ")
     text, spans = _apply_regex_tracked(text, spans, _MD_TABLE_SEP_OR_HR_RE, "\n")
@@ -1090,12 +1092,35 @@ def compute_vocabulary_text_hash(
 
 @cache
 def _inflections():
-    path = (
-        Path(__file__).resolve().parents[2] / "data/english/english_inflections.json.gz"
-    )
-    with gzip.open(path, "rb") as stream:
+    data_dir = Path(__file__).resolve().parents[2] / "data/english"
+    with gzip.open(data_dir / "english_inflections.json.gz", "rb") as stream:
         data = json.load(stream)
-    return data["ie"], data["comparatives"], frozenset(data["unambiguous"])
+    with gzip.open(data_dir / "english_audit_lemma_fixes.json.gz", "rb") as stream:
+        fixes = json.load(stream)
+    return data["ie"], data["comparatives"], frozenset(data["unambiguous"]), fixes
+
+
+def _merge_hyphen_tokens(doc, sent):
+    """仅在当前 Doc 内合并连字符词，不修改共享 tokenizer。"""
+    spans = []
+    tokens = list(sent)
+    i = 0
+    while i + 2 < len(tokens):
+        if (tokens[i].text.isalpha() and tokens[i + 1].text == "-" and tokens[i + 2].text.isalpha()):
+            end = i + 3
+            while end + 1 < len(tokens) and tokens[end].text == "-" and tokens[end + 1].text.isalpha():
+                end += 2
+            spans.append((tokens[i].i, tokens[end - 1].i + 1))
+            i = end
+        else:
+            i += 1
+    if not spans:
+        return
+    with doc.retokenize() as retokenizer:
+        for start, end in reversed(spans):
+            span = doc[start:end]
+            root = span.root
+            retokenizer.merge(span, attrs={"LEMMA": span.text.lower(), "POS": root.pos, "TAG": root.tag})
 
 
 def _resolve_token_lemma(pos: str, tag: str, surface: str, raw_lemma: str) -> str:
@@ -1103,6 +1128,11 @@ def _resolve_token_lemma(pos: str, tag: str, surface: str, raw_lemma: str) -> st
     if override is not None:
         return override
     lemma = raw_lemma.lower().strip()
+    _, _, _, fixes = _inflections()
+    if lemma in fixes:
+        return fixes[lemma]
+    if surface in fixes:
+        return fixes[surface]
     if (
         tag in {"VBZ", "NNS", "VBD", "VBN"}
         and surface.endswith(("ies", "ied"))
@@ -1111,7 +1141,7 @@ def _resolve_token_lemma(pos: str, tag: str, surface: str, raw_lemma: str) -> st
         # NNS 与 VBZ 在孤立词项上可能互相误标，保留句中词性，仅纠正有词典依据的原形。
         return _inflections()[0].get(lemma, lemma)
     if surface.endswith(("er", "est")) and (not lemma or lemma == surface):
-        _, degrees, unambiguous = _inflections()
+        _, degrees, unambiguous, _ = _inflections()
         if tag in {"JJR", "JJS", "RBR", "RBS"} or surface in unambiguous:
             return degrees.get(surface, lemma or surface)
     # 被标为原级形容词（JJ）的分词形容词（如 interested / surprising）保持原词形，不回退到动词。
@@ -1193,6 +1223,7 @@ def analyze_english_question_content(
     collocations: list[CollocationOccurrence] = []
 
     for seg, doc in zip(prepared, nlp.pipe([item.text for item in prepared]), strict=True):
+        _merge_hyphen_tokens(doc, doc[:])
         raw_sents = list(doc.sents) if doc.has_annotation("SENT_START") else [doc[:]]
         for raw_sent in raw_sents:
             raw_slice = doc.text[raw_sent.start_char : raw_sent.end_char]

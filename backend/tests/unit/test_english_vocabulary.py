@@ -606,3 +606,26 @@ def test_dictionary_inflections(pos, tag, surface, raw, expected):
     from app.services.questions.english_vocabulary import _resolve_token_lemma
 
     assert _resolve_token_lemma(pos, tag, surface, raw) == expected
+
+
+def test_audited_lemma_fixes_and_hyphen_words_are_stable():
+    for wrong, expected in (("storytelle", "storytelling"), ("multitaske", "multitask"), ("diabete", "diabetes")):
+        rows = _by_key(analyze_english_text(wrong))
+        assert any(lemma == expected for lemma, _ in rows)
+        assert not any(lemma == wrong for lemma, _ in rows)
+    rows = _by_key(analyze_english_text("A co-worker has self-esteem."))
+    lemmas = {lemma for lemma, _ in rows}
+    assert {"co-worker", "self-esteem"} <= lemmas
+    assert not {"co", "self"} & lemmas
+    analysis = analyze_english_question_content("A co-worker is well-known.")
+    _assert_offsets_exact(analysis)
+    assert any(x.surface == "co-worker" for x in analysis.word_occurrences)
+
+
+def test_hyphen_tokenization_is_independent_of_previous_texts():
+    first = analyze_english_question_content("A co-worker is well-known.")
+    analyze_english_question_content("A self-esteem survey and a non-profit group.")
+    second = analyze_english_question_content("A co-worker is well-known.")
+    assert [(x.surface, x.lemma, x.char_start, x.char_end) for x in first.word_occurrences] == [
+        (x.surface, x.lemma, x.char_start, x.char_end) for x in second.word_occurrences
+    ]

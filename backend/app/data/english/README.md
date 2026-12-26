@@ -75,3 +75,7 @@ Wiktionary 使用 [kaikki.org 英语分词性导出](https://kaikki.org/dictiona
 ```
 
 构建报告含拒绝理由、来源、层数、候选冲突和旧评估集结果。独立标注仅供第二条命令评估。变更原形规则需递增分析版本并回填。更新词族后运行 `.venv/bin/python -m app.cli rebuild-english-rankings` 并重启应用刷新缓存。
+
+## 6. 逐词复判覆盖与词形修正
+
+`.runtime/english-family-audit/reviewed_families.csv` 是 AI 逐词复判结果，`reviewed=1` 的行编译为 `reviewed_families.json.gz`，运行时优先于通用词典规则。该复判尚未经教师复核，仅用于本项目内部审计和统计。`lemma_fixes.csv` 与 D01 分类共同生成 `english_audit_lemma_fixes.json.gz`，排除明确标记为“拼写错误”及非纯字母目标，其余词形修正用于分析层原形校正。审计表不随编译结果对外分发，更新后需重新运行 `scripts/compile_english_family_audit.py`。
