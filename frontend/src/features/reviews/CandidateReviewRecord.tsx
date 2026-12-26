@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionContent, QuestionFigures, QuestionOptions, inlineFigurePaths, questionFigures, type QuestionFigure } from '@/components/QuestionContent'
 import { EnglishGroupView, EnglishReadingPassageBadge, canUseEnglishGroupLayout } from '@/components/EnglishGroupContent'
@@ -201,6 +202,9 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
       <p className="mt-2 text-sm text-slate-500">{item.paper_title} · 旧候选记录不直接批准，重生成的新版本须再次审核。</p>
     </header>
     {error ? <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-800">{error}</p> : null}
+    {candidate?.status === 'approved' && context?.formal_question ? <p role="status" className="rounded-xl bg-indigo-50 p-4 text-sm text-indigo-900">
+      本题已登记为正式题，审核页只读。如需修改，请<Link href={`/questions/${context.formal_question.id}`} className="font-semibold underline">到题库中修改</Link>。
+    </p> : null}
     {context && !history ? <ReprintReview context={context} disabled={busy || dirty || loading} onChanged={onChanged} /> : null}
     {loading ? <p role="status">正在加载题目记录…</p> : null}
     <div className="grid gap-5 xl:grid-cols-2">
