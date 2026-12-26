@@ -512,7 +512,7 @@ async def test_model_auth_failure_is_safe_and_not_retried():
     gateway.chat = AsyncMock(side_effect=httpx.HTTPStatusError("private", request=request, response=response))
     with pytest.raises(pipeline.ImportStageError) as caught:
         await pipeline._chat_with_retry(gateway, cancelled=lambda: False)
-    assert caught.value.code == "QUESTION_EXTRACT_FAILED"
+    assert caught.value.code == "MODEL_UPSTREAM_UNAVAILABLE"
     assert "401" in caught.value.safe_message
     assert "private" not in caught.value.safe_message
     assert gateway.chat.await_count == 1

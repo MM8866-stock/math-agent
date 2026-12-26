@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import func, select, update
 
+from app.clients.retry_policy import MODEL_UPSTREAM_UNAVAILABLE
 from app.models import (
     ImportBatch,
     ImportBatchDiscoveryStatus,
@@ -138,6 +139,7 @@ PAUSING_FAILURES = frozenset({
     "ZJW_RATE_LIMITED",
     "ZJW_COOKIE_UNAVAILABLE",
     "ZJW_SOURCE_PAUSED",
+    MODEL_UPSTREAM_UNAVAILABLE,
     "MODEL_NOT_CONFIGURED",
     "RECOGNITION_MODEL_UNAVAILABLE",
     "MINERU_NOT_CONFIGURED",

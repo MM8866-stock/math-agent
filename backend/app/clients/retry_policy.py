@@ -12,6 +12,10 @@ import httpx
 TRANSIENT_GATEWAY_STATUSES = frozenset({429, 502, 503})
 GATEWAY_RETRY_AFTER_LIMIT = 30.0
 TRANSIENT_STREAM_ERROR_CODES = frozenset({"incomplete_sse_stream", "sse_stream_error"})
+# 换一份试卷也同样失败的上游状态：限流、网关不可用、认证与余额故障。
+UPSTREAM_UNAVAILABLE_STATUSES = TRANSIENT_GATEWAY_STATUSES | {401, 402, 403}
+# 因上述状态失败的导入任务使用的错误码；批量导入遇到它暂停整批。
+MODEL_UPSTREAM_UNAVAILABLE = "MODEL_UPSTREAM_UNAVAILABLE"
 
 
 def is_non_retryable_http_status(status: int) -> bool:

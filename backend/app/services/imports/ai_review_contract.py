@@ -122,6 +122,7 @@ class ReviewFailure(Exception):
         self.reason = reason
         self.fields = fields
         self.retry_after_seconds: float | None = None
+        self.upstream_unavailable = False
         self.code = code
         self.message = message
         self.diagnostic = diagnostic

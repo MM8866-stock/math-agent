@@ -35,7 +35,9 @@ from sqlalchemy.orm import Session
 from app.clients.split_constants import VISION_PURPOSE
 from app.clients.retry_policy import (
     GATEWAY_RETRY_AFTER_LIMIT,
+    MODEL_UPSTREAM_UNAVAILABLE,
     TRANSIENT_GATEWAY_STATUSES,
+    UPSTREAM_UNAVAILABLE_STATUSES,
     extract_retry_after_seconds,
 )
 from app.models import (
@@ -1813,7 +1815,7 @@ def _run_concurrent_pipeline(
             retryable = _is_retryable_status(status)
             if retryable and (extract_retry_after_seconds(exc) or 0) > GATEWAY_RETRY_AFTER_LIMIT:
                 raise ImportStageError(
-                    "QUESTION_EXTRACT_FAILED", "模型限流等待超过本轮预算，请按上游要求稍后再试", retryable=False,
+                    MODEL_UPSTREAM_UNAVAILABLE, "模型限流等待超过本轮预算，请按上游要求稍后再试", retryable=False,
                 ) from None
             if retryable and task.network_attempt < len(_GATEWAY_BACKOFF_SECONDS):
                 task.ready_at = time.monotonic() + _retry_delay_seconds(exc, task.network_attempt)
@@ -1821,7 +1823,7 @@ def _run_concurrent_pipeline(
                 retry_queue.append(task)
                 return
             raise ImportStageError(
-                "QUESTION_EXTRACT_FAILED",
+                _vision_failure_code(status),
                 f"视觉模型请求失败（HTTP {status}）",
                 retryable=retryable,
             ) from None
@@ -2212,6 +2214,10 @@ _MAX_UNCERTAIN_RETRIES = 2
 _MAX_AUTO_RECEIPT_RECOVERIES = 2
 
 
+def _vision_failure_code(status: int) -> str:
+    return MODEL_UPSTREAM_UNAVAILABLE if status in UPSTREAM_UNAVAILABLE_STATUSES else "QUESTION_EXTRACT_FAILED"
+
+
 def _is_retryable_status(status: int) -> bool:
     return status in TRANSIENT_GATEWAY_STATUSES
 
@@ -2280,14 +2286,14 @@ async def _chat_with_retry(
             retryable = _is_retryable_status(status)
             if retryable and (extract_retry_after_seconds(exc) or 0) > GATEWAY_RETRY_AFTER_LIMIT:
                 raise ImportStageError(
-                    "QUESTION_EXTRACT_FAILED", "模型限流等待超过本轮预算，请按上游要求稍后再试", retryable=False,
+                    MODEL_UPSTREAM_UNAVAILABLE, "模型限流等待超过本轮预算，请按上游要求稍后再试", retryable=False,
                 ) from None
             if retryable and network_attempt < gateway_retries:
                 await asyncio.sleep(_retry_delay_seconds(exc, network_attempt))
                 network_attempt += 1
                 continue
             raise ImportStageError(
-                "QUESTION_EXTRACT_FAILED",
+                _vision_failure_code(status),
                 f"视觉模型请求失败（HTTP {status}）",
                 retryable=retryable,
             ) from None

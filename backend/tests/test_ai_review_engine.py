@@ -11,6 +11,7 @@ import hashlib
 import uuid
 from copy import deepcopy
 
+import httpx
 import pytest
 from sqlalchemy import select
 
@@ -687,6 +688,24 @@ def test_minor_review_failure_is_isolated_and_job_continues(sessions, tmp_path, 
         audit = session.scalar(select(AuditEvent).where(
             AuditEvent.import_job_id == job_id, AuditEvent.action == "import.ai_review_failure_isolated"))
         assert audit.evidence["failures"] == [{"candidate_id": str(broken), "code": "ai_review_timeout"}]
+
+
+def test_upstream_rate_limit_fails_the_job_with_the_batch_pausing_code(sessions, tmp_path, monkeypatch):
+    """限流换一份试卷也会失败，任务用单独的错误码让批量导入暂停。"""
+    def reviewer(_request):
+        req = httpx.Request("POST", "https://example.invalid")
+        raise httpx.HTTPStatusError(
+            "429", request=req, response=httpx.Response(429, headers={"retry-after": "120"}, request=req))
+
+    with sessions() as session:
+        _seeded, job_id, _candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+
+        run_ai_review(session, job_id, reviewer=reviewer)
+        session.expire_all()
+        job = session.get(ImportJob, job_id)
+        assert job.status is ImportJobStatus.failed and job.error_code == "MODEL_UPSTREAM_UNAVAILABLE"
+        assert job.stage_states["ai_review"]["error"]["code"] == "MODEL_UPSTREAM_UNAVAILABLE"
 
 
 def test_majority_review_failure_still_fails_the_job(sessions, tmp_path, monkeypatch):

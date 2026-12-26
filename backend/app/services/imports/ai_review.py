@@ -28,7 +28,10 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.clients.retry_policy import TRANSIENT_STREAM_ERROR_CODES, compute_backoff_seconds, extract_retry_after_seconds
+from app.clients.retry_policy import (
+    MODEL_UPSTREAM_UNAVAILABLE, TRANSIENT_STREAM_ERROR_CODES, UPSTREAM_UNAVAILABLE_STATUSES,
+    compute_backoff_seconds, extract_retry_after_seconds,
+)
 from app.models import (
     AuditEvent, CandidateStatus, ImportJob, ImportJobStage, ImportJobStatus, ModelBinding,
     ModelBindingStatus, PaperQuestion, QuestionCandidate, QuestionEmbedding,
@@ -1920,6 +1923,7 @@ def _call_failure(exc: Exception) -> ReviewFailure:
     failure = _public_failure(exc)
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
+        failure.upstream_unavailable = status in UPSTREAM_UNAVAILABLE_STATUSES
         if status == 429:
             failure.reason = ReviewReason.RATE
             failure.retry_after_seconds = extract_retry_after_seconds(exc)
@@ -2309,6 +2313,8 @@ def _correction_hint(attempt: dict) -> str | None:
 
 def _retry_plan(run, claim, request, model, error, attempt, feedback, thinking):
     """串行与并发共用，历史快照保留升档；新策略一次纠错，未知回执在预算内有界重发。"""
+    if error.upstream_unavailable:
+        attempt["upstream_unavailable"] = True
     number = attempt["number"]
     remaining = number < _effective_parameters(run, claim.candidate_id)["max_attempts"]
     if request.get("zjw_review_policy") != ZJW_REVIEW_POLICY:
@@ -2362,6 +2368,8 @@ def _verify_retry_plan(
     *, live: bool = True, verify_request: dict | None = None, has_feedback: bool = False,
 ) -> tuple[bool, float]:
     """二审瞬时技术故障退避重发；增强二审（adjudicate-v1）额外允许 1 次格式/LaTeX 纠错重试。"""
+    if err.upstream_unavailable:
+        attempt["upstream_unavailable"] = True
     binding = _secondary_binding(run, claim)
     params = binding["request_parameters"] if binding else {}
     max_attempts = int(params.get("max_attempts", 1))
@@ -2626,8 +2634,14 @@ def _finish(db, run: _Run) -> None:
             if _mapping(questions.get(str(candidate_id))).get("status") in {"passed", "needs_review", "stale"}
         ]
         stage_message, reason_code, phase, retryable = _format_stage_failure_message(db, run, failed_items)
+        # 上游限流或账号故障换一份试卷也会失败，单独报错码让批量导入暂停。
+        error_code = (
+            MODEL_UPSTREAM_UNAVAILABLE
+            if any((entry.get("_attempts") or [{}])[-1].get("upstream_unavailable") for _, entry in failed_items)
+            else "AI_REVIEW_FAILED"
+        )
         error_payload = {
-            "code": "AI_REVIEW_FAILED",
+            "code": error_code,
             "reason_code": reason_code,
             "phase": phase,
             "message": stage_message,
@@ -2690,7 +2704,7 @@ def _finish(db, run: _Run) -> None:
         job.status = ImportJobStatus.failed
         job.current_stage = ImportJobStage.embedding
         job.finished_at = now
-        job.error_code = "AI_REVIEW_FAILED"
+        job.error_code = error_code
         job.error_detail = {
             "message": stage_message,
             "retryable": retryable,
@@ -2706,7 +2720,7 @@ def _finish(db, run: _Run) -> None:
             paper_id=job.paper_id,
             reason=reason_code,
             evidence={
-                "error_code": "AI_REVIEW_FAILED",
+                "error_code": error_code,
                 "reason_code": reason_code,
                 "phase": phase,
                 "retryable": retryable,

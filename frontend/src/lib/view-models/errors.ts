@@ -50,6 +50,7 @@ const messages: Record<string, string> = {
   BINDING_FAILED: '模型连接测试失败，请检查服务地址和配置。',
   MODEL_NOT_CONFIGURED: '所选模型配置不可用或尚未配置，请先在模型服务中检查配置。',
   SPLIT_MODEL_UNAVAILABLE: '尚未启用可用的切题模型，请先在模型服务中启用后再导入。',
+  MODEL_UPSTREAM_UNAVAILABLE: '模型服务限流或不可用（含账号、额度问题），批量导入已暂停；确认服务恢复后再继续。',
   AI_REVIEW_FAILED: '独立 AI 审核报错，任务已暂停，请排查或待服务恢复后重试失败阶段。',
   TASK_NOT_RETRYABLE: '当前任务不支持直接重试，请刷新列表后核对状态。',
   EMBEDDING_NAMESPACE_QUARANTINED: '当前题目向量正在修复，检索和新导入暂不可用，请稍后重试。',

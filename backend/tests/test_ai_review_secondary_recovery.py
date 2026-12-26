@@ -258,7 +258,8 @@ def test_current_model_recovery_uses_active_secondary_without_reissuing_primary(
     assert ai_review.is_ai_review_retryable(row, job, current_model=True)
     assert ai_review.is_ai_review_retryable(row, job) == (not missing)
     db.refresh(job)
-    assert job.status is ImportJobStatus.failed and job.error_code == "AI_REVIEW_FAILED"
+    assert job.status is ImportJobStatus.failed
+    assert job.error_code == ("AI_REVIEW_FAILED" if missing else "MODEL_UPSTREAM_UNAVAILABLE")
     with pytest.raises(ImportStageFailurePersisted):
         run_embedding(db, job.id)
     _simulate_historical_unblocked_review(db, db.get(ImportJob, job.id))
@@ -418,6 +419,7 @@ def test_secondary_error_blocks_pipeline_pauses_batch_and_stage_retry_reuses_pri
     from app.services.imports.batch_execution import advance_batch, sync_item_from_job
     from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot_sync
     from app.services.imports.submission import build_zjw_stage_inputs
+    from tests.test_import_batch_execution import skip_preflight
 
     job, (passed_q, repair_q) = _extract(db, monkeypatch, frozen, [_block("text", 0), _block("text", 1)], 2)
     url = job.source_url or job.stage_inputs["source_url"]
@@ -464,7 +466,7 @@ def test_secondary_error_blocks_pipeline_pauses_batch_and_stage_retry_reuses_pri
     job = db.get(ImportJob, job.id)
     assert sorted(primary_calls) == sorted([str(passed_q.id), str(repair_q.id)])
     assert job.status is ImportJobStatus.failed
-    assert job.error_code == "AI_REVIEW_FAILED"
+    assert job.error_code == "MODEL_UPSTREAM_UNAVAILABLE"
     ai_state = job.stage_states["ai_review"]
     assert ai_state["status"] == "failed"
     assert ai_state["finished_count"] == 1
@@ -483,13 +485,14 @@ def test_secondary_error_blocks_pipeline_pauses_batch_and_stage_retry_reuses_pri
     item = db.get(ImportBatchItem, item.id)
     batch = db.get(ImportBatch, batch.id)
     assert item.status is ImportBatchItemStatus.failed
-    assert item.error_code == "AI_REVIEW_FAILED"
-    # 审核失败只属于这一份试卷，批次不暂停；原因记在条目上。
-    assert batch.execution_status is ImportBatchExecutionStatus.running and batch.execution_error is None
-    assert "独立二审报错" in item.error_detail["message"]
+    assert item.error_code == "MODEL_UPSTREAM_UNAVAILABLE"
+    # 上游 503 换一份试卷也会失败，批次暂停。
+    assert batch.execution_status is ImportBatchExecutionStatus.paused
+    assert "独立二审报错" in batch.execution_error["message"]
 
     dispatched: list[str] = []
     monkeypatch.setattr("app.api.imports.try_advance_batch", lambda bid: dispatched.append(str(bid)))
+    skip_preflight(monkeypatch)
     res = asyncio.run(
         client.post(
             f"/api/v1/imports/batch-items/{item.id}/retry",

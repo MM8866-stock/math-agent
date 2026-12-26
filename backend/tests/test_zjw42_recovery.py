@@ -144,7 +144,7 @@ async def test_transient_gateway_backoff_recovers_and_has_four_call_cap(monkeypa
     gateway_fail = SimpleNamespace(chat=AsyncMock(side_effect=err_resp))
     with pytest.raises(ImportStageError) as err:
         await pipeline._chat_with_retry(gateway_fail, cancelled=lambda: False)
-    assert err.value.code == "QUESTION_EXTRACT_FAILED" and err.value.retryable
+    assert err.value.code == "MODEL_UPSTREAM_UNAVAILABLE" and err.value.retryable
     assert gateway_fail.chat.await_count == 4 and str(status) in err.value.safe_message
 
 
@@ -354,12 +354,12 @@ def _make_error(kind: str):
 
 
 _SETTLEMENT_CASES = [
-    ("429", "rejected", True, False, 4, "QUESTION_EXTRACT_FAILED"),
+    ("429", "rejected", True, False, 4, "MODEL_UPSTREAM_UNAVAILABLE"),
     ("ConnectTimeout", "not_sent", True, False, 2, "QUESTION_EXTRACT_FAILED"),
     ("PoolTimeout", "not_sent", True, False, 2, "QUESTION_EXTRACT_FAILED"),
     ("ReadTimeout", "interrupted", False, True, 3, "ZJW_VISION_RESULT_UNKNOWN"),
-    ("502", "rejected", True, False, 4, "QUESTION_EXTRACT_FAILED"),
-    ("503", "rejected", True, False, 4, "QUESTION_EXTRACT_FAILED"),
+    ("502", "rejected", True, False, 4, "MODEL_UPSTREAM_UNAVAILABLE"),
+    ("503", "rejected", True, False, 4, "MODEL_UPSTREAM_UNAVAILABLE"),
     ("504", "interrupted", False, True, 3, "ZJW_VISION_RESULT_UNKNOWN"),
 ]
 
