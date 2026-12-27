@@ -99,6 +99,12 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState(false)
   const words = kind === 'words'
+  const pending = summary?.pending_question_count ?? 0
+  const ungraded = summary?.ungraded_collocation_count ?? 0
+  const syncHint = [
+    pending > 0 && `待分词 ${pending} 题`,
+    ungraded > 0 && `待分级搭配 ${ungraded} 条`,
+  ].filter(Boolean).join(' · ')
   const { year_from, year_to, english_question_kind, prefix } = filters
   const invalidRange = rangeError(filters)
   const valid = !prefix.trim() || (/^[a-zA-Z ’'-]+$/.test(prefix) && /[a-zA-Z]/.test(prefix))
@@ -157,6 +163,7 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
       {scopeError ? <span role="alert">统计范围加载失败</span> : summary
         ? <span>统计范围 · <strong>{summary.paper_count}</strong> 份试卷 · <strong>{summary.question_count}</strong> 道题 · 分析版本 {summary.versions.join('、') || summary.analyzer_version}</span>
         : <span>正在统计试卷范围…</span>}
+      {!scopeError && syncHint && <span role="status" className="text-slate-500">后台同步中 · {syncHint}</span>}
       <span>汉译英、作文不计入</span>
       {words && rows && filters.exclude_level !== 'none' && <span className="text-blue-700">
         已排除 {rows.excluded_count?.toLocaleString('zh-CN')} 条基础词汇（按词族计）

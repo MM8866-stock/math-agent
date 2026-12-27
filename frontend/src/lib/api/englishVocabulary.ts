@@ -78,6 +78,8 @@ export interface RankingFilters extends RankingScope, SortState, Ranges {
 }
 
 export interface RankingSummary {
+  pending_question_count?: number
+  ungraded_collocation_count?: number
   excluded_count: number
   paper_count: number
   question_count: number

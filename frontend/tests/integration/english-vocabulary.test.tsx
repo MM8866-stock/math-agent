@@ -84,12 +84,12 @@ const counts = { paper_count: 2, question_count: 3, total_count: 7, tested_count
 const word = { ...counts, curriculum_level: 'primary', headword: 'go', derived_count: 1, members: ['go', 'going'] }
 const collocation = { ...counts, collocation_key: 'accord to', display: 'according to', category: 'prep_phrase', gloss: '根据' }
 
-function rankingHandlers() {
+function rankingHandlers(health: { pending_question_count?: number, ungraded_collocation_count?: number } = {}) {
   const requests: URL[] = []
   server.use(
     http.get(base + '/summary', () => HttpResponse.json({
       paper_count: 168, question_count: 1456, analyzer_version: 6, versions: [6],
-      years: [2025, 2024], categories: { prep_phrase: '介词短语' },
+      years: [2025, 2024], categories: { prep_phrase: '介词短语' }, ...health,
     })),
     http.get(base + '/:resource', ({ request, params }) => {
       const url = new URL(request.url)
@@ -114,12 +114,26 @@ function rankingHandlers() {
   return requests
 }
 
+it.each([
+  [3, 5, '待分词 3 题 · 待分级搭配 5 条'],
+  [3, 0, '待分词 3 题'],
+  [0, 5, '待分级搭配 5 条'],
+  [0, 0, ''],
+] as const)('统计范围只提示待处理项目（%i 题、%i 条）', async (pending, ungraded, hint) => {
+  rankingHandlers({ pending_question_count: pending, ungraded_collocation_count: ungraded })
+  render(<EnglishVocabularyPage />)
+  await screen.findByText('168')
+  if (hint) expect(screen.getByText(`后台同步中 · ${hint}`)).toBeVisible()
+  else expect(screen.queryByText(/后台同步中/)).not.toBeInTheDocument()
+})
+
 it('默认按卷数展示词族，详情链接只携带统计范围', async () => {
   const requests = rankingHandlers()
   const user = userEvent.setup()
   render(<EnglishVocabularyPage />)
   expect(await screen.findByText('go · going')).toBeVisible()
   expect(await screen.findByText('168')).toBeVisible()
+  expect(screen.queryByText(/后台同步中/)).not.toBeInTheDocument()
   expect(screen.getByText('汉译英、作文不计入')).toBeVisible()
   expect(requests[0].searchParams.get('sort_by')).toBe('papers')
   await user.selectOptions(screen.getByLabelText('词性'), 'VERB')
