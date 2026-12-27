@@ -1,0 +1,547 @@
+/* 样式职责：高三冲刺全口径洞察、失分双拆、易错点排行、动态抢分优先级榜与上海高考题位作战图样式。 */
+
+.panel {
+  background: #ffffff;
+  border: 1px solid #ebe5dc;
+  border-radius: 18px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  box-shadow: 0 1px 2px rgba(23, 37, 59, 0.04), 0 8px 24px -10px rgba(23, 37, 59, 0.07);
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.titleGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.title {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 15px;
+  font-weight: 800;
+  color: #17253b;
+}
+
+.sourcePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #2f5d8a;
+  background: #eef5fc;
+  border: 1px solid #cfe1f4;
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+
+.rangeGroup {
+  display: inline-flex;
+  gap: 4px;
+  background: #f5f1ea;
+  padding: 3px;
+  border-radius: 10px;
+}
+
+.rangeBtn {
+  border: none;
+  background: transparent;
+  color: #4e5f77;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.rangeBtnActive {
+  background: #17253b;
+  color: #ffffff;
+}
+
+.notice,
+.error {
+  margin: 0;
+  font-size: 13px;
+  color: #4e5f77;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #faf8f4;
+}
+
+.error {
+  color: #c94736;
+  background: #fdf0ee;
+  border: 1px solid #f6cdc6;
+}
+
+.topGrid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+}
+
+.subCard {
+  background: #faf8f4;
+  border: 1px solid #ebe5dc;
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.subCardTitle {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #4e5f77;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bigMetric {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bigValue {
+  font-size: 28px;
+  font-weight: 800;
+  color: #17253b;
+  letter-spacing: -0.02em;
+}
+
+.metricMeta {
+  font-size: 12px;
+  color: #4e5f77;
+}
+
+.splitRow {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.splitHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #17253b;
+}
+
+.barTrack {
+  height: 8px;
+  border-radius: 999px;
+  background: #e6dfd5;
+  overflow: hidden;
+}
+
+.barRecoverable {
+  height: 100%;
+  border-radius: 999px;
+  background: #e46b3c;
+}
+
+.barCapability {
+  height: 100%;
+  border-radius: 999px;
+  background: #2f5d8a;
+}
+
+.causeList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.causeChip {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #4e5f77;
+  background: #ffffff;
+  border: 1px solid #e2dbd0;
+  border-radius: 999px;
+  padding: 2px 9px;
+}
+
+.pitfallList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pitfallBtn {
+  width: 100%;
+  border: 1px solid #ebe5dc;
+  background: #ffffff;
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.pitfallBtn:hover {
+  border-color: #e46b3c;
+  background: #fff8f4;
+}
+
+.pitfallName {
+  font-size: 13px;
+  font-weight: 600;
+  color: #17253b;
+}
+
+.pitfallMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #4e5f77;
+  flex-shrink: 0;
+}
+
+.recentBadge {
+  font-size: 11px;
+  font-weight: 700;
+  color: #c94736;
+  background: #fdf0ee;
+  border: 1px solid #f6cdc6;
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+/* ==================== 动态抢分优先级榜 ==================== */
+
+.sectionBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sectionHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sectionTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 800;
+  color: #17253b;
+}
+
+.actionBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.actionHint {
+  font-size: 12px;
+  color: #4e5f77;
+}
+
+.primaryAction,
+.secondaryAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.primaryAction {
+  border: none;
+  background: #e46b3c;
+  color: #ffffff;
+}
+
+.primaryAction:hover:not(:disabled) {
+  background: #cf592b;
+}
+
+.secondaryAction {
+  border: 1px solid #ded6c9;
+  background: #ffffff;
+  color: #17253b;
+}
+
+.secondaryAction:hover:not(:disabled) {
+  background: #faf8f4;
+}
+
+.primaryAction:disabled,
+.secondaryAction:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.topicList {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.topicRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid #ebe5dc;
+  border-radius: 11px;
+  background: #ffffff;
+}
+
+.topicRowSelected {
+  border-color: #e46b3c;
+  background: #fff8f4;
+}
+
+.topicLeft {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.topicCheckbox {
+  width: 16px;
+  height: 16px;
+  accent-color: #e46b3c;
+  flex-shrink: 0;
+}
+
+.statusBadge {
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 2px 8px;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+
+.statusStubborn {
+  color: #c94736;
+  background: #fdf0ee;
+  border-color: #f6cdc6;
+}
+
+.statusEmerging {
+  color: #b26a12;
+  background: #fef7e7;
+  border-color: #f5dfae;
+}
+
+.statusLowSample {
+  color: #5b6b82;
+  background: #f3f5f8;
+  border-color: #dce2ea;
+}
+
+.statusImproving {
+  color: #1e8e63;
+  background: #edf9f3;
+  border-color: #c8ebd8;
+}
+
+.statusStable {
+  color: #2f5d8a;
+  background: #eef5fc;
+  border-color: #cfe1f4;
+}
+
+.topicInfo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.topicNameBtn {
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #17253b;
+  cursor: pointer;
+  text-align: left;
+}
+
+.topicNameBtn:hover {
+  color: #e46b3c;
+  text-decoration: underline;
+}
+
+.chapterText {
+  font-size: 11.5px;
+  color: #7b889b;
+}
+
+.topicRight {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: #4e5f77;
+  flex-wrap: wrap;
+}
+
+.lostBadge {
+  font-weight: 700;
+  color: #c94736;
+}
+
+.toggleMoreBtn {
+  align-self: flex-start;
+  border: 1px solid #ded6c9;
+  background: #faf8f4;
+  color: #4e5f77;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+/* ==================== 上海高考题位作战图 ==================== */
+
+.slotSummaryBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #faf8f4;
+  border: 1px solid #ebe5dc;
+  font-size: 12.5px;
+  color: #4e5f77;
+}
+
+.slotSummaryBar strong {
+  color: #17253b;
+  font-size: 14px;
+}
+
+.slotGrid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.slotCard {
+  border: 1px solid #ebe5dc;
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.slotHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.slotLabel {
+  font-size: 13px;
+  font-weight: 700;
+  color: #17253b;
+}
+
+.slotAdvice {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.adviceBase {
+  color: #c94736;
+  background: #fdf0ee;
+}
+
+.adviceSprint {
+  color: #b26a12;
+  background: #fef7e7;
+}
+
+.adviceStretch {
+  color: #5b6b82;
+  background: #f3f5f8;
+}
+
+.slotScoreLine {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #4e5f77;
+}
+
+.slotRate {
+  font-size: 18px;
+  font-weight: 800;
+  color: #17253b;
+}
+
+.slotMetaLine {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #7b889b;
+}
+
+.mutedEmpty {
+  margin: 0;
+  font-size: 12.5px;
+  color: #7b889b;
+}

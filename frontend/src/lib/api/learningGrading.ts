@@ -164,3 +164,162 @@ export async function studentSummary(studentId: string, range: SummaryRange, sig
     params: { range }, signal,
   })).data
 }
+
+export type MasteryStatus = 'todo' | 'corrected' | 'mastered'
+export type MistakeSourceKind = 'homework' | 'test' | 'exam'
+export type TopicHealthStatus = 'stubborn' | 'emerging' | 'improving' | 'stable' | 'low_sample'
+export type SlotZoneKey = 'basic_obj' | 'mid_obj' | 'hard_obj' | 'core_subj' | 'hard_subj_early' | 'hard_subj_final'
+export type SlotTier = 'base' | 'sprint' | 'stretch'
+export type SlotStability = 'stable' | 'volatile' | 'weak'
+
+export interface TopicRef {
+  id: string
+  name: string
+}
+
+export interface MistakeItem {
+  work_id: string
+  work_title: string | null
+  work_kind: 'homework' | 'test' | null
+  work_date: string
+  page_count: number
+  index: number
+  number: string
+  stem: string
+  answer: string | null
+  reference: string | null
+  status: GradeItem['status']
+  score: number | null
+  full_score: number | null
+  error_cause: ErrorCause | null
+  pitfalls: string[]
+  knowledge: string[]
+  topics: TopicRef[]
+  chapters: TopicRef[]
+  diagnosis: string
+  advice: string
+  page: number | null
+  corrected: boolean
+  photos: boolean
+  mastery_status: MasteryStatus
+  source_kind: MistakeSourceKind
+  exam_id: string | null
+  days_open: number
+  stubborn: boolean
+}
+
+export interface SourceCounts {
+  total_runs: number
+  exam_runs: number
+  work_runs: number
+}
+
+export interface LossSplit {
+  recoverable_count: number
+  capability_count: number
+  unclassified_count: number
+  recoverable_lost: number
+  capability_lost: number
+  scored_mistake_count: number
+}
+
+export interface PitfallStat {
+  id: string | null
+  name: string
+  count: number
+  recent_count: number
+  sample_work_id: string | null
+  sample_number: string | null
+  sample_stem: string | null
+  sample_date: string | null
+}
+
+export interface TopicHealth {
+  id: string | null
+  taxonomy_version_id: string | null
+  name: string
+  chapter: TopicRef | null
+  wrong: number
+  total: number
+  recent_wrong: number
+  recent_total: number
+  earlier_wrong: number
+  earlier_total: number
+  lost_points: number
+  status: TopicHealthStatus
+  priority_score: number
+}
+
+export interface ExamSlotZone {
+  zone: SlotZoneKey
+  label: string
+  tier: SlotTier
+  exam_count: number
+  item_count: number
+  avg_score: number
+  avg_full: number
+  avg_lost: number
+  score_rate: number
+  recoverable_lost: number
+  capability_lost: number
+  stability: SlotStability
+}
+
+export interface ExamSlotBreakdown {
+  included_exams: number
+  excluded_runs: number
+  unmatched_items: number
+  target_score: number | null
+  avg_full_score: number | null
+  recent_avg_score: number | null
+  gap_score: number | null
+  avg_recoverable_lost: number
+  avg_base_mid_lost: number
+  zones: ExamSlotZone[]
+}
+
+export interface SprintInsights {
+  range: SummaryRange
+  sources: SourceCounts
+  judged: number
+  correct: number
+  partial: number
+  incorrect: number
+  blank: number
+  loss_split: LossSplit
+  causes: Partial<Record<ErrorCause | 'unclassified', number>>
+  pitfalls: PitfallStat[]
+  topics: TopicHealth[]
+  exam_slots: ExamSlotBreakdown
+  sprint_note: string | null
+}
+
+/** 高三冲刺全口径洞察：融合已发布学生作业与已确认正式考试。 */
+export async function getSprintInsights(studentId: string, range: SummaryRange, signal?: AbortSignal) {
+  return (await api.get<SprintInsights>(`/learning/students/${encodeURIComponent(studentId)}/sprint-insights`, {
+    params: { range }, signal,
+  })).data
+}
+
+/** 教师端全口径错题本。 */
+export async function listStudentMistakes(studentId: string, signal?: AbortSignal) {
+  return (await api.get<MistakeItem[]>(`/learning/students/${encodeURIComponent(studentId)}/mistakes`, { signal })).data
+}
+
+/** 更新错题三态消错状态：待重做 / 已订正待复验 / 已攻克。 */
+export async function setMistakeMasteryStatus(
+  studentId: string, workId: string, index: number, status: MasteryStatus,
+) {
+  await api.put(
+    `/learning/students/${encodeURIComponent(studentId)}/mistakes/${encodeURIComponent(workId)}/${index}`,
+    { status },
+  )
+}
+
+/** 保存老师为该生定稿的考前时间与题位取舍备忘。 */
+export async function saveSprintNote(studentId: string, sprintNote: string | null) {
+  return (await api.patch<{ sprint_note: string | null }>(
+    `/learning/students/${encodeURIComponent(studentId)}/sprint-note`,
+    { sprint_note: sprintNote },
+  )).data
+}

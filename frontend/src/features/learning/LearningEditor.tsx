@@ -61,7 +61,7 @@ import styles from './LearningEditor.module.css'
 export type EditorState =
   | { kind: 'student'; value?: Student }
   | { kind: 'exam'; value?: Exam }
-  | { kind: 'task'; value?: Task }
+  | { kind: 'task'; value?: Task; preset?: Partial<TaskInput> }
 
 export interface LearningEditorProps {
   editor: EditorState
@@ -242,7 +242,10 @@ function EditorBody({
   const [examErrors, setExamErrors] = useState<ExamErrors>({ top: {}, scores: {} })
 
   const [taskDraft, setTaskDraft] = useState<TaskDraft>(() =>
-    createTaskDraft(editor.kind === 'task' ? editor.value : undefined),
+    createTaskDraft(
+      editor.kind === 'task' ? editor.value : undefined,
+      editor.kind === 'task' ? editor.preset : undefined,
+    ),
   )
   const [taskErrors, setTaskErrors] = useState<TaskErrors>({})
 

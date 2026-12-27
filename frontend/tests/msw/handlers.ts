@@ -79,6 +79,29 @@ export const handlers: RequestHandler[] = [
     range: new URL(request.url).searchParams.get('range'), works: 0, judged: 0, correct: 0, partial: 0,
     incorrect: 0, blank: 0, causes: {}, weak: [],
   })),
+  http.get('http://localhost:3000/api/v1/learning/students/:id/sprint-insights', ({ request }) => HttpResponse.json({
+    range: new URL(request.url).searchParams.get('range') ?? '30d',
+    sources: { total_runs: 0, exam_runs: 0, work_runs: 0 },
+    judged: 0, correct: 0, partial: 0, incorrect: 0, blank: 0,
+    loss_split: {
+      recoverable_count: 0, capability_count: 0, unclassified_count: 0,
+      recoverable_lost: 0, capability_lost: 0, scored_mistake_count: 0,
+    },
+    causes: {}, pitfalls: [], topics: [],
+    exam_slots: {
+      included_exams: 0, excluded_runs: 0, unmatched_items: 0,
+      target_score: null, avg_full_score: null, recent_avg_score: null, gap_score: null,
+      avg_recoverable_lost: 0, avg_base_mid_lost: 0, zones: [],
+    },
+    sprint_note: null,
+  })),
+  http.get('http://localhost:3000/api/v1/learning/students/:id/mistakes', () => HttpResponse.json([])),
+  http.put('http://localhost:3000/api/v1/learning/students/:id/mistakes/:workId/:index', () =>
+    new HttpResponse(null, { status: 204 })),
+  http.patch('http://localhost:3000/api/v1/learning/students/:id/sprint-note', async ({ request }) => {
+    const body = await request.json() as { sprint_note?: string | null }
+    return HttpResponse.json({ sprint_note: body.sprint_note?.trim() || null })
+  }),
   http.get('http://localhost:3000/api/v1/imports/:jobId/reprocess-config', () => HttpResponse.json({
     original: { schema: 'execution-config-v1', complete: true, source: 'recorded', values: [], warnings: [] },
     current: { schema: 'execution-config-v1', complete: true, source: 'recorded', values: [], warnings: [] },

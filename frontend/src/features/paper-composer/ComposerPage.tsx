@@ -5,7 +5,9 @@
 import { StudentPrintButton } from '@/components/StudentPrintButton'
 import Link from 'next/link'
 import { useRef, useState, type ReactElement } from 'react'
+import { toast } from 'sonner'
 
+import { saveTask } from '@/lib/api/learning'
 import { replaceQueryParams } from '@/lib/browser-url'
 
 import { ComposerForm } from './ComposerForm'
@@ -27,12 +29,37 @@ export function ComposerPage(): ReactElement {
   const [section, setSectionState] = useState<'compose' | 'saved'>(() =>
     typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'saved' ? 'saved' : 'compose',
   )
+  const [taskSyncState, setTaskSyncState] = useState<'idle' | 'saving' | 'done'>('idle')
   const setSection = (next: 'compose' | 'saved') => {
     setSectionState(next)
     replaceQueryParams({ tab: next === 'saved' ? next : undefined })
   }
-  const { state, subject, options, optionsLoading, optionsError, ownerId, ready } = composer
+  const { state, subject, options, optionsLoading, optionsError, ownerId, ready, prefillTarget } = composer
   const paper = state.preview
+
+  async function syncFollowUpTask() {
+    if (!prefillTarget || !paper || taskSyncState === 'saving' || taskSyncState === 'done') return
+    setTaskSyncState('saving')
+    try {
+      const due = new Date()
+      due.setDate(due.getDate() + 7)
+      const dueDate = [due.getFullYear(), due.getMonth() + 1, due.getDate()]
+        .map((part) => String(part).padStart(2, '0')).join('-')
+      await saveTask(prefillTarget.studentId, {
+        title: (paper.title || composer.title.trim() || prefillTarget.prefillTitle || '薄弱知识点靶向巩固练习').slice(0, 300),
+        subject: '数学',
+        due_date: dueDate,
+        status: 'pending',
+        review_correct: null,
+        review_total: null,
+      })
+      setTaskSyncState('done')
+      toast.success(`已为「${prefillTarget.studentName}」创建 7 天后到期的跟进任务`)
+    } catch {
+      setTaskSyncState('idle')
+      toast.error('创建学情跟进任务失败，请稍后重试')
+    }
+  }
   const conditionsChanged = paper !== null && state.previewConditionKey !== state.draftConditionKey
   const busy = state.generation !== null || state.save !== null
   const resultConditions = paper?.conditions ?? conditionsFromKey(state.resultConditionKey)
@@ -75,6 +102,44 @@ export function ComposerPage(): ReactElement {
         <SavedPaperList key={ownerId} ownerId={ownerId} onAccessError={composer.accessLost} />
       ) : (
         <div className="min-w-0 space-y-5">
+          {prefillTarget !== null ? (
+            <div
+              data-paper-print-hide
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50/80 px-4 py-3 text-sm text-indigo-950"
+            >
+              <div className="min-w-0">
+                <p className="font-semibold">
+                  靶向组卷模式：为「{prefillTarget.studentName}」准备巩固小练
+                  {prefillTarget.topicCount > 0 ? `（已预选 ${prefillTarget.topicCount} 个薄弱知识点）` : ''}
+                </p>
+                <p className="mt-0.5 text-xs text-indigo-800/80">
+                  生成预览或保存试卷后，可一键同步到该生的学情跟进任务中，方便下周课前复查验收。
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {paper !== null ? (
+                  <button
+                    type="button"
+                    disabled={taskSyncState !== 'idle'}
+                    onClick={() => void syncFollowUpTask()}
+                    className="rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-indigo-400"
+                  >
+                    {taskSyncState === 'done'
+                      ? '已同步至学情任务'
+                      : taskSyncState === 'saving'
+                        ? '正在创建任务…'
+                        : `同步创建「${prefillTarget.studentName}」学情跟进任务`}
+                  </button>
+                ) : null}
+                <Link
+                  href="/learning"
+                  className="rounded-lg border border-indigo-300 bg-white px-3 py-2 text-xs font-medium text-indigo-800 hover:bg-indigo-50"
+                >
+                  返回学情分析
+                </Link>
+              </div>
+            </div>
+          ) : null}
           <div
             data-paper-print-hide
             role="group"

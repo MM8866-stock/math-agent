@@ -28,7 +28,7 @@ import {
 import Link from 'next/link'
 import { useMemo, useState } from 'react'
 
-import type { Exam, Profile, Task } from '@/lib/api/learning'
+import type { Exam, Profile, Task, TaskInput } from '@/lib/api/learning'
 
 import { examTotal, scoreRate, summarize, trend } from './analysis'
 import styles from './Dashboard.module.css'
@@ -42,7 +42,10 @@ import {
   formatRateDelta,
   formatScore,
 } from './formatters'
+import { MistakeBookView, type MistakeBookFilterPreset } from './MistakeBookView'
+import { PreExamCheatSheetView } from './PreExamCheatSheetView'
 import { RankTrendChart, type RankScope } from './RankTrendChart'
+import { SprintInsightsPanel } from './SprintInsightsPanel'
 import { SubjectBarChart } from './SubjectBarChart'
 import { TrendChart } from './TrendChart'
 
@@ -55,12 +58,13 @@ export interface DashboardProps {
   onAddExam: () => void
   onEditExam: (exam: Exam) => void
   onAddTask: () => void
+  onAddTaskWithPreset?: (preset: Partial<TaskInput>) => void
   onEditTask: (task: Task) => void
   onToggleTask: (task: Task) => void
   busy: boolean
 }
 
-type DashboardView = 'overview' | 'subjects' | 'rankings' | 'tasks' | 'exams' | 'report'
+type DashboardView = 'overview' | 'subjects' | 'rankings' | 'tasks' | 'exams' | 'mistakes' | 'cheatSheet' | 'report'
 type TaskFilter = 'all' | 'pending' | 'overdue' | 'awaiting' | 'verified'
 
 const VIEW_META: Record<DashboardView, { eyebrow: string; label: string }> = {
@@ -69,6 +73,8 @@ const VIEW_META: Record<DashboardView, { eyebrow: string; label: string }> = {
   rankings: { eyebrow: 'RANKINGS · 排名分析', label: '排名分析' },
   tasks: { eyebrow: 'TASKS · 任务与复查', label: '任务与复查' },
   exams: { eyebrow: 'EXAMS · 考试记录', label: '考试记录' },
+  mistakes: { eyebrow: 'MISTAKES · 错题本与重做卷', label: '错题本与重做卷' },
+  cheatSheet: { eyebrow: 'CHEAT SHEET · 考前避坑清单', label: '考前避坑清单' },
   report: { eyebrow: 'REPORT · 考试报告', label: '考试报告' },
 }
 
@@ -82,6 +88,7 @@ export function Dashboard({
   onAddExam,
   onEditExam,
   onAddTask,
+  onAddTaskWithPreset,
   onEditTask,
   onToggleTask,
   busy,
@@ -103,6 +110,10 @@ export function Dashboard({
   const [taskFilter, setTaskFilter] = useState<TaskFilter>('all')
   const [taskSubjectFilter, setTaskSubjectFilter] = useState<string>('all')
   const [examCategoryFilter, setExamCategoryFilter] = useState<string>('all')
+  const [mistakeFilterPreset, setMistakeFilterPreset] = useState<{
+    nonce: number
+    filter?: MistakeBookFilterPreset
+  }>({ nonce: 0 })
 
   const mutationsDisabled = demo || busy
   const disabledReason = demo
@@ -251,6 +262,11 @@ export function Dashboard({
   const openReportForExam = (examId?: string) => {
     setSelectedReportExamId(examId ?? '')
     setActiveView('report')
+  }
+
+  const openMistakesWithFilter = (filter: MistakeBookFilterPreset) => {
+    setMistakeFilterPreset((prev) => ({ nonce: prev.nonce + 1, filter }))
+    setActiveView('mistakes')
   }
 
   // 学生档案摘要元信息
@@ -489,6 +505,8 @@ export function Dashboard({
               count: summary.pending.length + summary.awaiting.length || null,
             },
             { id: 'exams', label: '考试记录', icon: Calendar, count: summary.exams.length || null },
+            { id: 'mistakes', label: '错题本与重做卷', icon: BookOpen, count: null },
+            { id: 'cheatSheet', label: '考前避坑清单', icon: ClipboardCheck, count: null },
             { id: 'report', label: '考试报告', icon: FileText, count: null },
           ] as const
         ).map(({ id, label, icon: Icon, count }) => {
@@ -518,6 +536,19 @@ export function Dashboard({
       {/* ==================== 视图 1：学情总览 ==================== */}
       {activeView === 'overview' && (
         <div className={styles.viewStack}>
+          {!demo && (
+            <SprintInsightsPanel
+              key={student.id}
+              studentId={student.id}
+              studentName={student.name}
+              busy={busy}
+              onOpenMistakes={openMistakesWithFilter}
+              onAddTaskWithPreset={(preset) => {
+                if (onAddTaskWithPreset) onAddTaskWithPreset(preset)
+                else onAddTask()
+              }}
+            />
+          )}
           {/* 4 张核心 KPI 卡片 */}
           <section className={styles.kpiGrid} aria-label="核心学情指标">
             {/* 卡 1：最近总分 */}
@@ -1812,7 +1843,43 @@ export function Dashboard({
         </div>
       )}
 
-      {/* ==================== 视图 6：考试报告 ==================== */}
+      {/* ==================== 视图 6：错题本与重做卷 ==================== */}
+      {activeView === 'mistakes' && (
+        demo ? (
+          <section className={styles.emptyGuideCard}>
+            <h2 className={styles.emptyGuideTitle}>演示模式暂不支持错题本与重做卷</h2>
+            <p className={styles.emptyGuideDesc}>新建或切换到真实学生档案并发布批改结果后，即可筛选错题、三态销账并打印 A4 重做巩固卷。</p>
+          </section>
+        ) : (
+          <MistakeBookView
+            key={`${student.id}:${mistakeFilterPreset.nonce}`}
+            studentId={student.id}
+            studentName={student.name}
+            initialFilter={mistakeFilterPreset.filter}
+            onBack={() => setActiveView('overview')}
+          />
+        )
+      )}
+
+      {/* ==================== 视图 7：考前避坑清单 ==================== */}
+      {activeView === 'cheatSheet' && (
+        demo ? (
+          <section className={styles.emptyGuideCard}>
+            <h2 className={styles.emptyGuideTitle}>演示模式暂不支持考前避坑清单</h2>
+            <p className={styles.emptyGuideDesc}>新建或切换到真实学生档案后，即可自动提炼个人高频易错红线并导出 1 页 A4 考前速览单。</p>
+          </section>
+        ) : (
+          <PreExamCheatSheetView
+            key={student.id}
+            studentId={student.id}
+            studentName={student.name}
+            targetRate={student.target_rate}
+            onBack={() => setActiveView('overview')}
+          />
+        )
+      )}
+
+      {/* ==================== 视图 8：考试报告 ==================== */}
       {activeView === 'report' && (
         <ExamReportView
           key={effectiveReportExam?.id}

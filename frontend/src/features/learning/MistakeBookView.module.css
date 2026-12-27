@@ -1,0 +1,399 @@
+/* 样式职责：错题本筛选、三态消错操作卡片与 A4 纯题干重做巩固卷打印样式。 */
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.card {
+  background: #ffffff;
+  border: 1px solid #ebe5dc;
+  border-radius: 18px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: 0 1px 2px rgba(23, 37, 59, 0.04), 0 8px 24px -10px rgba(23, 37, 59, 0.07);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  color: #17253b;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.primaryBtn,
+.secondaryBtn,
+.ghostBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 7px 13px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.primaryBtn {
+  border: none;
+  background: #e46b3c;
+  color: #ffffff;
+}
+
+.primaryBtn:hover:not(:disabled) {
+  background: #cf592b;
+}
+
+.secondaryBtn {
+  border: 1px solid #ded6c9;
+  background: #ffffff;
+  color: #17253b;
+}
+
+.secondaryBtn:hover:not(:disabled) {
+  background: #faf8f4;
+}
+
+.ghostBtn {
+  border: 1px solid transparent;
+  background: #f5f1ea;
+  color: #4e5f77;
+}
+
+.primaryBtn:disabled,
+.secondaryBtn:disabled,
+.ghostBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.select {
+  border: 1px solid #ded6c9;
+  background: #faf8f4;
+  color: #17253b;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 6px 10px;
+  border-radius: 9px;
+}
+
+.checkboxLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #17253b;
+  cursor: pointer;
+}
+
+.summaryRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #4e5f77;
+}
+
+.activeFilterChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #b26a12;
+  background: #fef7e7;
+  border: 1px solid #f5dfae;
+  border-radius: 999px;
+  padding: 2px 9px;
+  cursor: pointer;
+}
+
+.warnBanner {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #fef7e7;
+  border: 1px solid #f5dfae;
+  color: #8c530e;
+  font-size: 12.5px;
+}
+
+.mistakeList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mistakeCard {
+  background: #ffffff;
+  border: 1px solid #ebe5dc;
+  border-left: 4px solid #c94736;
+  border-radius: 14px;
+  padding: 15px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mistakeCardMastered {
+  border-left-color: #1e8e63;
+}
+
+.mistakeCardCorrected {
+  border-left-color: #b26a12;
+}
+
+.cardHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cardTitleGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #17253b;
+}
+
+.sourceTag {
+  font-size: 11px;
+  font-weight: 700;
+  color: #2f5d8a;
+  background: #eef5fc;
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.stubbornTag {
+  font-size: 11px;
+  font-weight: 700;
+  color: #c94736;
+  background: #fdf0ee;
+  border: 1px solid #f6cdc6;
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #4e5f77;
+  background: #f5f1ea;
+  border-radius: 999px;
+  padding: 2px 9px;
+}
+
+.chipBad {
+  color: #c94736;
+  background: #fdf0ee;
+}
+
+.chipWarn {
+  color: #b26a12;
+  background: #fef7e7;
+}
+
+.stemBlock {
+  background: #faf8f4;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: #17253b;
+}
+
+.detailGrid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #4e5f77;
+}
+
+.detailLabel {
+  display: block;
+  font-weight: 700;
+  color: #17253b;
+  margin-bottom: 2px;
+}
+
+.cardFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed #ebe5dc;
+}
+
+.statusSegment {
+  display: inline-flex;
+  gap: 4px;
+  background: #f5f1ea;
+  padding: 3px;
+  border-radius: 9px;
+}
+
+.statusBtn {
+  border: none;
+  background: transparent;
+  color: #4e5f77;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.statusBtnTodo {
+  background: #c94736;
+  color: #ffffff;
+}
+
+.statusBtnCorrected {
+  background: #b26a12;
+  color: #ffffff;
+}
+
+.statusBtnMastered {
+  background: #1e8e63;
+  color: #ffffff;
+}
+
+/* ==================== 重做卷打印预览 ==================== */
+
+.paperSheet {
+  background: #ffffff;
+  border: 1px solid #ded6c9;
+  border-radius: 16px;
+  padding: 28px 34px;
+  color: #111827;
+  box-shadow: 0 4px 20px -10px rgba(23, 37, 59, 0.12);
+}
+
+.paperHeader {
+  text-align: center;
+  border-bottom: 2px solid #17253b;
+  padding-bottom: 12px;
+  margin-bottom: 20px;
+}
+
+.paperTitle {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+  color: #17253b;
+}
+
+.paperMeta {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  color: #4e5f77;
+}
+
+.paperQuestion {
+  margin-bottom: 18px;
+  break-inside: avoid;
+}
+
+.paperQuestionHead {
+  font-size: 13px;
+  font-weight: 700;
+  color: #17253b;
+  margin-bottom: 6px;
+}
+
+.paperStem {
+  font-size: 14px;
+  line-height: 1.75;
+}
+
+.workSpace {
+  height: 130px;
+  margin-top: 10px;
+  border: 1px dashed #d5cec4;
+  border-radius: 6px;
+}
+
+.answerSection {
+  margin-top: 28px;
+  padding-top: 18px;
+  border-top: 2px solid #17253b;
+  break-before: page;
+}
+
+.answerItem {
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed #ded6c9;
+  font-size: 13px;
+  line-height: 1.65;
+  break-inside: avoid;
+}
+
+.emptyNotice {
+  margin: 0;
+  text-align: center;
+  color: #7b889b;
+  font-size: 13.5px;
+  padding: 24px 12px;
+}
+
+@media print {
+  .noPrint {
+    display: none !important;
+  }
+
+  .paperSheet {
+    border: none;
+    box-shadow: none;
+    border-radius: 0;
+    padding: 0;
+  }
+
+  .workSpace {
+    border-color: #cbd5e1;
+  }
+}

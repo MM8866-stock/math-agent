@@ -561,13 +561,13 @@ export interface TaskDraft {
 export type TaskFieldKey = keyof TaskDraft
 export type TaskErrors = Partial<Record<TaskFieldKey, string>>
 
-export function createTaskDraft(task?: Task): TaskDraft {
+export function createTaskDraft(task?: Task, preset?: Partial<TaskInput>): TaskDraft {
   if (!task) {
     return {
-      title: '',
-      subject: '',
-      due_date: '',
-      status: 'pending',
+      title: preset?.title ?? '',
+      subject: preset?.subject ?? '',
+      due_date: preset?.due_date ?? '',
+      status: preset?.status ?? 'pending',
       review_correct: '',
       review_total: '',
     }

@@ -12,7 +12,7 @@ import { clearRecovery, loadRecovery, recoverPreview, storeRecovery } from './re
 import { hasCompleteSnapshots } from './snapshot'
 import { canSave, composerReducer, conditionKey, initialComposerState } from './state'
 import { composerSubjectTitle, conditionsSubject, initialDraftForSubject, isShanghaiComposerSubject } from './subject'
-import type { ComposerConditions, ComposerEvent, ComposerOptions, ComposerRecovery, ComposerSubject, GenerateInput, SaveInput } from './types'
+import type { ComposerConditions, ComposerDifficulty, ComposerEvent, ComposerOptions, ComposerRecovery, ComposerSubject, Counts, GenerateInput, SaveInput } from './types'
 import { copyConditions, copySaveInput, isComposerConditions, isComposerOptions, isEnglishGrade, isFreshPreview, isGenerationResult, isPaperView, isSaveInput, sameCountRows } from './validation'
 
 function browserStorage(): Storage | null {
@@ -42,6 +42,101 @@ function selectedScopeExists(conditions: ComposerConditions, options: ComposerOp
   return tree !== undefined && conditions.knowledge_ids.every((id) => tree.entries.some((entry) => entry.stable_id === id))
 }
 
+export interface ComposerPrefillTarget {
+  studentId: string
+  studentName: string
+  prefillTitle: string
+  topicCount: number
+}
+
+interface ParsedPrefill {
+  active: boolean
+  studentId: string | null
+  studentName: string | null
+  prefillTitle: string
+  knowledgeIds: string[]
+  taxonomyVersionId: string | null
+  difficulty: string
+  counts: Counts
+}
+
+function parseNonNegInt(raw: string | null, fallback: number): number {
+  if (raw === null || raw.trim() === '') return fallback
+  const value = Number(raw)
+  return Number.isInteger(value) && value >= 0 && value <= 200 ? value : fallback
+}
+
+function parseUrlPrefill(): ParsedPrefill {
+  if (typeof window === 'undefined') {
+    return {
+      active: false, studentId: null, studentName: null, prefillTitle: '',
+      knowledgeIds: [], taxonomyVersionId: null, difficulty: 'any',
+      counts: { choice: 1, fill_blank: 3, subjective: 2, proof: 0 },
+    }
+  }
+  const params = new URLSearchParams(window.location.search)
+  const knowledgeIds = [...new Set(
+    (params.get('knowledge_ids') ?? '').split(',').map((item) => item.trim()).filter(Boolean),
+  )]
+  const counts: Counts = {
+    choice: parseNonNegInt(params.get('choice'), 1),
+    fill_blank: parseNonNegInt(params.get('fill_blank'), 3),
+    subjective: parseNonNegInt(params.get('subjective'), 2),
+    proof: parseNonNegInt(params.get('proof'), 0),
+  }
+  const total = counts.choice + counts.fill_blank + counts.subjective + counts.proof
+  return {
+    active: params.get('prefill') === '1',
+    studentId: params.get('student_id')?.trim() || null,
+    studentName: params.get('student_name')?.trim() || null,
+    prefillTitle: params.get('prefill_title')?.trim() || '',
+    knowledgeIds,
+    taxonomyVersionId: params.get('taxonomy_version_id')?.trim() || null,
+    difficulty: params.get('difficulty')?.trim() || 'any',
+    counts: total >= 1 && total <= 200 ? counts : { choice: 1, fill_blank: 3, subjective: 2, proof: 0 },
+  }
+}
+
+function resolveMathPrefill(prefill: ParsedPrefill, options: ComposerOptions): {
+  conditions: ComposerConditions
+  skippedCount: number
+  matchedCount: number
+} {
+  let bestVersionId: string | null = null
+  let bestIds: string[] = []
+  if (prefill.knowledgeIds.length > 0) {
+    const preferred = prefill.taxonomyVersionId
+      ? options.taxonomies.find((t) => t.taxonomy.version_id.toLowerCase() === prefill.taxonomyVersionId?.toLowerCase())
+      : undefined
+    const ordered = preferred
+      ? [preferred, ...options.taxonomies.filter((t) => t !== preferred)]
+      : options.taxonomies
+    for (const tree of ordered) {
+      const available = new Set(tree.entries.map((entry) => entry.stable_id))
+      const matched = prefill.knowledgeIds.filter((id) => available.has(id))
+      if (matched.length > bestIds.length) {
+        bestIds = matched
+        bestVersionId = tree.taxonomy.version_id
+      }
+      if (matched.length === prefill.knowledgeIds.length) break
+    }
+  }
+  const difficulty: ComposerDifficulty = options.difficulty_options.some((opt) => opt === prefill.difficulty)
+    ? (prefill.difficulty as ComposerDifficulty)
+    : 'any'
+  return {
+    conditions: {
+      knowledge_mode: bestIds.length > 0 ? 'selected' : 'all',
+      taxonomy_version_id: bestIds.length > 0 ? bestVersionId : null,
+      knowledge_ids: bestIds,
+      difficulty,
+      counts: prefill.counts,
+    },
+    skippedCount: Math.max(0, prefill.knowledgeIds.length - bestIds.length),
+    matchedCount: bestIds.length,
+  }
+}
+
 export function usePaperComposer() {
   const [state, setState] = useState(initialComposerState)
   const stateRef = useRef(initialComposerState())
@@ -59,6 +154,7 @@ export function usePaperComposer() {
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
   const [title, setTitle] = useState('')
+  const [prefillTarget, setPrefillTarget] = useState<ComposerPrefillTarget | null>(null)
   const [retryGenerationInput, setRetryGenerationInput] = useState<GenerateInput | null>(null)
   const [retrySaveInput, setRetrySaveInput] = useState<ComposerRecovery['pendingSave']>(null)
   const storageRef = useRef<Storage | null>(null)
@@ -144,11 +240,24 @@ export function usePaperComposer() {
         ownerRef.current = identity.user_id
         storageRef.current = browserStorage()
         const storage = storageRef.current
+        const urlPrefill = parseUrlPrefill()
+        if (urlPrefill.studentId && urlPrefill.studentName) {
+          setPrefillTarget({
+            studentId: urlPrefill.studentId,
+            studentName: urlPrefill.studentName,
+            prefillTitle: urlPrefill.prefillTitle,
+            topicCount: urlPrefill.knowledgeIds.length,
+          })
+        } else {
+          setPrefillTarget(null)
+        }
         const stored = storage === null ? null : loadRecovery(storage, identity.user_id)
-        const initialSubject: ComposerSubject = stored !== null ? conditionsSubject(stored.draft) : urlSubject()
+        const initialSubject: ComposerSubject = urlPrefill.active
+          ? 'math'
+          : (stored !== null ? conditionsSubject(stored.draft) : urlSubject())
         subjectRef.current = initialSubject
         setSubject(initialSubject)
-        if (stored !== null && urlSubject() !== initialSubject) {
+        if (!urlPrefill.active && stored !== null && urlSubject() !== initialSubject) {
           replaceQueryParams({ subject: isShanghaiComposerSubject(initialSubject) ? initialSubject : undefined })
         }
         const response: unknown = await getComposerOptions(initialSubject, controller.signal)
@@ -161,7 +270,47 @@ export function usePaperComposer() {
         optionsRef.current = response
         setOptions(response)
         setOwnerId(identity.user_id)
-        if (result !== null && (result.status === 'restored' || result.status === 'pending'
+        const blockedByPendingSave = result !== null && (
+          result.status === 'network' || result.status === 'unknown'
+          || ((result.status === 'restored' || result.status === 'pending') && result.record.pendingSave !== null)
+        )
+        if (urlPrefill.active && initialSubject === 'math' && !blockedByPendingSave) {
+          const resolved = resolveMathPrefill(urlPrefill, response)
+          apply({ type: 'draftChanged', conditions: resolved.conditions })
+          if (urlPrefill.prefillTitle) setTitle(urlPrefill.prefillTitle)
+          if (urlPrefill.studentId && urlPrefill.studentName) {
+            setPrefillTarget({
+              studentId: urlPrefill.studentId,
+              studentName: urlPrefill.studentName,
+              prefillTitle: urlPrefill.prefillTitle,
+              topicCount: resolved.matchedCount,
+            })
+          }
+          if (isComposerConditions(resolved.conditions)) {
+            persist({
+              version: 1,
+              draft: copyConditions(resolved.conditions),
+              generation: null,
+              previewId: null,
+              pendingSave: null,
+            })
+          }
+          replaceQueryParams({
+            prefill: undefined,
+            knowledge_ids: undefined,
+            taxonomy_version_id: undefined,
+            difficulty: undefined,
+            choice: undefined,
+            fill_blank: undefined,
+            subjective: undefined,
+            proof: undefined,
+          })
+          if (resolved.skippedCount > 0) {
+            setNotice(`部分知识点未在当前组卷目录中找到，已自动跳过 ${resolved.skippedCount} 个。请核对右侧条件后点击“生成组卷”。`)
+          } else {
+            setNotice('已根据学生薄弱知识点预填组卷条件，请核对题量与难度后点击“生成组卷”。')
+          }
+        } else if (result !== null && (result.status === 'restored' || result.status === 'pending'
           || result.status === 'network' || result.status === 'unknown')) {
           recordRef.current = result.record
           apply({ type: 'draftChanged', conditions: result.record.draft })
@@ -219,7 +368,7 @@ export function usePaperComposer() {
       optionsAbortRef.current = null
       readyRef.current = false
     }
-  }, [bootstrapAttempt, apply])
+  }, [bootstrapAttempt, apply, persist])
 
   useEffect(() => {
     const paper = state.preview
@@ -449,6 +598,7 @@ export function usePaperComposer() {
 
   return {
     state, ownerId, subject, options, optionsLoading, optionsError, ready, bootstrapError, notice, title,
+    prefillTarget,
     retryGenerationInput, retrySaveInput,
     draftLocked,
     subjectSwitchDisabled: draftLocked || state.generation !== null,

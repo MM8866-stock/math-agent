@@ -1,0 +1,276 @@
+/* 样式职责：1 页纸个人考前避坑清单排版与紧凑 A4 打印样式。 */
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #ffffff;
+  border: 1px solid #ebe5dc;
+  border-radius: 16px;
+  padding: 14px 18px;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.rangeBtn {
+  border: 1px solid #ded6c9;
+  background: #ffffff;
+  color: #4e5f77;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.rangeBtnActive {
+  border-color: #17253b;
+  background: #17253b;
+  color: #ffffff;
+}
+
+.primaryBtn,
+.secondaryBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 7px 14px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.primaryBtn {
+  border: none;
+  background: #e46b3c;
+  color: #ffffff;
+}
+
+.secondaryBtn {
+  border: 1px solid #ded6c9;
+  background: #ffffff;
+  color: #17253b;
+}
+
+.primaryBtn:disabled,
+.secondaryBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sheet {
+  background: #ffffff;
+  border: 1px solid #ded6c9;
+  border-radius: 16px;
+  padding: 26px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  color: #17253b;
+  box-shadow: 0 4px 20px -10px rgba(23, 37, 59, 0.12);
+}
+
+.sheetHeader {
+  border-bottom: 2px solid #17253b;
+  padding-bottom: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sheetTitle {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.sheetMeta {
+  margin: 0;
+  font-size: 12px;
+  color: #4e5f77;
+}
+
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.blockTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 800;
+  color: #17253b;
+  border-left: 4px solid #e46b3c;
+  padding-left: 9px;
+}
+
+.blockTitleGreen {
+  border-left-color: #1e8e63;
+}
+
+.blockTitleBlue {
+  border-left-color: #2f5d8a;
+}
+
+.redlineList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.redlineItem {
+  border: 1px solid #ebe5dc;
+  border-radius: 10px;
+  padding: 10px 13px;
+  background: #faf8f4;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  break-inside: avoid;
+}
+
+.redlineTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.redlineName {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #c94736;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.redlineCount {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #4e5f77;
+}
+
+.redlineTip {
+  margin: 0;
+  font-size: 12.5px;
+  color: #17253b;
+}
+
+.redlineSample {
+  margin: 0;
+  font-size: 12px;
+  color: #4e5f77;
+}
+
+.positiveList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.positiveChip {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1e8e63;
+  background: #edf9f3;
+  border: 1px solid #c8ebd8;
+  border-radius: 999px;
+  padding: 4px 12px;
+}
+
+.noteEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.textarea {
+  width: 100%;
+  min-height: 92px;
+  border: 1px solid #ded6c9;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #17253b;
+  resize: vertical;
+}
+
+.noteActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.printOnlyNote {
+  display: none;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  background: #f5f8fc;
+  border: 1px solid #cfe1f4;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.muted {
+  margin: 0;
+  font-size: 12.5px;
+  color: #7b889b;
+}
+
+@media print {
+  .noPrint {
+    display: none !important;
+  }
+
+  .sheet {
+    border: none;
+    box-shadow: none;
+    border-radius: 0;
+    padding: 0;
+    gap: 12px;
+  }
+
+  .redlineItemHiddenPrint {
+    display: none !important;
+  }
+
+  .noteEditor {
+    display: none !important;
+  }
+
+  .printOnlyNote {
+    display: block !important;
+  }
+
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+}
