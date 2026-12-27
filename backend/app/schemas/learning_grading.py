@@ -10,6 +10,8 @@ from app.schemas.learning import Amount, Day, Label, Subject, Version
 from app.schemas.learning_grading_items import MAX_ITEMS, ErrorCause, GradeItem
 
 PaperMode = Literal["full_shanghai", "obj_drill", "subj_drill", "custom"]
+PageRole = Literal["question", "answer", "extra"]
+Completeness = Literal["complete", "partial_reference"]
 
 
 class GradingSummary(BaseModel):
@@ -32,6 +34,9 @@ class GradingSummary(BaseModel):
     return_note: str | None
     task_id: UUID | None = None
     paper_mode: PaperMode | None = None
+    page_roles: list[PageRole] | None = None
+    completeness: Completeness = "complete"
+    date_estimated: bool = False
 
 
 class GradingRun(GradingSummary):
@@ -90,3 +95,14 @@ class VersionOnly(BaseModel):
 class PendingWorks(BaseModel):
     student_id: UUID
     count: int
+
+
+class GradingMetaUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: Version
+    work_title: Annotated[Label, Field(max_length=120)] | None = None
+    work_date: Day | None = None
+    completeness: Completeness | None = None
+    date_estimated: bool | None = None
+    page_roles: list[PageRole] | None = None

@@ -14,6 +14,8 @@ TopicHealthStatus = Literal["stubborn", "emerging", "improving", "stable", "low_
 SlotZoneKey = Literal["basic_obj", "mid_obj", "hard_obj", "core_subj", "hard_subj_early", "hard_subj_final"]
 SlotTier = Literal["base", "sprint", "stretch"]
 SlotStability = Literal["stable", "volatile", "weak"]
+BandKey = Literal["fill_1_8", "fill_9_12", "choice_13_16", "subj_17_19", "subj_20", "subj_21"]
+BandHighlight = Literal["progress", "cliff", "normal"]
 
 
 class Topic(BaseModel):
@@ -194,6 +196,109 @@ class ExamSlotBreakdown(BaseModel):
     zones: list[ExamSlotZone]
 
 
+class ExamMatrixRow(BaseModel):
+    run_id: UUID
+    exam_id: UUID | None
+    name: str
+    exam_date: date
+    date_estimated: bool
+    fill_score: float
+    choice_score: float
+    objective_score: float
+    subjective_score: float
+    total_score: float
+    total_full: float
+    page_count: int
+    has_photos: bool
+    page_roles: list[str] | None = None
+
+
+class ReferenceExamRow(BaseModel):
+    run_id: UUID
+    name: str
+    exam_date: date
+    completeness: str
+    judged_count: int
+    estimated_score: float | None
+    page_count: int
+    has_photos: bool
+    page_roles: list[str] | None = None
+
+
+class BandCell(BaseModel):
+    run_id: UUID
+    exam_name: str
+    score: float
+    full: float
+    rate: float
+
+
+class BandMatrixRow(BaseModel):
+    band: BandKey
+    label: str
+    standard_full: int
+    per_exam: list[BandCell]
+    total_score: float
+    total_full: float
+    aggregate_rate: float
+    highlight: BandHighlight
+
+
+class ExamDeltaSummary(BaseModel):
+    first_name: str
+    latest_name: str
+    total_delta: float
+    objective_delta: float
+    subjective_delta: float
+
+
+class ExamMatrix(BaseModel):
+    complete_exams: list[ExamMatrixRow]
+    reference_exams: list[ReferenceExamRow]
+    band_matrix: list[BandMatrixRow]
+    delta_summary: ExamDeltaSummary | None
+
+
+class EvidenceRef(BaseModel):
+    run_id: UUID
+    title: str
+    date: date
+    page: int | None
+    has_photos: bool
+
+
+class EffectiveStrength(BaseModel):
+    id: str | None
+    name: str
+    chapter: Topic | None
+    status: Literal["improving", "stable"]
+    evidence: list[EvidenceRef]
+
+
+class ArchiveIndexRow(BaseModel):
+    run_id: UUID
+    date: date
+    title: str
+    kind_label: str
+    completeness: str
+    date_estimated: bool
+    page_count: int
+    has_photos: bool
+    page_roles: list[str] | None = None
+
+
+class ReviewPlanRow(BaseModel):
+    period: str = Field(min_length=1, max_length=60)
+    tasks: str = Field(min_length=1, max_length=300)
+    target: str = Field(min_length=1, max_length=300)
+
+
+class ReviewPlanUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ReviewPlanRow] = Field(default_factory=list, max_length=12)
+
+
 class SprintInsights(BaseModel):
     range: Literal["30d", "90d", "all"]
     sources: SourceCounts
@@ -210,6 +315,10 @@ class SprintInsights(BaseModel):
     sprint_note: str | None
     sprint_note_shared: bool = False
     mistake_totals: dict[str, int] = Field(default_factory=dict)
+    exam_matrix: ExamMatrix | None = None
+    effective_strengths: list[EffectiveStrength] = Field(default_factory=list)
+    archive_index: list[ArchiveIndexRow] = Field(default_factory=list)
+    review_plan: list[ReviewPlanRow] = Field(default_factory=list)
 
 
 class RedoMatchItem(BaseModel):

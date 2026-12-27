@@ -39,6 +39,8 @@ class LearningStudent(_Record, Base):
     # 老师为该生定稿的考前时间分配与题位取舍备忘，以及是否同步到学生手机端。
     sprint_note: Mapped[str | None] = mapped_column(String(1000))
     sprint_note_shared: Mapped[bool] = mapped_column(nullable=False, server_default="false")
+    # 两周复测过关标准表（period / tasks / target）。
+    review_plan: Mapped[list[dict] | None] = mapped_column(JSONB)
 
     @property
     def access_enabled(self) -> bool:
@@ -126,6 +128,8 @@ class LearningGrading(_Record, Base):
                         name="ck_learning_grading_work"),
         CheckConstraint("paper_mode IS NULL OR paper_mode IN ('full_shanghai', 'obj_drill', 'subj_drill', 'custom')",
                         name="ck_learning_grading_paper_mode"),
+        CheckConstraint("completeness IN ('complete', 'partial_reference')",
+                        name="ck_learning_grading_completeness"),
     )
 
     student_id: Mapped[UUID] = mapped_column(ForeignKey("learning_students.id", ondelete="CASCADE"))
@@ -154,6 +158,12 @@ class LearningGrading(_Record, Base):
     task_id: Mapped[UUID | None] = mapped_column(ForeignKey("learning_tasks.id", ondelete="SET NULL"))
     # 题位统计卷型分类：上海标准整卷 / 选填专项 / 解答专项 / 非常规不计题位。
     paper_mode: Mapped[str | None] = mapped_column(String(24))
+    # 每页原图角色（question / answer / extra），供跨日合场与原图索引使用。
+    page_roles: Mapped[list[str] | None] = mapped_column(JSONB)
+    # 完整核分卷计入成长曲线与题段矩阵；局部批注/无总分参考卷单列参考。
+    completeness: Mapped[str] = mapped_column(String(20), nullable=False, server_default="complete")
+    # 卷面日期是否为推定（例如仅按微信图片时间记录，实际考试先后无法确认）。
+    date_estimated: Mapped[bool] = mapped_column(nullable=False, server_default="false")
 
 
 class GradingReceipt(Base):

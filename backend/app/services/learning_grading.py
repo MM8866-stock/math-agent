@@ -6,13 +6,14 @@ Celery 批改任务，审核后发布给学生或退回。
 
 import asyncio
 import base64
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import logging
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import BackgroundTasks, Request
+import pymupdf
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -22,7 +23,8 @@ from app.models.learning import GradingReceipt, LearningExam, LearningGrading, L
 from app.models.paper import Paper
 from app.schemas.learning import ExamInput, Score
 from app.schemas.learning_grading import (
-    Confirmation, GradeEdit, GradingRun, GradingSummary, PendingWorks, ReturnWork, Revision,
+    Completeness, Confirmation, GradeEdit, GradingMetaUpdate, GradingRun, GradingSummary,
+    PageRole, PendingWorks, ReturnWork, Revision,
 )
 from app.schemas.learning_grading_items import CAUSE_STATUSES, GradeItem
 from app.services import learning, learning_catalog, learning_insights, learning_sheet_store as sheet_store, learning_vision
@@ -504,3 +506,147 @@ async def pending_counts(db: AsyncSession, owner_id: UUID) -> list[PendingWorks]
         .group_by(LearningGrading.student_id)
     )
     return [PendingWorks(student_id=student_id, count=count) for student_id, count in rows]
+
+
+_ARCHIVE_MAX_PAGES = 24
+_ARCHIVE_MAX_IMAGE_BYTES = 8 * 1024 * 1024
+_ARCHIVE_MAX_SIDE = 2200
+_VALID_PAGE_ROLES = {"question", "answer", "extra"}
+
+
+def _normalize_archive_image(raw: bytes) -> bytes:
+    if not raw or len(raw) > _ARCHIVE_MAX_IMAGE_BYTES:
+        raise _invalid("单张图片须非空且不超过 8 MiB")
+    try:
+        pix = pymupdf.Pixmap(raw)
+        if pix.alpha or pix.colorspace is None or pix.colorspace.n != 3:
+            pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+        longest = max(pix.width, pix.height)
+        if longest > _ARCHIVE_MAX_SIDE:
+            scale = _ARCHIVE_MAX_SIDE / longest
+            target_w = max(1, round(pix.width * scale))
+            target_h = max(1, round(pix.height * scale))
+            doc = pymupdf.open()
+            page = doc.new_page(width=target_w, height=target_h)
+            page.insert_image(page.rect, pixmap=pix)
+            pix = page.get_pixmap(alpha=False)
+            doc.close()
+        return pix.tobytes("jpeg", jpg_quality=85)
+    except Exception:
+        raise BusinessError(ErrorCode.UNSUPPORTED_FORMAT, "存在无法解析的图片文件，仅支持清晰的 JPEG 或 PNG 图片") from None
+
+
+def _normalize_roles(roles: list[str], count: int) -> list[PageRole]:
+    normalized: list[PageRole] = []
+    for idx in range(count):
+        val = roles[idx] if idx < len(roles) else "extra"
+        normalized.append(val if val in _VALID_PAGE_ROLES else "extra")  # type: ignore[arg-type]
+    return normalized
+
+
+async def create_teacher_archive(
+    db: AsyncSession,
+    owner_id: UUID,
+    student_id: UUID,
+    *,
+    kind: str,
+    work_date: date,
+    title: str | None,
+    completeness: Completeness,
+    date_estimated: bool,
+    pages_data: list[bytes],
+    page_roles: list[str],
+) -> GradingRun:
+    """教师端微信多图批量归档：原图永久留存磁盘，支持先存试题后补答题卡。"""
+    if kind not in ("homework", "test"):
+        raise _invalid("归档类型须为作业或阶段测试")
+    if not 1 <= len(pages_data) <= _ARCHIVE_MAX_PAGES:
+        raise _invalid(f"每次归档需包含 1～{_ARCHIVE_MAX_PAGES} 张图片")
+    student = await learning._owned_student(db, owner_id, student_id)
+    cleaned_roles = _normalize_roles(page_roles, len(pages_data))
+    jpegs = [await asyncio.to_thread(_normalize_archive_image, raw) for raw in pages_data]
+    request_id = uuid4()
+    digest = hashlib.sha256(f"archive:{student_id}:{request_id}".encode()).hexdigest()
+    run = LearningGrading(
+        student_id=student.id,
+        request_id=request_id,
+        request_hash=digest,
+        status="submitted",
+        page_count=len(jpegs),
+        items=[],
+        work_kind=kind,
+        work_date=work_date,
+        work_title=(title.strip()[:120] if title and title.strip() else None),
+        page_roles=cleaned_roles,
+        completeness=completeness,
+        date_estimated=date_estimated,
+    )
+    db.add(run)
+    db.add(GradingReceipt(student_id=student.id, request_id=request_id))
+    student.version += 1
+    await db.flush()
+    run_id = run.id
+    for idx, data in enumerate(jpegs, start=1):
+        await asyncio.to_thread(sheet_store.write_page, student.id, run_id, idx, data)
+    return _view(run)
+
+
+async def append_archive_pages(
+    db: AsyncSession,
+    owner_id: UUID,
+    student_id: UUID,
+    run_id: UUID,
+    version: int,
+    *,
+    pages_data: list[bytes],
+    page_roles: list[str],
+) -> GradingRun:
+    """往同一场次追加补传页面（例如先存试题页，出分后再补传答题卡页）。"""
+    student, run = await _locked(db, owner_id, student_id, run_id, version)
+    _student_work(run)
+    if run.status in ("processing", "confirmed") or run.published_at is not None:
+        raise _invalid("批改中、已发布或已确认入档的记录不能再补传照片，请先撤回发布")
+    if not pages_data:
+        raise _invalid("请选择要补传的图片")
+    if run.page_count + len(pages_data) > _ARCHIVE_MAX_PAGES:
+        raise _invalid(f"同一份档案最多保存 {_ARCHIVE_MAX_PAGES} 张照片")
+    cleaned_new_roles = _normalize_roles(page_roles, len(pages_data))
+    jpegs = [await asyncio.to_thread(_normalize_archive_image, raw) for raw in pages_data]
+    old_count = run.page_count
+    old_roles = list(run.page_roles) if run.page_roles else ["extra"] * old_count
+    for offset, data in enumerate(jpegs, start=1):
+        await asyncio.to_thread(sheet_store.write_page, student.id, run.id, old_count + offset, data)
+    run.page_count = old_count + len(jpegs)
+    run.page_roles = old_roles + cleaned_new_roles
+    run.version += 1
+    student.version += 1
+    await db.flush()
+    return _view(run)
+
+
+async def update_grading_meta(
+    db: AsyncSession,
+    owner_id: UUID,
+    student_id: UUID,
+    run_id: UUID,
+    body: GradingMetaUpdate,
+) -> GradingRun:
+    """更新归档元数据：卷名、卷面日期、日期推定标记、完整度及每页角色。"""
+    student, run = await _locked(db, owner_id, student_id, run_id, body.version)
+    _student_work(run)
+    if body.work_title is not None:
+        run.work_title = body.work_title
+    if body.work_date is not None:
+        run.work_date = body.work_date
+    if body.completeness is not None:
+        run.completeness = body.completeness
+    if body.date_estimated is not None:
+        run.date_estimated = body.date_estimated
+    if body.page_roles is not None:
+        if len(body.page_roles) != run.page_count:
+            raise _invalid("页面角色数量须与当前总页数一致")
+        run.page_roles = list(body.page_roles)
+    run.version += 1
+    student.version += 1
+    await db.flush()
+    return _view(run)

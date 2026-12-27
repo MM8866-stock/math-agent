@@ -22,6 +22,16 @@ from app.models.learning import LearningExam, LearningGrading, LearningStudent, 
 from app.schemas.learning_grading_items import GradeItem
 from app.schemas.learning_insights import (
     ApplyRedoReviewInput,
+    ArchiveIndexRow,
+    BandCell,
+    BandHighlight,
+    BandKey,
+    BandMatrixRow,
+    EffectiveStrength,
+    EvidenceRef,
+    ExamDeltaSummary,
+    ExamMatrix,
+    ExamMatrixRow,
     ExamSlotBreakdown,
     ExamSlotZone,
     LossSplit,
@@ -32,6 +42,8 @@ from app.schemas.learning_insights import (
     RecommendedCounts,
     RedoMatchItem,
     RedoReviewSuggestions,
+    ReferenceExamRow,
+    ReviewPlanRow,
     SlotStability,
     SlotTier,
     SlotZoneKey,
@@ -87,6 +99,34 @@ _STATUS_BASE_SCORE: dict[TopicHealthStatus, float] = {
 _SLOT_NUMBER_RE = re.compile(
     r"(\d+)(?:\s*(?:[（(]\s*(\d+)\s*[）)]|\.\s*(\d+)|[-—]\s*(\d+)|第\s*(\d+)\s*问))?"
 )
+_BAND_META: tuple[tuple[BandKey, str, int], ...] = (
+    ("fill_1_8", "填空 1–8", 34),
+    ("fill_9_12", "填空 9–12", 20),
+    ("choice_13_16", "选择 13–16", 18),
+    ("subj_17_19", "解答 17–19", 42),
+    ("subj_20", "解答 20", 18),
+    ("subj_21", "解答 21", 18),
+)
+
+
+def _parse_shanghai_band(number: str) -> BandKey | None:
+    match = _SLOT_NUMBER_RE.search(number)
+    if not match:
+        return None
+    main_num = int(match.group(1))
+    if 1 <= main_num <= 8:
+        return "fill_1_8"
+    if 9 <= main_num <= 12:
+        return "fill_9_12"
+    if 13 <= main_num <= 16:
+        return "choice_13_16"
+    if 17 <= main_num <= 19:
+        return "subj_17_19"
+    if main_num == 20:
+        return "subj_20"
+    if main_num == 21:
+        return "subj_21"
+    return None
 
 
 @dataclass(frozen=True)
@@ -418,7 +458,12 @@ def _compute_exam_slots(entries: list[_RunRow], target_rate: float) -> ExamSlotB
     excluded_runs = 0
     for entry in entries:
         run = entry.run
-        if run.status != "confirmed" or run.exam_id is None or run.paper_mode == "custom":
+        if (
+            run.status != "confirmed"
+            or run.exam_id is None
+            or run.paper_mode == "custom"
+            or run.completeness == "partial_reference"
+        ):
             excluded_runs += 1
             continue
         items = [GradeItem.model_validate(row) for row in run.items]
@@ -819,6 +864,8 @@ async def sprint_insights(
     target_rate = float(student.target_rate) if student is not None else 85.0
     sprint_note = student.sprint_note if student is not None else None
     sprint_note_shared = bool(student.sprint_note_shared) if student is not None else False
+    raw_plan = student.review_plan if student is not None and isinstance(student.review_plan, list) else []
+    review_plan = [ReviewPlanRow.model_validate(row) for row in raw_plan]
 
     all_entries = await _teacher_runs(db, student_id)
     all_runs = [entry.run for entry in all_entries]
@@ -878,6 +925,17 @@ async def sprint_insights(
     pitfalls = _aggregate_pitfalls(entries, ref_today)
     topics = _compute_topic_health(entries, taxonomy, ref_today)
     exam_slots = _compute_exam_slots(entries, target_rate)
+    photos_map: dict[UUID, bool] = {}
+    for entry in all_entries:
+        if entry.run.work_kind is not None:
+            photos_map[entry.run.id] = not await asyncio.to_thread(
+                sheet_store.missing_pages, student_id, entry.run.id, entry.run.page_count,
+            )
+        else:
+            photos_map[entry.run.id] = False
+    exam_matrix = _compute_exam_matrix(all_entries, photos_map)
+    effective_strengths = _compute_effective_strengths(topics, entries, taxonomy, photos_map)
+    archive_index = await _compute_archive_index(db, student_id, photos_map)
 
     return SprintInsights(
         range=period,
@@ -902,7 +960,236 @@ async def sprint_insights(
         sprint_note=sprint_note,
         sprint_note_shared=sprint_note_shared,
         mistake_totals=mistake_totals,
+        exam_matrix=exam_matrix,
+        effective_strengths=effective_strengths,
+        archive_index=archive_index,
+        review_plan=review_plan,
     )
+
+
+def _compute_exam_matrix(entries: list[_RunRow], photos_map: dict[UUID, bool]) -> ExamMatrix:
+    ordered = sorted(entries, key=lambda e: (e.eff_date, e.run.created_at, str(e.run.id)))
+    complete_exams: list[ExamMatrixRow] = []
+    reference_exams: list[ReferenceExamRow] = []
+    band_cells: dict[BandKey, list[BandCell]] = {key: [] for key, _, _ in _BAND_META}
+    band_totals: dict[BandKey, tuple[float, float]] = {key: (0.0, 0.0) for key, _, _ in _BAND_META}
+
+    for entry in ordered:
+        run = entry.run
+        items = [GradeItem.model_validate(row) for row in run.items]
+        scored = [it for it in items if it.full_score is not None and it.score is not None]
+        full_total = sum(float(it.full_score) for it in scored)
+        score_total = sum(float(it.score) for it in scored)
+        is_complete_exam = (
+            run.status == "confirmed"
+            and run.exam_id is not None
+            and run.completeness == "complete"
+            and run.paper_mode not in ("custom", "obj_drill", "subj_drill")
+            and full_total >= _SLOT_FULL_THRESHOLD
+        )
+        title = entry.eff_title or "未命名试卷"
+        if not is_complete_exam:
+            if run.completeness == "partial_reference" or (run.exam_id is not None and full_total < _SLOT_FULL_THRESHOLD):
+                reference_exams.append(ReferenceExamRow(
+                    run_id=run.id,
+                    name=title,
+                    exam_date=entry.eff_date,
+                    completeness=run.completeness,
+                    judged_count=sum(1 for it in items if it.status in _JUDGED),
+                    estimated_score=round(score_total, 2) if scored else None,
+                    page_count=run.page_count,
+                    has_photos=photos_map.get(run.id, False),
+                    page_roles=run.page_roles,
+                ))
+            continue
+
+        fill_score = choice_score = subj_score = 0.0
+        exam_band_score: dict[BandKey, float] = defaultdict(float)
+        exam_band_full: dict[BandKey, float] = defaultdict(float)
+        for item in scored:
+            val = float(item.score)
+            full_val = float(item.full_score)
+            band = _parse_shanghai_band(item.number)
+            if band in ("fill_1_8", "fill_9_12"):
+                fill_score += val
+            elif band == "choice_13_16":
+                choice_score += val
+            elif band in ("subj_17_19", "subj_20", "subj_21"):
+                subj_score += val
+            elif item.kind == "fill_blank":
+                fill_score += val
+            elif item.kind == "choice":
+                choice_score += val
+            else:
+                subj_score += val
+            if band is not None:
+                exam_band_score[band] += val
+                exam_band_full[band] += full_val
+
+        obj_score = fill_score + choice_score
+        complete_exams.append(ExamMatrixRow(
+            run_id=run.id,
+            exam_id=run.exam_id,
+            name=title,
+            exam_date=entry.eff_date,
+            date_estimated=bool(run.date_estimated),
+            fill_score=round(fill_score, 2),
+            choice_score=round(choice_score, 2),
+            objective_score=round(obj_score, 2),
+            subjective_score=round(subj_score, 2),
+            total_score=round(score_total, 2),
+            total_full=round(full_total, 2),
+            page_count=run.page_count,
+            has_photos=photos_map.get(run.id, False),
+            page_roles=run.page_roles,
+        ))
+        for key, _, _ in _BAND_META:
+            bf = exam_band_full[key]
+            if bf <= 0:
+                continue
+            bs = exam_band_score[key]
+            rate = round(bs * 100.0 / bf, 1)
+            band_cells[key].append(BandCell(
+                run_id=run.id, exam_name=title, score=round(bs, 2), full=round(bf, 2), rate=rate,
+            ))
+            prev_s, prev_f = band_totals[key]
+            band_totals[key] = (prev_s + bs, prev_f + bf)
+
+    band_matrix: list[BandMatrixRow] = []
+    for key, label, standard_full in _BAND_META:
+        cells = band_cells[key]
+        ts, tf = band_totals[key]
+        if not cells or tf <= 0:
+            continue
+        agg_rate = round(ts * 100.0 / tf, 1)
+        highlight: BandHighlight = "normal"
+        if agg_rate < 35.0:
+            highlight = "cliff"
+        elif len(cells) >= 2 and (cells[-1].rate - cells[0].rate) >= 15.0:
+            highlight = "progress"
+        band_matrix.append(BandMatrixRow(
+            band=key,
+            label=label,
+            standard_full=standard_full,
+            per_exam=cells,
+            total_score=round(ts, 2),
+            total_full=round(tf, 2),
+            aggregate_rate=agg_rate,
+            highlight=highlight,
+        ))
+
+    delta_summary: ExamDeltaSummary | None = None
+    if len(complete_exams) >= 2:
+        first, latest = complete_exams[0], complete_exams[-1]
+        delta_summary = ExamDeltaSummary(
+            first_name=first.name,
+            latest_name=latest.name,
+            total_delta=round(latest.total_score - first.total_score, 2),
+            objective_delta=round(latest.objective_score - first.objective_score, 2),
+            subjective_delta=round(latest.subjective_score - first.subjective_score, 2),
+        )
+
+    return ExamMatrix(
+        complete_exams=complete_exams,
+        reference_exams=reference_exams,
+        band_matrix=band_matrix,
+        delta_summary=delta_summary,
+    )
+
+
+def _compute_effective_strengths(
+    topics: list[TopicHealth],
+    entries: list[_RunRow],
+    taxonomy: _Taxonomy,
+    photos_map: dict[UUID, bool],
+) -> list[EffectiveStrength]:
+    candidates = [t for t in topics if t.status in ("improving", "stable")][:6]
+    if not candidates:
+        return []
+    result: list[EffectiveStrength] = []
+    for topic in candidates:
+        ev: list[EvidenceRef] = []
+        seen_runs: set[UUID] = set()
+        for entry in entries:
+            if entry.run.id in seen_runs:
+                continue
+            hit_page: int | None = None
+            for row in entry.run.items:
+                item = GradeItem.model_validate(row)
+                if item.status != "correct":
+                    continue
+                keys = _topic_keys_for_item(item, entry.run.taxonomy_version_id, taxonomy)
+                if topic.id is not None and any(k[0] == "id" and k[1] == topic.id for k in keys):
+                    hit_page = item.page
+                    break
+                if topic.id is None and any(k[0] == "name" and k[2] == topic.name for k in keys):
+                    hit_page = item.page
+                    break
+            else:
+                continue
+            seen_runs.add(entry.run.id)
+            ev.append(EvidenceRef(
+                run_id=entry.run.id,
+                title=entry.eff_title or "答卷记录",
+                date=entry.eff_date,
+                page=hit_page,
+                has_photos=photos_map.get(entry.run.id, False),
+            ))
+            if len(ev) >= 3:
+                break
+        result.append(EffectiveStrength(
+            id=topic.id,
+            name=topic.name,
+            chapter=topic.chapter,
+            status=topic.status,  # type: ignore[arg-type]
+            evidence=ev,
+        ))
+    return result
+
+
+async def _compute_archive_index(
+    db: AsyncSession, student_id: UUID, photos_map: dict[UUID, bool],
+) -> list[ArchiveIndexRow]:
+    rows = (await db.execute(
+        select(LearningGrading, LearningExam.name, LearningExam.exam_date)
+        .outerjoin(LearningExam, LearningExam.id == LearningGrading.exam_id)
+        .where(
+            LearningGrading.student_id == student_id,
+            LearningGrading.status != "uploading",
+        )
+        .order_by(LearningGrading.work_date.desc().nulls_last(), LearningGrading.created_at.desc())
+    )).all()
+    index_rows: list[ArchiveIndexRow] = []
+    for run, exam_name, exam_date in rows:
+        has_photos = photos_map.get(run.id)
+        if has_photos is None:
+            has_photos = (
+                not await asyncio.to_thread(sheet_store.missing_pages, student_id, run.id, run.page_count)
+                if run.work_kind is not None else False
+            )
+        kind_label = "正式考试" if run.exam_id is not None else ("阶段测试" if run.work_kind == "test" else "作业/练习")
+        index_rows.append(ArchiveIndexRow(
+            run_id=run.id,
+            date=run.work_date or exam_date or run.created_at.date(),
+            title=run.work_title or exam_name or run.paper_title or "未命名记录",
+            kind_label=kind_label,
+            completeness=run.completeness,
+            date_estimated=bool(run.date_estimated),
+            page_count=run.page_count,
+            has_photos=has_photos,
+            page_roles=run.page_roles,
+        ))
+    return index_rows
+
+
+async def update_review_plan(
+    db: AsyncSession, owner_id: UUID, student_id: UUID, items: list[ReviewPlanRow],
+) -> list[ReviewPlanRow]:
+    student = await learning._owned_student(db, owner_id, student_id)
+    student.review_plan = [item.model_dump() for item in items]
+    student.version += 1
+    await db.flush()
+    return items
 
 
 async def update_sprint_note(

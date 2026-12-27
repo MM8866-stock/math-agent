@@ -1,9 +1,11 @@
 """当前记录者的学情档案、考试和任务。"""
 
+from datetime import date
+import json
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, Request, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, get_current_identity
@@ -14,14 +16,18 @@ from app.schemas.learning import (
     Task, TaskInput, TaskUpdate,
 )
 from app.schemas.learning_grading import (
-    Confirmation, GradingRun, GradingSummary, PendingWorks, ReturnWork, Revision, VersionOnly,
+    Completeness, Confirmation, GradingMetaUpdate, GradingRun, GradingSummary,
+    PendingWorks, ReturnWork, Revision, VersionOnly,
 )
+from app.schemas.learning_handout import HandoutPlanRequest, HandoutPlanResponse
 from app.schemas.learning_portal import AccessCode
 from app.schemas.learning_insights import (
     ApplyRedoReviewInput, MasteryStatusUpdate, Mistake, RedoReviewSuggestions,
-    SprintInsights, SprintNoteUpdate, SprintNoteView, Summary,
+    ReviewPlanRow, ReviewPlanUpdate, SprintInsights, SprintNoteUpdate, SprintNoteView, Summary,
 )
-from app.services import learning, learning_grading, learning_insights, learning_portal, learning_sheet_store
+from app.services import (
+    learning, learning_grading, learning_handout, learning_insights, learning_portal, learning_sheet_store,
+)
 
 
 def _private(response: Response) -> None:
@@ -261,3 +267,80 @@ async def return_work(student_id: UUID, run_id: UUID, body: ReturnWork, actor: A
 async def work_pages(student_id: UUID, run_id: UUID, actor: Actor, db: Db) -> list[str]:
     """学生端留存的照片，按页序返回 JPEG data URL。"""
     return await learning_grading.stored_pages(db, actor.user_id, student_id, run_id)
+
+
+@router.post("/students/{student_id}/gradings/archive", status_code=201)
+async def create_archive_grading(
+    student_id: UUID,
+    actor: Actor,
+    db: Db,
+    files: Annotated[list[UploadFile], File()],
+    kind: Annotated[str, Form()] = "test",
+    work_date: Annotated[date, Form()] = ...,
+    title: Annotated[str | None, Form()] = None,
+    completeness: Annotated[Completeness, Form()] = "complete",
+    date_estimated: Annotated[bool, Form()] = False,
+    page_roles_json: Annotated[str, Form()] = "[]",
+) -> GradingRun:
+    """教师端微信多图批量归档，支持标注试题/答题卡/补充页并永久留存原图。"""
+    try:
+        roles = json.loads(page_roles_json)
+        if not isinstance(roles, list):
+            roles = []
+    except Exception:
+        roles = []
+    pages_data = [await upload.read() for upload in files]
+    return await learning_grading.create_teacher_archive(
+        db, actor.user_id, student_id,
+        kind=kind, work_date=work_date, title=title,
+        completeness=completeness, date_estimated=date_estimated,
+        pages_data=pages_data, page_roles=[str(r) for r in roles],
+    )
+
+
+@router.post("/students/{student_id}/gradings/{run_id}/pages")
+async def append_archive_pages(
+    student_id: UUID,
+    run_id: UUID,
+    actor: Actor,
+    db: Db,
+    version: Annotated[int, Form(ge=1)],
+    files: Annotated[list[UploadFile], File()],
+    page_roles_json: Annotated[str, Form()] = "[]",
+) -> GradingRun:
+    """往同一场次事后补传照片（例如先存试题，出分后再补答题卡）。"""
+    try:
+        roles = json.loads(page_roles_json)
+        if not isinstance(roles, list):
+            roles = []
+    except Exception:
+        roles = []
+    pages_data = [await upload.read() for upload in files]
+    return await learning_grading.append_archive_pages(
+        db, actor.user_id, student_id, run_id, version,
+        pages_data=pages_data, page_roles=[str(r) for r in roles],
+    )
+
+
+@router.patch("/students/{student_id}/gradings/{run_id}/meta")
+async def update_grading_meta(
+    student_id: UUID, run_id: UUID, body: GradingMetaUpdate, actor: Actor, db: Db,
+) -> GradingRun:
+    """修改归档卷名、卷面日期、日期推定、完整度或页面角色。"""
+    return await learning_grading.update_grading_meta(db, actor.user_id, student_id, run_id, body)
+
+
+@router.patch("/students/{student_id}/review-plan")
+async def save_student_review_plan(
+    student_id: UUID, body: ReviewPlanUpdate, actor: Actor, db: Db,
+) -> list[ReviewPlanRow]:
+    """保存该生的两周复测过关标准表。"""
+    return await learning_insights.update_review_plan(db, actor.user_id, student_id, body.items)
+
+
+@router.post("/students/{student_id}/handout-plan")
+async def generate_handout_plan(
+    student_id: UUID, body: HandoutPlanRequest, actor: Actor, db: Db,
+) -> HandoutPlanResponse:
+    """按上海高三题位从正式题库编排多日专项提分讲义（支持截选前两问与排除旧题）。"""
+    return await learning_handout.build_handout_plan(db, actor.user_id, student_id, body)
