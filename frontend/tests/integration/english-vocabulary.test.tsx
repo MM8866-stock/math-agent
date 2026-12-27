@@ -84,7 +84,7 @@ const counts = { paper_count: 2, question_count: 3, total_count: 7, tested_count
 const word = { ...counts, curriculum_level: 'primary', headword: 'go', derived_count: 1, members: ['go', 'going'] }
 const collocation = { ...counts, collocation_key: 'accord to', display: 'according to', category: 'prep_phrase', gloss: '根据' }
 
-function rankingHandlers(health: { pending_question_count?: number, ungraded_collocation_count?: number } = {}) {
+function rankingHandlers(health: { pending_question_count?: number, ungraded_collocation_count?: number, unclassified_question_count?: number } = {}) {
   const requests: URL[] = []
   server.use(
     http.get(base + '/summary', () => HttpResponse.json({
@@ -94,6 +94,20 @@ function rankingHandlers(health: { pending_question_count?: number, ungraded_col
     http.get(base + '/:resource', ({ request, params }) => {
       const url = new URL(request.url)
       requests.push(url)
+      if (params.resource === 'unclassified') {
+        const kind = url.searchParams.get('english_question_kind')
+        return HttpResponse.json({
+          items: [{
+            question_id: 'uq1', question_number: 99, english_question_kind: kind || 'vocabulary_bank',
+            stem_preview: 'Sample unclassified stem preview',
+            sources: [{ paper_id: 'p1', paper_title: '异常模拟卷', region: '上海', exam_type: '一模', exam_year: 2025, question_no: '21', source_order: 1 }],
+          }],
+          total: kind === 'sentence_restoration' ? 4 : 12,
+          page: Number(url.searchParams.get('page') || 1),
+          page_size: Number(url.searchParams.get('page_size') || 20),
+          by_kind: { vocabulary_bank: 8, sentence_restoration: 4 },
+        })
+      }
       if (params.resource === 'examples') return HttpResponse.json({
         items: [item], years: [2025], ...counts, occurrence_count: 7, context_count: 5, total: 1, page: 1, page_size: 20,
       })
@@ -125,6 +139,20 @@ it.each([
   await screen.findByText('168')
   if (hint) expect(screen.getByText(`后台同步中 · ${hint}`)).toBeVisible()
   else expect(screen.queryByText(/后台同步中/)).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /未分类 .* 题 · 去排查/ })).not.toBeInTheDocument()
+})
+
+it('存在未分类题时展示入口并可切换筛选异常排查视图', async () => {
+  const requests = rankingHandlers({ unclassified_question_count: 12 })
+  const user = userEvent.setup()
+  render(<EnglishVocabularyPage />)
+  const entry = await screen.findByRole('button', { name: '未分类 12 题 · 去排查' })
+  await user.click(entry)
+  expect(await screen.findByText('Sample unclassified stem preview')).toBeVisible()
+  expect(screen.getByRole('link', { name: '查看题目' })).toHaveAttribute('href', '/questions/uq1')
+  await user.click(screen.getByRole('button', { name: '六选四（选句填空） · 4' }))
+  await waitFor(() => expect(requests.at(-1)?.pathname).toBe('/api/v1/english-vocabulary/unclassified'))
+  expect(requests.at(-1)?.searchParams.get('english_question_kind')).toBe('sentence_restoration')
 })
 
 it('默认按卷数展示词族，详情链接只携带统计范围', async () => {
