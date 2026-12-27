@@ -7,7 +7,8 @@ import { Suspense, useEffect, useState } from 'react'
 
 import { coverage, metrics, rangeError, Ranges, RankingPager, SortHeader } from './RankingControls'
 import {
-  exportRanking, getRanking, getScope, type Candidate, type DictionaryKind, type RankingFilters,
+  exportRanking, getRanking, getScope, resetCollocationGrade, setCollocationGrade,
+  type Candidate, type CollocationVerdict, type DictionaryKind, type RankingFilters,
   type RankingSummary, type RankingPage, type ExcludeLevel,
 } from '@/lib/api/englishVocabulary'
 import { ScopeFields, levelLabels, field } from './ScopeFields'
@@ -30,7 +31,7 @@ function familyHref(head: string, { year_from, year_to, english_question_kind, t
   return '/english-vocabulary/words/' + encodeURIComponent(head) + (query.size ? '?' + query : '')
 }
 
-function FrequencyTable({ words, rows, categories, onChoose, filters, update, paperTotal }: {
+function FrequencyTable({ words, rows, categories, onChoose, filters, update, paperTotal, busyKey, onSetGrade, onResetGrade }: {
   update: (change: Partial<RankingFilters>) => void
   paperTotal?: number
   words: boolean
@@ -38,7 +39,11 @@ function FrequencyTable({ words, rows, categories, onChoose, filters, update, pa
   categories: Record<string, string>
   onChoose: (term: Candidate) => void
   filters: RankingFilters
+  busyKey: string | null
+  onSetGrade: (key: string, verdict: CollocationVerdict) => void
+  onResetGrade: (key: string) => void
 }) {
+  const verdictLabels: Record<string, string> = { gaokao: '高考常见', rare: '生僻' }
   return <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
     <table className="w-full min-w-[750px] text-left text-sm">
       <thead className="whitespace-nowrap bg-slate-50 text-slate-600">
@@ -48,6 +53,7 @@ function FrequencyTable({ words, rows, categories, onChoose, filters, update, pa
           <th className="px-3">{words ? '派生词数' : '类别'}</th>
           {words && <th className="px-3">课标等级</th>}
           <th className="px-3">{words ? '词族成员' : '中文释义'}</th>
+          {!words && <th className="px-3">分级</th>}
           {metrics.map(([key, title]) => <SortHeader key={key} column={key} label={title} sort={filters} change={update} />)}
         </tr>
       </thead>
@@ -56,6 +62,9 @@ function FrequencyTable({ words, rows, categories, onChoose, filters, update, pa
           const family = 'headword' in row
           const key = family ? row.headword : row.collocation_key + ':' + row.category
           const group = family ? row.derived_count : categories[row.category] ?? row.category
+          const busy = !family && busyKey === row.collocation_key
+          const isGaokao = !family && row.verdict === 'gaokao'
+          const isManual = !family && row.grade_source === 'manual'
           return <tr key={key} onClick={family ? undefined : () => onChoose({
             kind: 'collocation', key: row.collocation_key, display: row.display, exact: true, pos: null, question_count: row.question_count,
           })} className="relative cursor-pointer hover:bg-blue-50 focus-within:bg-blue-50">
@@ -71,6 +80,32 @@ function FrequencyTable({ words, rows, categories, onChoose, filters, update, pa
             <td className="max-w-xs break-words px-3 py-2 leading-6 text-slate-600">
               {family ? row.members.join(' · ') : row.gloss || '—'}
             </td>
+            {!family && <td className="whitespace-nowrap px-3 py-2" onClick={e => e.stopPropagation()}>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className={isGaokao ? 'rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-700' : row.verdict === 'rare' ? 'rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600' : 'rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-700'}>
+                  {row.verdict ? verdictLabels[row.verdict] : '未分级'}
+                </span>
+                {isManual && <span className="rounded bg-blue-50 px-1.5 py-0.5 text-xs text-blue-700">人工</span>}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onSetGrade(row.collocation_key, isGaokao ? 'rare' : 'gaokao')}
+                  aria-label={`${isGaokao ? '将 ' + row.display + ' 标为生僻' : '将 ' + row.display + ' 标为高考常见'}`}
+                  className="text-xs text-blue-700 hover:underline disabled:opacity-50"
+                >
+                  {isGaokao ? '标为生僻' : '标为高考常见'}
+                </button>
+                {isManual && <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onResetGrade(row.collocation_key)}
+                  aria-label={`恢复 ${row.display} 自动分级`}
+                  className="text-xs text-slate-500 hover:text-slate-800 hover:underline disabled:opacity-50"
+                >
+                  恢复自动
+                </button>}
+              </div>
+            </td>}
             <td className={numberCell + ' whitespace-nowrap'}>{coverage(row.paper_count, paperTotal)}</td>
             <td className={numberCell}>{row.question_count}</td>
             <td className={numberCell}>{row.total_count}</td>
@@ -99,6 +134,8 @@ function Dictionary({ onChoose, onOpenUnclassified }: { onChoose: (term: Candida
   const [retry, setRetry] = useState(0)
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState(false)
+  const [gradeBusyKey, setGradeBusyKey] = useState<string | null>(null)
+  const [gradeError, setGradeError] = useState('')
   const words = kind === 'words'
   const pending = summary?.pending_question_count ?? 0
   const ungraded = summary?.ungraded_collocation_count ?? 0
@@ -146,6 +183,32 @@ function Dictionary({ onChoose, onOpenUnclassified }: { onChoose: (term: Candida
     setError('')
     setExportError(false)
     setFilters(next)
+  }
+
+  async function handleSetGrade(collocationKey: string, verdict: CollocationVerdict) {
+    setGradeBusyKey(collocationKey)
+    setGradeError('')
+    try {
+      await setCollocationGrade(collocationKey, verdict)
+      setRetry(n => n + 1)
+    } catch {
+      setGradeError('分级更新失败，请重试。')
+    } finally {
+      setGradeBusyKey(null)
+    }
+  }
+
+  async function handleResetGrade(collocationKey: string) {
+    setGradeBusyKey(collocationKey)
+    setGradeError('')
+    try {
+      await resetCollocationGrade(collocationKey)
+      setRetry(n => n + 1)
+    } catch {
+      setGradeError('恢复自动分级失败，请重试。')
+    } finally {
+      setGradeBusyKey(null)
+    }
   }
 
   async function download() {
@@ -218,12 +281,13 @@ function Dictionary({ onChoose, onOpenUnclassified }: { onChoose: (term: Candida
         disabled={!rows?.total || exporting} onClick={download}><Download size={15} />{exporting ? '导出中…' : '导出 CSV'}</button>
     </div>
     {exportError && <p role="alert">导出失败，请重试。</p>}
+    {gradeError && <p role="alert">{gradeError}</p>}
     {(error || scopeError) && <p role="alert">{error} <button type="button" className="text-blue-700" onClick={() => { update({}); setRetry(n => n + 1) }}>重新加载</button></p>}
     {!valid ? <p role="alert">请输入英文字母、空格、连字符或撇号。</p>
       : invalidRange ? <p role="alert">{invalidRange}</p>
       : !rows ? !error && <p role="status" className="py-8 text-center text-slate-500">正在统计词频…</p>
         : !rows.total ? <p className="py-8 text-center">当前筛选条件下没有词条。</p> : <>
-          <FrequencyTable update={update} paperTotal={summary?.paper_count} filters={filters} words={words} rows={rows} categories={summary?.categories ?? {}} onChoose={onChoose} />
+          <FrequencyTable update={update} paperTotal={summary?.paper_count} filters={filters} words={words} rows={rows} categories={summary?.categories ?? {}} onChoose={onChoose} busyKey={gradeBusyKey} onSetGrade={handleSetGrade} onResetGrade={handleResetGrade} />
           <RankingPager rows={rows} update={update} />
         </>}
   </section>

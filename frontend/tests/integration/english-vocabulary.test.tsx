@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -82,7 +82,10 @@ it('同形多词性须选择，搭配按键查询，无结果时显示提示', a
 
 const counts = { paper_count: 2, question_count: 3, total_count: 7, tested_count: 2 }
 const word = { ...counts, curriculum_level: 'primary', headword: 'go', derived_count: 1, members: ['go', 'going'] }
-const collocation = { ...counts, collocation_key: 'accord to', display: 'according to', category: 'prep_phrase', gloss: '根据' }
+const collocation = {
+  ...counts, collocation_key: 'accord to', display: 'according to', category: 'prep_phrase', gloss: '根据',
+  verdict: 'rare' as const, grade_source: 'model' as const,
+}
 
 function rankingHandlers(health: { pending_question_count?: number, ungraded_collocation_count?: number, unclassified_question_count?: number } = {}) {
   const requests: URL[] = []
@@ -153,6 +156,49 @@ it('存在未分类题时展示入口并可切换筛选异常排查视图', asyn
   await user.click(screen.getByRole('button', { name: '六选四（选句填空） · 4' }))
   await waitFor(() => expect(requests.at(-1)?.pathname).toBe('/api/v1/english-vocabulary/unclassified'))
   expect(requests.at(-1)?.searchParams.get('english_question_kind')).toBe('sentence_restoration')
+})
+
+it('固定搭配支持一键人工改判与恢复自动分级且不误触例句视图', async () => {
+  let current: Omit<typeof collocation, 'verdict' | 'grade_source'> & { verdict: 'gaokao' | 'rare' | null; grade_source: 'model' | 'manual' | null } = { ...collocation }
+  const calls: string[] = []
+  server.use(
+    http.get(base + '/summary', () => HttpResponse.json({
+      paper_count: 168, question_count: 1456, analyzer_version: 13, versions: [13],
+      years: [2025], categories: { prep_phrase: '介词短语' },
+    })),
+    http.get(base + '/collocations', () => HttpResponse.json({
+      items: [current], total: 1, page: 1, page_size: 20,
+    })),
+    http.get(base + '/families', () => HttpResponse.json({
+      items: [word], total: 1, page: 1, page_size: 20, excluded_count: 0,
+    })),
+    http.put(base + '/collocations/grade', async ({ request }) => {
+      const body = await request.json() as { collocation_key: string; verdict: 'gaokao' | 'rare' }
+      calls.push(`PUT:${body.collocation_key}:${body.verdict}`)
+      current = { ...current, verdict: body.verdict, grade_source: 'manual' }
+      return HttpResponse.json({ collocation_key: body.collocation_key, verdict: body.verdict, grade_source: 'manual' })
+    }),
+    http.delete(base + '/collocations/grade', ({ request }) => {
+      const key = new URL(request.url).searchParams.get('collocation_key')
+      calls.push(`DELETE:${key}`)
+      current = { ...current, verdict: null, grade_source: null }
+      return HttpResponse.json({ collocation_key: key, verdict: null, grade_source: null })
+    }),
+  )
+  const user = userEvent.setup()
+  render(<EnglishVocabularyPage />)
+  await screen.findByText('go · going')
+  await user.click(screen.getByRole('button', { name: '固定搭配' }))
+  expect(await screen.findByText('生僻')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: '将 according to 标为高考常见' }))
+  await waitFor(() => expect(calls).toEqual(['PUT:accord to:gaokao']))
+  expect(await screen.findByText('高考常见')).toBeVisible()
+  expect(screen.getByText('人工')).toBeVisible()
+  expect(screen.queryByRole('heading', { name: /according to/ })).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: '恢复 according to 自动分级' }))
+  await waitFor(() => expect(calls).toEqual(['PUT:accord to:gaokao', 'DELETE:accord to']))
+  const row = screen.getByRole('row', { name: /according to/ })
+  expect(await within(row).findByText('未分级')).toBeVisible()
 })
 
 it('默认按卷数展示词族，详情链接只携带统计范围', async () => {

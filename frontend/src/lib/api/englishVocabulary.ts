@@ -113,10 +113,26 @@ export type Frequency = {
   tested_count: number
 }
 
+export type CollocationVerdict = 'gaokao' | 'rare'
+export type CollocationGradeSource = 'model' | 'manual'
+
 export type RankingRow = Frequency & (
   { headword: string; curriculum_level: CurriculumLevel; derived_count: number; members: string[] }
-  | { collocation_key: string; display: string; category: string; gloss: string }
+  | {
+    collocation_key: string
+    display: string
+    category: string
+    gloss: string
+    verdict?: CollocationVerdict | null
+    grade_source?: CollocationGradeSource | null
+  }
 )
+
+export interface CollocationGradeView {
+  collocation_key: string
+  verdict: CollocationVerdict | null
+  grade_source: CollocationGradeSource | null
+}
 
 export function getScope(scope: RankingScope, signal: AbortSignal) {
   return api.get<RankingSummary>('/english-vocabulary/summary', { params: definedParams({ ...scope }), signal })
@@ -126,6 +142,14 @@ export function getUnclassifiedQuestions(filters: RankingScope & { page: number;
   return api.get<UnclassifiedQuestions>('/english-vocabulary/unclassified', {
     params: definedParams({ ...filters }), signal,
   })
+}
+
+export async function setCollocationGrade(collocation_key: string, verdict: CollocationVerdict) {
+  return (await api.put<CollocationGradeView>('/english-vocabulary/collocations/grade', { collocation_key, verdict })).data
+}
+
+export async function resetCollocationGrade(collocation_key: string) {
+  return (await api.delete<CollocationGradeView>('/english-vocabulary/collocations/grade', { params: { collocation_key } })).data
 }
 
 function rankingParams(kind: DictionaryKind, filters: RankingFilters) {
