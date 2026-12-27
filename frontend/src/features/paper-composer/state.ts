@@ -29,14 +29,17 @@ export function conditionKey(conditions: ComposerConditions): string {
     },
   }
   const hasQuestionIds = conditions.question_ids !== undefined && conditions.question_ids !== null
+  const hasExcludeStudent = conditions.exclude_student_id !== undefined && conditions.exclude_student_id !== null
   const isLegacyMath = (conditions.subject === undefined || conditions.subject === 'math')
     && (conditions.grade === undefined || conditions.grade === null)
     && !hasQuestionIds
+    && !hasExcludeStudent
   if (isLegacyMath) return JSON.stringify(base)
   return JSON.stringify({
     subject: conditions.subject ?? 'math',
     grade: conditions.grade ?? null,
     ...base,
+    ...(hasExcludeStudent ? { exclude_student_id: conditions.exclude_student_id?.toLowerCase() } : {}),
     ...(hasQuestionIds
       ? {
           question_ids: Array.isArray(conditions.question_ids)

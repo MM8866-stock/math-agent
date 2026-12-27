@@ -65,6 +65,8 @@ const insightsFixture: SprintInsights = {
       lost_points: 10,
       status: 'stubborn',
       priority_score: 145,
+      recommended_difficulty: 'estimated_easy',
+      recommended_counts: { choice: 2, fill_blank: 3, subjective: 1, proof: 0 },
     },
     {
       id: 'hs.seq.sum',
@@ -84,6 +86,7 @@ const insightsFixture: SprintInsights = {
   ],
   exam_slots: {
     included_exams: 1,
+    drill_runs: 1,
     excluded_runs: 2,
     unmatched_items: 0,
     target_score: 127.5,
@@ -95,8 +98,9 @@ const insightsFixture: SprintInsights = {
     zones: [
       {
         zone: 'basic_obj', label: '基础选填 1–8、13–14', tier: 'base',
-        exam_count: 1, item_count: 10, avg_score: 40, avg_full: 44, avg_lost: 4,
+        exam_count: 2, item_count: 18, avg_score: 40, avg_full: 44, avg_lost: 4,
         score_rate: 90.9, recoverable_lost: 4, capability_lost: 0, stability: 'stable',
+        latest_rate: 95.0, prev_avg_rate: 85.0, rate_delta: 10.0,
       },
       {
         zone: 'hard_subj_final', label: '压轴末问 20(3)、21(3)', tier: 'stretch',
@@ -106,6 +110,8 @@ const insightsFixture: SprintInsights = {
     ],
   },
   sprint_note: null,
+  sprint_note_shared: false,
+  mistake_totals: { todo: 2, corrected: 1, mastered: 4 },
 }
 
 const mistakesFixture: MistakeItem[] = [
@@ -138,6 +144,7 @@ const mistakesFixture: MistakeItem[] = [
     exam_id: 'e1',
     days_open: 7,
     stubborn: true,
+    fail_count: 2,
   },
 ]
 
@@ -156,15 +163,18 @@ describe('高三冲刺一对一学情闭环', () => {
     expect(await within(panel).findByText('已融合 1 场正式考试 + 2 份学生作业')).toBeVisible()
     expect(within(panel).getByText('顽固反复')).toBeVisible()
     expect(within(panel).getByText('基础选填 1–8、13–14')).toBeVisible()
+    expect(within(panel).getByText('较此前 +10%')).toBeVisible()
     expect(within(panel).getByText('战略暂缓')).toBeVisible()
 
-    // 勾选薄弱知识点 -> 联动智能组卷
+    // 勾选薄弱知识点 -> 自适应联动智能组卷并自动排除该生旧题
     fireEvent.click(within(panel).getByLabelText('选择知识点 函数单调性'))
     fireEvent.click(within(panel).getByRole('button', { name: /去智能组卷/ }))
     expect(pushMock).toHaveBeenCalledTimes(1)
     expect(pushMock.mock.calls[0][0]).toContain('/paper-composer?')
     expect(pushMock.mock.calls[0][0]).toContain('knowledge_ids=hs.func.mono')
     expect(pushMock.mock.calls[0][0]).toContain('student_id=s1')
+    expect(pushMock.mock.calls[0][0]).toContain('exclude_student_id=s1')
+    expect(pushMock.mock.calls[0][0]).toContain('difficulty=estimated_easy')
 
     // 直接建跟进任务应预填标题与学科
     fireEvent.click(within(panel).getByRole('button', { name: /直接建跟进任务/ }))
@@ -190,6 +200,7 @@ describe('高三冲刺一对一学情闭环', () => {
     fireEvent.click(await within(panel).findByRole('button', { name: /忽略定义域/ }))
 
     expect(await screen.findByRole('heading', { name: '错题本与 A4 重做巩固卷' })).toBeVisible()
+    expect(screen.getByText(/二刷仍错 ×2/)).toBeVisible()
     expect(screen.getByText(/顽固 · 已暴露 7 天/)).toBeVisible()
 
     // 勾选重做并进入 A4 纯题干打印预览
@@ -213,9 +224,12 @@ describe('高三冲刺一对一学情闭环', () => {
       http.get(`${studentsUrl}/s1`, () => HttpResponse.json(emptyProfile)),
       http.get(`${studentsUrl}/s1/sprint-insights`, () => HttpResponse.json(insightsFixture)),
       http.patch(`${studentsUrl}/s1/sprint-note`, async ({ request }) => {
-        const body = await request.json() as { sprint_note: string | null }
-        savedNote = body.sprint_note
-        return HttpResponse.json({ sprint_note: body.sprint_note })
+        const body = await request.json() as { sprint_note: string | null; sprint_note_shared?: boolean }
+        savedNote = body
+        return HttpResponse.json({
+          sprint_note: body.sprint_note,
+          sprint_note_shared: Boolean(body.sprint_note_shared),
+        })
       }),
     )
 
@@ -230,7 +244,23 @@ describe('高三冲刺一对一学情闭环', () => {
     fireEvent.click(screen.getByRole('button', { name: /一键填入题位建议初稿/ }))
     const noteBox = screen.getByRole('textbox', { name: '考场时间与题位取舍备忘' }) as HTMLTextAreaElement
     expect(noteBox.value).toContain('目标得分率 85%')
+    fireEvent.click(screen.getByLabelText('同步展示到学生手机端'))
     fireEvent.click(screen.getByRole('button', { name: '保存备忘' }))
-    await waitFor(() => expect(savedNote).toContain('目标得分率 85%'))
+    await waitFor(() => expect(savedNote).toMatchObject({ sprint_note_shared: true }))
+  })
+
+  it('阶段复盘简报汇总已攻克成果并支持打印视图', async () => {
+    server.use(
+      http.get(studentsUrl, () => HttpResponse.json([student])),
+      http.get(`${studentsUrl}/s1`, () => HttpResponse.json(emptyProfile)),
+      http.get(`${studentsUrl}/s1/sprint-insights`, () => HttpResponse.json(insightsFixture)),
+    )
+
+    render(<LearningPage />)
+    const nav = await screen.findByRole('navigation', { name: '学情分析模块导航' })
+    fireEvent.click(within(nav).getByRole('button', { name: /^阶段复盘简报/ }))
+    expect(await screen.findByRole('heading', { name: /阶段学情复盘简报/ })).toBeVisible()
+    expect(screen.getByText('4 题')).toBeVisible()
+    expect(screen.getByText('函数单调性')).toBeVisible()
   })
 })

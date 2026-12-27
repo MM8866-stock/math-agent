@@ -46,6 +46,7 @@ import { MistakeBookView, type MistakeBookFilterPreset } from './MistakeBookView
 import { PreExamCheatSheetView } from './PreExamCheatSheetView'
 import { RankTrendChart, type RankScope } from './RankTrendChart'
 import { SprintInsightsPanel } from './SprintInsightsPanel'
+import { StageBriefingView } from './StageBriefingView'
 import { SubjectBarChart } from './SubjectBarChart'
 import { TrendChart } from './TrendChart'
 
@@ -64,7 +65,7 @@ export interface DashboardProps {
   busy: boolean
 }
 
-type DashboardView = 'overview' | 'subjects' | 'rankings' | 'tasks' | 'exams' | 'mistakes' | 'cheatSheet' | 'report'
+type DashboardView = 'overview' | 'subjects' | 'rankings' | 'tasks' | 'exams' | 'mistakes' | 'cheatSheet' | 'briefing' | 'report'
 type TaskFilter = 'all' | 'pending' | 'overdue' | 'awaiting' | 'verified'
 
 const VIEW_META: Record<DashboardView, { eyebrow: string; label: string }> = {
@@ -75,6 +76,7 @@ const VIEW_META: Record<DashboardView, { eyebrow: string; label: string }> = {
   exams: { eyebrow: 'EXAMS · 考试记录', label: '考试记录' },
   mistakes: { eyebrow: 'MISTAKES · 错题本与重做卷', label: '错题本与重做卷' },
   cheatSheet: { eyebrow: 'CHEAT SHEET · 考前避坑清单', label: '考前避坑清单' },
+  briefing: { eyebrow: 'BRIEFING · 阶段复盘简报', label: '阶段复盘简报' },
   report: { eyebrow: 'REPORT · 考试报告', label: '考试报告' },
 }
 
@@ -507,6 +509,7 @@ export function Dashboard({
             { id: 'exams', label: '考试记录', icon: Calendar, count: summary.exams.length || null },
             { id: 'mistakes', label: '错题本与重做卷', icon: BookOpen, count: null },
             { id: 'cheatSheet', label: '考前避坑清单', icon: ClipboardCheck, count: null },
+            { id: 'briefing', label: '阶段复盘简报', icon: Sparkles, count: null },
             { id: 'report', label: '考试报告', icon: FileText, count: null },
           ] as const
         ).map(({ id, label, icon: Icon, count }) => {
@@ -1879,7 +1882,27 @@ export function Dashboard({
         )
       )}
 
-      {/* ==================== 视图 8：考试报告 ==================== */}
+      {/* ==================== 视图 8：阶段复盘简报 ==================== */}
+      {activeView === 'briefing' && (
+        demo ? (
+          <section className={styles.emptyGuideCard}>
+            <h2 className={styles.emptyGuideTitle}>演示模式暂不支持阶段复盘简报</h2>
+            <p className={styles.emptyGuideDesc}>新建或切换到真实学生档案后，即可生成 1–2 页周期性家校复盘简报并保存为 PDF。</p>
+          </section>
+        ) : (
+          <StageBriefingView
+            key={student.id}
+            student={student}
+            tasks={tasks}
+            reviewCorrect={summary.reviewCorrect}
+            reviewTotal={summary.reviewTotal}
+            verifiedCount={summary.verifiedCount}
+            onBack={() => setActiveView('overview')}
+          />
+        )
+      )}
+
+      {/* ==================== 视图 9：考试报告 ==================== */}
       {activeView === 'report' && (
         <ExamReportView
           key={effectiveReportExam?.id}

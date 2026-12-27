@@ -39,6 +39,12 @@ export interface ExamInput extends Ranks {
 
 export type Exam = ExamInput & Versioned & { paper_title: string | null, grading_id?: string | null }
 
+export interface SourceMistakeRef {
+  work_id: string
+  index: number
+  number: string
+}
+
 export interface TaskInput {
   title: string
   subject: string | null
@@ -46,6 +52,8 @@ export interface TaskInput {
   status: 'pending' | 'done' | 'verified'
   review_correct: number | null
   review_total: number | null
+  source_mistakes?: SourceMistakeRef[] | null
+  composed_paper_id?: string | null
 }
 
 export type Task = TaskInput & Versioned

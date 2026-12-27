@@ -1,0 +1,239 @@
+/* 样式职责：1–2 页周期性家校复盘简报排版与打印样式。 */
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #ffffff;
+  border: 1px solid #ebe5dc;
+  border-radius: 16px;
+  padding: 14px 18px;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.rangeBtn {
+  border: 1px solid #ded6c9;
+  background: #ffffff;
+  color: #4e5f77;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.rangeBtnActive {
+  border-color: #17253b;
+  background: #17253b;
+  color: #ffffff;
+}
+
+.primaryBtn,
+.secondaryBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 7px 14px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.primaryBtn {
+  border: none;
+  background: #e46b3c;
+  color: #ffffff;
+}
+
+.secondaryBtn {
+  border: 1px solid #ded6c9;
+  background: #ffffff;
+  color: #17253b;
+}
+
+.sheet {
+  background: #ffffff;
+  border: 1px solid #ded6c9;
+  border-radius: 18px;
+  padding: 28px 34px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  color: #17253b;
+  box-shadow: 0 4px 20px -10px rgba(23, 37, 59, 0.12);
+}
+
+.header {
+  border-bottom: 2px solid #17253b;
+  padding-bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.title {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.meta {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #4e5f77;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  break-inside: avoid;
+}
+
+.sectionTitle {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 800;
+  color: #17253b;
+  border-left: 4px solid #e46b3c;
+  padding-left: 9px;
+}
+
+.sectionTitleGreen {
+  border-left-color: #1e8e63;
+}
+
+.sectionTitleBlue {
+  border-left-color: #2f5d8a;
+}
+
+.kpiGrid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
+.kpiBox {
+  border: 1px solid #ebe5dc;
+  background: #faf8f4;
+  border-radius: 12px;
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.kpiLabel {
+  font-size: 12px;
+  color: #4e5f77;
+}
+
+.kpiValue {
+  font-size: 20px;
+  font-weight: 800;
+  color: #17253b;
+}
+
+.chipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.chipGreen {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1e8e63;
+  background: #edf9f3;
+  border: 1px solid #c8ebd8;
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+
+.chipWarn {
+  font-size: 12px;
+  font-weight: 600;
+  color: #c94736;
+  background: #fdf0ee;
+  border: 1px solid #f6cdc6;
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+
+.bulletList {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.75;
+  color: #17253b;
+}
+
+.textarea {
+  width: 100%;
+  min-height: 88px;
+  border: 1px solid #ded6c9;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.printOnlyNote {
+  display: none;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  background: #f5f8fc;
+  border: 1px solid #cfe1f4;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.muted {
+  margin: 0;
+  font-size: 12.5px;
+  color: #7b889b;
+}
+
+@media print {
+  .noPrint {
+    display: none !important;
+  }
+
+  .sheet {
+    border: none;
+    box-shadow: none;
+    border-radius: 0;
+    padding: 0;
+    gap: 14px;
+  }
+
+  .printOnlyNote {
+    display: block !important;
+  }
+
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+}

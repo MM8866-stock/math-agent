@@ -58,6 +58,7 @@ interface ParsedPrefill {
   taxonomyVersionId: string | null
   difficulty: string
   counts: Counts
+  excludeStudentId: string | null
 }
 
 function parseNonNegInt(raw: string | null, fallback: number): number {
@@ -72,6 +73,7 @@ function parseUrlPrefill(): ParsedPrefill {
       active: false, studentId: null, studentName: null, prefillTitle: '',
       knowledgeIds: [], taxonomyVersionId: null, difficulty: 'any',
       counts: { choice: 1, fill_blank: 3, subjective: 2, proof: 0 },
+      excludeStudentId: null,
     }
   }
   const params = new URLSearchParams(window.location.search)
@@ -94,6 +96,7 @@ function parseUrlPrefill(): ParsedPrefill {
     taxonomyVersionId: params.get('taxonomy_version_id')?.trim() || null,
     difficulty: params.get('difficulty')?.trim() || 'any',
     counts: total >= 1 && total <= 200 ? counts : { choice: 1, fill_blank: 3, subjective: 2, proof: 0 },
+    excludeStudentId: params.get('exclude_student_id')?.trim() || null,
   }
 }
 
@@ -131,6 +134,7 @@ function resolveMathPrefill(prefill: ParsedPrefill, options: ComposerOptions): {
       knowledge_ids: bestIds,
       difficulty,
       counts: prefill.counts,
+      ...(prefill.excludeStudentId ? { exclude_student_id: prefill.excludeStudentId } : {}),
     },
     skippedCount: Math.max(0, prefill.knowledgeIds.length - bestIds.length),
     matchedCount: bestIds.length,
@@ -304,6 +308,7 @@ export function usePaperComposer() {
             fill_blank: undefined,
             subjective: undefined,
             proof: undefined,
+            exclude_student_id: undefined,
           })
           if (resolved.skippedCount > 0) {
             setNotice(`部分知识点未在当前组卷目录中找到，已自动跳过 ${resolved.skippedCount} 个。请核对右侧条件后点击“生成组卷”。`)

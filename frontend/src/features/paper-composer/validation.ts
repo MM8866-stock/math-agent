@@ -99,12 +99,14 @@ export function isComposerConditions(value: unknown): value is ComposerCondition
       || value.knowledge_ids.length !== 0
       || value.difficulty !== 'any'
       || value.counts.proof !== 0) return false
+    if (value.exclude_student_id !== undefined && value.exclude_student_id !== null) return false
     if (value.question_ids === undefined || value.question_ids === null) return true
     const expectedTotal = value.counts.choice + value.counts.fill_blank + value.counts.subjective
     return isQuestionIdList(value.question_ids, expectedTotal)
   }
   if (value.grade !== undefined && value.grade !== null) return false
   if (value.question_ids !== undefined && value.question_ids !== null) return false
+  if (value.exclude_student_id !== undefined && value.exclude_student_id !== null && !isUuid(value.exclude_student_id)) return false
   if (value.knowledge_mode === 'all') {
     return value.taxonomy_version_id === null && value.knowledge_ids.length === 0
   }
@@ -127,15 +129,18 @@ export function copyConditions(value: ComposerConditions): ComposerConditions {
     },
   }
   const hasQuestionIds = value.question_ids !== undefined && value.question_ids !== null
+  const hasExcludeStudent = value.exclude_student_id !== undefined && value.exclude_student_id !== null
   if ((value.subject === undefined || value.subject === 'math')
     && (value.grade === undefined || value.grade === null)
-    && !hasQuestionIds) {
+    && !hasQuestionIds
+    && !hasExcludeStudent) {
     return base
   }
   return {
     ...(value.subject !== undefined ? { subject: value.subject } : {}),
     ...(value.grade !== undefined ? { grade: value.grade } : {}),
     ...base,
+    ...(hasExcludeStudent ? { exclude_student_id: value.exclude_student_id } : {}),
     ...(hasQuestionIds
       ? { question_ids: Array.isArray(value.question_ids) ? [...value.question_ids] : value.question_ids }
       : {}),

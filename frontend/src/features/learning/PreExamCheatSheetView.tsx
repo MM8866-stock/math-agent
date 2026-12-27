@@ -54,6 +54,7 @@ export function PreExamCheatSheetView({
   const [state, setState] = useState<{ data?: SprintInsights; error?: string }>({})
   const [hiddenKeys, setHiddenKeys] = useState<string[]>([])
   const [noteDraft, setNoteDraft] = useState('')
+  const [noteShared, setNoteShared] = useState(false)
   const [noteInitialized, setNoteInitialized] = useState(false)
   const [savingNote, setSavingNote] = useState(false)
 
@@ -65,6 +66,7 @@ export function PreExamCheatSheetView({
         setState({ data })
         if (!noteInitialized) {
           setNoteDraft(data.sprint_note ?? '')
+          setNoteShared(Boolean(data.sprint_note_shared))
           setNoteInitialized(true)
         }
       })
@@ -111,10 +113,13 @@ export function PreExamCheatSheetView({
     if (savingNote) return
     setSavingNote(true)
     try {
-      const result = await saveSprintNote(studentId, noteDraft.trim() || null)
+      const result = await saveSprintNote(studentId, noteDraft.trim() || null, noteShared)
       setNoteDraft(result.sprint_note ?? '')
-      setState((prev) => (prev.data ? { ...prev, data: { ...prev.data, sprint_note: result.sprint_note } } : prev))
-      toast.success('考前备忘已保存')
+      setNoteShared(result.sprint_note_shared)
+      setState((prev) => (prev.data
+        ? { ...prev, data: { ...prev.data, sprint_note: result.sprint_note, sprint_note_shared: result.sprint_note_shared } }
+        : prev))
+      toast.success(result.sprint_note_shared ? '考前备忘已保存并同步到学生手机端' : '考前备忘已保存')
     } catch (error) {
       toast.error(gradingErrorMessage(error, '保存考前备忘失败，请重试'))
     } finally {
@@ -253,6 +258,14 @@ export function PreExamCheatSheetView({
                   <Save size={14} aria-hidden />
                   {savingNote ? '正在保存…' : '保存备忘'}
                 </button>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={noteShared}
+                    onChange={(e) => setNoteShared(e.target.checked)}
+                  />
+                  同步展示到学生手机端
+                </label>
                 {!noteDraft.trim() && (
                   <button
                     type="button"

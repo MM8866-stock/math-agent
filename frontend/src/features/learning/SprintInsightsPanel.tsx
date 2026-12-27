@@ -128,16 +128,20 @@ export function SprintInsightsPanel({
     const knowledgeIds = selectedTopics.map((topic) => topic.id).filter((id): id is string => id !== null)
     const taxVersionId = selectedTopics.find((topic) => topic.taxonomy_version_id)?.taxonomy_version_id
     const topicNames = selectedTopics.map((topic) => topic.name).join('、')
+    const primary = selectedTopics[0]
+    const counts = primary.recommended_counts ?? { choice: 1, fill_blank: 3, subjective: 2, proof: 0 }
+    const difficulty = primary.recommended_difficulty ?? 'estimated_medium'
     const params = new URLSearchParams({
       prefill: '1',
       knowledge_ids: knowledgeIds.join(','),
-      difficulty: 'estimated_medium',
-      choice: '1',
-      fill_blank: '3',
-      subjective: '2',
-      proof: '0',
+      difficulty,
+      choice: String(counts.choice),
+      fill_blank: String(counts.fill_blank),
+      subjective: String(counts.subjective),
+      proof: String(counts.proof),
       student_id: studentId,
       student_name: studentName,
+      exclude_student_id: studentId,
       prefill_title: `${studentName} · ${topicNames}靶向巩固`,
     })
     if (taxVersionId) params.set('taxonomy_version_id', taxVersionId)
@@ -385,9 +389,9 @@ export function SprintInsightsPanel({
                 上海高考题位拆解与目标分缺口作战图
               </h3>
             </div>
-            {data.exam_slots.included_exams === 0 ? (
+            {data.exam_slots.included_exams === 0 && (data.exam_slots.drill_runs ?? 0) === 0 ? (
               <p className={styles.notice}>
-                录入并确认一场满分 ≥ 100 分的整卷模考批改后，自动生成上海高考题位拆解与目标分缺口作战图。
+                录入并确认一场满分 ≥ 100 分的整卷模考批改（或在确认入档时标为选填/解答专项练）后，自动生成上海高考题位拆解与目标分缺口作战图。
                 {data.exam_slots.excluded_runs > 0
                   ? `（当前有 ${data.exam_slots.excluded_runs} 份小卷或日常作业未计入整卷题位）`
                   : ''}
@@ -396,6 +400,9 @@ export function SprintInsightsPanel({
               <>
                 <div className={styles.slotSummaryBar}>
                   <span>纳入整卷 <strong>{data.exam_slots.included_exams}</strong> 场</span>
+                  {(data.exam_slots.drill_runs ?? 0) > 0 && (
+                    <span>专项练 <strong>{data.exam_slots.drill_runs}</strong> 份</span>
+                  )}
                   {data.exam_slots.target_score !== null && (
                     <span>目标分 <strong>{formatNum(data.exam_slots.target_score)}</strong> 分</span>
                   )}
@@ -405,12 +412,17 @@ export function SprintInsightsPanel({
                   {data.exam_slots.gap_score !== null && (
                     <span>距目标差 <strong>{formatNum(data.exam_slots.gap_score)}</strong> 分</span>
                   )}
-                  <span>场均非能力白丢 <strong>{formatNum(data.exam_slots.avg_recoverable_lost)}</strong> 分</span>
-                  <span>基础/中档区场均失分 <strong>{formatNum(data.exam_slots.avg_base_mid_lost)}</strong> 分</span>
+                  {data.exam_slots.included_exams > 0 && (
+                    <>
+                      <span>场均非能力白丢 <strong>{formatNum(data.exam_slots.avg_recoverable_lost)}</strong> 分</span>
+                      <span>基础/中档区场均失分 <strong>{formatNum(data.exam_slots.avg_base_mid_lost)}</strong> 分</span>
+                    </>
+                  )}
                 </div>
                 <div className={styles.slotGrid}>
                   {data.exam_slots.zones.map((zone) => {
                     const advice = TIER_ADVICE[zone.tier]
+                    const delta = zone.rate_delta
                     return (
                       <article key={zone.zone} className={styles.slotCard}>
                         <div className={styles.slotHead}>
@@ -419,7 +431,17 @@ export function SprintInsightsPanel({
                         </div>
                         <div className={styles.slotScoreLine}>
                           <span className={styles.slotRate}>{formatNum(zone.score_rate)}%</span>
-                          <span>均失 {formatNum(zone.avg_lost)} / {formatNum(zone.avg_full)} 分</span>
+                          {delta !== null && delta !== undefined ? (
+                            <span
+                              className={
+                                delta > 0 ? styles.deltaUp : delta < 0 ? styles.deltaDown : styles.deltaFlat
+                              }
+                            >
+                              较此前 {delta > 0 ? `+${formatNum(delta)}` : formatNum(delta)}%
+                            </span>
+                          ) : (
+                            <span>均失 {formatNum(zone.avg_lost)} / {formatNum(zone.avg_full)} 分</span>
+                          )}
                         </div>
                         <div className={styles.slotMetaLine}>
                           <span>可抢 {formatNum(zone.recoverable_lost)} · 能力 {formatNum(zone.capability_lost)}</span>

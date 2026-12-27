@@ -47,7 +47,11 @@ export interface GradingSummary {
   /** 老师发布给学生端的时间，未发布时学生看不到结果。 */
   published_at: string | null
   return_note: string | null
+  task_id?: string | null
+  paper_mode?: PaperMode | null
 }
+
+export type PaperMode = 'full_shanghai' | 'obj_drill' | 'subj_drill' | 'custom'
 
 export type GradingRun = GradingSummary & { items: GradeItem[] }
 
@@ -66,6 +70,7 @@ export interface GradeExamInput {
   subject: string
   category: string
   exam_date: string
+  paper_mode?: PaperMode | null
 }
 
 const collection = (studentId: string) => `/learning/students/${encodeURIComponent(studentId)}/gradings`
@@ -177,6 +182,12 @@ export interface TopicRef {
   name: string
 }
 
+export interface MistakeFigure {
+  artifact_id: string
+  path: string
+  role: string | null
+}
+
 export interface MistakeItem {
   work_id: string
   work_title: string | null
@@ -206,6 +217,9 @@ export interface MistakeItem {
   exam_id: string | null
   days_open: number
   stubborn: boolean
+  fail_count?: number
+  question_id?: string | null
+  stem_figures?: MistakeFigure[]
 }
 
 export interface SourceCounts {
@@ -234,6 +248,13 @@ export interface PitfallStat {
   sample_date: string | null
 }
 
+export interface RecommendedCounts {
+  choice: number
+  fill_blank: number
+  subjective: number
+  proof: number
+}
+
 export interface TopicHealth {
   id: string | null
   taxonomy_version_id: string | null
@@ -248,6 +269,8 @@ export interface TopicHealth {
   lost_points: number
   status: TopicHealthStatus
   priority_score: number
+  recommended_difficulty?: 'estimated_easy' | 'estimated_medium' | 'estimated_hard'
+  recommended_counts?: RecommendedCounts
 }
 
 export interface ExamSlotZone {
@@ -263,10 +286,14 @@ export interface ExamSlotZone {
   recoverable_lost: number
   capability_lost: number
   stability: SlotStability
+  latest_rate?: number | null
+  prev_avg_rate?: number | null
+  rate_delta?: number | null
 }
 
 export interface ExamSlotBreakdown {
   included_exams: number
+  drill_runs?: number
   excluded_runs: number
   unmatched_items: number
   target_score: number | null
@@ -292,6 +319,30 @@ export interface SprintInsights {
   topics: TopicHealth[]
   exam_slots: ExamSlotBreakdown
   sprint_note: string | null
+  sprint_note_shared?: boolean
+  mistake_totals?: Record<string, number>
+}
+
+export interface RedoMatchItem {
+  work_id: string
+  index: number
+  original_number: string
+  redo_number: string
+  redo_status: GradeItem['status']
+  current_mastery: MasteryStatus
+  fail_count: number
+}
+
+export interface RedoReviewSuggestions {
+  task_id: string | null
+  task_title: string | null
+  suggested_mastered: RedoMatchItem[]
+  repeated_failed: RedoMatchItem[]
+}
+
+export interface RedoTarget {
+  work_id: string
+  index: number
 }
 
 /** 高三冲刺全口径洞察：融合已发布学生作业与已确认正式考试。 */
@@ -316,10 +367,32 @@ export async function setMistakeMasteryStatus(
   )
 }
 
-/** 保存老师为该生定稿的考前时间与题位取舍备忘。 */
-export async function saveSprintNote(studentId: string, sprintNote: string | null) {
-  return (await api.patch<{ sprint_note: string | null }>(
+/** 保存老师为该生定稿的考前时间与题位取舍备忘及学生端同步开关。 */
+export async function saveSprintNote(
+  studentId: string,
+  sprintNote: string | null,
+  sprintNoteShared?: boolean,
+) {
+  return (await api.patch<{ sprint_note: string | null, sprint_note_shared: boolean }>(
     `/learning/students/${encodeURIComponent(studentId)}/sprint-note`,
-    { sprint_note: sprintNote },
+    {
+      sprint_note: sprintNote,
+      ...(sprintNoteShared !== undefined ? { sprint_note_shared: sprintNoteShared } : {}),
+    },
   )).data
+}
+
+/** 当批改记录关联重做巩固卷任务时，获取原错题销账/二刷仍错建议。 */
+export async function getRedoSuggestions(studentId: string, runId: string, signal?: AbortSignal) {
+  return (await api.get<RedoReviewSuggestions>(
+    `${record(studentId, runId)}/redo-suggestions`,
+    { signal },
+  )).data
+}
+
+/** 老师一键确认重做卷复验结果：答对题销账为已攻克，二刷仍错题累加失败次数。 */
+export async function applyRedoReview(
+  studentId: string, runId: string, body: { mastered: RedoTarget[], failed: RedoTarget[] },
+) {
+  await api.post(`${record(studentId, runId)}/apply-redo-review`, body)
 }

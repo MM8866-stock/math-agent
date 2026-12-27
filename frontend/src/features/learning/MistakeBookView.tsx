@@ -2,13 +2,17 @@
 
 'use client'
 
-import { ArrowLeft, CheckCircle2, Printer, Sparkles, X } from 'lucide-react'
+import { ArrowLeft, CheckCircle2, Image as ImageIcon, Printer, Sparkles, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 
+import { QuestionFigures } from '@/components/QuestionContent'
+import { API_BASE_URL } from '@/lib/api/client'
+import { saveTask } from '@/lib/api/learning'
 import {
   listStudentMistakes,
   setMistakeMasteryStatus,
+  storedPages,
   type MasteryStatus,
   type MistakeItem,
 } from '@/lib/api/learningGrading'
@@ -53,6 +57,28 @@ function mistakeKey(item: MistakeItem): string {
   return `${item.work_id}:${item.index}`
 }
 
+function resolveStemFigureUrl(questionId: string, artifactId: string): string {
+  return `${API_BASE_URL}/questions/${encodeURIComponent(questionId)}/figures/${encodeURIComponent(artifactId)}`
+}
+
+function renderMistakeFigures(item: MistakeItem) {
+  if (!item.question_id || !item.stem_figures || item.stem_figures.length === 0) return null
+  const figures = item.stem_figures.map((fig) => ({
+    artifact_id: fig.artifact_id,
+    path: fig.path,
+    role: fig.role ?? 'stem',
+  }))
+  const qid = item.question_id
+  return (
+    <QuestionFigures
+      value={figures}
+      role="stem"
+      label="题干配图"
+      resolveUrl={(fig) => resolveStemFigureUrl(qid, fig.artifactId)}
+    />
+  )
+}
+
 function causeKeyOf(item: MistakeItem): string {
   return item.status === 'blank' ? 'blank' : (item.error_cause ?? 'none')
 }
@@ -75,6 +101,9 @@ export function MistakeBookView({
   const [printMode, setPrintMode] = useState(false)
   const [includeAnswers, setIncludeAnswers] = useState(true)
   const [savingKey, setSavingKey] = useState<string | null>(null)
+  const [creatingRedoTask, setCreatingRedoTask] = useState(false)
+  const [redoTaskCreated, setRedoTaskCreated] = useState(false)
+  const [viewer, setViewer] = useState<{ workId: string; title: string; page: number; pages?: string[]; loading: boolean; error?: string } | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -192,6 +221,64 @@ export function MistakeBookView({
     }
   }
 
+  async function openOriginalPhoto(item: MistakeItem) {
+    const startPage = item.page ?? 1
+    setViewer({
+      workId: item.work_id,
+      title: item.work_title || SOURCE_LABEL[item.source_kind],
+      page: startPage,
+      loading: true,
+    })
+    try {
+      const controller = new AbortController()
+      const pages = await storedPages(studentId, item.work_id, controller.signal)
+      const clampedPage = Math.min(Math.max(1, startPage), Math.max(1, pages.length))
+      setViewer({
+        workId: item.work_id,
+        title: item.work_title || SOURCE_LABEL[item.source_kind],
+        page: clampedPage,
+        pages,
+        loading: false,
+      })
+    } catch (error) {
+      setViewer({
+        workId: item.work_id,
+        title: item.work_title || SOURCE_LABEL[item.source_kind],
+        page: startPage,
+        loading: false,
+        error: gradingErrorMessage(error, '原卷照片加载失败，请重试。'),
+      })
+    }
+  }
+
+  async function handleCreateRedoTask() {
+    if (selectedItems.length === 0 || creatingRedoTask || redoTaskCreated) return
+    setCreatingRedoTask(true)
+    try {
+      const due = new Date()
+      due.setDate(due.getDate() + 7)
+      await saveTask(studentId, {
+        title: `${studentName} · 错题重做巩固卷（${selectedItems.length}题）`.slice(0, 300),
+        subject: '数学',
+        due_date: localDate(due),
+        status: 'pending',
+        review_correct: null,
+        review_total: null,
+        source_mistakes: selectedItems.map((item) => ({
+          work_id: item.work_id,
+          index: item.index,
+          number: item.number,
+        })),
+      })
+      setRedoTaskCreated(true)
+      toast.success(`已创建并绑定 ${selectedItems.length} 道原错题的重做任务，学生交回后可自动复验销账`)
+    } catch (error) {
+      toast.error(gradingErrorMessage(error, '创建重做任务失败，请重试'))
+    } finally {
+      setCreatingRedoTask(false)
+    }
+  }
+
   if (printMode) {
     const estimatedMinutes = Math.max(15, selectedItems.length * 5)
     return (
@@ -211,6 +298,18 @@ export function MistakeBookView({
                 />
                 附带自查解析页
               </label>
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                disabled={creatingRedoTask || redoTaskCreated || selectedItems.length === 0}
+                onClick={() => void handleCreateRedoTask()}
+              >
+                {redoTaskCreated
+                  ? '已绑定重做任务'
+                  : creatingRedoTask
+                    ? '正在创建任务…'
+                    : `同步建重做跟进任务（绑定这 ${selectedItems.length} 题）`}
+              </button>
               <button type="button" className={styles.primaryBtn} onClick={() => window.print()}>
                 <Printer size={14} aria-hidden />
                 打印 / 另存为 PDF
@@ -235,6 +334,10 @@ export function MistakeBookView({
               <div className={styles.paperStem}>
                 <GradingMathText text={item.stem} emptyText="（原题题干为空，请对照原卷）" />
               </div>
+              {renderMistakeFigures(item)}
+              {(!item.question_id || !(item.stem_figures?.length)) && item.photos && (
+                <p className={styles.photoHint}>提示：本题来自学生手拍原卷，含图形时请对照原卷第 {item.page ?? 1} 页（可能含学生原笔迹）。</p>
+              )}
               <div className={styles.workSpace} aria-hidden="true" />
             </section>
           ))}
@@ -394,6 +497,9 @@ export function MistakeBookView({
                     />
                     <span className={styles.sourceTag}>{SOURCE_LABEL[item.source_kind]}</span>
                     <span>{item.work_date} · {item.work_title || SOURCE_LABEL[item.source_kind]} · 第 {item.number} 题</span>
+                    {(item.fail_count ?? 0) > 0 && (
+                      <span className={styles.repeatFailTag}>二刷仍错 ×{item.fail_count}</span>
+                    )}
                     {item.stubborn && <span className={styles.stubbornTag}>顽固 · 已暴露 {item.days_open} 天</span>}
                   </div>
                   <div className={styles.chips}>
@@ -417,6 +523,7 @@ export function MistakeBookView({
 
                 <div className={styles.stemBlock}>
                   <GradingMathText text={item.stem} emptyText="（未提取到题干）" />
+                  {renderMistakeFigures(item)}
                 </div>
 
                 <div className={styles.detailGrid}>
@@ -435,10 +542,22 @@ export function MistakeBookView({
                 </div>
 
                 <div className={styles.cardFooter}>
-                  <span style={{ fontSize: 12, color: '#7b889b', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    {item.mastery_status === 'mastered' && <CheckCircle2 size={14} color="#1e8e63" aria-hidden />}
-                    {item.mastery_status === 'mastered' ? '已由老师复验销账' : item.mastery_status === 'corrected' ? '已订正，待重做卷或新题复验' : '尚未订正消化'}
-                  </span>
+                  <div style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+                    <span style={{ fontSize: 12, color: '#7b889b', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      {item.mastery_status === 'mastered' && <CheckCircle2 size={14} color="#1e8e63" aria-hidden />}
+                      {item.mastery_status === 'mastered' ? '已由老师复验销账' : item.mastery_status === 'corrected' ? '已订正，待重做卷或新题复验' : '尚未订正消化'}
+                    </span>
+                    {item.photos && (
+                      <button
+                        type="button"
+                        className={styles.ghostBtn}
+                        onClick={() => void openOriginalPhoto(item)}
+                      >
+                        <ImageIcon size={13} aria-hidden />
+                        对照原卷第 {item.page ?? 1} 页
+                      </button>
+                    )}
+                  </div>
                   <div className={styles.statusSegment} role="group" aria-label={`第 ${item.number} 题消错状态`}>
                     {MASTERY_OPTIONS.map(([value, label]) => {
                       const active = item.mastery_status === value
@@ -465,6 +584,57 @@ export function MistakeBookView({
               </article>
             )
           })}
+        </div>
+      )}
+
+      {viewer && (
+        <div className={styles.viewerOverlay} role="dialog" aria-modal="true" aria-label="原卷照片对照">
+          <div className={styles.viewerPanel}>
+            <div className={styles.viewerBar}>
+              <strong>{viewer.title} · 第 {viewer.page} 页</strong>
+              <div className={styles.actions}>
+                {viewer.pages && viewer.pages.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      className={styles.ghostBtn}
+                      disabled={viewer.page <= 1}
+                      onClick={() => setViewer((prev) => (prev ? { ...prev, page: prev.page - 1 } : null))}
+                    >
+                      上一页
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.ghostBtn}
+                      disabled={viewer.page >= viewer.pages.length}
+                      onClick={() => setViewer((prev) => (prev ? { ...prev, page: prev.page + 1 } : null))}
+                    >
+                      下一页
+                    </button>
+                  </>
+                )}
+                <button type="button" className={styles.secondaryBtn} onClick={() => setViewer(null)}>
+                  关闭
+                </button>
+              </div>
+            </div>
+            <div className={styles.viewerBody}>
+              {viewer.loading ? (
+                <p role="status" className={styles.emptyNotice}>正在加载原卷照片…</p>
+              ) : viewer.error ? (
+                <p role="alert" className={styles.warnBanner}>{viewer.error}</p>
+              ) : viewer.pages && viewer.pages[viewer.page - 1] ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={viewer.pages[viewer.page - 1]}
+                  alt={`${viewer.title} 第 ${viewer.page} 页原卷`}
+                  className={styles.viewerImage}
+                />
+              ) : (
+                <p className={styles.emptyNotice}>未找到对应页原卷照片。</p>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -22,11 +22,15 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'rea
 import { toast } from 'sonner'
 
 import {
+  applyRedoReview,
   confirmGrading,
+  getRedoSuggestions,
   reviseGrading,
   type GradeExamInput,
   type GradeItem,
   type GradingRun,
+  type PaperMode,
+  type RedoReviewSuggestions,
 } from '@/lib/api/learningGrading'
 
 import {
@@ -144,6 +148,7 @@ interface ConfirmFormDraft {
   exam_date: string
   category: string
   subject: string
+  paper_mode: '' | PaperMode
 }
 
 interface ConfirmFormErrors {
@@ -151,7 +156,16 @@ interface ConfirmFormErrors {
   exam_date?: string
   category?: string
   subject?: string
+  paper_mode?: string
 }
+
+const PAPER_MODE_OPTIONS: readonly (readonly ['' | PaperMode, string])[] = [
+  ['', '自动识别（满分 ≥ 100 计入整卷题位）'],
+  ['full_shanghai', '上海标准整卷'],
+  ['obj_drill', '选填专项练（仅计选填题位）'],
+  ['subj_drill', '解答专项练（仅计解答题位）'],
+  ['custom', '非常规卷（不计入题位统计）'],
+]
 
 function defaultConfirmForm(run: GradingRun): ConfirmFormDraft {
   return {
@@ -159,6 +173,7 @@ function defaultConfirmForm(run: GradingRun): ConfirmFormDraft {
     exam_date: run.work_date ?? todayIsoDate(),
     category: run.work_kind ? WORK_KIND_LABEL[run.work_kind] : '单元测试',
     subject: '数学',
+    paper_mode: run.paper_mode ?? '',
   }
 }
 
@@ -192,8 +207,82 @@ function validateConfirmForm(draft: ConfirmFormDraft): {
   }
   return {
     ok: true,
-    data: { name, exam_date: examDate, category, subject },
+    data: {
+      name,
+      exam_date: examDate,
+      category,
+      subject,
+      paper_mode: draft.paper_mode || null,
+    },
   }
+}
+
+function RedoReviewBanner({ studentId, run }: { studentId: string; run: GradingRun }) {
+  const active = Boolean(run.task_id) && (Boolean(run.published_at) || run.status === 'confirmed')
+  const [state, setState] = useState<{ data?: RedoReviewSuggestions; applied?: boolean }>({})
+  const [applying, setApplying] = useState(false)
+
+  useEffect(() => {
+    if (!active) return
+    const controller = new AbortController()
+    getRedoSuggestions(studentId, run.id, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setState({ data })
+      })
+      .catch(() => {
+        // 静默忽略非关键提示加载失败，避免阻塞主审核流。
+      })
+    return () => controller.abort()
+  }, [active, studentId, run.id, run.version])
+
+  const data = state.data
+  if (!active || !data || (data.suggested_mastered.length === 0 && data.repeated_failed.length === 0)) {
+    return null
+  }
+
+  async function handleApply() {
+    if (!data || applying || state.applied) return
+    setApplying(true)
+    try {
+      await applyRedoReview(studentId, run.id, {
+        mastered: data.suggested_mastered.map((item) => ({ work_id: item.work_id, index: item.index })),
+        failed: data.repeated_failed.map((item) => ({ work_id: item.work_id, index: item.index })),
+      })
+      setState({ data, applied: true })
+      toast.success('已完成重做卷复验销账与二刷仍错标记')
+    } catch (error) {
+      toast.error(gradingErrorMessage(error, '应用重做复验结果失败，请重试'))
+    } finally {
+      setApplying(false)
+    }
+  }
+
+  return (
+    <div className={`${styles.callout} ${state.applied ? styles.calloutGreen : styles.calloutAmber}`} role="status">
+      <CheckCircle2 size={18} className={styles.calloutIcon} aria-hidden="true" />
+      <div className={styles.calloutBody}>
+        <p className={styles.calloutTitle}>
+          重做巩固卷回传复验建议{data.task_title ? `（${data.task_title}）` : ''}
+        </p>
+        <span>
+          {data.suggested_mastered.length > 0
+            ? `本次独立答对、建议销账为「已攻克」：原第 ${data.suggested_mastered.map((i) => i.original_number).join('、')} 题。`
+            : ''}
+          {data.repeated_failed.length > 0
+            ? ` 二刷仍未做对、建议标高危：原第 ${data.repeated_failed.map((i) => i.original_number).join('、')} 题。`
+            : ''}
+        </span>
+      </div>
+      <button
+        type="button"
+        className={styles.secondaryBtn}
+        disabled={applying || Boolean(state.applied)}
+        onClick={() => void handleApply()}
+      >
+        {state.applied ? '已确认销账' : applying ? '正在更新…' : '一键确认销账与记错'}
+      </button>
+    </div>
+  )
 }
 
 export function GradingReviewPanel({
@@ -776,6 +865,8 @@ function GradingReviewInner({
           </div>
         )}
 
+        <RedoReviewBanner studentId={studentId} run={run} />
+
         {/* 核心汇总 KPI */}
         <div className={styles.kpiStrip}>
           <div className={styles.kpiBox}>
@@ -1291,6 +1382,23 @@ function GradingReviewInner({
                 {confirmErrors.subject && (
                   <p className={styles.fieldError}>{confirmErrors.subject}</p>
                 )}
+              </div>
+
+              <div className={styles.field}>
+                <label htmlFor={`${idPrefix}-paper-mode`} className={styles.fieldLabel}>
+                  <span>题位统计归类</span>
+                </label>
+                <select
+                  id={`${idPrefix}-paper-mode`}
+                  disabled={locked}
+                  value={confirmForm.paper_mode}
+                  className={styles.input}
+                  onChange={(event) => onChangeConfirmForm('paper_mode', event.target.value as ConfirmFormDraft['paper_mode'])}
+                >
+                  {PAPER_MODE_OPTIONS.map(([value, label]) => (
+                    <option key={value || 'auto'} value={value}>{label}</option>
+                  ))}
+                </select>
               </div>
             </div>
 

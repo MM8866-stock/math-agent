@@ -33,6 +33,7 @@ export interface ComposerConditions {
   difficulty: ComposerDifficulty
   counts: Counts
   question_ids?: string[]
+  exclude_student_id?: string | null
 }
 
 export interface GenerateInput {

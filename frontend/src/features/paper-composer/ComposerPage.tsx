@@ -52,6 +52,7 @@ export function ComposerPage(): ReactElement {
         status: 'pending',
         review_correct: null,
         review_total: null,
+        ...(paper.state === 'saved' ? { composed_paper_id: paper.id } : {}),
       })
       setTaskSyncState('done')
       toast.success(`已为「${prefillTarget.studentName}」创建 7 天后到期的跟进任务`)
@@ -115,6 +116,22 @@ export function ComposerPage(): ReactElement {
                 <p className="mt-0.5 text-xs text-indigo-800/80">
                   生成预览或保存试卷后，可一键同步到该生的学情跟进任务中，方便下周课前复查验收。
                 </p>
+                {subject === 'math' ? (
+                  <label className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-indigo-900">
+                    <input
+                      type="checkbox"
+                      checked={state.draft.exclude_student_id === prefillTarget.studentId}
+                      disabled={composer.draftLocked || busy}
+                      onChange={(event) => {
+                        composer.changeDraft({
+                          ...state.draft,
+                          exclude_student_id: event.target.checked ? prefillTarget.studentId : null,
+                        })
+                      }}
+                    />
+                    自动排除「{prefillTarget.studentName}」近半年已做旧题
+                  </label>
+                ) : null}
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-2">
                 {paper !== null ? (
