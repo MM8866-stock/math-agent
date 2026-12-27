@@ -7,8 +7,9 @@
 import re
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.models import Paper, PaperQuestion, Question
 from app.models.question import QuestionQuality, QuestionType
@@ -79,6 +80,29 @@ def _stem_figures(raw_figures: object) -> list[MistakeFigure]:
     return result
 
 
+def _fill_band_type_filter():
+    """上海卷历史入库常将 1–12 填空题标为 subjective，结合同卷 13–16 选择题结构精准识别。"""
+    pq_choice = aliased(PaperQuestion)
+    q_choice = aliased(Question)
+    has_shanghai_choice = exists(
+        select(1)
+        .select_from(pq_choice)
+        .join(q_choice, q_choice.id == pq_choice.question_id)
+        .where(
+            pq_choice.paper_id == Paper.id,
+            pq_choice.question_no.in_(("13", "14", "15", "16")),
+            q_choice.question_type == QuestionType.choice,
+        )
+    )
+    return or_(
+        Question.question_type == QuestionType.fill_blank,
+        and_(
+            Question.question_type == QuestionType.subjective,
+            has_shanghai_choice,
+        ),
+    )
+
+
 async def _query_band_pool(
     db: AsyncSession,
     band: HandoutBand,
@@ -90,6 +114,14 @@ async def _query_band_pool(
     truncate_final: bool,
 ) -> list[HandoutQuestionItem]:
     label, qtypes, numbers, allow_truncate = _BAND_CONFIG[band]
+    no_candidates: list[str] = []
+    for num in sorted(numbers):
+        no_candidates.extend((str(num), f"{num}.", f"第{num}题"))
+    type_clause = (
+        _fill_band_type_filter()
+        if band in ("fill_1_8", "fill_9_12")
+        else Question.question_type.in_(qtypes)
+    )
     stmt = (
         select(Question, PaperQuestion.question_no, Paper.paper_title, Paper.region, Paper.exam_year)
         .join(PaperQuestion, PaperQuestion.question_id == Question.id)
@@ -98,15 +130,20 @@ async def _query_band_pool(
             Question.subject == "math",
             Question.quality_status == QuestionQuality.active,
             Question.merged_into_id.is_(None),
-            Question.question_type.in_(qtypes),
-            PaperQuestion.question_no.is_not(None),
+            type_clause,
+            PaperQuestion.question_no.in_(no_candidates),
         )
     )
     if region_filter:
         stmt = stmt.where(Paper.region.ilike(f"%{region_filter}%"))
     if grade_filter:
         stmt = stmt.where(Paper.grade.ilike("%高三%"))
-    stmt = stmt.order_by(Paper.exam_year.desc().nullslast(), Question.created_at.desc()).limit(max(limit * 10, 120))
+    stmt = stmt.order_by(
+        Question.has_solution_text.desc(),
+        Question.has_answer_text.desc(),
+        Paper.exam_year.desc().nullslast(),
+        Question.created_at.desc(),
+    ).limit(max(limit * 4, 80))
     rows = (await db.execute(stmt)).all()
 
     picked: list[HandoutQuestionItem] = []

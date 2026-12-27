@@ -8,7 +8,9 @@ from uuid import UUID, uuid4
 import pymupdf
 import pytest
 
+from app.models import Paper, PaperQuestion, Question
 from app.models.learning import LearningExam, LearningGrading
+from app.models.question import QuestionQuality, QuestionType
 from app.services.learning_handout import truncate_third_subquestion
 from tests.conftest import TestSessionLocal
 from tests.test_learning_grading import ITEM
@@ -179,3 +181,122 @@ async def test_handout_plan_empty_pool_reports_shortfall(client):
     body = res.json()
     assert body["title"] == "两周专项提分讲义"
     assert len(body["shortfall_notes"]) >= 1
+
+
+async def test_handout_plan_picks_shanghai_subjective_fill_and_prioritizes_solutions(client):
+    path, _ = await student_with_code(client)
+
+    async with TestSessionLocal() as db:
+        std_paper = Paper(
+            paper_title="上海市普陀区2026届高三一模数学试卷",
+            source_provider="test_seed",
+            region="上海普陀区",
+            grade="高三",
+            exam_year=2026,
+        )
+        drill_paper = Paper(
+            paper_title="上海版·重难专题解答专练",
+            source_provider="test_seed",
+            region="上海",
+            grade="高三",
+            exam_year=2027,
+        )
+        explicit_fill_paper = Paper(
+            paper_title="上海市静安区2025届高三模拟数学试卷",
+            source_provider="test_seed",
+            region="上海静安区",
+            grade="高三",
+            exam_year=2025,
+        )
+        db.add_all([std_paper, drill_paper, explicit_fill_paper])
+        await db.flush()
+
+        q_std_choice13 = Question(
+            question_type=QuestionType.choice,
+            stem_text="上海标准卷选择题第13题（结构标识）",
+            content_fingerprint="fp-std-13",
+            subject="math",
+            quality_status=QuestionQuality.active,
+        )
+        q_std_9_nosol = Question(
+            question_type=QuestionType.subjective,
+            stem_text="标准卷填空第9题（无答案解析）：求值______。",
+            content_fingerprint="fp-std-9",
+            subject="math",
+            quality_status=QuestionQuality.active,
+        )
+        q_std_10_sol = Question(
+            question_type=QuestionType.subjective,
+            stem_text="标准卷填空第10题（带答案解析）：求值______。",
+            answer_text="$3$",
+            solution_text="第1步：直接求解得 3。",
+            content_fingerprint="fp-std-10",
+            subject="math",
+            quality_status=QuestionQuality.active,
+        )
+        q_std_20 = Question(
+            question_type=QuestionType.subjective,
+            stem_text="已知双曲线方程。\n(1) 求离心率；\n(2) 求直线斜率；\n(3) 证明定值。",
+            answer_text="见解析",
+            solution_text="第1步：由题意求解。",
+            content_fingerprint="fp-std-20",
+            subject="math",
+            quality_status=QuestionQuality.active,
+        )
+        q_drill_9 = Question(
+            question_type=QuestionType.subjective,
+            stem_text="纯解答专题第9题（无13-16选择题）：\n(1) 求椭圆方程；\n(2) 求面积最值。",
+            answer_text="见解析",
+            solution_text="第1步：解答题。",
+            content_fingerprint="fp-drill-9",
+            subject="math",
+            quality_status=QuestionQuality.active,
+        )
+        q_explicit_11 = Question(
+            question_type=QuestionType.fill_blank,
+            stem_text="显式填空第11题（带答案解析）：______。",
+            answer_text="$5$",
+            solution_text="第1步：计算得 5。",
+            content_fingerprint="fp-exp-11",
+            subject="math",
+            quality_status=QuestionQuality.active,
+        )
+        db.add_all([q_std_choice13, q_std_9_nosol, q_std_10_sol, q_std_20, q_drill_9, q_explicit_11])
+        await db.flush()
+
+        db.add_all([
+            PaperQuestion(paper_id=std_paper.id, question_id=q_std_choice13.id, source_order=13, question_no="13"),
+            PaperQuestion(paper_id=std_paper.id, question_id=q_std_9_nosol.id, source_order=9, question_no="9"),
+            PaperQuestion(paper_id=std_paper.id, question_id=q_std_10_sol.id, source_order=10, question_no="10"),
+            PaperQuestion(paper_id=std_paper.id, question_id=q_std_20.id, source_order=20, question_no="20"),
+            PaperQuestion(paper_id=drill_paper.id, question_id=q_drill_9.id, source_order=9, question_no="9"),
+            PaperQuestion(paper_id=explicit_fill_paper.id, question_id=q_explicit_11.id, source_order=11, question_no="11"),
+        ])
+        await db.commit()
+
+    res = await client.post(f"{path}/handout-plan", json={
+        "title": "上海填空与压轴前问专项",
+        "days": 7,
+        "target_bands": ["fill_9_12", "subj_20_early"],
+        "truncate_final_subquestion": True,
+        "exclude_done": True,
+        "region_filter": "上海",
+    })
+    assert res.status_code == 200
+    body = res.json()
+    all_items = [item for day in body["schedule"] for item in day["items"]]
+    fill_items = [item for item in all_items if item["band"] == "fill_9_12"]
+    subj20_items = [item for item in all_items if item["band"] == "subj_20_early"]
+
+    fill_ids = {item["question_id"] for item in fill_items}
+    assert fill_ids == {str(q_std_10_sol.id), str(q_explicit_11.id), str(q_std_9_nosol.id)}
+    assert str(q_drill_9.id) not in fill_ids
+    # 有答案解析的题排在无答案解析的题之前
+    fill_order = [item["question_id"] for item in fill_items]
+    assert fill_order.index(str(q_std_10_sol.id)) < fill_order.index(str(q_std_9_nosol.id))
+    assert fill_order.index(str(q_explicit_11.id)) < fill_order.index(str(q_std_9_nosol.id))
+
+    assert len(subj20_items) == 1
+    assert subj20_items[0]["question_id"] == str(q_std_20.id)
+    assert subj20_items[0]["truncated_third_part"] is True
+    assert "(3)" not in subj20_items[0]["stem_student"]
