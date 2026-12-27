@@ -12,6 +12,7 @@ import {
 } from '@/lib/api/englishVocabulary'
 import { ScopeFields, levelLabels, field } from './ScopeFields'
 import { VocabularyLookup, posLabels } from './VocabularyLookup'
+import { UnclassifiedQuestions } from './UnclassifiedQuestions'
 
 const defaults: RankingFilters = {
   year_from: '', year_to: '', english_question_kind: '', sort_by: 'papers', sort_dir: 'desc', page_size: 20, prefix: '', tested_only: false,
@@ -81,7 +82,7 @@ function FrequencyTable({ words, rows, categories, onChoose, filters, update, pa
   </div>
 }
 
-function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
+function Dictionary({ onChoose, onOpenUnclassified }: { onChoose: (term: Candidate) => void; onOpenUnclassified: () => void }) {
   const query = useSearchParams()
   const [kind, setKind] = useState<DictionaryKind>(query.get('kind') === 'collocations' ? 'collocations' : 'words')
   const [filters, setFilters] = useState<RankingFilters>(() => {
@@ -101,6 +102,7 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
   const words = kind === 'words'
   const pending = summary?.pending_question_count ?? 0
   const ungraded = summary?.ungraded_collocation_count ?? 0
+  const unclassified = summary?.unclassified_question_count ?? 0
   const syncHint = [
     pending > 0 && `待分词 ${pending} 题`,
     ungraded > 0 && `待分级搭配 ${ungraded} 条`,
@@ -164,6 +166,7 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
         ? <span>统计范围 · <strong>{summary.paper_count}</strong> 份试卷 · <strong>{summary.question_count}</strong> 道题 · 分析版本 {summary.versions.join('、') || summary.analyzer_version}</span>
         : <span>正在统计试卷范围…</span>}
       {!scopeError && syncHint && <span role="status" className="text-slate-500">后台同步中 · {syncHint}</span>}
+      {unclassified > 0 && <button type="button" className="text-blue-700 hover:underline" onClick={onOpenUnclassified}>未分类 {unclassified} 题 · 去排查</button>}
       <span>汉译英、作文不计入</span>
       {words && rows && filters.exclude_level !== 'none' && <span className="text-blue-700">
         已排除 {rows.excluded_count?.toLocaleString('zh-CN')} 条基础词汇（按词族计）
@@ -227,22 +230,24 @@ function Dictionary({ onChoose }: { onChoose: (term: Candidate) => void }) {
 }
 
 export function VocabularyWorkspace() {
-  const [lookup, setLookup] = useState(false)
+  const [view, setView] = useState<'dictionary' | 'lookup' | 'unclassified'>('dictionary')
   const [selected, setSelected] = useState<Candidate>()
   function showExamples(term?: Candidate) {
     setSelected(term)
-    setLookup(true)
+    setView('lookup')
     document.getElementById('vocabulary-title')?.scrollIntoView?.({ block: 'start' })
   }
   return <div className="mx-auto max-w-6xl space-y-5">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <h1 id="vocabulary-title" className="scroll-mt-6 text-2xl font-semibold tracking-tight">英语词汇</h1>
       <div className="flex rounded-xl border border-slate-200 bg-white p-1">
-        <button type="button" className={tab} aria-pressed={!lookup} onClick={() => setLookup(false)}><BookOpenText size={16} />词频词典</button>
-        <button type="button" className={tab} aria-pressed={lookup} onClick={() => showExamples()}><Search size={16} />例句检索</button>
+        <button type="button" className={tab} aria-pressed={view === 'dictionary'} onClick={() => setView('dictionary')}><BookOpenText size={16} />词频词典</button>
+        <button type="button" className={tab} aria-pressed={view === 'lookup'} onClick={() => showExamples()}><Search size={16} />例句检索</button>
+        <button type="button" className={tab} aria-pressed={view === 'unclassified'} onClick={() => setView('unclassified')}>异常排查</button>
       </div>
     </header>
-    <div hidden={lookup}><Suspense fallback={<p>正在加载词典…</p>}><Dictionary onChoose={showExamples} /></Suspense></div>
-    {lookup && <VocabularyLookup initialTerm={selected} />}
+    <div hidden={view !== 'dictionary'}><Suspense fallback={<p>正在加载词典…</p>}><Dictionary onChoose={showExamples} onOpenUnclassified={() => setView('unclassified')} /></Suspense></div>
+    {view === 'lookup' && <VocabularyLookup initialTerm={selected} />}
+    {view === 'unclassified' && <UnclassifiedQuestions />}
   </div>
 }

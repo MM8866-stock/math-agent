@@ -80,6 +80,7 @@ export interface RankingFilters extends RankingScope, SortState, Ranges {
 export interface RankingSummary {
   pending_question_count?: number
   ungraded_collocation_count?: number
+  unclassified_question_count?: number
   excluded_count: number
   paper_count: number
   question_count: number
@@ -87,6 +88,22 @@ export interface RankingSummary {
   versions: number[]
   years: number[]
   categories: Record<string, string>
+}
+
+export interface UnclassifiedQuestionItem {
+  question_id: string
+  question_number: number
+  english_question_kind: string | null
+  stem_preview: string
+  sources: Example['sources']
+}
+
+export interface UnclassifiedQuestions {
+  items: UnclassifiedQuestionItem[]
+  total: number
+  page: number
+  page_size: number
+  by_kind: Record<string, number>
 }
 
 export type Frequency = {
@@ -103,6 +120,12 @@ export type RankingRow = Frequency & (
 
 export function getScope(scope: RankingScope, signal: AbortSignal) {
   return api.get<RankingSummary>('/english-vocabulary/summary', { params: definedParams({ ...scope }), signal })
+}
+
+export function getUnclassifiedQuestions(filters: RankingScope & { page: number; page_size: number }, signal: AbortSignal) {
+  return api.get<UnclassifiedQuestions>('/english-vocabulary/unclassified', {
+    params: definedParams({ ...filters }), signal,
+  })
 }
 
 function rankingParams(kind: DictionaryKind, filters: RankingFilters) {
