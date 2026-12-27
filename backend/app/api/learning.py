@@ -17,7 +17,9 @@ from app.schemas.learning_grading import (
     Confirmation, GradingRun, GradingSummary, PendingWorks, ReturnWork, Revision, VersionOnly,
 )
 from app.schemas.learning_portal import AccessCode
-from app.schemas.learning_insights import Summary
+from app.schemas.learning_insights import (
+    MasteryStatusUpdate, Mistake, SprintInsights, SprintNoteUpdate, SprintNoteView, Summary,
+)
 from app.services import learning, learning_grading, learning_insights, learning_portal, learning_sheet_store
 
 
@@ -171,6 +173,40 @@ async def student_summary(
     """与学生端“我的分析”同一份统计，只计已发布给学生的上传。"""
     await learning._owned_student(db, actor.user_id, student_id, read=True)
     return await learning_insights.summary(db, student_id, period)
+
+
+@router.get("/students/{student_id}/sprint-insights")
+async def student_sprint_insights(
+    student_id: UUID, actor: Actor, db: Db, period: learning_insights.Range = Query("30d", alias="range"),
+) -> SprintInsights:
+    """高三冲刺全口径洞察：融合已发布学生作业与已确认正式考试。"""
+    await learning._owned_student(db, actor.user_id, student_id, read=True)
+    return await learning_insights.sprint_insights(db, student_id, period)
+
+
+@router.get("/students/{student_id}/mistakes")
+async def student_mistakes(student_id: UUID, actor: Actor, db: Db) -> list[Mistake]:
+    """教师端全口径错题本。"""
+    await learning._owned_student(db, actor.user_id, student_id, read=True)
+    return await learning_insights.teacher_mistakes(db, student_id)
+
+
+@router.put("/students/{student_id}/mistakes/{work_id}/{index}", status_code=204)
+async def update_student_mistake_status(
+    student_id: UUID, work_id: UUID, index: int, body: MasteryStatusUpdate, actor: Actor, db: Db,
+) -> None:
+    """教师端更新错题三态消错状态：待重做 / 已订正待复验 / 已攻克。"""
+    await learning._owned_student(db, actor.user_id, student_id)
+    await learning_insights.set_teacher_mistake_status(db, student_id, work_id, index, body.status)
+
+
+@router.patch("/students/{student_id}/sprint-note")
+async def update_student_sprint_note(
+    student_id: UUID, body: SprintNoteUpdate, actor: Actor, db: Db,
+) -> SprintNoteView:
+    """保存老师为该生定稿的考前时间与题位取舍备忘。"""
+    note = await learning_insights.update_sprint_note(db, actor.user_id, student_id, body.sprint_note)
+    return SprintNoteView(sprint_note=note)
 
 
 @router.get("/pending-works")

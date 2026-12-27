@@ -1,12 +1,19 @@
-"""错题本与学情统计的输出。"""
+"""错题本与学情统计的输出与高三冲刺洞察契约。"""
 
 from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.learning_grading_items import ErrorCause, GradeStatus
+
+MasteryStatus = Literal["todo", "corrected", "mastered"]
+SourceKind = Literal["homework", "test", "exam"]
+TopicHealthStatus = Literal["stubborn", "emerging", "improving", "stable", "low_sample"]
+SlotZoneKey = Literal["basic_obj", "mid_obj", "hard_obj", "core_subj", "hard_subj_early", "hard_subj_final"]
+SlotTier = Literal["base", "sprint", "stretch"]
+SlotStability = Literal["stable", "volatile", "weak"]
 
 
 class Topic(BaseModel):
@@ -17,7 +24,7 @@ class Topic(BaseModel):
 class Mistake(BaseModel):
     work_id: UUID
     work_title: str | None
-    work_kind: Literal["homework", "test"]
+    work_kind: Literal["homework", "test"] | None
     work_date: date
     page_count: int
     index: int
@@ -37,8 +44,13 @@ class Mistake(BaseModel):
     advice: str
     page: int | None
     corrected: bool
-    # 照片留存上线前的记录没有照片。
+    # 照片留存上线前的记录或教师端上传的正式考试没有照片。
     photos: bool
+    mastery_status: MasteryStatus = "todo"
+    source_kind: SourceKind = "homework"
+    exam_id: UUID | None = None
+    days_open: int = 0
+    stubborn: bool = False
 
 
 class WeakPoint(BaseModel):
@@ -60,3 +72,113 @@ class Summary(BaseModel):
     # 五类错因与 unclassified（历史结果或待补的错因）对应的错题数，只统计判为错或部分对的题。
     causes: dict[str, int]
     weak: list[WeakPoint]
+
+
+class MasteryStatusUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: MasteryStatus
+
+
+class SprintNoteUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sprint_note: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("sprint_note")
+    @classmethod
+    def normalize_note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class SprintNoteView(BaseModel):
+    sprint_note: str | None
+
+
+class SourceCounts(BaseModel):
+    total_runs: int
+    exam_runs: int
+    work_runs: int
+
+
+class LossSplit(BaseModel):
+    recoverable_count: int
+    capability_count: int
+    unclassified_count: int
+    recoverable_lost: float
+    capability_lost: float
+    scored_mistake_count: int
+
+
+class PitfallStat(BaseModel):
+    id: str | None
+    name: str
+    count: int
+    recent_count: int
+    sample_work_id: UUID | None
+    sample_number: str | None
+    sample_stem: str | None
+    sample_date: date | None
+
+
+class TopicHealth(BaseModel):
+    id: str | None
+    taxonomy_version_id: UUID | None
+    name: str
+    chapter: Topic | None
+    wrong: int
+    total: int
+    recent_wrong: int
+    recent_total: int
+    earlier_wrong: int
+    earlier_total: int
+    lost_points: float
+    status: TopicHealthStatus
+    priority_score: float
+
+
+class ExamSlotZone(BaseModel):
+    zone: SlotZoneKey
+    label: str
+    tier: SlotTier
+    exam_count: int
+    item_count: int
+    avg_score: float
+    avg_full: float
+    avg_lost: float
+    score_rate: float
+    recoverable_lost: float
+    capability_lost: float
+    stability: SlotStability
+
+
+class ExamSlotBreakdown(BaseModel):
+    included_exams: int
+    excluded_runs: int
+    unmatched_items: int
+    target_score: float | None
+    avg_full_score: float | None
+    recent_avg_score: float | None
+    gap_score: float | None
+    avg_recoverable_lost: float
+    avg_base_mid_lost: float
+    zones: list[ExamSlotZone]
+
+
+class SprintInsights(BaseModel):
+    range: Literal["30d", "90d", "all"]
+    sources: SourceCounts
+    judged: int
+    correct: int
+    partial: int
+    incorrect: int
+    blank: int
+    loss_split: LossSplit
+    causes: dict[str, int]
+    pitfalls: list[PitfallStat]
+    topics: list[TopicHealth]
+    exam_slots: ExamSlotBreakdown
+    sprint_note: str | None

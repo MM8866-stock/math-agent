@@ -36,6 +36,8 @@ class LearningStudent(_Record, Base):
     # 学生端登录码只存摘要。重新生成或停用时递增版本，使已签发的学生会话失效。
     access_code_hash: Mapped[str | None] = mapped_column(String(64))
     access_version: Mapped[int] = mapped_column(server_default="0")
+    # 老师为该生定稿的考前时间分配与题位取舍备忘。
+    sprint_note: Mapped[str | None] = mapped_column(String(1000))
 
     @property
     def access_enabled(self) -> bool:
@@ -153,11 +155,15 @@ class GradingReceipt(Base):
 
 
 class MistakeMark(Base):
-    """学生把已发布结果中的某道错题标为已订正。存在即已订正，重新批改时清除。"""
+    """错题消错状态：学生可标已订正，老师复验后可标已攻克；重新批改时清除。"""
 
     __tablename__ = "learning_mistake_marks"
-    __table_args__ = (CheckConstraint("item_index >= 0", name="ck_learning_mistake_mark_index"),)
+    __table_args__ = (
+        CheckConstraint("item_index >= 0", name="ck_learning_mistake_mark_index"),
+        CheckConstraint("status IN ('corrected', 'mastered')", name="ck_learning_mistake_mark_status"),
+    )
 
     grading_id: Mapped[UUID] = mapped_column(ForeignKey("learning_gradings.id", ondelete="CASCADE"), primary_key=True)
     item_index: Mapped[int] = mapped_column(primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="corrected")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

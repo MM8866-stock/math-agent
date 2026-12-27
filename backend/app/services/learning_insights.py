@@ -1,38 +1,134 @@
-"""错题本与学情统计。只读取已发布给学生的学生上传，学生端与老师端看到同一份数字。
+"""错题本、学情统计与高三冲刺一对一分析。
 
+学生端与原有 /summary 接口只读取已发布给学生的学生上传。
+教师端冲刺分析与错题本融合“已发布的学生上传”与“已确认入档的正式考试”，按记录去重。
 错题是判为错、部分对或未作答的题；待复核的题不进入错题本，也不计入任何分母。
-章节是知识点在记录所用目录版本中的最上级条目。历史结果没有知识点编号，只计入总数与错因。
 """
 
 import asyncio
-from collections import Counter
+from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import date, timedelta
+import re
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import MetadataTaxonomyEntry
-from app.models.learning import LearningGrading, MistakeMark
+from app.models.learning import LearningExam, LearningGrading, LearningStudent, MistakeMark
 from app.schemas.learning_grading_items import GradeItem
-from app.schemas.learning_insights import Mistake, Summary, Topic, WeakPoint
-from app.services import learning_sheet_store as sheet_store
+from app.schemas.learning_insights import (
+    ExamSlotBreakdown,
+    ExamSlotZone,
+    LossSplit,
+    MasteryStatus,
+    PitfallStat,
+    SlotStability,
+    SlotTier,
+    SlotZoneKey,
+    SourceCounts,
+    SprintInsights,
+    Summary,
+    Topic,
+    TopicHealth,
+    TopicHealthStatus,
+    Mistake,
+    WeakPoint,
+)
+from app.services import learning, learning_sheet_store as sheet_store
 from app.utils.errors import BusinessError, ErrorCode
 
 Range = Literal["30d", "90d", "all"]
 MISTAKE_STATUSES = ("incorrect", "partial", "blank")
 _JUDGED = ("correct", *MISTAKE_STATUSES)
+_RECOVERABLE_CAUSES = ("calculation", "reading", "incomplete")
+_CAPABILITY_CAUSES = ("concept", "method")
 _DAYS = {"30d": 30, "90d": 90}
+_RECENT_DAYS = 14
 _WEAK_LIMIT = 10
+_SLOT_FULL_THRESHOLD = 100.0
+_STEM_SNIPPET_LEN = 180
+
+_SLOT_META: tuple[tuple[SlotZoneKey, str, SlotTier], ...] = (
+    ("basic_obj", "基础选填 1–8、13–14", "base"),
+    ("mid_obj", "中档选填 9–10、15", "sprint"),
+    ("hard_obj", "压轴选填 11–12、16", "stretch"),
+    ("core_subj", "核心解答 17–19", "base"),
+    ("hard_subj_early", "压轴大题前问 20–21(1)(2)", "sprint"),
+    ("hard_subj_final", "压轴末问 20(3)、21(3)", "stretch"),
+)
+_SLOT_META_MAP = {key: (label, tier) for key, label, tier in _SLOT_META}
+_STATUS_ORDER: dict[TopicHealthStatus, int] = {
+    "stubborn": 0,
+    "emerging": 1,
+    "low_sample": 2,
+    "improving": 3,
+    "stable": 4,
+}
+_STATUS_BASE_SCORE: dict[TopicHealthStatus, float] = {
+    "stubborn": 100.0,
+    "emerging": 60.0,
+    "low_sample": 20.0,
+    "improving": 10.0,
+    "stable": 0.0,
+}
+_SLOT_NUMBER_RE = re.compile(
+    r"(\d+)(?:\s*(?:[（(]\s*(\d+)\s*[）)]|\.\s*(\d+)|[-—]\s*(\d+)|第\s*(\d+)\s*问))?"
+)
+
+
+@dataclass(frozen=True)
+class _RunRow:
+    run: LearningGrading
+    eff_date: date
+    eff_title: str | None
 
 
 def _published(student_id: UUID):
     return select(LearningGrading).where(
-        LearningGrading.student_id == student_id, LearningGrading.work_kind.is_not(None),
-        LearningGrading.published_at.is_not(None), LearningGrading.status.in_(("ready", "confirmed")),
+        LearningGrading.student_id == student_id,
+        LearningGrading.work_kind.is_not(None),
+        LearningGrading.published_at.is_not(None),
+        LearningGrading.status.in_(("ready", "confirmed")),
     )
+
+
+def _teacher_run_filter(student_id: UUID):
+    return and_(
+        LearningGrading.student_id == student_id,
+        or_(
+            and_(
+                LearningGrading.work_kind.is_not(None),
+                LearningGrading.published_at.is_not(None),
+                LearningGrading.status.in_(("ready", "confirmed")),
+            ),
+            and_(
+                LearningGrading.status == "confirmed",
+                LearningGrading.exam_id.is_not(None),
+            ),
+        ),
+    )
+
+
+async def _teacher_runs(db: AsyncSession, student_id: UUID) -> list[_RunRow]:
+    rows = await db.execute(
+        select(LearningGrading, LearningExam.name, LearningExam.exam_date)
+        .outerjoin(LearningExam, LearningExam.id == LearningGrading.exam_id)
+        .where(_teacher_run_filter(student_id))
+    )
+    result = [
+        _RunRow(
+            run=run,
+            eff_date=run.work_date or exam_date or run.created_at.date(),
+            eff_title=run.work_title or exam_name or run.paper_title,
+        )
+        for run, exam_name, exam_date in rows.all()
+    ]
+    result.sort(key=lambda item: (item.eff_date, item.run.created_at, str(item.run.id)), reverse=True)
+    return result
 
 
 class _Taxonomy:
@@ -63,14 +159,306 @@ async def _taxonomy(db: AsyncSession, runs: list[LearningGrading]) -> _Taxonomy:
     return _Taxonomy(rows.all())
 
 
-async def mistakes(db: AsyncSession, student_id: UUID) -> list[Mistake]:
+async def _mark_map(db: AsyncSession, runs: list[LearningGrading]) -> dict[tuple[UUID, int], MasteryStatus]:
+    if not runs:
+        return {}
+    rows = await db.execute(select(
+        MistakeMark.grading_id, MistakeMark.item_index, MistakeMark.status,
+    ).where(MistakeMark.grading_id.in_([run.id for run in runs])))
+    return {(gid, idx): status for gid, idx, status in rows.all()}
+
+
+def _item_lost(item: GradeItem) -> float | None:
+    if item.full_score is None or item.score is None:
+        return None
+    return round(max(0.0, float(item.full_score) - float(item.score)), 2)
+
+
+def _stem_snippet(stem: str) -> str | None:
+    cleaned = " ".join(stem.split())
+    if not cleaned:
+        return None
+    return cleaned if len(cleaned) <= _STEM_SNIPPET_LEN else cleaned[:_STEM_SNIPPET_LEN].rstrip() + "…"
+
+
+def _parse_shanghai_slot(number: str) -> SlotZoneKey | None:
+    match = _SLOT_NUMBER_RE.search(number)
+    if not match:
+        return None
+    main_num = int(match.group(1))
+    sub_str = next((group for group in match.groups()[1:] if group is not None), None)
+    sub_num = int(sub_str) if sub_str is not None else None
+    if main_num in range(1, 9) or main_num in (13, 14):
+        return "basic_obj"
+    if main_num in (9, 10, 15):
+        return "mid_obj"
+    if main_num in (11, 12, 16):
+        return "hard_obj"
+    if main_num in (17, 18, 19):
+        return "core_subj"
+    if main_num in (20, 21):
+        if sub_num is not None and sub_num >= 3:
+            return "hard_subj_final"
+        return "hard_subj_early"
+    return None
+
+
+def _topic_keys_for_item(item: GradeItem, version: UUID | None, taxonomy: _Taxonomy) -> list[tuple]:
+    if item.knowledge_ids:
+        seen = []
+        for key in dict.fromkeys(item.knowledge_ids):
+            seen.append(("id", key, taxonomy.name(version, key), taxonomy.chapter(version, key), version))
+        return seen
+    if item.knowledge:
+        return [("name", name, name, None, None) for name in dict.fromkeys(item.knowledge)]
+    return []
+
+
+def _classify_topic(
+    total: int,
+    wrong: int,
+    recent_total: int,
+    recent_wrong: int,
+    earlier_wrong: int,
+) -> TopicHealthStatus:
+    if total < 2:
+        return "low_sample"
+    if wrong == 0:
+        return "stable"
+    if earlier_wrong >= 1 and recent_total >= 1 and recent_wrong == 0:
+        return "improving"
+    if (
+        (earlier_wrong >= 1 and recent_wrong >= 1)
+        or (wrong >= 2 and recent_wrong >= 2)
+        or (recent_total == 0 and wrong >= 2)
+    ):
+        return "stubborn"
+    return "emerging"
+
+
+def _compute_topic_health(
+    entries: list[_RunRow],
+    taxonomy: _Taxonomy,
+    ref_today: date,
+) -> list[TopicHealth]:
+    recent_cutoff = ref_today - timedelta(days=_RECENT_DAYS)
+    stats: dict[tuple[str, str], dict] = {}
+    # 从旧到新遍历，确保名称、章节与目录版本取最近一次出现的记录。
+    for entry in reversed(entries):
+        run = entry.run
+        is_recent = entry.eff_date > recent_cutoff
+        for row in run.items:
+            item = GradeItem.model_validate(row)
+            if item.status not in _JUDGED:
+                continue
+            is_wrong = item.status in MISTAKE_STATUSES
+            lost = _item_lost(item) or 0.0
+            for kind, key, name, chapter, version in _topic_keys_for_item(item, run.taxonomy_version_id, taxonomy):
+                bucket_key = (kind, key)
+                bucket = stats.get(bucket_key)
+                if bucket is None:
+                    bucket = {
+                        "id": key if kind == "id" else None,
+                        "taxonomy_version_id": version if kind == "id" else None,
+                        "name": name,
+                        "chapter": chapter,
+                        "total": 0,
+                        "wrong": 0,
+                        "recent_total": 0,
+                        "recent_wrong": 0,
+                        "earlier_total": 0,
+                        "earlier_wrong": 0,
+                        "lost_points": 0.0,
+                    }
+                    stats[bucket_key] = bucket
+                else:
+                    bucket["name"] = name
+                    if kind == "id":
+                        bucket["chapter"] = chapter
+                        bucket["taxonomy_version_id"] = version
+                bucket["total"] += 1
+                if is_wrong:
+                    bucket["wrong"] += 1
+                    bucket["lost_points"] += lost
+                if is_recent:
+                    bucket["recent_total"] += 1
+                    if is_wrong:
+                        bucket["recent_wrong"] += 1
+                else:
+                    bucket["earlier_total"] += 1
+                    if is_wrong:
+                        bucket["earlier_wrong"] += 1
+
+    result: list[TopicHealth] = []
+    for bucket in stats.values():
+        status = _classify_topic(
+            bucket["total"], bucket["wrong"],
+            bucket["recent_total"], bucket["recent_wrong"], bucket["earlier_wrong"],
+        )
+        lost_points = round(bucket["lost_points"], 2)
+        score = round(
+            _STATUS_BASE_SCORE[status]
+            + bucket["recent_wrong"] * 10.0
+            + min(lost_points, 30.0) * 1.5
+            + bucket["wrong"] * 4.0
+            + (bucket["wrong"] / bucket["total"]) * 10.0,
+            1,
+        )
+        result.append(TopicHealth(
+            id=bucket["id"],
+            taxonomy_version_id=bucket["taxonomy_version_id"],
+            name=bucket["name"],
+            chapter=bucket["chapter"],
+            wrong=bucket["wrong"],
+            total=bucket["total"],
+            recent_wrong=bucket["recent_wrong"],
+            recent_total=bucket["recent_total"],
+            earlier_wrong=bucket["earlier_wrong"],
+            earlier_total=bucket["earlier_total"],
+            lost_points=lost_points,
+            status=status,
+            priority_score=score,
+        ))
+    result.sort(key=lambda t: (
+        _STATUS_ORDER[t.status], -t.recent_wrong, -t.lost_points,
+        -t.wrong, -(t.wrong / t.total if t.total else 0.0), t.name,
+    ))
+    return result
+
+
+def _compute_exam_slots(entries: list[_RunRow], target_rate: float) -> ExamSlotBreakdown:
+    included: list[tuple[_RunRow, list[GradeItem], float, float]] = []
+    excluded_runs = 0
+    for entry in entries:
+        run = entry.run
+        if run.status != "confirmed" or run.exam_id is None:
+            excluded_runs += 1
+            continue
+        items = [GradeItem.model_validate(row) for row in run.items]
+        scored = [it for it in items if it.full_score is not None and it.score is not None]
+        full_total = sum(float(it.full_score) for it in scored)
+        if full_total < _SLOT_FULL_THRESHOLD:
+            excluded_runs += 1
+            continue
+        score_total = sum(float(it.score) for it in scored)
+        included.append((entry, scored, score_total, full_total))
+
+    if not included:
+        return ExamSlotBreakdown(
+            included_exams=0, excluded_runs=excluded_runs, unmatched_items=0,
+            target_score=None, avg_full_score=None, recent_avg_score=None, gap_score=None,
+            avg_recoverable_lost=0.0, avg_base_mid_lost=0.0, zones=[],
+        )
+
+    zone_totals: dict[SlotZoneKey, dict] = {
+        key: {
+            "exam_ids": set(),
+            "exam_scores": defaultdict(float),
+            "exam_fulls": defaultdict(float),
+            "item_count": 0,
+            "score": 0.0,
+            "full": 0.0,
+            "lost": 0.0,
+            "rec_lost": 0.0,
+            "cap_lost": 0.0,
+        }
+        for key, _, _ in _SLOT_META
+    }
+    unmatched_items = 0
+    total_rec_lost = 0.0
+    total_base_mid_lost = 0.0
+
+    for entry, scored, _, _ in included:
+        eid = entry.run.id
+        for item in scored:
+            zone = _parse_shanghai_slot(item.number)
+            if zone is None:
+                unmatched_items += 1
+                continue
+            full_val = float(item.full_score)
+            score_val = float(item.score)
+            lost_val = max(0.0, full_val - score_val)
+            bucket = zone_totals[zone]
+            bucket["exam_ids"].add(eid)
+            bucket["exam_scores"][eid] += score_val
+            bucket["exam_fulls"][eid] += full_val
+            bucket["item_count"] += 1
+            bucket["score"] += score_val
+            bucket["full"] += full_val
+            bucket["lost"] += lost_val
+            if lost_val > 0 and item.status in MISTAKE_STATUSES:
+                if item.status == "blank" or item.error_cause in _CAPABILITY_CAUSES:
+                    bucket["cap_lost"] += lost_val
+                elif item.error_cause in _RECOVERABLE_CAUSES:
+                    bucket["rec_lost"] += lost_val
+                    total_rec_lost += lost_val
+            if _SLOT_META_MAP[zone][1] in ("base", "sprint"):
+                total_base_mid_lost += lost_val
+
+    zones: list[ExamSlotZone] = []
+    for key, label, tier in _SLOT_META:
+        bucket = zone_totals[key]
+        exam_count = len(bucket["exam_ids"])
+        if exam_count == 0:
+            continue
+        rates = [
+            bucket["exam_scores"][eid] / bucket["exam_fulls"][eid]
+            for eid in bucket["exam_ids"]
+            if bucket["exam_fulls"][eid] > 0
+        ]
+        score_rate = round(bucket["score"] * 100.0 / bucket["full"], 1) if bucket["full"] > 0 else 0.0
+        spread = (max(rates) - min(rates)) if len(rates) >= 2 else 0.0
+        if score_rate >= 85.0 and spread <= 0.15:
+            stability: SlotStability = "stable"
+        elif spread >= 0.25:
+            stability = "volatile"
+        elif score_rate < 65.0:
+            stability = "weak"
+        elif spread >= 0.18:
+            stability = "volatile"
+        else:
+            stability = "stable"
+        zones.append(ExamSlotZone(
+            zone=key,
+            label=label,
+            tier=tier,
+            exam_count=exam_count,
+            item_count=bucket["item_count"],
+            avg_score=round(bucket["score"] / exam_count, 2),
+            avg_full=round(bucket["full"] / exam_count, 2),
+            avg_lost=round(bucket["lost"] / exam_count, 2),
+            score_rate=score_rate,
+            recoverable_lost=round(bucket["rec_lost"] / exam_count, 2),
+            capability_lost=round(bucket["cap_lost"] / exam_count, 2),
+            stability=stability,
+        ))
+
+    count = len(included)
+    avg_full = round(sum(full for _, _, _, full in included) / count, 2)
+    avg_score = round(sum(score for _, _, score, _ in included) / count, 2)
+    target_score = round(avg_full * target_rate / 100.0, 1)
+    gap_score = round(max(0.0, target_score - avg_score), 1)
+    return ExamSlotBreakdown(
+        included_exams=count,
+        excluded_runs=excluded_runs,
+        unmatched_items=unmatched_items,
+        target_score=target_score,
+        avg_full_score=avg_full,
+        recent_avg_score=avg_score,
+        gap_score=gap_score,
+        avg_recoverable_lost=round(total_rec_lost / count, 2),
+        avg_base_mid_lost=round(total_base_mid_lost / count, 2),
+        zones=zones,
+    )
+
+
+async def mistakes(db: AsyncSession, student_id: UUID, today: date | None = None) -> list[Mistake]:
+    ref_today = today or date.today()
     runs = (await db.scalars(_published(student_id).order_by(
         LearningGrading.work_date.desc(), LearningGrading.created_at.desc(), LearningGrading.id,
     ))).all()
     taxonomy = await _taxonomy(db, runs)
-    marks = set((await db.execute(select(MistakeMark.grading_id, MistakeMark.item_index).where(
-        MistakeMark.grading_id.in_([run.id for run in runs]),
-    ))).all()) if runs else set()
+    marks = await _mark_map(db, runs)
     result = []
     for run in runs:
         photos = not await asyncio.to_thread(sheet_store.missing_pages, student_id, run.id, run.page_count)
@@ -79,12 +467,81 @@ async def mistakes(db: AsyncSession, student_id: UUID) -> list[Mistake]:
             if item.status not in MISTAKE_STATUSES:
                 continue
             version = run.taxonomy_version_id
+            mastery_status = marks.get((run.id, index), "todo")
+            days_open = max(0, (ref_today - run.work_date).days)
             result.append(Mistake(
                 work_id=run.id, work_title=run.work_title, work_kind=run.work_kind, work_date=run.work_date,
-                index=index, page_count=run.page_count, corrected=(run.id, index) in marks, photos=photos,
+                index=index, page_count=run.page_count,
+                corrected=mastery_status != "todo",
+                mastery_status=mastery_status,
+                source_kind=run.work_kind,
+                exam_id=run.exam_id,
+                days_open=days_open,
+                stubborn=(mastery_status != "mastered" and days_open >= _RECENT_DAYS),
+                photos=photos,
                 topics=[Topic(id=key, name=taxonomy.name(version, key)) for key in item.knowledge_ids],
                 chapters=list({chapter.id: chapter for chapter in
                                (taxonomy.chapter(version, key) for key in item.knowledge_ids)}.values()),
+                **item.model_dump(include={
+                    "number", "stem", "answer", "reference", "status", "score", "full_score", "error_cause",
+                    "pitfalls", "knowledge", "diagnosis", "advice", "page",
+                }),
+            ))
+    return result
+
+
+async def teacher_mistakes(db: AsyncSession, student_id: UUID, today: date | None = None) -> list[Mistake]:
+    ref_today = today or date.today()
+    entries = await _teacher_runs(db, student_id)
+    runs = [entry.run for entry in entries]
+    taxonomy = await _taxonomy(db, runs)
+    marks = await _mark_map(db, runs)
+    health = _compute_topic_health(entries, taxonomy, ref_today)
+    stubborn_ids = {t.id for t in health if t.status == "stubborn" and t.id is not None}
+    stubborn_names = {t.name for t in health if t.status == "stubborn" and t.id is None}
+
+    result: list[Mistake] = []
+    for entry in entries:
+        run = entry.run
+        photos = (
+            not await asyncio.to_thread(sheet_store.missing_pages, student_id, run.id, run.page_count)
+            if run.work_kind is not None else False
+        )
+        source_kind = run.work_kind if run.work_kind is not None else "exam"
+        version = run.taxonomy_version_id
+        for index, row in enumerate(run.items):
+            item = GradeItem.model_validate(row)
+            if item.status not in MISTAKE_STATUSES:
+                continue
+            mastery_status = marks.get((run.id, index), "todo")
+            days_open = max(0, (ref_today - entry.eff_date).days)
+            has_stubborn_topic = any(key in stubborn_ids for key in item.knowledge_ids) or (
+                not item.knowledge_ids and any(name in stubborn_names for name in item.knowledge)
+            )
+            topics = (
+                [Topic(id=key, name=taxonomy.name(version, key)) for key in item.knowledge_ids]
+                if item.knowledge_ids
+                else [Topic(id=f"name:{name}", name=name) for name in dict.fromkeys(item.knowledge)]
+            )
+            chapters = list({
+                chapter.id: chapter for chapter in (taxonomy.chapter(version, key) for key in item.knowledge_ids)
+            }.values())
+            result.append(Mistake(
+                work_id=run.id,
+                work_title=entry.eff_title,
+                work_kind=run.work_kind,
+                work_date=entry.eff_date,
+                page_count=run.page_count,
+                index=index,
+                corrected=mastery_status != "todo",
+                mastery_status=mastery_status,
+                source_kind=source_kind,
+                exam_id=run.exam_id,
+                days_open=days_open,
+                stubborn=mastery_status != "mastered" and (has_stubborn_topic or days_open >= _RECENT_DAYS),
+                photos=photos,
+                topics=topics,
+                chapters=chapters,
                 **item.model_dump(include={
                     "number", "stem", "answer", "reference", "status", "score", "full_score", "error_cause",
                     "pitfalls", "knowledge", "diagnosis", "advice", "page",
@@ -101,12 +558,41 @@ async def _mistake_run(db: AsyncSession, student_id: UUID, work_id: UUID, index:
 
 
 async def mark(db: AsyncSession, student_id: UUID, work_id: UUID, index: int, corrected: bool) -> None:
-    """重复标记或撤销都是幂等的。锁住记录，避免与老师重新批改清除标记交错。"""
+    """重复标记或撤销都是幂等的。锁住记录，避免与老师重新批改或复验攻克交错。"""
     await _mistake_run(db, student_id, work_id, index)
     if corrected:
-        await db.execute(insert(MistakeMark).values(grading_id=work_id, item_index=index).on_conflict_do_nothing())
-    else:
+        await db.execute(
+            insert(MistakeMark)
+            .values(grading_id=work_id, item_index=index, status="corrected")
+            .on_conflict_do_nothing()
+        )
+        return
+    existing = await db.scalar(
+        select(MistakeMark.status).where(MistakeMark.grading_id == work_id, MistakeMark.item_index == index)
+    )
+    if existing == "mastered":
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "该题已由老师复验攻克，如需重开请联系老师")
+    await db.execute(delete(MistakeMark).where(MistakeMark.grading_id == work_id, MistakeMark.item_index == index))
+
+
+async def set_teacher_mistake_status(
+    db: AsyncSession, student_id: UUID, work_id: UUID, index: int, status: MasteryStatus,
+) -> None:
+    run = await db.scalar(
+        select(LearningGrading)
+        .where(_teacher_run_filter(student_id), LearningGrading.id == work_id)
+        .with_for_update()
+    )
+    if run is None or not 0 <= index < len(run.items) or run.items[index]["status"] not in MISTAKE_STATUSES:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "错题不存在或对应批改记录尚未发布/确认")
+    if status == "todo":
         await db.execute(delete(MistakeMark).where(MistakeMark.grading_id == work_id, MistakeMark.item_index == index))
+        return
+    stmt = insert(MistakeMark).values(grading_id=work_id, item_index=index, status=status)
+    await db.execute(stmt.on_conflict_do_update(
+        index_elements=["grading_id", "item_index"],
+        set_={"status": status, "updated_at": func.now()},
+    ))
 
 
 async def clear_marks(db: AsyncSession, run_id: UUID) -> None:
@@ -142,3 +628,129 @@ async def summary(db: AsyncSession, student_id: UUID, period: Range, today: date
         weak=[WeakPoint(id=key, name=labels[key][0], chapter=labels[key][1], wrong=wrong[key], total=total[key])
               for key in weak[:_WEAK_LIMIT]],
     )
+
+
+async def sprint_insights(
+    db: AsyncSession, student_id: UUID, period: Range, today: date | None = None,
+) -> SprintInsights:
+    ref_today = today or date.today()
+    student = await db.get(LearningStudent, student_id)
+    target_rate = float(student.target_rate) if student is not None else 85.0
+    sprint_note = student.sprint_note if student is not None else None
+
+    all_entries = await _teacher_runs(db, student_id)
+    if period in _DAYS:
+        cutoff = ref_today - timedelta(days=_DAYS[period])
+        entries = [entry for entry in all_entries if entry.eff_date > cutoff]
+    else:
+        entries = all_entries
+
+    runs = [entry.run for entry in entries]
+    taxonomy = await _taxonomy(db, runs)
+
+    exam_runs = sum(1 for run in runs if run.exam_id is not None)
+    work_runs = len(runs) - exam_runs
+    statuses, causes = Counter(), Counter()
+    rec_count = cap_count = unc_count = scored_mistake_count = 0
+    rec_lost = cap_lost = 0.0
+    recent_cutoff = ref_today - timedelta(days=_RECENT_DAYS)
+    pitfall_buckets: dict[str, dict] = {}
+
+    for entry in entries:
+        run = entry.run
+        is_recent = entry.eff_date > recent_cutoff
+        for row in run.items:
+            item = GradeItem.model_validate(row)
+            if item.status not in _JUDGED:
+                continue
+            statuses[item.status] += 1
+            if item.status not in MISTAKE_STATUSES:
+                continue
+            lost = _item_lost(item)
+            if lost is not None:
+                scored_mistake_count += 1
+            if item.status == "blank":
+                cap_count += 1
+                if lost is not None:
+                    cap_lost += lost
+            else:
+                cause = item.error_cause or "unclassified"
+                causes[cause] += 1
+                if cause in _RECOVERABLE_CAUSES:
+                    rec_count += 1
+                    if lost is not None:
+                        rec_lost += lost
+                elif cause in _CAPABILITY_CAUSES:
+                    cap_count += 1
+                    if lost is not None:
+                        cap_lost += lost
+                else:
+                    unc_count += 1
+
+            pairs: list[tuple[str | None, str]] = (
+                list(zip(item.pitfall_ids, item.pitfalls, strict=False))
+                if item.pitfall_ids
+                else [(None, name) for name in item.pitfalls]
+            )
+            for pid, pname in pairs:
+                key = pid or f"name:{pname}"
+                bucket = pitfall_buckets.get(key)
+                if bucket is None:
+                    bucket = {
+                        "id": pid,
+                        "name": pname,
+                        "count": 0,
+                        "recent_count": 0,
+                        # entries 已按日期倒序，首次命中的就是最近一道典型错题。
+                        "sample_work_id": run.id,
+                        "sample_number": item.number,
+                        "sample_stem": _stem_snippet(item.stem),
+                        "sample_date": entry.eff_date,
+                    }
+                    pitfall_buckets[key] = bucket
+                bucket["count"] += 1
+                if is_recent:
+                    bucket["recent_count"] += 1
+
+    pitfalls = [
+        PitfallStat(**bucket)
+        for bucket in sorted(
+            pitfall_buckets.values(),
+            key=lambda b: (-b["count"], -b["recent_count"], b["name"]),
+        )
+    ]
+    topics = _compute_topic_health(entries, taxonomy, ref_today)
+    exam_slots = _compute_exam_slots(entries, target_rate)
+
+    return SprintInsights(
+        range=period,
+        sources=SourceCounts(total_runs=len(runs), exam_runs=exam_runs, work_runs=work_runs),
+        judged=sum(statuses.values()),
+        correct=statuses["correct"],
+        partial=statuses["partial"],
+        incorrect=statuses["incorrect"],
+        blank=statuses["blank"],
+        loss_split=LossSplit(
+            recoverable_count=rec_count,
+            capability_count=cap_count,
+            unclassified_count=unc_count,
+            recoverable_lost=round(rec_lost, 2),
+            capability_lost=round(cap_lost, 2),
+            scored_mistake_count=scored_mistake_count,
+        ),
+        causes=dict(causes),
+        pitfalls=pitfalls,
+        topics=topics,
+        exam_slots=exam_slots,
+        sprint_note=sprint_note,
+    )
+
+
+async def update_sprint_note(
+    db: AsyncSession, owner_id: UUID, student_id: UUID, sprint_note: str | None,
+) -> str | None:
+    student = await learning._owned_student(db, owner_id, student_id)
+    student.sprint_note = sprint_note
+    student.version += 1
+    await db.flush()
+    return student.sprint_note

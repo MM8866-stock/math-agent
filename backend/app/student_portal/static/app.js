@@ -305,7 +305,7 @@ async function renderMistakes(params) {
   const bar = el('div', { class: 'filters' },
     select('ch', '章节', [['', '全部章节'], ...chapters]),
     select('c', '错因', [['', '全部错因'], ...Object.entries(CAUSE), ['blank', '未作答'], ['none', '未分类']]),
-    select('s', '订正状态', [['todo', '未订正'], ['done', '已订正'], ['all', '全部']]))
+    select('s', '订正状态', [['todo', '未订正'], ['done', '已订正'], ['mastered', '已攻克'], ['all', '全部']]))
   const topicChip = filters.k ? el('button', { type: 'button', class: 'chip warn', text: `知识点：${topicName || filters.k} ×`,
     onclick: () => { filters.k = ''; topicChip.remove(); sync() } }) : null
 
@@ -315,24 +315,34 @@ async function renderMistakes(params) {
     const shown = items.filter(item => (!filters.ch || item.chapters.some(chapter => chapter.id === filters.ch))
       && (!filters.k || item.topics.some(topic => topic.id === filters.k))
       && (!filters.c || causeOf(item) === filters.c)
-      && (filters.s === 'all' || item.corrected === (filters.s === 'done')))
-    count.textContent = `共 ${shown.length} 道（全部错题 ${items.length} 道，已订正 ${items.filter(item => item.corrected).length} 道）`
+      && (filters.s === 'all'
+        || (filters.s === 'mastered' ? item.mastery_status === 'mastered' : item.corrected === (filters.s === 'done'))))
+    count.textContent = `共 ${shown.length} 道（全部错题 ${items.length} 道，已订正 ${items.filter(item => item.corrected).length} 道，已攻克 ${items.filter(item => item.mastery_status === 'mastered').length} 道）`
     list.replaceChildren(...(shown.length ? shown.map(mistakeCard) : [el('p', { class: 'muted center', text:
       items.length ? '没有符合条件的错题。' : '还没有错题。老师发布批改结果后，错题会出现在这里。' })]))
   }
 
   function mistakeCard(item) {
+    const isMastered = item.mastery_status === 'mastered'
     const toggle = el('button', { type: 'button', class: item.corrected ? 'ghost' : 'primary' })
     const paint = () => {
+      if (isMastered) {
+        toggle.textContent = '已攻克'
+        toggle.className = 'ghost'
+        toggle.disabled = true
+        return
+      }
       toggle.textContent = item.corrected ? '已订正 · 撤销' : '我已订正'
       toggle.className = item.corrected ? 'ghost' : 'primary'
     }
     paint()
     toggle.addEventListener('click', async () => {
+      if (isMastered) return
       toggle.disabled = true
       try {
         await call(`/mistakes/${item.work_id}/${item.index}`, { method: item.corrected ? 'DELETE' : 'PUT' })
         item.corrected = !item.corrected
+        item.mastery_status = item.corrected ? 'corrected' : 'todo'
         if (filters.s === 'all') paint()
         else sync()
       } catch (failure) {
@@ -347,7 +357,9 @@ async function renderMistakes(params) {
       el('div', { class: 'row' },
         el('a', { class: 'source', href: `#/work/${item.work_id}`,
           text: `${item.work_date} · ${item.work_title || KIND[item.work_kind]} · 第 ${item.number} 题` }),
-        el('span', { class: `chip ${tone}`, text: ITEM_LABEL[item.status] })),
+        el('span', { class: 'chips' },
+          isMastered ? el('span', { class: 'chip ok', text: '老师已复验·已攻克' }) : null,
+          el('span', { class: `chip ${tone}`, text: ITEM_LABEL[item.status] }))),
       el('div', { class: 'causes' },
         item.status !== 'blank' ? el('span', { class: `chip ${item.error_cause ? 'bad' : ''}`,
           text: `错因：${item.error_cause ? CAUSE[item.error_cause] : '未分类'}` }) : null,
