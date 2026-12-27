@@ -20,7 +20,9 @@ from app.auth.browser_security import cookie_value
 from app.database import get_async_session
 from app.models.learning import LearningStudent
 from app.schemas.learning_insights import Mistake, Summary
-from app.schemas.learning_portal import DraftInput, Login, Me, WorkDetail, WorkSummary
+from app.schemas.learning_portal import (
+    DraftInput, Login, Me, PortalCheatSheet, PortalTask, WorkDetail, WorkSummary,
+)
 from app.services import learning_insights, learning_portal
 from app.services.learning_vision_pages import MAX_PAGES
 from app.utils.errors import BusinessError, ErrorCode, error_response
@@ -176,6 +178,18 @@ async def unmark_corrected(work_id: UUID, index: Index, student: Student, db: Db
 @router.get("/summary")
 async def summary(student: Student, db: Db, period: learning_insights.Range = Query("30d", alias="range")) -> Summary:
     return await learning_insights.summary(db, student.id, period)
+
+
+@router.get("/tasks")
+async def tasks(student: Student, db: Db) -> list[PortalTask]:
+    return await learning_portal.list_tasks(db, student)
+
+
+@router.get("/cheat-sheet")
+async def cheat_sheet(
+    student: Student, db: Db, period: learning_insights.Range = Query("90d", alias="range"),
+) -> PortalCheatSheet:
+    return await learning_insights.portal_cheat_sheet(db, student, period)
 
 
 app.include_router(router)

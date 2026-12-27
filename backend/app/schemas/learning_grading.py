@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from app.schemas.learning import Amount, Day, Label, Subject, Version
 from app.schemas.learning_grading_items import MAX_ITEMS, ErrorCause, GradeItem
 
+PaperMode = Literal["full_shanghai", "obj_drill", "subj_drill", "custom"]
+
 
 class GradingSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -28,6 +30,8 @@ class GradingSummary(BaseModel):
     work_title: str | None
     published_at: datetime | None
     return_note: str | None
+    task_id: UUID | None = None
+    paper_mode: PaperMode | None = None
 
 
 class GradingRun(GradingSummary):
@@ -67,6 +71,7 @@ class Confirmation(BaseModel):
     subject: Subject
     category: Label = Field(max_length=40)
     exam_date: Day
+    paper_mode: PaperMode | None = None
 
 
 class ReturnWork(BaseModel):

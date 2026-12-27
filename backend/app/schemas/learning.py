@@ -103,6 +103,12 @@ class Exam(ExamUpdate):
     grading_id: UUID | None = None
 
 
+class SourceMistakeRef(_Fields):
+    work_id: UUID
+    index: int = Field(strict=True, ge=0, le=1000)
+    number: Label = Field(max_length=64)
+
+
 class TaskInput(_Fields):
     title: Label = Field(max_length=300)
     subject: Subject | None = None
@@ -110,6 +116,8 @@ class TaskInput(_Fields):
     status: Literal["pending", "done", "verified"]
     review_correct: int | None = Field(default=None, strict=True, ge=0, le=1_000_000)
     review_total: Count | None = None
+    source_mistakes: list[SourceMistakeRef] | None = Field(default=None, max_length=30)
+    composed_paper_id: UUID | None = None
 
     @model_validator(mode="after")
     def check_review(self) -> Self:

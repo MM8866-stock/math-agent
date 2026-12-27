@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.learning import Day, Label
 from app.schemas.learning_grading_items import ErrorCause, GradeStatus, QuestionKind
+from app.schemas.learning_insights import PitfallStat
 from app.services.learning_vision_pages import MAX_PAGES
 
 WorkKind = Literal["homework", "test"]
@@ -37,6 +38,7 @@ class DraftInput(_Input):
     work_date: Day
     title: Annotated[Label, Field(max_length=120)] | None = None
     page_count: int = Field(strict=True, ge=1, le=MAX_PAGES)
+    task_id: UUID | None = None
 
 
 class WorkSummary(BaseModel):
@@ -49,6 +51,28 @@ class WorkSummary(BaseModel):
     page_count: int
     return_note: str | None
     confirmed: bool
+    task_id: UUID | None = None
+
+
+class PortalTask(BaseModel):
+    id: UUID
+    title: str
+    subject: str | None
+    due_date: date | None
+    status: Literal["pending", "done", "verified"]
+    review_correct: int | None
+    review_total: int | None
+    is_redo: bool
+
+
+class PortalCheatSheet(BaseModel):
+    range: Literal["30d", "90d", "all"]
+    works: int
+    judged: int
+    pitfalls: list[PitfallStat]
+    positive_topics: list[str]
+    sprint_note: str | None
+    sprint_note_shared: bool
 
 
 class WorkItem(BaseModel):

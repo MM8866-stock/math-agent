@@ -18,7 +18,8 @@ from app.schemas.learning_grading import (
 )
 from app.schemas.learning_portal import AccessCode
 from app.schemas.learning_insights import (
-    MasteryStatusUpdate, Mistake, SprintInsights, SprintNoteUpdate, SprintNoteView, Summary,
+    ApplyRedoReviewInput, MasteryStatusUpdate, Mistake, RedoReviewSuggestions,
+    SprintInsights, SprintNoteUpdate, SprintNoteView, Summary,
 )
 from app.services import learning, learning_grading, learning_insights, learning_portal, learning_sheet_store
 
@@ -204,9 +205,27 @@ async def update_student_mistake_status(
 async def update_student_sprint_note(
     student_id: UUID, body: SprintNoteUpdate, actor: Actor, db: Db,
 ) -> SprintNoteView:
-    """保存老师为该生定稿的考前时间与题位取舍备忘。"""
-    note = await learning_insights.update_sprint_note(db, actor.user_id, student_id, body.sprint_note)
-    return SprintNoteView(sprint_note=note)
+    """保存老师为该生定稿的考前时间与题位取舍备忘，以及是否同步到学生手机端。"""
+    note, shared = await learning_insights.update_sprint_note(
+        db, actor.user_id, student_id, body.sprint_note, body.sprint_note_shared,
+    )
+    return SprintNoteView(sprint_note=note, sprint_note_shared=shared)
+
+
+@router.get("/students/{student_id}/gradings/{run_id}/redo-suggestions")
+async def redo_suggestions(
+    student_id: UUID, run_id: UUID, actor: Actor, db: Db,
+) -> RedoReviewSuggestions:
+    """当批改记录关联重做巩固卷任务时，匹配原错题并生成销账或二刷仍错建议。"""
+    return await learning_insights.redo_review_suggestions(db, actor.user_id, student_id, run_id)
+
+
+@router.post("/students/{student_id}/gradings/{run_id}/apply-redo-review", status_code=204)
+async def apply_redo_review(
+    student_id: UUID, run_id: UUID, body: ApplyRedoReviewInput, actor: Actor, db: Db,
+) -> None:
+    """老师一键确认重做卷复验结果：答对题销账为已攻克，二刷仍错题累加失败次数。"""
+    await learning_insights.apply_redo_review(db, actor.user_id, student_id, run_id, body)
 
 
 @router.get("/pending-works")

@@ -242,7 +242,7 @@ async def test_teacher_three_state_mastery_and_sprint_note(client, sheets):
         # 考前备忘持久化与空白规范化
         note_url = f"{path}/sprint-note"
         r1 = await client.patch(note_url, json={"sprint_note": "前 10 填控制在 25 分钟以内"})
-        assert r1.status_code == 200 and r1.json() == {"sprint_note": "前 10 填控制在 25 分钟以内"}
+        assert r1.status_code == 200 and r1.json() == {"sprint_note": "前 10 填控制在 25 分钟以内", "sprint_note_shared": False}
         assert (await client.get(f"{path}/sprint-insights")).json()["sprint_note"] == "前 10 填控制在 25 分钟以内"
         r2 = await client.patch(note_url, json={"sprint_note": "   "})
-        assert r2.status_code == 200 and r2.json() == {"sprint_note": None}
+        assert r2.status_code == 200 and r2.json() == {"sprint_note": None, "sprint_note_shared": False}

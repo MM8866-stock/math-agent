@@ -21,6 +21,12 @@ class Topic(BaseModel):
     name: str
 
 
+class MistakeFigure(BaseModel):
+    artifact_id: str
+    path: str
+    role: str | None = None
+
+
 class Mistake(BaseModel):
     work_id: UUID
     work_title: str | None
@@ -51,6 +57,9 @@ class Mistake(BaseModel):
     exam_id: UUID | None = None
     days_open: int = 0
     stubborn: bool = False
+    fail_count: int = 0
+    question_id: UUID | None = None
+    stem_figures: list[MistakeFigure] = Field(default_factory=list)
 
 
 class WeakPoint(BaseModel):
@@ -84,6 +93,7 @@ class SprintNoteUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     sprint_note: str | None = Field(default=None, max_length=1000)
+    sprint_note_shared: bool | None = None
 
     @field_validator("sprint_note")
     @classmethod
@@ -96,6 +106,7 @@ class SprintNoteUpdate(BaseModel):
 
 class SprintNoteView(BaseModel):
     sprint_note: str | None
+    sprint_note_shared: bool = False
 
 
 class SourceCounts(BaseModel):
@@ -124,6 +135,13 @@ class PitfallStat(BaseModel):
     sample_date: date | None
 
 
+class RecommendedCounts(BaseModel):
+    choice: int
+    fill_blank: int
+    subjective: int
+    proof: int
+
+
 class TopicHealth(BaseModel):
     id: str | None
     taxonomy_version_id: UUID | None
@@ -138,6 +156,10 @@ class TopicHealth(BaseModel):
     lost_points: float
     status: TopicHealthStatus
     priority_score: float
+    recommended_difficulty: Literal["estimated_easy", "estimated_medium", "estimated_hard"] = "estimated_medium"
+    recommended_counts: RecommendedCounts = Field(
+        default_factory=lambda: RecommendedCounts(choice=1, fill_blank=3, subjective=2, proof=0)
+    )
 
 
 class ExamSlotZone(BaseModel):
@@ -153,10 +175,14 @@ class ExamSlotZone(BaseModel):
     recoverable_lost: float
     capability_lost: float
     stability: SlotStability
+    latest_rate: float | None = None
+    prev_avg_rate: float | None = None
+    rate_delta: float | None = None
 
 
 class ExamSlotBreakdown(BaseModel):
     included_exams: int
+    drill_runs: int = 0
     excluded_runs: int
     unmatched_items: int
     target_score: float | None
@@ -182,3 +208,36 @@ class SprintInsights(BaseModel):
     topics: list[TopicHealth]
     exam_slots: ExamSlotBreakdown
     sprint_note: str | None
+    sprint_note_shared: bool = False
+    mistake_totals: dict[str, int] = Field(default_factory=dict)
+
+
+class RedoMatchItem(BaseModel):
+    work_id: UUID
+    index: int
+    original_number: str
+    redo_number: str
+    redo_status: GradeStatus
+    current_mastery: MasteryStatus
+    fail_count: int
+
+
+class RedoReviewSuggestions(BaseModel):
+    task_id: UUID | None
+    task_title: str | None
+    suggested_mastered: list[RedoMatchItem]
+    repeated_failed: list[RedoMatchItem]
+
+
+class RedoTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    work_id: UUID
+    index: int = Field(strict=True, ge=0, le=1000)
+
+
+class ApplyRedoReviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mastered: list[RedoTarget] = Field(default_factory=list, max_length=30)
+    failed: list[RedoTarget] = Field(default_factory=list, max_length=30)

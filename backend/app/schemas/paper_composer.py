@@ -53,6 +53,7 @@ class ComposerConditions(_ComposerInput):
     difficulty: DifficultyOption = "any"
     counts: Counts = Field(default_factory=Counts)
     question_ids: list[UUID] | None = None
+    exclude_student_id: UUID | None = None
 
     @field_validator("question_ids", mode="before")
     @classmethod
@@ -81,6 +82,8 @@ class ComposerConditions(_ComposerInput):
             return self
 
         subj_label = "物理" if self.subject == "physics" else "英语"
+        if self.exclude_student_id is not None:
+            raise ValueError(f"{subj_label}组卷暂不支持按学生排除已做旧题")
         if self.grade is None:
             raise ValueError(f"{subj_label}组卷必须指定年级（高一、高二或高三）")
         if self.knowledge_mode != "all" or self.taxonomy_version_id is not None or self.knowledge_ids:
@@ -108,6 +111,8 @@ class ComposerConditions(_ComposerInput):
         self, handler: SerializerFunctionWrapHandler,
     ) -> dict[str, Any]:
         data = handler(self)
+        if self.exclude_student_id is None:
+            data.pop("exclude_student_id", None)
         if self.subject == "math":
             data.pop("subject", None)
             data.pop("grade", None)

@@ -22,9 +22,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
 from app.config import settings
-from app.models.learning import GradingReceipt, LearningGrading, LearningStudent
+from app.models.learning import GradingReceipt, LearningGrading, LearningStudent, LearningTask
 from app.schemas.learning_grading_items import GradeItem
-from app.schemas.learning_portal import DraftInput, WorkDetail, WorkItem, WorkSummary
+from app.schemas.learning_portal import DraftInput, PortalTask, WorkDetail, WorkItem, WorkSummary
 from app.services import learning, learning_sheet_store as sheet_store, learning_vision
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -117,7 +117,7 @@ def _student_status(run: LearningGrading) -> str:
 def _summary(run: LearningGrading) -> dict:
     return {"id": run.id, "status": _student_status(run), "kind": run.work_kind, "work_date": run.work_date,
             "title": run.work_title, "created_at": run.created_at, "page_count": run.page_count,
-            "return_note": run.return_note, "confirmed": run.status == "confirmed"}
+            "return_note": run.return_note, "confirmed": run.status == "confirmed", "task_id": run.task_id}
 
 
 def _works(student_id: UUID):
@@ -178,9 +178,16 @@ async def create_draft(db: AsyncSession, student: LearningStudent, body: DraftIn
     ))
     if drafts >= _MAX_DRAFTS:
         raise BusinessError(ErrorCode.RESOURCE_IN_USE, "未完成的上传太多，请先删除列表里“上传未完成”的记录")
+    if body.task_id is not None:
+        task = await db.scalar(select(LearningTask.id).where(
+            LearningTask.id == body.task_id, LearningTask.student_id == student.id,
+        ))
+        if task is None:
+            raise _invalid("关联的待办任务不存在")
     run = LearningGrading(
         student_id=student.id, request_id=body.request_id, request_hash=digest, status="uploading",
-        page_count=body.page_count, items=[], work_kind=body.kind, work_date=body.work_date, work_title=body.title,
+        page_count=body.page_count, items=[], work_kind=body.kind, work_date=body.work_date,
+        work_title=body.title, task_id=body.task_id,
     )
     db.add(run)
     db.add(GradingReceipt(student_id=student.id, request_id=body.request_id))
@@ -243,3 +250,30 @@ async def read_page(db: AsyncSession, student: LearningStudent, work_id: UUID, p
         return await asyncio.to_thread(sheet_store.read_page, student.id, work_id, page)
     except FileNotFoundError:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "照片不存在") from None
+
+
+async def list_tasks(db: AsyncSession, student: LearningStudent) -> list[PortalTask]:
+    recent_cutoff = datetime.now(timezone.utc) - timedelta(days=14)
+    rows = (await db.scalars(
+        select(LearningTask)
+        .where(
+            LearningTask.student_id == student.id,
+            (LearningTask.status.in_(("pending", "done"))) | (LearningTask.created_at >= recent_cutoff),
+        )
+        .order_by(LearningTask.due_date.asc().nulls_last(), LearningTask.created_at.desc(), LearningTask.id)
+    )).all()
+    order = {"pending": 0, "done": 1, "verified": 2}
+    rows.sort(key=lambda task: order.get(task.status, 3))
+    return [
+        PortalTask(
+            id=task.id,
+            title=task.title,
+            subject=task.subject,
+            due_date=task.due_date,
+            status=task.status,
+            review_correct=task.review_correct,
+            review_total=task.review_total,
+            is_redo=bool(task.source_mistakes),
+        )
+        for task in rows
+    ]

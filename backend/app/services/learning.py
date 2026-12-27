@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models import ComposedPaper
 from app.models.learning import LearningExam, LearningGrading, LearningStudent, LearningTask
 from app.models.paper import Paper
 from app.schemas.learning import (
@@ -174,12 +175,27 @@ async def save_task(
     db: AsyncSession, owner_id: UUID, student_id: UUID, body: TaskInput, task_id: UUID | None = None,
 ) -> Task:
     student = await _owned_student(db, owner_id, student_id)
+    if body.composed_paper_id is not None:
+        owned_paper = await db.scalar(select(ComposedPaper.id).where(
+            ComposedPaper.id == body.composed_paper_id, ComposedPaper.owner_id == owner_id,
+        ))
+        if owned_paper is None:
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "关联的智能组卷不存在")
     if isinstance(body, TaskUpdate):
         task = await _child(db, student, LearningTask, task_id, body.version)
     else:
         task = LearningTask(student_id=student.id)
         db.add(task)
-    _replace(task, body)
+    payload = body.model_dump(mode="json", exclude={"version"})
+    for field, value in payload.items():
+        if field == "due_date":
+            setattr(task, field, body.due_date)
+        elif field == "composed_paper_id":
+            setattr(task, field, body.composed_paper_id)
+        else:
+            setattr(task, field, value)
+    if isinstance(body, TaskUpdate):
+        task.version += 1
     student.version += 1
     await db.flush()
     return Task.model_validate(task)

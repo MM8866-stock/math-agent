@@ -36,8 +36,9 @@ class LearningStudent(_Record, Base):
     # 学生端登录码只存摘要。重新生成或停用时递增版本，使已签发的学生会话失效。
     access_code_hash: Mapped[str | None] = mapped_column(String(64))
     access_version: Mapped[int] = mapped_column(server_default="0")
-    # 老师为该生定稿的考前时间分配与题位取舍备忘。
+    # 老师为该生定稿的考前时间分配与题位取舍备忘，以及是否同步到学生手机端。
     sprint_note: Mapped[str | None] = mapped_column(String(1000))
+    sprint_note_shared: Mapped[bool] = mapped_column(nullable=False, server_default="false")
 
     @property
     def access_enabled(self) -> bool:
@@ -83,6 +84,10 @@ class LearningTask(_Record, Base):
     status: Mapped[str] = mapped_column(String(12))
     review_correct: Mapped[int | None]
     review_total: Mapped[int | None]
+    # 重做巩固卷绑定的原错题清单（work_id / index / number）。
+    source_mistakes: Mapped[list[dict] | None] = mapped_column(JSONB)
+    # 若该任务由智能组卷生成，记录对应已保存试卷编号，用于后续排除已做旧题。
+    composed_paper_id: Mapped[UUID | None] = mapped_column(ForeignKey("composed_papers.id", ondelete="SET NULL"))
 
 
 GRADING_STATUSES = ("uploading", "submitted", "queued", "processing", "ready", "failed", "returned", "confirmed")
@@ -119,6 +124,8 @@ class LearningGrading(_Record, Base):
         CheckConstraint("(work_kind IS NULL AND work_date IS NULL AND work_title IS NULL) OR "
                         "(work_kind IN ('homework', 'test') AND work_date IS NOT NULL AND paper_id IS NULL)",
                         name="ck_learning_grading_work"),
+        CheckConstraint("paper_mode IS NULL OR paper_mode IN ('full_shanghai', 'obj_drill', 'subj_drill', 'custom')",
+                        name="ck_learning_grading_paper_mode"),
     )
 
     student_id: Mapped[UUID] = mapped_column(ForeignKey("learning_students.id", ondelete="CASCADE"))
@@ -143,6 +150,10 @@ class LearningGrading(_Record, Base):
     return_note: Mapped[str | None] = mapped_column(String(300))
     # 识别时附给模型的知识目录版本，统计与历史展示按此解释知识点编号。
     taxonomy_version_id: Mapped[UUID | None] = mapped_column(ForeignKey("metadata_taxonomy_versions.id"))
+    # 若本次上传/批改关联了某条待办任务或重做卷，记录任务编号用于自动回填复查与销账建议。
+    task_id: Mapped[UUID | None] = mapped_column(ForeignKey("learning_tasks.id", ondelete="SET NULL"))
+    # 题位统计卷型分类：上海标准整卷 / 选填专项 / 解答专项 / 非常规不计题位。
+    paper_mode: Mapped[str | None] = mapped_column(String(24))
 
 
 class GradingReceipt(Base):
@@ -161,9 +172,11 @@ class MistakeMark(Base):
     __table_args__ = (
         CheckConstraint("item_index >= 0", name="ck_learning_mistake_mark_index"),
         CheckConstraint("status IN ('corrected', 'mastered')", name="ck_learning_mistake_mark_status"),
+        CheckConstraint("fail_count >= 0", name="ck_learning_mistake_mark_fail_count"),
     )
 
     grading_id: Mapped[UUID] = mapped_column(ForeignKey("learning_gradings.id", ondelete="CASCADE"), primary_key=True)
     item_index: Mapped[int] = mapped_column(primary_key=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="corrected")
+    fail_count: Mapped[int] = mapped_column(nullable=False, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

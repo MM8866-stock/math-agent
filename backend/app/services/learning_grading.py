@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
 from app.database import AsyncSessionLocal
-from app.models.learning import GradingReceipt, LearningExam, LearningGrading, LearningStudent
+from app.models.learning import GradingReceipt, LearningExam, LearningGrading, LearningStudent, LearningTask
 from app.models.paper import Paper
 from app.schemas.learning import ExamInput, Score
 from app.schemas.learning_grading import (
@@ -332,6 +332,31 @@ async def revise(db, owner_id, student_id, run_id, body: Revision) -> GradingRun
     return _view(run)
 
 
+async def _auto_verify_linked_task(db: AsyncSession, run: LearningGrading) -> None:
+    """关联待办任务或重做卷的批改发布/确认时，自动回填复查题数（不覆盖已人工复查的任务）。"""
+    if run.task_id is None:
+        return
+    task = await db.scalar(
+        select(LearningTask).where(LearningTask.id == run.task_id, LearningTask.student_id == run.student_id)
+        .with_for_update()
+    )
+    if task is None or task.status == "verified":
+        return
+    judged = 0
+    correct = 0
+    for row in run.items:
+        item = GradeItem.model_validate(row)
+        if item.status in ("correct", "partial", "incorrect", "blank"):
+            judged += 1
+            if item.status == "correct":
+                correct += 1
+    if judged > 0:
+        task.status = "verified"
+        task.review_correct = correct
+        task.review_total = judged
+        task.version += 1
+
+
 async def confirm(db, owner_id, student_id, run_id, body: Confirmation) -> GradingRun:
     _, run = await _locked(db, owner_id, student_id, run_id, body.version)
     if run.status != "ready":
@@ -355,6 +380,9 @@ async def confirm(db, owner_id, student_id, run_id, body: Confirmation) -> Gradi
         name=body.name, exam_date=body.exam_date, category=body.category, paper_id=run.paper_id, scores=[score],
     ))
     run.exam_id, run.status = exam.id, "confirmed"
+    if body.paper_mode is not None:
+        run.paper_mode = body.paper_mode
+    await _auto_verify_linked_task(db, run)
     run.version += 1
     await db.flush()
     return _view(run, exam.name)
@@ -415,6 +443,7 @@ async def publish(db, owner_id, student_id, run_id, version) -> GradingRun:
     if run.status == "ready" and any(GradeItem.model_validate(row).source == "review" for row in run.items):
         raise _invalid("还有需要人工复核的题，请先核对后再发布")
     run.published_at = run.published_at or datetime.now(timezone.utc)
+    await _auto_verify_linked_task(db, run)
     run.version += 1
     await db.flush()
     return _view(run)

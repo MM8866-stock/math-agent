@@ -100,13 +100,17 @@ async function route() {
     const me = await call('/me')
     document.getElementById('who').textContent = me.name
     document.getElementById('logout').hidden = false
-    const tab = hash.startsWith('#/mistakes') ? 'mistakes' : hash.startsWith('#/summary') ? 'summary' : 'works'
+    const tab = hash.startsWith('#/mistakes') ? 'mistakes'
+      : hash.startsWith('#/summary') ? 'summary'
+      : hash.startsWith('#/cheat-sheet') ? 'cheat-sheet'
+      : 'works'
     const tabs = document.getElementById('tabs')
     tabs.hidden = false
     for (const link of tabs.querySelectorAll('a')) link.classList.toggle('active', link.dataset.tab === tab)
     if (tab === 'mistakes') return await renderMistakes(new URLSearchParams(hash.split('?')[1] || ''))
     if (tab === 'summary') return await renderSummary(new URLSearchParams(hash.split('?')[1] || '').get('range') || '30d')
-    if (hash === '#/upload') return renderUpload()
+    if (tab === 'cheat-sheet') return await renderCheatSheet(new URLSearchParams(hash.split('?')[1] || '').get('range') || '90d')
+    if (hash.startsWith('#/upload')) return await renderUpload(new URLSearchParams(hash.split('?')[1] || '').get('task_id') || '')
     const work = hash.match(/^#\/work\/([0-9a-f-]{36})$/)?.[1]
     return work ? await renderWork(work) : await renderList()
   } catch (error) {
@@ -149,8 +153,38 @@ const pageUrl = (id, page) => `${API}/works/${id}/pages/${page}`
 /* ---------- 列表 ---------- */
 
 async function renderList() {
-  const works = await call('/works')
+  const [works, tasks] = await Promise.all([call('/works'), call('/tasks').catch(() => [])])
   show('tpl-list')
+  const taskBox = document.getElementById('portal-tasks')
+  if (tasks.length) {
+    taskBox.hidden = false
+    const nowDay = today()
+    taskBox.replaceChildren(
+      el('div', { class: 'card' },
+        el('h2', { text: '本周待办任务' }),
+        ...tasks.map(task => {
+          const overdue = task.status === 'pending' && task.due_date && task.due_date < nowDay
+          const statusChip = task.status === 'verified'
+            ? el('span', { class: 'chip ok', text: task.review_total ? `已复查 ${task.review_correct}/${task.review_total}` : '已复查' })
+            : task.status === 'done'
+              ? el('span', { class: 'chip warn', text: '待老师复查' })
+              : overdue
+                ? el('span', { class: 'chip bad', text: '已逾期' })
+                : el('span', { class: 'chip', text: '待完成' })
+          return el('div', { class: 'work' },
+            el('div', { class: 'row' },
+              el('strong', { text: task.title }),
+              el('span', { class: 'chips' },
+                task.is_redo ? el('span', { class: 'chip warn', text: '重做卷' }) : null,
+                statusChip)),
+            el('div', { class: 'row muted small' },
+              el('span', { text: [task.subject, task.due_date ? `截止 ${task.due_date}` : null].filter(Boolean).join(' · ') || '老师布置的任务' }),
+              task.status === 'pending'
+                ? el('a', { class: 'link', href: `#/upload?task_id=${encodeURIComponent(task.id)}`, text: '去上传此任务 ›' })
+                : null))
+        })),
+    )
+  }
   const list = document.getElementById('works')
   if (!works.length) list.append(el('li', { class: 'muted center', text: '还没有上传记录。' }))
   for (const work of works) {
@@ -416,6 +450,41 @@ async function renderSummary(range) {
   view.replaceChildren(...nodes)
 }
 
+/* ---------- 考前避坑清单 ---------- */
+
+async function renderCheatSheet(range) {
+  if (!(range in RANGES)) range = '90d'
+  const data = await call(`/cheat-sheet?range=${range}`)
+  const ranges = el('div', { class: 'segmented compact' }, ...Object.entries(RANGES).map(([key, label]) =>
+    el('a', { href: `#/cheat-sheet?range=${key}`, class: key === range ? 'active' : '', text: label })))
+  const nodes = [
+    el('section', { class: 'card' },
+      el('h1', { text: '考前避坑清单' }),
+      el('p', { class: 'muted small', text: `基于已发布的 ${data.works} 份记录（共 ${data.judged} 题）整理，进考场前花 5 分钟过目。` }),
+      ranges),
+  ]
+  nodes.push(el('section', { class: 'card' },
+    el('h2', { text: '高频防丢分红线' }),
+    ...(data.pitfalls.length
+      ? data.pitfalls.map(item => el('div', { class: 'weak' },
+        el('div', {},
+          el('strong', { text: item.name }),
+          item.sample_stem ? math(el('div', { class: 'muted small', text: item.sample_stem })) : null),
+        el('span', { class: 'chip bad', text: `${item.count} 次` })))
+      : [el('p', { class: 'muted', text: '这段时间还没有高频易错点记录。' })])))
+  if (data.positive_topics.length) {
+    nodes.push(el('section', { class: 'card' },
+      el('h2', { text: '已稳住 / 正在好转的得分点' }),
+      el('div', { class: 'tags' }, ...data.positive_topics.map(name => el('span', { class: 'chip ok', text: name })))))
+  }
+  if (data.sprint_note_shared && data.sprint_note) {
+    nodes.push(el('section', { class: 'card' },
+      el('h2', { text: '老师考场叮嘱' }),
+      el('div', { class: 'text', text: data.sprint_note })))
+  }
+  view.replaceChildren(...nodes)
+}
+
 /* ---------- 上传 ---------- */
 
 function loadImage(file) {
@@ -447,16 +516,26 @@ async function compress(file, rotation) {
   return blob
 }
 
-function renderUpload() {
+async function renderUpload(initialTaskId = '') {
   show('tpl-upload')
   const form = document.getElementById('upload-form')
   const picker = document.getElementById('photos')
   const thumbs = document.getElementById('thumbs')
   const error = form.querySelector('.error')
   const submit = form.querySelector('button[type=submit]')
+  const taskSelect = document.getElementById('task-select')
   form.elements.work_date.value = today()
   const lastKind = localStorage.getItem('student-portal-kind')
   if (lastKind in KIND) form.elements.kind.value = lastKind
+  const tasks = await call('/tasks').catch(() => [])
+  if (taskSelect) {
+    for (const task of tasks) {
+      if (task.status === 'verified') continue
+      const label = `${task.is_redo ? '【重做】' : ''}${task.title}${task.due_date ? `（${task.due_date}）` : ''}`
+      taskSelect.append(el('option', { value: task.id, text: label }))
+    }
+    if (initialTaskId) taskSelect.value = initialTaskId
+  }
   // 每张照片：原文件、旋转角度、压缩结果、上传状态与进度。
   let photos = []
   let draft = null
@@ -557,9 +636,11 @@ function renderUpload() {
     try {
       const kind = form.elements.kind.value
       localStorage.setItem('student-portal-kind', kind)
+      const selectedTaskId = taskSelect?.value || null
       draft ||= await call('/works', { method: 'POST', json: {
         request_id: requestId, kind, work_date: form.elements.work_date.value,
         title: form.elements.title.value.trim() || null, page_count: photos.length,
+        ...(selectedTaskId ? { task_id: selectedTaskId } : {}),
       } })
       // 逐张上传，已成功的不再重传。
       for (const [index, photo] of photos.entries()) {

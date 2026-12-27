@@ -20,6 +20,7 @@ from app.models import (
     ComposedPaper, ComposedPaperItem, ComposerGenerationRequest, ComposerSnapshot,
     PaperQuestion, Question,
 )
+from app.models.learning import LearningExam, LearningGrading, LearningStudent, LearningTask
 from app.schemas.paper_composer import (
     ComposerConditions, GenerateInput, GenerationResult, PaperItemView, PaperView,
 )
@@ -165,18 +166,63 @@ async def _replay(
     return GenerationResult(result_status=receipt.result_status, counts=receipt.counts, preview=view)
 
 
+async def _student_done_question_ids(
+    db: AsyncSession, *, owner_id: UUID, student_id: UUID,
+) -> set[UUID]:
+    student = await db.scalar(select(LearningStudent.id).where(
+        LearningStudent.id == student_id, LearningStudent.owner_id == owner_id,
+    ))
+    if student is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "学生档案不存在")
+    cutoff_date = date.today() - timedelta(days=180)
+    cutoff_dt = datetime.now(timezone.utc) - timedelta(days=180)
+    exam_papers = set((await db.scalars(select(LearningExam.paper_id).where(
+        LearningExam.student_id == student_id,
+        LearningExam.paper_id.is_not(None),
+        LearningExam.exam_date >= cutoff_date,
+    ))).all())
+    grading_papers = set((await db.scalars(select(LearningGrading.paper_id).where(
+        LearningGrading.student_id == student_id,
+        LearningGrading.paper_id.is_not(None),
+        LearningGrading.created_at >= cutoff_dt,
+    ))).all())
+    paper_ids = exam_papers | grading_papers
+    done_ids: set[UUID] = set()
+    if paper_ids:
+        done_ids.update((await db.scalars(select(PaperQuestion.question_id).where(
+            PaperQuestion.paper_id.in_(paper_ids),
+        ))).all())
+    composed_ids = set((await db.scalars(select(LearningTask.composed_paper_id).where(
+        LearningTask.student_id == student_id,
+        LearningTask.composed_paper_id.is_not(None),
+        LearningTask.created_at >= cutoff_dt,
+    ))).all())
+    if composed_ids:
+        done_ids.update((await db.scalars(select(ComposedPaperItem.source_question_id).where(
+            ComposedPaperItem.paper_id.in_(composed_ids),
+        ))).all())
+    return done_ids
+
+
 async def _new_generation(
     db: AsyncSession, *, actor: Identity, body: GenerateInput,
     conditions: ComposerConditions, payload_hash: str, storage_root: Path,
 ) -> GenerationResult:
     pool = await eligible_candidates(db, conditions)
+    candidates_pool = pool.candidates
+    if conditions.exclude_student_id is not None:
+        done_ids = await _student_done_question_ids(
+            db, owner_id=actor.user_id, student_id=conditions.exclude_student_id,
+        )
+        if done_ids:
+            candidates_pool = [c for c in candidates_pool if c.question_id not in done_ids]
     seed = uuid4().hex
     if conditions.question_ids is not None:
         selection = select_locked_candidates(
-            pool.candidates, conditions.question_ids, conditions.counts,
+            candidates_pool, conditions.question_ids, conditions.counts,
         )
     else:
-        selection = select_candidates(pool.candidates, conditions.counts, seed)
+        selection = select_candidates(candidates_pool, conditions.counts, seed)
     counts = {kind: asdict(row) for kind, row in selection.counts.items()}
     receipt = ComposerGenerationRequest(
         id=uuid4(), owner_id=actor.user_id, request_key=body.request_key,
