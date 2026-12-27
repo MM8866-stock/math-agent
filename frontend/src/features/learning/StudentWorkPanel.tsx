@@ -2,13 +2,21 @@
 
 'use client'
 
-import { AlertCircle, CheckCircle2, Clock, Loader2, Play, RotateCcw, Send, Trash2, Undo2, Upload } from 'lucide-react'
-import { useState } from 'react'
+import { AlertCircle, CheckCircle2, Clock, Loader2, Play, Plus, RotateCcw, Send, Trash2, Undo2, Upload } from 'lucide-react'
+import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import {
-  gradeWork, publishWork, returnWork, withdrawWork, type GradingRun,
+  appendArchivePages,
+  gradeWork,
+  publishWork,
+  returnWork,
+  updateGradingMeta,
+  withdrawWork,
+  type Completeness,
+  type GradingRun,
+  type PageRole,
 } from '@/lib/api/learningGrading'
 
 import styles from './Grading.module.css'
@@ -36,11 +44,26 @@ export function StudentWorkPanel({
   const [busy, setBusy] = useState(false)
   const [pending, setPending] = useState<Pending>(null)
   const [note, setNote] = useState('')
+  const [appendRole, setAppendRole] = useState<PageRole>('answer')
+  const appendInputRef = useRef<HTMLInputElement>(null)
   const disabled = busy || busyGlobal
   const kind = run.work_kind ? WORK_KIND_LABEL[run.work_kind] : ''
   const canGrade = (run.status === 'submitted' || run.status === 'failed' || run.status === 'ready')
     && run.published_at === null
+  const canAppend = !['processing', 'confirmed'].includes(run.status) && run.published_at === null
   const canDiscard = !['processing', 'confirmed'].includes(run.status)
+
+  const roleCounts = (run.page_roles ?? []).reduce<Record<string, number>>((acc, role) => {
+    acc[role] = (acc[role] ?? 0) + 1
+    return acc
+  }, {})
+  const roleSummary = run.page_roles && run.page_roles.length > 0
+    ? [
+        roleCounts.question ? `试题 ${roleCounts.question} 页` : null,
+        roleCounts.answer ? `答题卡 ${roleCounts.answer} 页` : null,
+        roleCounts.extra ? `补充 ${roleCounts.extra} 页` : null,
+      ].filter(Boolean).join(' · ')
+    : null
 
   async function act(action: () => Promise<GradingRun>, success: string) {
     setBusy(true)
@@ -60,10 +83,81 @@ export function StudentWorkPanel({
 
   const grade = () => act(() => gradeWork(studentId, run.id, run.version), '已加入批改队列')
   const sendBack = () => act(() => returnWork(studentId, run.id, run.version, note.trim()), '已退回给学生')
+  const toggleCompleteness = () => {
+    const next: Completeness = run.completeness === 'partial_reference' ? 'complete' : 'partial_reference'
+    void act(
+      () => updateGradingMeta(studentId, run.id, { version: run.version, completeness: next }),
+      next === 'partial_reference' ? '已标为局部参考卷（不计入主成长曲线）' : '已标为完整核分卷',
+    )
+  }
+  const toggleDateEstimated = () => {
+    const next = !run.date_estimated
+    void act(
+      () => updateGradingMeta(studentId, run.id, { version: run.version, date_estimated: next }),
+      next ? '已标记卷面日期为推定' : '已取消日期推定标记',
+    )
+  }
+  const handleAppendFiles = (files: FileList | null) => {
+    if (!files || files.length === 0) return
+    const list = Array.from(files)
+    if (appendInputRef.current) appendInputRef.current.value = ''
+    void act(
+      () => appendArchivePages(studentId, run.id, run.version, list, list.map(() => appendRole)),
+      `已补传 ${list.length} 页照片并合入本场档案`,
+    )
+  }
 
   const actions = (
     <div className={styles.stateActions}>
       {run.page_count > 0 && run.status !== 'uploading' && <SheetPageButton page={1} />}
+      {canAppend && (
+        <>
+          <select
+            aria-label="补传照片类型"
+            value={appendRole}
+            disabled={disabled}
+            onChange={(e) => setAppendRole(e.target.value as PageRole)}
+            className={styles.input}
+            style={{ width: 'auto', padding: '5px 8px', fontSize: 12 }}
+          >
+            <option value="answer">补传：答题卡页</option>
+            <option value="question">补传：试题页</option>
+            <option value="extra">补传：补充页</option>
+          </select>
+          <button
+            type="button"
+            className={styles.secondaryBtn}
+            disabled={disabled}
+            onClick={() => appendInputRef.current?.click()}
+          >
+            <Plus size={14} aria-hidden />补传照片合场
+          </button>
+          <input
+            ref={appendInputRef}
+            type="file"
+            accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+            multiple
+            hidden
+            onChange={(e) => handleAppendFiles(e.target.files)}
+          />
+        </>
+      )}
+      <button
+        type="button"
+        className={styles.secondaryBtn}
+        disabled={disabled}
+        onClick={toggleCompleteness}
+      >
+        {run.completeness === 'partial_reference' ? '设为完整核分卷' : '标为局部参考卷'}
+      </button>
+      <button
+        type="button"
+        className={styles.secondaryBtn}
+        disabled={disabled}
+        onClick={toggleDateEstimated}
+      >
+        {run.date_estimated ? '取消日期推定' : '标为日期推定'}
+      </button>
       {canGrade && (
         <button
           type="button"
@@ -108,7 +202,12 @@ export function StudentWorkPanel({
     </div>
   )
 
-  const summary = `${kind} · ${run.work_date} · ${run.page_count} 张照片 · 学生提交于 ${formatGradingTime(run.created_at)}`
+  const tags = [
+    roleSummary,
+    run.completeness === 'partial_reference' ? '局部参考卷（不进主曲线）' : null,
+    run.date_estimated ? '日期推定' : null,
+  ].filter(Boolean).join(' · ')
+  const summary = `${kind} · ${run.work_date} · ${run.page_count} 张照片${tags ? `（${tags}）` : ''} · 提交于 ${formatGradingTime(run.created_at)}`
   const published = run.published_at
     ? `已于 ${formatGradingTime(run.published_at)} 发布给学生，之后的改分学生端会同步看到。`
     : '尚未发布，学生端显示“等待老师批改”。'

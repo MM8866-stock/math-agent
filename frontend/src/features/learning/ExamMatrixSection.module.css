@@ -1,0 +1,149 @@
+/* 样式职责：上海高三六题段历次得分矩阵表、客观/解答分项对比与已有效方法证据链样式。 */
+
+.wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.deltaBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: #edf9f3;
+  border: 1px solid #c8ebd8;
+  font-size: 13px;
+  color: #17253b;
+}
+
+.scroll {
+  overflow-x: auto;
+  border: 1px solid #ebe5dc;
+  border-radius: 12px;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  min-width: 520px;
+}
+
+.table th,
+.table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid #ebe5dc;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.table th {
+  background: #faf8f4;
+  color: #4e5f77;
+  font-weight: 700;
+}
+
+.table th:first-child,
+.table td:first-child {
+  text-align: left;
+  font-weight: 700;
+  color: #17253b;
+}
+
+.rowProgress td {
+  background: #edf9f3;
+}
+
+.rowCliff td {
+  background: #fdf0ee;
+  color: #992b1e;
+}
+
+.tagProgress,
+.tagCliff,
+.tagRef {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.tagProgress {
+  color: #1e8e63;
+  background: #dcfce7;
+}
+
+.tagCliff {
+  color: #c94736;
+  background: #fee2e2;
+}
+
+.tagRef {
+  color: #4e5f77;
+  background: #f1f5f9;
+}
+
+.subTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 800;
+  color: #17253b;
+}
+
+.strengthGrid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.strengthCard {
+  border: 1px solid #c8ebd8;
+  background: #f6fcf9;
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.strengthName {
+  font-size: 13px;
+  font-weight: 700;
+  color: #14532d;
+}
+
+.evList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.evBtn {
+  border: 1px solid #bbf7d0;
+  background: #ffffff;
+  color: #166534;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.evBtn:hover {
+  background: #dcfce7;
+}
+
+.evText {
+  font-size: 11px;
+  color: #4e5f77;
+}
+
+.refNote {
+  margin: 0;
+  font-size: 12px;
+  color: #4e5f77;
+}

@@ -12,7 +12,6 @@ import { saveTask } from '@/lib/api/learning'
 import {
   listStudentMistakes,
   setMistakeMasteryStatus,
-  storedPages,
   type MasteryStatus,
   type MistakeItem,
 } from '@/lib/api/learningGrading'
@@ -20,6 +19,7 @@ import {
 import { localDate } from './analysis'
 import { ERROR_CAUSES, ERROR_CAUSE_LABEL, GradingMathText, gradingErrorMessage } from './GradingTypes'
 import styles from './MistakeBookView.module.css'
+import { OriginalPhotoViewer } from './OriginalPhotoViewer'
 
 export interface MistakeBookFilterPreset {
   pitfall?: string
@@ -103,7 +103,7 @@ export function MistakeBookView({
   const [savingKey, setSavingKey] = useState<string | null>(null)
   const [creatingRedoTask, setCreatingRedoTask] = useState(false)
   const [redoTaskCreated, setRedoTaskCreated] = useState(false)
-  const [viewer, setViewer] = useState<{ workId: string; title: string; page: number; pages?: string[]; loading: boolean; error?: string } | null>(null)
+  const [viewer, setViewer] = useState<{ workId: string; title: string; page: number } | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -221,34 +221,12 @@ export function MistakeBookView({
     }
   }
 
-  async function openOriginalPhoto(item: MistakeItem) {
-    const startPage = item.page ?? 1
+  function openOriginalPhoto(item: MistakeItem) {
     setViewer({
       workId: item.work_id,
       title: item.work_title || SOURCE_LABEL[item.source_kind],
-      page: startPage,
-      loading: true,
+      page: item.page ?? 1,
     })
-    try {
-      const controller = new AbortController()
-      const pages = await storedPages(studentId, item.work_id, controller.signal)
-      const clampedPage = Math.min(Math.max(1, startPage), Math.max(1, pages.length))
-      setViewer({
-        workId: item.work_id,
-        title: item.work_title || SOURCE_LABEL[item.source_kind],
-        page: clampedPage,
-        pages,
-        loading: false,
-      })
-    } catch (error) {
-      setViewer({
-        workId: item.work_id,
-        title: item.work_title || SOURCE_LABEL[item.source_kind],
-        page: startPage,
-        loading: false,
-        error: gradingErrorMessage(error, '原卷照片加载失败，请重试。'),
-      })
-    }
   }
 
   async function handleCreateRedoTask() {
@@ -588,54 +566,13 @@ export function MistakeBookView({
       )}
 
       {viewer && (
-        <div className={styles.viewerOverlay} role="dialog" aria-modal="true" aria-label="原卷照片对照">
-          <div className={styles.viewerPanel}>
-            <div className={styles.viewerBar}>
-              <strong>{viewer.title} · 第 {viewer.page} 页</strong>
-              <div className={styles.actions}>
-                {viewer.pages && viewer.pages.length > 1 && (
-                  <>
-                    <button
-                      type="button"
-                      className={styles.ghostBtn}
-                      disabled={viewer.page <= 1}
-                      onClick={() => setViewer((prev) => (prev ? { ...prev, page: prev.page - 1 } : null))}
-                    >
-                      上一页
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.ghostBtn}
-                      disabled={viewer.page >= viewer.pages.length}
-                      onClick={() => setViewer((prev) => (prev ? { ...prev, page: prev.page + 1 } : null))}
-                    >
-                      下一页
-                    </button>
-                  </>
-                )}
-                <button type="button" className={styles.secondaryBtn} onClick={() => setViewer(null)}>
-                  关闭
-                </button>
-              </div>
-            </div>
-            <div className={styles.viewerBody}>
-              {viewer.loading ? (
-                <p role="status" className={styles.emptyNotice}>正在加载原卷照片…</p>
-              ) : viewer.error ? (
-                <p role="alert" className={styles.warnBanner}>{viewer.error}</p>
-              ) : viewer.pages && viewer.pages[viewer.page - 1] ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={viewer.pages[viewer.page - 1]}
-                  alt={`${viewer.title} 第 ${viewer.page} 页原卷`}
-                  className={styles.viewerImage}
-                />
-              ) : (
-                <p className={styles.emptyNotice}>未找到对应页原卷照片。</p>
-              )}
-            </div>
-          </div>
-        </div>
+        <OriginalPhotoViewer
+          studentId={studentId}
+          runId={viewer.workId}
+          title={viewer.title}
+          initialPage={viewer.page}
+          onClose={() => setViewer(null)}
+        />
       )}
     </div>
   )

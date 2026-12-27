@@ -24,6 +24,7 @@ import { startGrading, type GradingRun, type GradingSummary } from '@/lib/api/le
 
 import { EditorPaperPicker } from './EditorPaperPicker'
 import styles from './Grading.module.css'
+import { MultiPhotoArchiveCard } from './MultiPhotoArchiveCard'
 import {
   GRADING_ACCEPT,
   GRADING_MAX_PDF_PAGES,
@@ -506,6 +507,14 @@ export function GradingStartPanel({
           </div>
         </div>
       </section>
+
+      <MultiPhotoArchiveCard
+        studentId={studentId}
+        studentName={studentName}
+        disabled={locked}
+        onCreated={(run, sid) => onStarted(run, sid, null)}
+        onBusyChange={onBusyChange}
+      />
     </div>
   )
 }

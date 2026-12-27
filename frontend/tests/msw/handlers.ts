@@ -96,6 +96,10 @@ export const handlers: RequestHandler[] = [
     sprint_note: null,
     sprint_note_shared: false,
     mistake_totals: { todo: 0, corrected: 0, mastered: 0 },
+    exam_matrix: { complete_exams: [], reference_exams: [], band_matrix: [], delta_summary: null },
+    effective_strengths: [],
+    archive_index: [],
+    review_plan: [],
   })),
   http.get('http://localhost:3000/api/v1/learning/students/:id/mistakes', () => HttpResponse.json([])),
   http.put('http://localhost:3000/api/v1/learning/students/:id/mistakes/:workId/:index', () =>
@@ -111,6 +115,23 @@ export const handlers: RequestHandler[] = [
     HttpResponse.json({ task_id: null, task_title: null, suggested_mastered: [], repeated_failed: [] })),
   http.post('http://localhost:3000/api/v1/learning/students/:id/gradings/:runId/apply-redo-review', () =>
     new HttpResponse(null, { status: 204 })),
+  http.patch('http://localhost:3000/api/v1/learning/students/:id/review-plan', async ({ request }) => {
+    const body = await request.json() as { items?: unknown[] }
+    return HttpResponse.json(body.items ?? [])
+  }),
+  http.post('http://localhost:3000/api/v1/learning/students/:id/handout-plan', async ({ request }) => {
+    const body = await request.json() as { title?: string; days?: number }
+    return HttpResponse.json({
+      title: body.title ?? '高三数学专项提分讲义',
+      student_name: '测试学生',
+      days: body.days ?? 7,
+      total_questions: 0,
+      excluded_done_count: 0,
+      region_fallback: false,
+      shortfall_notes: [],
+      schedule: [],
+    })
+  }),
   http.get('http://localhost:3000/api/v1/imports/:jobId/reprocess-config', () => HttpResponse.json({
     original: { schema: 'execution-config-v1', complete: true, source: 'recorded', values: [], warnings: [] },
     current: { schema: 'execution-config-v1', complete: true, source: 'recorded', values: [], warnings: [] },

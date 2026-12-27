@@ -1,19 +1,24 @@
-// 模块职责：周期性家校复盘简报（1–2 页 A4 可打印 PDF），汇总成绩目标、已攻克成果、Top 3 重点与下阶段安排。
+// 模块职责：对标多页报告的高三阶段学情复盘简报（分项结构、上海六题段矩阵、有效方法、两周复测过关表与原卷索引）。
 
 'use client'
 
-import { ArrowLeft, Printer } from 'lucide-react'
+import { ArrowLeft, Plus, Printer, Save, Sparkles, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { toast } from 'sonner'
 
 import type { Student, Task } from '@/lib/api/learning'
 import {
   getSprintInsights,
+  saveReviewPlan,
+  type ReviewPlanRow,
   type SprintInsights,
   type SummaryRange,
 } from '@/lib/api/learningGrading'
 
 import { localDate } from './analysis'
+import { ExamMatrixSection } from './ExamMatrixSection'
 import { gradingErrorMessage } from './GradingTypes'
+import { OriginalPhotoViewer } from './OriginalPhotoViewer'
 import styles from './StageBriefingView.module.css'
 
 export interface StageBriefingViewProps {
@@ -31,6 +36,20 @@ const RANGES: readonly [SummaryRange, string][] = [
   ['all', '全部'],
 ]
 
+function buildDefaultReviewPlan(data: SprintInsights): ReviewPlanRow[] {
+  const weakBands = [...(data.exam_matrix?.band_matrix ?? [])]
+    .sort((a, b) => a.aggregate_rate - b.aggregate_rate)
+    .slice(0, 2)
+    .map((b) => b.label)
+  const focusLabel = weakBands.length > 0 ? weakBands.join('、') : '近期高频错题'
+  return [
+    { period: '第 1–4 天', tasks: `重做 ${focusLabel} 对应顽固错题（换数变式 4–6 题）`, target: '遮答案独立做对，4 题至少对 3 题' },
+    { period: '第 5–7 天', tasks: '完成 1 次专项限时小测并复查错因与步骤', target: '明确端点取舍与关键条件转化' },
+    { period: '第 8–12 天', tasks: '轮换解答题前两问隔日重做', target: '独立写出约束、代回与结论' },
+    { period: '第 13–14 天', tasks: '未见过的同类综合题限时演练与复盘', target: '基础题零失误，重点题段稳步得分' },
+  ]
+}
+
 export function StageBriefingView({
   student,
   tasks,
@@ -42,12 +61,21 @@ export function StageBriefingView({
   const [range, setRange] = useState<SummaryRange>('30d')
   const [state, setState] = useState<{ data?: SprintInsights; error?: string }>({})
   const [comment, setComment] = useState('')
+  const [planRows, setPlanRows] = useState<ReviewPlanRow[]>([])
+  const [planInit, setPlanInit] = useState(false)
+  const [savingPlan, setSavingPlan] = useState(false)
+  const [viewer, setViewer] = useState<{ runId: string; title: string; page?: number; pageRoles?: string[] | null } | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
     getSprintInsights(student.id, range, controller.signal)
       .then((data) => {
-        if (!controller.signal.aborted) setState({ data })
+        if (controller.signal.aborted) return
+        setState({ data })
+        if (!planInit) {
+          setPlanRows(data.review_plan ?? [])
+          setPlanInit(true)
+        }
       })
       .catch((error) => {
         if (!controller.signal.aborted) {
@@ -55,7 +83,22 @@ export function StageBriefingView({
         }
       })
     return () => controller.abort()
-  }, [student.id, range])
+  }, [student.id, range, planInit])
+
+  async function handleSavePlan() {
+    if (savingPlan) return
+    const cleaned = planRows.filter((row) => row.period.trim() && row.tasks.trim() && row.target.trim())
+    setSavingPlan(true)
+    try {
+      const saved = await saveReviewPlan(student.id, cleaned)
+      setPlanRows(saved)
+      toast.success('两周复测过关标准表已保存')
+    } catch (error) {
+      toast.error(gradingErrorMessage(error, '保存复测过关表失败，请重试'))
+    } finally {
+      setSavingPlan(false)
+    }
+  }
 
   const data = state.data
   const positiveTopics = data ? data.topics.filter((t) => t.status === 'improving' || t.status === 'stable').slice(0, 6) : []
@@ -63,6 +106,7 @@ export function StageBriefingView({
   const pendingTasks = tasks.filter((t) => t.status !== 'verified').slice(0, 5)
   const masteredCount = data?.mistake_totals?.mastered ?? 0
   const openMistakes = (data?.mistake_totals?.todo ?? 0) + (data?.mistake_totals?.corrected ?? 0)
+  const archiveIndex = data?.archive_index ?? []
 
   return (
     <div className={styles.stack}>
@@ -113,7 +157,7 @@ export function StageBriefingView({
           </header>
 
           <section className={styles.section}>
-            <h3 className={styles.sectionTitle}>一、目标分与阶段整体表现</h3>
+            <h3 className={styles.sectionTitle}>一、目标分、分项结构与上海六题段矩阵</h3>
             <div className={styles.kpiGrid}>
               <div className={styles.kpiBox}>
                 <span className={styles.kpiLabel}>目标得分率</span>
@@ -140,6 +184,13 @@ export function StageBriefingView({
                 </strong>
               </div>
             </div>
+            {data.exam_matrix && (
+              <ExamMatrixSection
+                matrix={data.exam_matrix}
+                effectiveStrengths={data.effective_strengths}
+                onOpenPhoto={(runId, title, page) => setViewer({ runId, title, page: page ?? 1 })}
+              />
+            )}
           </section>
 
           <section className={styles.section}>
@@ -206,7 +257,100 @@ export function StageBriefingView({
           </section>
 
           <section className={styles.section}>
-            <h3 className={`${styles.sectionTitle} ${styles.sectionTitleBlue}`}>四、下阶段安排与老师评语</h3>
+            <h3 className={`${styles.sectionTitle} ${styles.sectionTitleBlue}`}>四、两周复测过关标准表</h3>
+            <div className={styles.noPrint} style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                onClick={() => setPlanRows(buildDefaultReviewPlan(data))}
+              >
+                <Sparkles size={13} aria-hidden />一键填入短板复测初稿
+              </button>
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                onClick={() => setPlanRows((prev) => [...prev, { period: '新增阶段', tasks: '', target: '' }])}
+              >
+                <Plus size={13} aria-hidden />新增一行
+              </button>
+              <button
+                type="button"
+                className={styles.primaryBtn}
+                disabled={savingPlan}
+                onClick={() => void handleSavePlan()}
+              >
+                <Save size={13} aria-hidden />{savingPlan ? '正在保存…' : '保存复测表'}
+              </button>
+            </div>
+            {planRows.length === 0 ? (
+              <p className={styles.muted}>尚未设置两周复测过关标准表，可点击上方“一键填入短板复测初稿”。</p>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
+                  <thead>
+                    <tr style={{ background: '#faf8f4' }}>
+                      <th style={{ padding: '7px 9px', border: '1px solid #ebe5dc', textAlign: 'left', width: 110 }}>时间</th>
+                      <th style={{ padding: '7px 9px', border: '1px solid #ebe5dc', textAlign: 'left' }}>训练任务</th>
+                      <th style={{ padding: '7px 9px', border: '1px solid #ebe5dc', textAlign: 'left' }}>过关标准</th>
+                      <th className={styles.noPrint} style={{ padding: '7px 9px', border: '1px solid #ebe5dc', width: 52 }}>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {planRows.map((row, idx) => (
+                      <tr key={idx}>
+                        <td style={{ padding: '6px 8px', border: '1px solid #ebe5dc' }}>
+                          <span className={styles.noPrint}>
+                            <input
+                              aria-label={`第 ${idx + 1} 行时间`}
+                              value={row.period}
+                              onChange={(e) => setPlanRows((prev) => prev.map((r, i) => (i === idx ? { ...r, period: e.target.value } : r)))}
+                              style={{ width: '100%', border: '1px solid #ded6c9', borderRadius: 6, padding: '4px 6px', fontSize: 12 }}
+                            />
+                          </span>
+                          <span className={styles.printOnlyNote} style={{ background: 'none', border: 'none', padding: 0 }}>{row.period}</span>
+                        </td>
+                        <td style={{ padding: '6px 8px', border: '1px solid #ebe5dc' }}>
+                          <span className={styles.noPrint}>
+                            <input
+                              aria-label={`第 ${idx + 1} 行任务`}
+                              value={row.tasks}
+                              onChange={(e) => setPlanRows((prev) => prev.map((r, i) => (i === idx ? { ...r, tasks: e.target.value } : r)))}
+                              style={{ width: '100%', border: '1px solid #ded6c9', borderRadius: 6, padding: '4px 6px', fontSize: 12 }}
+                            />
+                          </span>
+                          <span className={styles.printOnlyNote} style={{ background: 'none', border: 'none', padding: 0 }}>{row.tasks}</span>
+                        </td>
+                        <td style={{ padding: '6px 8px', border: '1px solid #ebe5dc' }}>
+                          <span className={styles.noPrint}>
+                            <input
+                              aria-label={`第 ${idx + 1} 行标准`}
+                              value={row.target}
+                              onChange={(e) => setPlanRows((prev) => prev.map((r, i) => (i === idx ? { ...r, target: e.target.value } : r)))}
+                              style={{ width: '100%', border: '1px solid #ded6c9', borderRadius: 6, padding: '4px 6px', fontSize: 12 }}
+                            />
+                          </span>
+                          <span className={styles.printOnlyNote} style={{ background: 'none', border: 'none', padding: 0 }}>{row.target}</span>
+                        </td>
+                        <td className={styles.noPrint} style={{ padding: '6px 8px', border: '1px solid #ebe5dc', textAlign: 'center' }}>
+                          <button
+                            type="button"
+                            aria-label={`删除第 ${idx + 1} 行`}
+                            onClick={() => setPlanRows((prev) => prev.filter((_, i) => i !== idx))}
+                            style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#c94736' }}
+                          >
+                            <Trash2 size={13} aria-hidden />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section className={styles.section}>
+            <h3 className={`${styles.sectionTitle} ${styles.sectionTitleBlue}`}>五、下阶段安排与老师评语</h3>
             {pendingTasks.length > 0 ? (
               <ul className={styles.bulletList}>
                 {pendingTasks.map((task) => (
@@ -229,7 +373,66 @@ export function StageBriefingView({
             </div>
             {comment.trim() && <p className={styles.printOnlyNote}>{comment.trim()}</p>}
           </section>
+
+          {archiveIndex.length > 0 && (
+            <section className={styles.section}>
+              <h3 className={`${styles.sectionTitle} ${styles.sectionTitleGreen}`}>六、历次原卷档案索引</h3>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                  <thead>
+                    <tr style={{ background: '#faf8f4' }}>
+                      <th style={{ padding: '6px 8px', border: '1px solid #ebe5dc', textAlign: 'left' }}>日期</th>
+                      <th style={{ padding: '6px 8px', border: '1px solid #ebe5dc', textAlign: 'left' }}>试卷 / 材料</th>
+                      <th style={{ padding: '6px 8px', border: '1px solid #ebe5dc', textAlign: 'left' }}>类型 / 完整度</th>
+                      <th style={{ padding: '6px 8px', border: '1px solid #ebe5dc', textAlign: 'right' }}>页数</th>
+                      <th className={styles.noPrint} style={{ padding: '6px 8px', border: '1px solid #ebe5dc', textAlign: 'center' }}>原图</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {archiveIndex.map((row) => (
+                      <tr key={row.run_id}>
+                        <td style={{ padding: '6px 8px', border: '1px solid #ebe5dc', whiteSpace: 'nowrap' }}>
+                          {row.date}{row.date_estimated ? '（推定）' : ''}
+                        </td>
+                        <td style={{ padding: '6px 8px', border: '1px solid #ebe5dc' }}>{row.title}</td>
+                        <td style={{ padding: '6px 8px', border: '1px solid #ebe5dc', whiteSpace: 'nowrap' }}>
+                          {row.kind_label} · {row.completeness === 'partial_reference' ? '局部参考' : '完整卷'}
+                        </td>
+                        <td style={{ padding: '6px 8px', border: '1px solid #ebe5dc', textAlign: 'right' }}>{row.page_count}</td>
+                        <td className={styles.noPrint} style={{ padding: '6px 8px', border: '1px solid #ebe5dc', textAlign: 'center' }}>
+                          {row.has_photos ? (
+                            <button
+                              type="button"
+                              className={styles.secondaryBtn}
+                              style={{ padding: '3px 8px', fontSize: 11.5 }}
+                              onClick={() => setViewer({
+                                runId: row.run_id, title: row.title, page: 1, pageRoles: row.page_roles,
+                              })}
+                            >
+                              查看原图
+                            </button>
+                          ) : (
+                            <span className={styles.muted}>无原图</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
         </article>
+      )}
+      {viewer && (
+        <OriginalPhotoViewer
+          studentId={student.id}
+          runId={viewer.runId}
+          title={viewer.title}
+          initialPage={viewer.page}
+          pageRoles={viewer.pageRoles}
+          onClose={() => setViewer(null)}
+        />
       )}
     </div>
   )

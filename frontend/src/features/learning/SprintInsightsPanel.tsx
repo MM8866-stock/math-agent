@@ -18,7 +18,9 @@ import {
 } from '@/lib/api/learningGrading'
 
 import { localDate } from './analysis'
+import { ExamMatrixSection } from './ExamMatrixSection'
 import { ERROR_CAUSES, ERROR_CAUSE_LABEL, gradingErrorMessage } from './GradingTypes'
+import { OriginalPhotoViewer } from './OriginalPhotoViewer'
 import styles from './SprintInsightsPanel.module.css'
 
 export interface SprintInsightsPanelProps {
@@ -77,6 +79,7 @@ export function SprintInsightsPanel({
   const [state, setState] = useState<{ range?: SummaryRange; data?: SprintInsights; error?: string }>({})
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [showAllTopics, setShowAllTopics] = useState(false)
+  const [viewer, setViewer] = useState<{ runId: string; title: string; page?: number } | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -389,6 +392,13 @@ export function SprintInsightsPanel({
                 上海高考题位拆解与目标分缺口作战图
               </h3>
             </div>
+            {data.exam_matrix && (
+              <ExamMatrixSection
+                matrix={data.exam_matrix}
+                effectiveStrengths={data.effective_strengths}
+                onOpenPhoto={(runId, title, page) => setViewer({ runId, title, page: page ?? 1 })}
+              />
+            )}
             {data.exam_slots.included_exams === 0 && (data.exam_slots.drill_runs ?? 0) === 0 ? (
               <p className={styles.notice}>
                 录入并确认一场满分 ≥ 100 分的整卷模考批改（或在确认入档时标为选填/解答专项练）后，自动生成上海高考题位拆解与目标分缺口作战图。
@@ -465,6 +475,15 @@ export function SprintInsightsPanel({
             )}
           </div>
         </>
+      )}
+      {viewer && (
+        <OriginalPhotoViewer
+          studentId={studentId}
+          runId={viewer.runId}
+          title={viewer.title}
+          initialPage={viewer.page}
+          onClose={() => setViewer(null)}
+        />
       )}
     </section>
   )

@@ -249,11 +249,70 @@ describe('高三冲刺一对一学情闭环', () => {
     await waitFor(() => expect(savedNote).toMatchObject({ sprint_note_shared: true }))
   })
 
-  it('阶段复盘简报汇总已攻克成果并支持打印视图', async () => {
+  it('阶段复盘简报汇总已攻克成果、上海六题段矩阵与两周复测表', async () => {
+    let savedPlan: unknown = null
+    const matrixInsights: SprintInsights = {
+      ...insightsFixture,
+      exam_matrix: {
+        complete_exams: [
+          {
+            run_id: 'r1', exam_id: 'e1', name: '综合练习一', exam_date: '2026-10-15', date_estimated: false,
+            fill_score: 18, choice_score: 9, objective_score: 27, subjective_score: 38, total_score: 65, total_full: 150,
+            page_count: 4, has_photos: true, page_roles: ['question', 'question', 'answer', 'answer'],
+          },
+          {
+            run_id: 'r2', exam_id: 'e2', name: '杨浦区调研', exam_date: '2026-12-25', date_estimated: true,
+            fill_score: 34, choice_score: 13, objective_score: 47, subjective_score: 35.5, total_score: 82.5, total_full: 150,
+            page_count: 7, has_photos: true, page_roles: null,
+          },
+        ],
+        reference_exams: [],
+        band_matrix: [
+          {
+            band: 'fill_1_8', label: '填空 1–8', standard_full: 34,
+            per_exam: [
+              { run_id: 'r1', exam_name: '综合练习一', score: 13, full: 34, rate: 38.2 },
+              { run_id: 'r2', exam_name: '杨浦区调研', score: 34, full: 34, rate: 100.0 },
+            ],
+            total_score: 47, total_full: 68, aggregate_rate: 69.1, highlight: 'progress',
+          },
+          {
+            band: 'fill_9_12', label: '填空 9–12', standard_full: 20,
+            per_exam: [
+              { run_id: 'r1', exam_name: '综合练习一', score: 5, full: 20, rate: 25.0 },
+              { run_id: 'r2', exam_name: '杨浦区调研', score: 0, full: 20, rate: 0.0 },
+            ],
+            total_score: 5, total_full: 40, aggregate_rate: 12.5, highlight: 'cliff',
+          },
+        ],
+        delta_summary: {
+          first_name: '综合练习一', latest_name: '杨浦区调研',
+          total_delta: 17.5, objective_delta: 20, subjective_delta: -2.5,
+        },
+      },
+      effective_strengths: [
+        {
+          id: 'hs.seq.sum', name: '数列求和', chapter: { id: 'hs.seq', name: '数列' },
+          status: 'stable', evidence: [{ run_id: 'r2', title: '杨浦区调研', date: '2026-12-25', page: 2, has_photos: true }],
+        },
+      ],
+      archive_index: [
+        {
+          run_id: 'r2', date: '2026-12-25', title: '杨浦区调研', kind_label: '正式考试',
+          completeness: 'complete', date_estimated: true, page_count: 7, has_photos: true, page_roles: null,
+        },
+      ],
+      review_plan: [],
+    }
     server.use(
       http.get(studentsUrl, () => HttpResponse.json([student])),
       http.get(`${studentsUrl}/s1`, () => HttpResponse.json(emptyProfile)),
-      http.get(`${studentsUrl}/s1/sprint-insights`, () => HttpResponse.json(insightsFixture)),
+      http.get(`${studentsUrl}/s1/sprint-insights`, () => HttpResponse.json(matrixInsights)),
+      http.patch(`${studentsUrl}/s1/review-plan`, async ({ request }) => {
+        const body = await request.json() as { items: unknown[] }
+        savedPlan = body.items
+        return HttpResponse.json(body.items)
+      }),
     )
 
     render(<LearningPage />)
@@ -261,6 +320,68 @@ describe('高三冲刺一对一学情闭环', () => {
     fireEvent.click(within(nav).getByRole('button', { name: /^阶段复盘简报/ }))
     expect(await screen.findByRole('heading', { name: /阶段学情复盘简报/ })).toBeVisible()
     expect(screen.getByText('4 题')).toBeVisible()
-    expect(screen.getByText('函数单调性')).toBeVisible()
+    expect(screen.getByText('上海高三 6 题段历次得分矩阵')).toBeVisible()
+    expect(screen.getByText('进步明显')).toBeVisible()
+    expect(screen.getByText('重点突破')).toBeVisible()
+    expect(screen.getByText('六、历次原卷档案索引')).toBeVisible()
+
+    fireEvent.click(screen.getByRole('button', { name: /一键填入短板复测初稿/ }))
+    fireEvent.click(screen.getByRole('button', { name: /保存复测表/ }))
+    await waitFor(() => expect(Array.isArray(savedPlan) && (savedPlan as unknown[]).length === 4).toBe(true))
+  })
+
+  it('专项提分讲义支持生成多日讲义、切换教师解析版与移除单题', async () => {
+    server.use(
+      http.get(studentsUrl, () => HttpResponse.json([student])),
+      http.get(`${studentsUrl}/s1`, () => HttpResponse.json(emptyProfile)),
+      http.get(`${studentsUrl}/s1/sprint-insights`, () => HttpResponse.json(insightsFixture)),
+      http.post(`${studentsUrl}/s1/handout-plan`, () => HttpResponse.json({
+        title: '周同学 · 高三数学专项提分讲义',
+        student_name: '周同学',
+        days: 1,
+        total_questions: 1,
+        excluded_done_count: 3,
+        region_fallback: false,
+        shortfall_notes: [],
+        schedule: [
+          {
+            day: 1,
+            label: '第 01 天 · 题位专项训练',
+            is_checkpoint: false,
+            minutes: 40,
+            items: [
+              {
+                question_id: 'q1',
+                band: 'subj_20_early',
+                band_label: '解答 20 前两问',
+                question_type: 'subjective',
+                source_paper: '杨浦区一模',
+                region: '上海',
+                exam_year: 2026,
+                question_no: '20',
+                stem_student: '已知双曲线方程。(1) 求离心率；(2) 求直线方程。\n【战略截选：本讲义仅训练前两问】',
+                truncated_third_part: true,
+                answer_text: 'e=√2',
+                solution_text: '联立方程消元求解。',
+                stem_figures: [],
+              },
+            ],
+          },
+        ],
+      })),
+    )
+
+    render(<LearningPage />)
+    const nav = await screen.findByRole('navigation', { name: '学情分析模块导航' })
+    fireEvent.click(within(nav).getByRole('button', { name: /^专项提分讲义/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /从题库生成多日专项讲义/ }))
+    expect(await screen.findByText(/已截选前两问/)).toBeVisible()
+    expect(screen.getByText(/已自动避开 3 道近半年已做原题/)).toBeVisible()
+
+    fireEvent.click(screen.getByRole('button', { name: '教师解析版' }))
+    expect(screen.getByText(/联立方程消元求解/)).toBeVisible()
+
+    fireEvent.click(screen.getByRole('button', { name: '移除第 1 天第 1 题' }))
+    expect(screen.queryByText(/已截选前两问/)).toBeNull()
   })
 })

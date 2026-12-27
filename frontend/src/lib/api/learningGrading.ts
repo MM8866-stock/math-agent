@@ -49,9 +49,14 @@ export interface GradingSummary {
   return_note: string | null
   task_id?: string | null
   paper_mode?: PaperMode | null
+  page_roles?: PageRole[] | null
+  completeness?: Completeness
+  date_estimated?: boolean
 }
 
 export type PaperMode = 'full_shanghai' | 'obj_drill' | 'subj_drill' | 'custom'
+export type PageRole = 'question' | 'answer' | 'extra'
+export type Completeness = 'complete' | 'partial_reference'
 
 export type GradingRun = GradingSummary & { items: GradeItem[] }
 
@@ -321,6 +326,157 @@ export interface SprintInsights {
   sprint_note: string | null
   sprint_note_shared?: boolean
   mistake_totals?: Record<string, number>
+  exam_matrix?: ExamMatrix | null
+  effective_strengths?: EffectiveStrength[]
+  archive_index?: ArchiveIndexRow[]
+  review_plan?: ReviewPlanRow[]
+}
+
+export type BandKey = 'fill_1_8' | 'fill_9_12' | 'choice_13_16' | 'subj_17_19' | 'subj_20' | 'subj_21'
+export type BandHighlight = 'progress' | 'cliff' | 'normal'
+
+export interface ExamMatrixRow {
+  run_id: string
+  exam_id: string | null
+  name: string
+  exam_date: string
+  date_estimated: boolean
+  fill_score: number
+  choice_score: number
+  objective_score: number
+  subjective_score: number
+  total_score: number
+  total_full: number
+  page_count: number
+  has_photos: boolean
+  page_roles?: string[] | null
+}
+
+export interface ReferenceExamRow {
+  run_id: string
+  name: string
+  exam_date: string
+  completeness: string
+  judged_count: number
+  estimated_score: number | null
+  page_count: number
+  has_photos: boolean
+  page_roles?: string[] | null
+}
+
+export interface BandCell {
+  run_id: string
+  exam_name: string
+  score: number
+  full: number
+  rate: number
+}
+
+export interface BandMatrixRow {
+  band: BandKey
+  label: string
+  standard_full: number
+  per_exam: BandCell[]
+  total_score: number
+  total_full: number
+  aggregate_rate: number
+  highlight: BandHighlight
+}
+
+export interface ExamDeltaSummary {
+  first_name: string
+  latest_name: string
+  total_delta: number
+  objective_delta: number
+  subjective_delta: number
+}
+
+export interface ExamMatrix {
+  complete_exams: ExamMatrixRow[]
+  reference_exams: ReferenceExamRow[]
+  band_matrix: BandMatrixRow[]
+  delta_summary: ExamDeltaSummary | null
+}
+
+export interface EvidenceRef {
+  run_id: string
+  title: string
+  date: string
+  page: number | null
+  has_photos: boolean
+}
+
+export interface EffectiveStrength {
+  id: string | null
+  name: string
+  chapter: TopicRef | null
+  status: 'improving' | 'stable'
+  evidence: EvidenceRef[]
+}
+
+export interface ArchiveIndexRow {
+  run_id: string
+  date: string
+  title: string
+  kind_label: string
+  completeness: string
+  date_estimated: boolean
+  page_count: number
+  has_photos: boolean
+  page_roles?: string[] | null
+}
+
+export interface ReviewPlanRow {
+  period: string
+  tasks: string
+  target: string
+}
+
+export type HandoutBand = 'fill_1_8' | 'fill_9_12' | 'choice_13_16' | 'subj_17_19' | 'subj_20_early' | 'subj_21_early'
+
+export interface HandoutPlanRequest {
+  title: string
+  days: number
+  target_bands: HandoutBand[]
+  knowledge_ids?: string[]
+  truncate_final_subquestion: boolean
+  exclude_done: boolean
+  region_filter: string | null
+}
+
+export interface HandoutQuestionItem {
+  question_id: string
+  band: HandoutBand
+  band_label: string
+  question_type: string
+  source_paper: string
+  region: string | null
+  exam_year: number | null
+  question_no: string | null
+  stem_student: string
+  truncated_third_part: boolean
+  answer_text: string | null
+  solution_text: string | null
+  stem_figures: MistakeFigure[]
+}
+
+export interface HandoutDayPlan {
+  day: number
+  label: string
+  is_checkpoint: boolean
+  minutes: number
+  items: HandoutQuestionItem[]
+}
+
+export interface HandoutPlanResponse {
+  title: string
+  student_name: string
+  days: number
+  total_questions: number
+  excluded_done_count: number
+  region_fallback: boolean
+  shortfall_notes: string[]
+  schedule: HandoutDayPlan[]
 }
 
 export interface RedoMatchItem {
@@ -395,4 +551,80 @@ export async function applyRedoReview(
   studentId: string, runId: string, body: { mastered: RedoTarget[], failed: RedoTarget[] },
 ) {
   await api.post(`${record(studentId, runId)}/apply-redo-review`, body)
+}
+
+/** 教师端微信多图批量归档，支持标注试题/答题卡/补充页并永久留存原图。 */
+export async function createArchiveGrading(
+  studentId: string,
+  payload: {
+    files: File[]
+    pageRoles: PageRole[]
+    kind: 'homework' | 'test'
+    workDate: string
+    title?: string
+    completeness: Completeness
+    dateEstimated: boolean
+  },
+) {
+  const form = new FormData()
+  form.append('kind', payload.kind)
+  form.append('work_date', payload.workDate)
+  if (payload.title?.trim()) form.append('title', payload.title.trim())
+  form.append('completeness', payload.completeness)
+  form.append('date_estimated', String(payload.dateEstimated))
+  form.append('page_roles_json', JSON.stringify(payload.pageRoles))
+  for (const file of payload.files) form.append('files', file)
+  return (await api.post<GradingRun>(`${collection(studentId)}/archive`, form, {
+    timeout: 120_000,
+  })).data
+}
+
+/** 往同一场次事后补传照片（例如先存试题，出分后再补答题卡）。 */
+export async function appendArchivePages(
+  studentId: string,
+  runId: string,
+  version: number,
+  files: File[],
+  pageRoles: PageRole[],
+) {
+  const form = new FormData()
+  form.append('version', String(version))
+  form.append('page_roles_json', JSON.stringify(pageRoles))
+  for (const file of files) form.append('files', file)
+  return (await api.post<GradingRun>(`${record(studentId, runId)}/pages`, form, {
+    timeout: 120_000,
+  })).data
+}
+
+/** 更新归档元数据：卷名、卷面日期、日期推定、完整度或页面角色。 */
+export async function updateGradingMeta(
+  studentId: string,
+  runId: string,
+  body: {
+    version: number
+    work_title?: string | null
+    work_date?: string | null
+    completeness?: Completeness | null
+    date_estimated?: boolean | null
+    page_roles?: PageRole[] | null
+  },
+) {
+  return (await api.patch<GradingRun>(`${record(studentId, runId)}/meta`, body)).data
+}
+
+/** 保存该生的两周复测过关标准表。 */
+export async function saveReviewPlan(studentId: string, items: ReviewPlanRow[]) {
+  return (await api.patch<ReviewPlanRow[]>(
+    `/learning/students/${encodeURIComponent(studentId)}/review-plan`,
+    { items },
+  )).data
+}
+
+/** 按上海高三题位从正式题库编排多日专项提分讲义。 */
+export async function generateHandoutPlan(studentId: string, body: HandoutPlanRequest) {
+  return (await api.post<HandoutPlanResponse>(
+    `/learning/students/${encodeURIComponent(studentId)}/handout-plan`,
+    body,
+    { timeout: 60_000 },
+  )).data
 }

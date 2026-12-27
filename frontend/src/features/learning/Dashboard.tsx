@@ -43,6 +43,7 @@ import {
   formatScore,
 } from './formatters'
 import { MistakeBookView, type MistakeBookFilterPreset } from './MistakeBookView'
+import { HandoutGeneratorView } from './HandoutGeneratorView'
 import { PreExamCheatSheetView } from './PreExamCheatSheetView'
 import { RankTrendChart, type RankScope } from './RankTrendChart'
 import { SprintInsightsPanel } from './SprintInsightsPanel'
@@ -65,7 +66,7 @@ export interface DashboardProps {
   busy: boolean
 }
 
-type DashboardView = 'overview' | 'subjects' | 'rankings' | 'tasks' | 'exams' | 'mistakes' | 'cheatSheet' | 'briefing' | 'report'
+type DashboardView = 'overview' | 'subjects' | 'rankings' | 'tasks' | 'exams' | 'mistakes' | 'cheatSheet' | 'briefing' | 'handout' | 'report'
 type TaskFilter = 'all' | 'pending' | 'overdue' | 'awaiting' | 'verified'
 
 const VIEW_META: Record<DashboardView, { eyebrow: string; label: string }> = {
@@ -77,6 +78,7 @@ const VIEW_META: Record<DashboardView, { eyebrow: string; label: string }> = {
   mistakes: { eyebrow: 'MISTAKES · 错题本与重做卷', label: '错题本与重做卷' },
   cheatSheet: { eyebrow: 'CHEAT SHEET · 考前避坑清单', label: '考前避坑清单' },
   briefing: { eyebrow: 'BRIEFING · 阶段复盘简报', label: '阶段复盘简报' },
+  handout: { eyebrow: 'HANDOUT · 专项提分讲义', label: '专项提分讲义' },
   report: { eyebrow: 'REPORT · 考试报告', label: '考试报告' },
 }
 
@@ -510,6 +512,7 @@ export function Dashboard({
             { id: 'mistakes', label: '错题本与重做卷', icon: BookOpen, count: null },
             { id: 'cheatSheet', label: '考前避坑清单', icon: ClipboardCheck, count: null },
             { id: 'briefing', label: '阶段复盘简报', icon: Sparkles, count: null },
+            { id: 'handout', label: '专项提分讲义', icon: FilePlus2, count: null },
             { id: 'report', label: '考试报告', icon: FileText, count: null },
           ] as const
         ).map(({ id, label, icon: Icon, count }) => {
@@ -1902,7 +1905,24 @@ export function Dashboard({
         )
       )}
 
-      {/* ==================== 视图 9：考试报告 ==================== */}
+      {/* ==================== 视图 9：专项提分讲义 ==================== */}
+      {activeView === 'handout' && (
+        demo ? (
+          <section className={styles.emptyGuideCard}>
+            <h2 className={styles.emptyGuideTitle}>演示模式暂不支持专项提分讲义生成</h2>
+            <p className={styles.emptyGuideDesc}>新建或切换到真实学生档案后，即可按上海高三题位从题库生成学生版与教师解析版讲义。</p>
+          </section>
+        ) : (
+          <HandoutGeneratorView
+            key={student.id}
+            studentId={student.id}
+            studentName={student.name}
+            onBack={() => setActiveView('overview')}
+          />
+        )
+      )}
+
+      {/* ==================== 视图 10：考试报告 ==================== */}
       {activeView === 'report' && (
         <ExamReportView
           key={effectiveReportExam?.id}
