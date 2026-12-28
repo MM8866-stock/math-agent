@@ -231,6 +231,8 @@ export type FamilyMember = Frequency & {
   lemma: string; pos: NonNullable<Candidate['pos']>; derived_from: string | null; evidence: string[]
   curriculum_level: CurriculumLevel; curriculum_source?: CurriculumSource; family_source?: OverrideSource
   surface_forms: string[]; excluded?: boolean
+  // 审计确认的原卷错拼。题面保持原文，频次照常计入。
+  misspelling?: { correct_form: string; reason: string; source: string } | null
 }
 export type FamilyDetail = Frequency & {
   paper_total: number

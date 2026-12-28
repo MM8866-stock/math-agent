@@ -165,3 +165,27 @@ it('排除档位下置灰被剔除成员，标注随词族等级，可切回整�
   await waitFor(() => expect(requests.at(-1)!.searchParams.get('exclude_level')).toBe('none'))
   await waitFor(() => expect(screen.queryByText('不计入')).not.toBeInTheDocument())
 })
+
+it('原卷错拼成员默认折叠，展开后显示订正写法且频次照计', async () => {
+  const user = userEvent.setup()
+  const counts = { paper_count: 1, question_count: 1, total_count: 2, tested_count: 0 }
+  server.use(
+    http.get(base + '/summary', () => HttpResponse.json({ years: [2025], categories: {} })),
+    http.get(base + '/families/fit', () => HttpResponse.json({
+      ...counts, paper_total: 8, years: { 2025: 1 }, headword: 'fit', curriculum_level: 'junior', collocations: [],
+      members: [
+        { ...counts, lemma: 'fit', pos: 'VERB', derived_from: null, evidence: [], curriculum_level: 'junior', surface_forms: ['fit'] },
+        { ...counts, lemma: 'ftting', pos: 'NOUN', derived_from: 'fit', evidence: [], curriculum_level: 'junior', surface_forms: ['ftting'],
+          misspelling: { correct_form: 'fitting', reason: 'OCR错误', source: '审计清单' } },
+      ],
+    })),
+  )
+  render(await WordFamilyPage({ params: Promise.resolve({ headword: 'fit' }), searchParams: Promise.resolve({}) }))
+  const toggle = await screen.findByRole('button', { name: '展开原卷错拼 · 1 条 · 共 2 次' })
+  expect(screen.getByRole('heading', { name: '词族成员 · 2' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: /查看 ftting/ })).not.toBeInTheDocument()
+  await user.click(toggle)
+  expect(screen.getByRole('button', { name: /查看 ftting/ })).toBeVisible()
+  expect(screen.getByText('应为 fitting')).toBeVisible()
+  expect(screen.getByRole('button', { name: /收起原卷错拼/ })).toHaveAttribute('aria-expanded', 'true')
+})

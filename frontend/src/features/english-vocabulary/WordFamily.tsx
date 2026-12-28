@@ -28,6 +28,8 @@ function sortRows(rows: DetailRow[], sort: SortState) {
   })
 }
 
+const isMisspelled = (row: DetailRow) => 'lemma' in row && !!row.misspelling
+
 function errorMessage(err: unknown, fallback: string) {
   const response = (err as { response?: { data?: { error?: { message?: string }; detail?: string } } })?.response?.data
   return response?.error?.message || response?.detail || fallback
@@ -59,6 +61,7 @@ export function WordFamily({ headword, initial }: { headword: string; initial: F
   const [mergeInput, setMergeInput] = useState('')
   const [editingMember, setEditingMember] = useState<string | null>(null)
   const [memberTarget, setMemberTarget] = useState('')
+  const [showMisspellings, setShowMisspellings] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -271,6 +274,85 @@ export function WordFamily({ headword, initial }: { headword: string; initial: F
           const members = table === 'members'
           const label = members ? '词族成员' : '固定搭配'
           const columns = members ? ['原形', '词性', '派生自', '依据', '课标等级', '原文写法', '操作'] : ['展示写法', '类别', '中文释义']
+          const rows = sortRows(detail[table], sort)
+          const misspelled = rows.filter(isMisspelled)
+          const renderRow = (row: DetailRow) => {
+            const word = 'lemma' in row
+            const candidate: Candidate = { exact: true, question_count: row.question_count, ...(word
+              ? { kind: 'word' as const, display: row.lemma, key: row.lemma, pos: row.pos }
+              : { kind: 'collocation' as const, display: row.display, key: row.collocation_key, pos: null }) }
+            const group = word ? posLabels[row.pos] : scope.categories[row.category]
+            const busy = word && busyKey === 'family:' + row.lemma
+            const excluded = word && !!row.excluded
+            return <tr key={candidate.key + ':' + group} className={'cursor-pointer hover:bg-blue-50' + (excluded ? ' bg-slate-50 text-slate-400' : '')} onClick={() => { setTerm(candidate); window.scrollTo(0, 0) }}>
+              <td>
+                <button type="button" className={excluded ? 'text-sm font-medium text-slate-500 hover:underline' : action} aria-label={'查看 ' + candidate.display + ' ' + group + ' 的例句'}>{candidate.display}</button>
+                {word && row.misspelling && <span className="block text-xs text-slate-500" title={row.misspelling.reason + '。来源：' + row.misspelling.source}>应为 {row.misspelling.correct_form}</span>}
+                {excluded && <span className="ml-1 whitespace-nowrap rounded bg-slate-200 px-1.5 py-0.5 text-xs text-slate-600">不计入</span>}
+              </td>
+              <td className="whitespace-nowrap">{group}</td>
+              {word ? <>
+                <td>{row.derived_from ?? '—'}</td>
+                <td className="min-w-48 text-xs text-slate-500">{row.evidence.join(' · ') || '词头'}</td>
+                <td className="whitespace-nowrap">
+                  {levelLabels[row.curriculum_level]}
+                  {row.curriculum_source === 'manual' && <span className="ml-1 rounded bg-blue-50 px-1.5 py-0.5 text-xs text-blue-700">人工</span>}
+                  {row.curriculum_source === 'inherited' && <span className="ml-1 text-xs text-slate-400">随词族</span>}
+                </td>
+                <td className="min-w-36">{row.surface_forms.join(', ')}</td>
+                <td className="whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {row.family_source === 'manual' && <span className="rounded bg-blue-50 px-1.5 py-0.5 text-blue-700">人工</span>}
+                    {row.lemma !== detail.headword && <>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        aria-label={`将 ${row.lemma} 拆为独立词族`}
+                        className="text-blue-700 hover:underline disabled:opacity-50"
+                        onClick={() => handleMemberOverride(row.lemma, row.lemma)}
+                      >拆为独立词族</button>
+                      {editingMember === row.lemma ? <>
+                        <input
+                          type="text"
+                          aria-label={`将 ${row.lemma} 改归目标词头`}
+                          placeholder="目标词头"
+                          className="h-7 w-28 rounded border border-slate-200 bg-white px-2 text-xs"
+                          value={memberTarget}
+                          onChange={e => setMemberTarget(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          className="text-blue-700 hover:underline disabled:opacity-50"
+                          onClick={() => handleMemberOverride(row.lemma, memberTarget)}
+                        >确认</button>
+                        <button
+                          type="button"
+                          className="text-slate-500 hover:underline"
+                          onClick={() => { setEditingMember(null); setMemberTarget('') }}
+                        >取消</button>
+                      </> : <button
+                        type="button"
+                        disabled={busy}
+                        aria-label={`改归 ${row.lemma} 词族`}
+                        className="text-blue-700 hover:underline disabled:opacity-50"
+                        onClick={() => { setEditingMember(row.lemma); setMemberTarget(''); setActionError('') }}
+                      >改归词族</button>}
+                    </>}
+                    {row.family_source === 'manual' && <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`恢复 ${row.lemma} 默认归属`}
+                      className="text-slate-500 hover:text-slate-800 hover:underline disabled:opacity-50"
+                      onClick={() => handleMemberReset(row.lemma)}
+                    >恢复默认</button>}
+                    {row.lemma === detail.headword && row.family_source !== 'manual' && <span className="text-slate-400">—</span>}
+                  </div>
+                </td>
+              </> : <td>{row.gloss || '—'}</td>}
+              <Counts row={row} total={detail.paper_total} />
+            </tr>
+          }
           return <section key={table} className="space-y-3">
             <div className="flex flex-wrap items-center gap-3">
               <h2 className="mr-auto text-lg font-semibold">{label} · {detail[table].length}</h2>
@@ -289,82 +371,16 @@ export function WordFamily({ headword, initial }: { headword: string; initial: F
                     {metrics.map(([key, title]) => <SortHeader key={key} column={key} label={title} sort={sort} change={change} />)}
                   </tr></thead>
                   <tbody className="divide-y divide-slate-100">
-                    {sortRows(detail[table], sort).map(row => {
-                      const word = 'lemma' in row
-                      const candidate: Candidate = { exact: true, question_count: row.question_count, ...(word
-                        ? { kind: 'word' as const, display: row.lemma, key: row.lemma, pos: row.pos }
-                        : { kind: 'collocation' as const, display: row.display, key: row.collocation_key, pos: null }) }
-                      const group = word ? posLabels[row.pos] : scope.categories[row.category]
-                      const busy = word && busyKey === 'family:' + row.lemma
-                      const excluded = word && !!row.excluded
-                      return <tr key={candidate.key + ':' + group} className={'cursor-pointer hover:bg-blue-50' + (excluded ? ' bg-slate-50 text-slate-400' : '')} onClick={() => { setTerm(candidate); window.scrollTo(0, 0) }}>
-                        <td>
-                          <button type="button" className={excluded ? 'text-sm font-medium text-slate-500 hover:underline' : action} aria-label={'查看 ' + candidate.display + ' ' + group + ' 的例句'}>{candidate.display}</button>
-                          {excluded && <span className="ml-1 whitespace-nowrap rounded bg-slate-200 px-1.5 py-0.5 text-xs text-slate-600">不计入</span>}
-                        </td>
-                        <td className="whitespace-nowrap">{group}</td>
-                        {word ? <>
-                          <td>{row.derived_from ?? '—'}</td>
-                          <td className="min-w-48 text-xs text-slate-500">{row.evidence.join(' · ') || '词头'}</td>
-                          <td className="whitespace-nowrap">
-                            {levelLabels[row.curriculum_level]}
-                            {row.curriculum_source === 'manual' && <span className="ml-1 rounded bg-blue-50 px-1.5 py-0.5 text-xs text-blue-700">人工</span>}
-                            {row.curriculum_source === 'inherited' && <span className="ml-1 text-xs text-slate-400">随词族</span>}
-                          </td>
-                          <td className="min-w-36">{row.surface_forms.join(', ')}</td>
-                          <td className="whitespace-nowrap" onClick={e => e.stopPropagation()}>
-                            <div className="flex flex-wrap items-center gap-2 text-xs">
-                              {row.family_source === 'manual' && <span className="rounded bg-blue-50 px-1.5 py-0.5 text-blue-700">人工</span>}
-                              {row.lemma !== detail.headword && <>
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  aria-label={`将 ${row.lemma} 拆为独立词族`}
-                                  className="text-blue-700 hover:underline disabled:opacity-50"
-                                  onClick={() => handleMemberOverride(row.lemma, row.lemma)}
-                                >拆为独立词族</button>
-                                {editingMember === row.lemma ? <>
-                                  <input
-                                    type="text"
-                                    aria-label={`将 ${row.lemma} 改归目标词头`}
-                                    placeholder="目标词头"
-                                    className="h-7 w-28 rounded border border-slate-200 bg-white px-2 text-xs"
-                                    value={memberTarget}
-                                    onChange={e => setMemberTarget(e.target.value)}
-                                  />
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    className="text-blue-700 hover:underline disabled:opacity-50"
-                                    onClick={() => handleMemberOverride(row.lemma, memberTarget)}
-                                  >确认</button>
-                                  <button
-                                    type="button"
-                                    className="text-slate-500 hover:underline"
-                                    onClick={() => { setEditingMember(null); setMemberTarget('') }}
-                                  >取消</button>
-                                </> : <button
-                                  type="button"
-                                  disabled={busy}
-                                  aria-label={`改归 ${row.lemma} 词族`}
-                                  className="text-blue-700 hover:underline disabled:opacity-50"
-                                  onClick={() => { setEditingMember(row.lemma); setMemberTarget(''); setActionError('') }}
-                                >改归词族</button>}
-                              </>}
-                              {row.family_source === 'manual' && <button
-                                type="button"
-                                disabled={busy}
-                                aria-label={`恢复 ${row.lemma} 默认归属`}
-                                className="text-slate-500 hover:text-slate-800 hover:underline disabled:opacity-50"
-                                onClick={() => handleMemberReset(row.lemma)}
-                              >恢复默认</button>}
-                              {row.lemma === detail.headword && row.family_source !== 'manual' && <span className="text-slate-400">—</span>}
-                            </div>
-                          </td>
-                        </> : <td>{row.gloss || '—'}</td>}
-                        <Counts row={row} total={detail.paper_total} />
-                      </tr>
-                    })}
+                    {rows.filter(row => !isMisspelled(row)).map(renderRow)}
+                    {misspelled.length > 0 && <tr className="bg-amber-50">
+                      <td colSpan={columns.length + metrics.length}>
+                        <button type="button" className={action} aria-expanded={showMisspellings} onClick={() => setShowMisspellings(v => !v)}>
+                          {showMisspellings ? '收起' : '展开'}原卷错拼 · {misspelled.length} 条 · 共 {misspelled.reduce((sum, row) => sum + row.total_count, 0)} 次
+                        </button>
+                        <span className="ml-3 text-xs text-slate-600">题面保留原文，次数照常计入本族。</span>
+                      </td>
+                    </tr>}
+                    {showMisspellings && misspelled.map(renderRow)}
                   </tbody>
                 </table>
               </div>}
