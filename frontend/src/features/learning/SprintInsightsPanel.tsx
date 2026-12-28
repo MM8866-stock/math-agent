@@ -2,7 +2,7 @@
 
 'use client'
 
-import { BarChart3, CheckSquare, FileText, Sparkles, Target } from 'lucide-react'
+import { ArrowRight, BarChart3, CheckSquare, ChevronDown, ChevronUp, FileText, Sparkles, Target } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 
@@ -19,7 +19,7 @@ import {
 
 import { localDate } from './analysis'
 import { ExamMatrixSection } from './ExamMatrixSection'
-import { ERROR_CAUSES, ERROR_CAUSE_LABEL, gradingErrorMessage } from './GradingTypes'
+import { gradingErrorMessage } from './GradingTypes'
 import { OriginalPhotoViewer } from './OriginalPhotoViewer'
 import styles from './SprintInsightsPanel.module.css'
 
@@ -29,6 +29,8 @@ export interface SprintInsightsPanelProps {
   busy: boolean
   onOpenMistakes: (filter: { pitfall?: string; topicId?: string }) => void
   onAddTaskWithPreset: (preset: Partial<TaskInput>) => void
+  onOpenBriefing?: () => void
+  onOpenHandout?: () => void
 }
 
 const RANGES: readonly [SummaryRange, string][] = [
@@ -73,12 +75,15 @@ export function SprintInsightsPanel({
   busy,
   onOpenMistakes,
   onAddTaskWithPreset,
+  onOpenBriefing,
+  onOpenHandout,
 }: SprintInsightsPanelProps) {
   const router = useRouter()
   const [range, setRange] = useState<SummaryRange>('30d')
   const [state, setState] = useState<{ range?: SummaryRange; data?: SprintInsights; error?: string }>({})
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [showAllTopics, setShowAllTopics] = useState(false)
+  const [showMatrixDetail, setShowMatrixDetail] = useState(false)
   const [viewer, setViewer] = useState<{ runId: string; title: string; page?: number } | null>(null)
 
   useEffect(() => {
@@ -100,19 +105,23 @@ export function SprintInsightsPanel({
 
   const data = state.data
   const loading = !data && !state.error
-  const causes = data
-    ? [
-        ...ERROR_CAUSES.map((cause) => [ERROR_CAUSE_LABEL[cause], data.causes[cause] ?? 0] as const),
-        ['未作答', data.blank] as const,
-        ['未分类', data.causes.unclassified ?? 0] as const,
-      ].filter(([, count]) => count > 0)
-    : []
 
   const splitTotal = data
     ? Math.max(1, data.loss_split.recoverable_count + data.loss_split.capability_count)
     : 1
   const recPct = data ? Math.round((data.loss_split.recoverable_count / splitTotal) * 100) : 0
   const capPct = data ? Math.round((data.loss_split.capability_count / splitTotal) * 100) : 0
+
+  const deltaSummary = data?.exam_matrix?.delta_summary ?? null
+  const cliffBands = data?.exam_matrix?.band_matrix.filter((row) => row.highlight === 'cliff') ?? []
+  const priorityFocusZones = data && cliffBands.length === 0
+    ? [...data.exam_slots.zones]
+        .filter((zone) => zone.tier !== 'stretch')
+        .sort((a, b) => a.score_rate - b.score_rate)
+        .slice(0, 2)
+    : []
+  const hasMatrixDetail = Boolean(data?.exam_matrix && data.exam_matrix.complete_exams.length > 0)
+  const signedNum = (val: number) => (val > 0 ? `+${formatNum(val)}` : formatNum(val))
 
   const selectedTopics: TopicHealth[] = data
     ? data.topics.filter((topic) => topic.id !== null && selectedKeys.includes(topic.id))
@@ -163,7 +172,7 @@ export function SprintInsightsPanel({
   }
 
   const visibleTopics = data
-    ? (showAllTopics ? data.topics : data.topics.slice(0, 8))
+    ? (showAllTopics ? data.topics : data.topics.slice(0, 5))
     : []
 
   return (
@@ -205,34 +214,65 @@ export function SprintInsightsPanel({
         </p>
       ) : (
         <>
-          <div className={styles.topGrid}>
-            <div className={styles.subCard}>
-              <h3 className={styles.subCardTitle}>
-                <span>整体答题状态</span>
-                <span>{data.sources.total_runs} 份记录</span>
-              </h3>
-              <div className={styles.bigMetric}>
-                <span className={styles.bigValue}>{Math.round((data.correct / data.judged) * 100)}%</span>
-                <span className={styles.metricMeta}>全对率 · 共判 {data.judged} 题</span>
+          {(deltaSummary || cliffBands.length > 0 || priorityFocusZones.length > 0 || onOpenBriefing || onOpenHandout) && (
+            <div className={styles.headlineBanner}>
+              <div className={styles.headlineText}>
+                {deltaSummary && (
+                  <p className={styles.headlineLine}>
+                    <strong>{deltaSummary.first_name} → {deltaSummary.latest_name}：</strong>
+                    总分 <strong>{signedNum(deltaSummary.total_delta)}</strong> 分
+                    （客观 <strong>{signedNum(deltaSummary.objective_delta)}</strong> / 解答{' '}
+                    <strong>{signedNum(deltaSummary.subjective_delta)}</strong>）
+                  </p>
+                )}
+                {cliffBands.length > 0 ? (
+                  <p className={styles.headlineLine}>
+                    <strong>当前最急抢分区：</strong>
+                    {cliffBands.map((row) => `${row.label}（${formatNum(row.aggregate_rate)}%）`).join('、')}
+                  </p>
+                ) : priorityFocusZones.length > 0 ? (
+                  <p className={styles.headlineLine}>
+                    <strong>当前优先抢分区：</strong>
+                    {priorityFocusZones.map((zone) => `${zone.label}（${formatNum(zone.score_rate)}%）`).join('、')}
+                  </p>
+                ) : !deltaSummary && data.topics[0] ? (
+                  <p className={styles.headlineLine}>
+                    <strong>当前首要突破点：</strong>
+                    {data.topics[0].name}（累计错 {data.topics[0].wrong}/{data.topics[0].total} 题）
+                  </p>
+                ) : null}
               </div>
-              <p className={styles.metricMeta}>
-                全对 {data.correct} · 部分对 {data.partial} · 错 {data.incorrect} · 未作答 {data.blank}
-              </p>
-              {causes.length > 0 && (
-                <div className={styles.causeList}>
-                  {causes.map(([label, count]) => (
-                    <span key={label} className={styles.causeChip}>
-                      {label} {count}
-                    </span>
-                  ))}
+              {(onOpenBriefing || onOpenHandout) && (
+                <div className={styles.headlineActions}>
+                  {onOpenBriefing && (
+                    <button type="button" className={styles.secondaryAction} onClick={onOpenBriefing}>
+                      完整复盘简报
+                      <ArrowRight size={13} aria-hidden />
+                    </button>
+                  )}
+                  {onOpenHandout && (
+                    <button type="button" className={styles.primaryAction} onClick={onOpenHandout}>
+                      去出专项讲义
+                      <ArrowRight size={13} aria-hidden />
+                    </button>
+                  )}
                 </div>
               )}
             </div>
+          )}
 
+          <div className={styles.topGrid}>
             <div className={styles.subCard}>
               <h3 className={styles.subCardTitle}>
-                <span>失分性质双拆（可抢分 vs 能力卡点）</span>
+                <span>答题表现与失分双拆</span>
+                <span>{data.sources.total_runs} 份记录 · 共判 {data.judged} 题</span>
               </h3>
+              <div className={styles.bigMetric}>
+                <span className={styles.bigValue}>{Math.round((data.correct / data.judged) * 100)}%</span>
+                <span className={styles.metricMeta}>
+                  全对率 · 全对 {data.correct} / 部分对 {data.partial} / 错 {data.incorrect} / 未作答 {data.blank}
+                </span>
+              </div>
               <div className={styles.splitRow}>
                 <div className={styles.splitHead}>
                   <span>可快速抢回（计算/审题/步骤）</span>
@@ -273,7 +313,7 @@ export function SprintInsightsPanel({
                 <p className={styles.mutedEmpty}>暂无高频易错点记录。</p>
               ) : (
                 <ul className={styles.pitfallList}>
-                  {data.pitfalls.slice(0, 6).map((pitfall) => (
+                  {data.pitfalls.slice(0, 4).map((pitfall) => (
                     <li key={pitfall.id ?? pitfall.name}>
                       <button
                         type="button"
@@ -372,7 +412,7 @@ export function SprintInsightsPanel({
                     )
                   })}
                 </div>
-                {data.topics.length > 8 && (
+                {data.topics.length > 5 && (
                   <button
                     type="button"
                     className={styles.toggleMoreBtn}
@@ -391,14 +431,18 @@ export function SprintInsightsPanel({
                 <Target size={15} aria-hidden style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
                 上海高考题位拆解与目标分缺口作战图
               </h3>
+              {hasMatrixDetail && (
+                <button
+                  type="button"
+                  className={styles.toggleMoreBtn}
+                  aria-expanded={showMatrixDetail}
+                  onClick={() => setShowMatrixDetail((prev) => !prev)}
+                >
+                  {showMatrixDetail ? <ChevronUp size={13} aria-hidden /> : <ChevronDown size={13} aria-hidden />}
+                  {showMatrixDetail ? '收起历次 6 题段明细' : '展开历次 6 题段明细'}
+                </button>
+              )}
             </div>
-            {data.exam_matrix && (
-              <ExamMatrixSection
-                matrix={data.exam_matrix}
-                effectiveStrengths={data.effective_strengths}
-                onOpenPhoto={(runId, title, page) => setViewer({ runId, title, page: page ?? 1 })}
-              />
-            )}
             {data.exam_slots.included_exams === 0 && (data.exam_slots.drill_runs ?? 0) === 0 ? (
               <p className={styles.notice}>
                 录入并确认一场满分 ≥ 100 分的整卷模考批改（或在确认入档时标为选填/解答专项练）后，自动生成上海高考题位拆解与目标分缺口作战图。
@@ -423,10 +467,7 @@ export function SprintInsightsPanel({
                     <span>距目标差 <strong>{formatNum(data.exam_slots.gap_score)}</strong> 分</span>
                   )}
                   {data.exam_slots.included_exams > 0 && (
-                    <>
-                      <span>场均非能力白丢 <strong>{formatNum(data.exam_slots.avg_recoverable_lost)}</strong> 分</span>
-                      <span>基础/中档区场均失分 <strong>{formatNum(data.exam_slots.avg_base_mid_lost)}</strong> 分</span>
-                    </>
+                    <span>场均非能力白丢 <strong>{formatNum(data.exam_slots.avg_recoverable_lost)}</strong> 分</span>
                   )}
                 </div>
                 <div className={styles.slotGrid}>
@@ -434,7 +475,10 @@ export function SprintInsightsPanel({
                     const advice = TIER_ADVICE[zone.tier]
                     const delta = zone.rate_delta
                     return (
-                      <article key={zone.zone} className={styles.slotCard}>
+                      <article
+                        key={zone.zone}
+                        className={`${styles.slotCard} ${zone.tier === 'stretch' ? styles.slotCardMuted : ''}`}
+                      >
                         <div className={styles.slotHead}>
                           <span className={styles.slotLabel}>{zone.label}</span>
                           <span className={`${styles.slotAdvice} ${advice.className}`}>{advice.label}</span>
@@ -461,6 +505,15 @@ export function SprintInsightsPanel({
                     )
                   })}
                 </div>
+                {showMatrixDetail && data.exam_matrix && (
+                  <div className={styles.matrixCollapse}>
+                    <ExamMatrixSection
+                      matrix={data.exam_matrix}
+                      effectiveStrengths={data.effective_strengths}
+                      onOpenPhoto={(runId, title, page) => setViewer({ runId, title, page: page ?? 1 })}
+                    />
+                  </div>
+                )}
                 {(data.exam_slots.excluded_runs > 0 || data.exam_slots.unmatched_items > 0) && (
                   <p className={styles.mutedEmpty}>
                     <FileText size={12} aria-hidden style={{ display: 'inline', verticalAlign: '-2px', marginRight: 4 }} />

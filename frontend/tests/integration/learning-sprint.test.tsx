@@ -384,4 +384,99 @@ describe('高三冲刺一对一学情闭环', () => {
     fireEvent.click(screen.getByRole('button', { name: '移除第 1 天第 1 题' }))
     expect(screen.queryByText(/已截选前两问/)).toBeNull()
   })
+
+  it('学情总览默认收起历次 6 题段明细、支持结论条快捷跳转，且单科无排名隐藏空白卡', async () => {
+    const singleSubjectProfile: Profile = {
+      student,
+      tasks: [],
+      exams: [
+        {
+          id: 'e1',
+          version: 1,
+          name: '综合练习一',
+          exam_date: '2026-10-15',
+          category: '阶段测试',
+          paper_id: null,
+          paper_title: null,
+          class_rank: null,
+          class_size: null,
+          grade_rank: null,
+          grade_size: null,
+          scores: [{ subject: '数学', score: 65, full_score: 150, class_rank: null, grade_rank: null, class_average: null }],
+        },
+        {
+          id: 'e2',
+          version: 1,
+          name: '杨浦区调研',
+          exam_date: '2026-12-25',
+          category: '阶段测试',
+          paper_id: null,
+          paper_title: null,
+          class_rank: null,
+          class_size: null,
+          grade_rank: null,
+          grade_size: null,
+          scores: [{ subject: '数学', score: 82.5, full_score: 150, class_rank: null, grade_rank: null, class_average: null }],
+        },
+      ],
+    }
+    const matrixInsights: SprintInsights = {
+      ...insightsFixture,
+      exam_matrix: {
+        complete_exams: [
+          {
+            run_id: 'r1', exam_id: 'e1', name: '综合练习一', exam_date: '2026-10-15', date_estimated: false,
+            fill_score: 18, choice_score: 9, objective_score: 27, subjective_score: 38, total_score: 65, total_full: 150,
+            page_count: 4, has_photos: true, page_roles: null,
+          },
+          {
+            run_id: 'r2', exam_id: 'e2', name: '杨浦区调研', exam_date: '2026-12-25', date_estimated: true,
+            fill_score: 34, choice_score: 13, objective_score: 47, subjective_score: 35.5, total_score: 82.5, total_full: 150,
+            page_count: 7, has_photos: true, page_roles: null,
+          },
+        ],
+        reference_exams: [],
+        band_matrix: [
+          {
+            band: 'fill_9_12', label: '填空 9–12', standard_full: 20,
+            per_exam: [
+              { run_id: 'r1', exam_name: '综合练习一', score: 5, full: 20, rate: 25.0 },
+              { run_id: 'r2', exam_name: '杨浦区调研', score: 0, full: 20, rate: 0.0 },
+            ],
+            total_score: 5, total_full: 40, aggregate_rate: 12.5, highlight: 'cliff',
+          },
+        ],
+        delta_summary: {
+          first_name: '综合练习一', latest_name: '杨浦区调研',
+          total_delta: 17.5, objective_delta: 20, subjective_delta: -2.5,
+        },
+      },
+      effective_strengths: [],
+      archive_index: [],
+      review_plan: [],
+    }
+    server.use(
+      http.get(studentsUrl, () => HttpResponse.json([student])),
+      http.get(`${studentsUrl}/s1`, () => HttpResponse.json(singleSubjectProfile)),
+      http.get(`${studentsUrl}/s1/sprint-insights`, () => HttpResponse.json(matrixInsights)),
+    )
+
+    render(<LearningPage />)
+    const panel = await screen.findByRole('region', { name: '高三冲刺全口径分析' })
+    expect(await within(panel).findByText(/当前最急抢分区/)).toBeVisible()
+    // 无排名档案不展示空白排名卡，改为考试记录与最高分
+    expect(screen.queryByText('班级总排名')).toBeNull()
+    expect(screen.queryByText('年级总排名')).toBeNull()
+    expect(screen.getByText('考试记录与最高分')).toBeVisible()
+    // 单科档案不展示单柱对比图与独立的任务速览卡
+    expect(screen.queryByRole('region', { name: '任务与复查速览' })).toBeNull()
+    // 历次 6 题段明细默认折叠，可原地展开
+    expect(within(panel).queryByText('上海高三 6 题段历次得分矩阵')).toBeNull()
+    fireEvent.click(within(panel).getByRole('button', { name: /展开历次 6 题段明细/ }))
+    expect(within(panel).getByText('上海高三 6 题段历次得分矩阵')).toBeVisible()
+
+    // 结论条快捷按钮可直接跳转专项提分讲义
+    fireEvent.click(within(panel).getByRole('button', { name: /去出专项讲义/ }))
+    expect(await screen.findByRole('heading', { name: '上海高三题位多日专项提分讲义' })).toBeVisible()
+  })
 })

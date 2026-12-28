@@ -196,6 +196,23 @@ export function Dashboard({
       ? formatRankDelta(summary.previous.grade_rank, summary.latest.grade_rank)
       : null
 
+  const hasClassRank = summary.exams.some((exam) => exam.class_rank !== null)
+  const hasGradeRank = summary.exams.some((exam) => exam.grade_rank !== null)
+  const validExams = summary.exams.filter((exam) => examTotal(exam).score !== null)
+  const bestExamEntry = validExams.reduce<{ name: string; score: number; full: number; rate: number | null } | null>(
+    (best, exam) => {
+      const total = examTotal(exam)
+      if (total.score === null) return best
+      if (!best || (total.rate ?? -1) > (best.rate ?? -1)) {
+        return { name: exam.name, score: total.score, full: total.full, rate: total.rate }
+      }
+      return best
+    },
+    null,
+  )
+  const hasMultiSubjects = (summary.latest?.scores.length ?? 0) >= 2
+  const hasStagePoints = summary.focus.length > 0 || summary.praise.length > 0
+
   // 任务与复查统计
   const completedTaskCount = tasks.filter(
     (t) => t.status === 'done' || t.status === 'verified',
@@ -542,20 +559,7 @@ export function Dashboard({
       {/* ==================== 视图 1：学情总览 ==================== */}
       {activeView === 'overview' && (
         <div className={styles.viewStack}>
-          {!demo && (
-            <SprintInsightsPanel
-              key={student.id}
-              studentId={student.id}
-              studentName={student.name}
-              busy={busy}
-              onOpenMistakes={openMistakesWithFilter}
-              onAddTaskWithPreset={(preset) => {
-                if (onAddTaskWithPreset) onAddTaskWithPreset(preset)
-                else onAddTask()
-              }}
-            />
-          )}
-          {/* 4 张核心 KPI 卡片 */}
+          {/* 核心 KPI 卡片（无排名档案自动隐藏空排名卡，换成考试走势速览） */}
           <section className={styles.kpiGrid} aria-label="核心学情指标">
             {/* 卡 1：最近总分 */}
             <div className={styles.kpiCard}>
@@ -613,119 +617,159 @@ export function Dashboard({
               </div>
             </div>
 
-            {/* 卡 2：班级总排名 */}
-            <div className={styles.kpiCard}>
-              <div className={styles.kpiHeader}>
-                <span className={styles.kpiLabel}>班级总排名</span>
-                <span className={`${styles.kpiIconBox} ${styles.kpiIconGreen}`}>
-                  <Trophy size={16} aria-hidden="true" />
-                </span>
-              </div>
-              <div className={styles.kpiValueRow}>
-                {summary.latest?.class_rank !== null && summary.latest?.class_rank !== undefined ? (
-                  <>
-                    <span className={styles.kpiValue}>第 {summary.latest.class_rank} 名</span>
-                    {summary.latest.class_size !== null && (
-                      <span className={styles.kpiUnit}>/ {summary.latest.class_size} 人</span>
-                    )}
-                  </>
-                ) : (
-                  <span className={styles.kpiValueMuted}>
-                    {summary.latest ? '未公布' : '暂无数据'}
+            {/* 卡 2：班级总排名（有排名数据时显示） */}
+            {hasClassRank && (
+              <div className={styles.kpiCard}>
+                <div className={styles.kpiHeader}>
+                  <span className={styles.kpiLabel}>班级总排名</span>
+                  <span className={`${styles.kpiIconBox} ${styles.kpiIconGreen}`}>
+                    <Trophy size={16} aria-hidden="true" />
                   </span>
-                )}
+                </div>
+                <div className={styles.kpiValueRow}>
+                  {summary.latest?.class_rank !== null && summary.latest?.class_rank !== undefined ? (
+                    <>
+                      <span className={styles.kpiValue}>第 {summary.latest.class_rank} 名</span>
+                      {summary.latest.class_size !== null && (
+                        <span className={styles.kpiUnit}>/ {summary.latest.class_size} 人</span>
+                      )}
+                    </>
+                  ) : (
+                    <span className={styles.kpiValueMuted}>
+                      {summary.latest ? '未公布' : '暂无数据'}
+                    </span>
+                  )}
+                </div>
+                <p className={styles.kpiDesc}>
+                  {summary.latest
+                    ? formatRankPercentile(summary.latest.class_rank, summary.latest.class_size)
+                      ? `${formatRankPercentile(summary.latest.class_rank, summary.latest.class_size)} · 班级位次`
+                      : summary.latest.class_rank !== null
+                        ? '未填写班级总人数'
+                        : '可在编辑考试中补充班级名次'
+                    : '录入考试名次后追踪进步'}
+                </p>
+                <div className={styles.kpiFooter}>
+                  {classRankDelta ? (
+                    <span
+                      className={`${styles.deltaBadge} ${
+                        classRankDelta.tone === 'up'
+                          ? styles.deltaUp
+                          : classRankDelta.tone === 'down'
+                            ? styles.deltaDown
+                            : styles.deltaFlat
+                      }`}
+                    >
+                      {classRankDelta.tone === 'up' ? '↑ ' : classRankDelta.tone === 'down' ? '↓ ' : ''}
+                      {classRankDelta.label}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className={styles.inlineLinkBtn}
+                      onClick={() => setActiveView('rankings')}
+                    >
+                      查看排名趋势 →
+                    </button>
+                  )}
+                </div>
               </div>
-              <p className={styles.kpiDesc}>
-                {summary.latest
-                  ? formatRankPercentile(summary.latest.class_rank, summary.latest.class_size)
-                    ? `${formatRankPercentile(summary.latest.class_rank, summary.latest.class_size)} · 班级位次`
-                    : summary.latest.class_rank !== null
-                      ? '未填写班级总人数'
-                      : '可在编辑考试中补充班级名次'
-                  : '录入考试名次后追踪进步'}
-              </p>
-              <div className={styles.kpiFooter}>
-                {classRankDelta ? (
-                  <span
-                    className={`${styles.deltaBadge} ${
-                      classRankDelta.tone === 'up'
-                        ? styles.deltaUp
-                        : classRankDelta.tone === 'down'
-                          ? styles.deltaDown
-                          : styles.deltaFlat
-                    }`}
-                  >
-                    {classRankDelta.tone === 'up' ? '↑ ' : classRankDelta.tone === 'down' ? '↓ ' : ''}
-                    {classRankDelta.label}
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    className={styles.inlineLinkBtn}
-                    onClick={() => setActiveView('rankings')}
-                  >
-                    查看排名趋势 →
-                  </button>
-                )}
-              </div>
-            </div>
+            )}
 
-            {/* 卡 3：年级总排名 */}
-            <div className={styles.kpiCard}>
-              <div className={styles.kpiHeader}>
-                <span className={styles.kpiLabel}>年级总排名</span>
-                <span className={`${styles.kpiIconBox} ${styles.kpiIconBlue}`}>
-                  <TrendingUp size={16} aria-hidden="true" />
-                </span>
-              </div>
-              <div className={styles.kpiValueRow}>
-                {summary.latest?.grade_rank !== null && summary.latest?.grade_rank !== undefined ? (
-                  <>
-                    <span className={styles.kpiValue}>第 {summary.latest.grade_rank} 名</span>
-                    {summary.latest.grade_size !== null && (
-                      <span className={styles.kpiUnit}>/ {summary.latest.grade_size} 人</span>
-                    )}
-                  </>
-                ) : (
-                  <span className={styles.kpiValueMuted}>
-                    {summary.latest ? '未公布' : '暂无数据'}
+            {/* 卡 3：年级总排名（有排名数据时显示） */}
+            {hasGradeRank && (
+              <div className={styles.kpiCard}>
+                <div className={styles.kpiHeader}>
+                  <span className={styles.kpiLabel}>年级总排名</span>
+                  <span className={`${styles.kpiIconBox} ${styles.kpiIconBlue}`}>
+                    <TrendingUp size={16} aria-hidden="true" />
                   </span>
-                )}
+                </div>
+                <div className={styles.kpiValueRow}>
+                  {summary.latest?.grade_rank !== null && summary.latest?.grade_rank !== undefined ? (
+                    <>
+                      <span className={styles.kpiValue}>第 {summary.latest.grade_rank} 名</span>
+                      {summary.latest.grade_size !== null && (
+                        <span className={styles.kpiUnit}>/ {summary.latest.grade_size} 人</span>
+                      )}
+                    </>
+                  ) : (
+                    <span className={styles.kpiValueMuted}>
+                      {summary.latest ? '未公布' : '暂无数据'}
+                    </span>
+                  )}
+                </div>
+                <p className={styles.kpiDesc}>
+                  {summary.latest
+                    ? formatRankPercentile(summary.latest.grade_rank, summary.latest.grade_size)
+                      ? `${formatRankPercentile(summary.latest.grade_rank, summary.latest.grade_size)} · 年级位次`
+                      : summary.latest.grade_rank !== null
+                        ? '未填写年级总人数'
+                        : '可在编辑考试中补充年级名次'
+                    : '支持跨场次对比同组位次'}
+                </p>
+                <div className={styles.kpiFooter}>
+                  {gradeRankDelta ? (
+                    <span
+                      className={`${styles.deltaBadge} ${
+                        gradeRankDelta.tone === 'up'
+                          ? styles.deltaUp
+                          : gradeRankDelta.tone === 'down'
+                            ? styles.deltaDown
+                            : styles.deltaFlat
+                      }`}
+                    >
+                      {gradeRankDelta.tone === 'up' ? '↑ ' : gradeRankDelta.tone === 'down' ? '↓ ' : ''}
+                      {gradeRankDelta.label}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className={styles.inlineLinkBtn}
+                      onClick={() => setActiveView('rankings')}
+                    >
+                      进入排名分析 →
+                    </button>
+                  )}
+                </div>
               </div>
-              <p className={styles.kpiDesc}>
-                {summary.latest
-                  ? formatRankPercentile(summary.latest.grade_rank, summary.latest.grade_size)
-                    ? `${formatRankPercentile(summary.latest.grade_rank, summary.latest.grade_size)} · 年级位次`
-                    : summary.latest.grade_rank !== null
-                      ? '未填写年级总人数'
-                      : '可在编辑考试中补充年级名次'
-                  : '支持跨场次对比同组位次'}
-              </p>
-              <div className={styles.kpiFooter}>
-                {gradeRankDelta ? (
-                  <span
-                    className={`${styles.deltaBadge} ${
-                      gradeRankDelta.tone === 'up'
-                        ? styles.deltaUp
-                        : gradeRankDelta.tone === 'down'
-                          ? styles.deltaDown
-                          : styles.deltaFlat
-                    }`}
-                  >
-                    {gradeRankDelta.tone === 'up' ? '↑ ' : gradeRankDelta.tone === 'down' ? '↓ ' : ''}
-                    {gradeRankDelta.label}
+            )}
+
+            {/* 无排名档案替代卡：考试记录与历史最高分 */}
+            {!hasClassRank && !hasGradeRank && hasExams && (
+              <div className={styles.kpiCard}>
+                <div className={styles.kpiHeader}>
+                  <span className={styles.kpiLabel}>考试记录与最高分</span>
+                  <span className={`${styles.kpiIconBox} ${styles.kpiIconGreen}`}>
+                    <TrendingUp size={16} aria-hidden="true" />
                   </span>
-                ) : (
+                </div>
+                <div className={styles.kpiValueRow}>
+                  {bestExamEntry ? (
+                    <>
+                      <span className={styles.kpiValue}>{formatScore(bestExamEntry.score)}</span>
+                      <span className={styles.kpiUnit}>/ {formatScore(bestExamEntry.full)} 分</span>
+                    </>
+                  ) : (
+                    <span className={styles.kpiValueMuted}>暂无有效分</span>
+                  )}
+                </div>
+                <p className={styles.kpiDesc}>
+                  {bestExamEntry
+                    ? `已录 ${validExams.length} 场有效考试 · 最高 ${bestExamEntry.name}`
+                    : `已录 ${summary.exams.length} 场考试，均暂未出分`}
+                </p>
+                <div className={styles.kpiFooter}>
                   <button
                     type="button"
                     className={styles.inlineLinkBtn}
-                    onClick={() => setActiveView('rankings')}
+                    onClick={() => setActiveView('exams')}
                   >
-                    进入排名分析 →
+                    查看全部考试 →
                   </button>
-                )}
+                </div>
               </div>
-            </div>
+            )}
 
             {/* 卡 4：待完成任务 */}
             <div className={styles.kpiCard}>
@@ -759,6 +803,22 @@ export function Dashboard({
               </div>
             </div>
           </section>
+
+          {!demo && (
+            <SprintInsightsPanel
+              key={student.id}
+              studentId={student.id}
+              studentName={student.name}
+              busy={busy}
+              onOpenMistakes={openMistakesWithFilter}
+              onOpenBriefing={() => setActiveView('briefing')}
+              onOpenHandout={() => setActiveView('handout')}
+              onAddTaskWithPreset={(preset) => {
+                if (onAddTaskWithPreset) onAddTaskWithPreset(preset)
+                else onAddTask()
+              }}
+            />
+          )}
 
           {/* 无考试或全缺考时的清晰录入引导 */}
           {(!hasExams || allExamsAbsent) && (
@@ -849,129 +909,28 @@ export function Dashboard({
                 }
               />
 
-              <SubjectBarChart
-                exam={summary.latest}
-                targetRate={student.target_rate}
-                studentName={student.name}
-                onSelectSubject={openSubjectDetail}
-                headerAction={
-                  <button
-                    type="button"
-                    className={styles.linkAction}
-                    onClick={() => openSubjectDetail(effectiveSubject)}
-                  >
-                    学科详情
-                    <ArrowRight size={14} aria-hidden="true" />
-                  </button>
-                }
-              />
+              {hasMultiSubjects && (
+                <SubjectBarChart
+                  exam={summary.latest}
+                  targetRate={student.target_rate}
+                  studentName={student.name}
+                  onSelectSubject={openSubjectDetail}
+                  headerAction={
+                    <button
+                      type="button"
+                      className={styles.linkAction}
+                      onClick={() => openSubjectDetail(effectiveSubject)}
+                    >
+                      学科详情
+                      <ArrowRight size={14} aria-hidden="true" />
+                    </button>
+                  }
+                />
+              )}
             </div>
 
-            {/* 右列：当前关注 + 值得肯定 + 任务与复查速览 + 学习任务 */}
+            {/* 右列：学习任务（含推进率/复查率） + 合并后的阶段要点 */}
             <div className={styles.mainRight}>
-              {/* 当前关注 */}
-              <section className={styles.card} aria-label="当前关注">
-                <div className={styles.cardHeader}>
-                  <div className={styles.cardTitleGroup}>
-                    <div className={styles.cardTitleRow}>
-                      <span className={styles.accentDot} aria-hidden="true" />
-                      <h2 className={styles.cardTitle}>当前关注</h2>
-                    </div>
-                    <p className={styles.cardSubtitle}>先看逾期任务和未达标学科</p>
-                  </div>
-                  <button
-                    type="button"
-                    className={styles.linkAction}
-                    onClick={() => setActiveView('subjects')}
-                  >
-                    查看全部
-                    <ArrowRight size={14} aria-hidden="true" />
-                  </button>
-                </div>
-
-                {summary.focus.length === 0 ? (
-                  <p className={styles.calmNote}>
-                    当前暂无高优先级风险提示，继续按计划巩固复习即可。
-                  </p>
-                ) : (
-                  <ol className={styles.focusList}>
-                    {summary.focus.slice(0, 3).map((item, idx) => (
-                      <li key={`focus-${idx}`} className={styles.focusItem}>
-                        <span className={styles.focusIndex}>{idx + 1}</span>
-                        <p className={styles.focusText}>{item}</p>
-                      </li>
-                    ))}
-                  </ol>
-                )}
-              </section>
-
-              {/* 值得肯定 */}
-              <section className={styles.card} aria-label="值得肯定">
-                <div className={styles.cardHeader}>
-                  <div className={styles.cardTitleGroup}>
-                    <div className={styles.cardTitleRow}>
-                      <span className={styles.accentDotGreen} aria-hidden="true" />
-                      <h2 className={styles.cardTitle}>值得肯定</h2>
-                    </div>
-                    <p className={styles.cardSubtitle}>达标学科和同类考试进步情况</p>
-                  </div>
-                </div>
-
-                {summary.praise.length === 0 ? (
-                  <p className={styles.calmNote}>
-                    持续录入同组考试或复查记录后，系统会自动提炼阶段亮点。
-                  </p>
-                ) : (
-                  <ul className={styles.praiseList}>
-                    {summary.praise.slice(0, 3).map((item, idx) => (
-                      <li key={`praise-${idx}`} className={styles.praiseItem}>
-                        <CheckCircle2 size={16} className={styles.praiseIcon} aria-hidden="true" />
-                        <p className={styles.praiseText}>{item}</p>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-
-              {/* 任务与复查速览 */}
-              <section className={styles.card} aria-label="任务与复查速览">
-                <div className={styles.cardHeader}>
-                  <div className={styles.cardTitleGroup}>
-                    <div className={styles.cardTitleRow}>
-                      <span className={styles.accentDot} aria-hidden="true" />
-                      <h2 className={styles.cardTitle}>任务与复查速览</h2>
-                    </div>
-                    <p className={styles.cardSubtitle}>任务完成和复查结果分开记录</p>
-                  </div>
-                </div>
-
-                <div className={styles.reviewSummaryGrid}>
-                  <div className={styles.insetMetricBox}>
-                    <span className={styles.insetMetricLabel}>任务推进率</span>
-                    <strong className={styles.insetMetricValue}>
-                      {completionRate !== null ? formatRate(completionRate) : '—'}
-                    </strong>
-                    <span className={styles.insetMetricSub}>
-                      {tasks.length > 0
-                        ? `${completedTaskCount}/${tasks.length} 项已完成 · 待复查 ${summary.awaiting.length} 项`
-                        : '暂未创建学习任务'}
-                    </span>
-                  </div>
-
-                  <div className={styles.insetMetricBox}>
-                    <span className={styles.insetMetricLabel}>复查正确率</span>
-                    <strong className={styles.insetMetricValue}>
-                      {reviewAccuracy !== null ? formatRate(reviewAccuracy) : '—'}
-                    </strong>
-                    <span className={styles.insetMetricSub}>
-                      {summary.reviewTotal > 0
-                        ? `已复查 ${summary.verifiedCount} 项 · ${summary.reviewCorrect}/${summary.reviewTotal} 题`
-                        : '完成任务后可在编辑中录复查'}
-                    </span>
-                  </div>
-                </div>
-              </section>
-
               {/* 近期任务 */}
               <section className={styles.card} aria-label="近期学习任务">
                 <div className={styles.cardHeader}>
@@ -983,6 +942,8 @@ export function Dashboard({
                     <p className={styles.cardSubtitle}>
                       待完成 {summary.pending.length} 项 · 逾期 {summary.overdue.length} 项 · 待复查{' '}
                       {summary.awaiting.length} 项
+                      {completionRate !== null ? ` · 推进率 ${formatRate(completionRate)}` : ''}
+                      {reviewAccuracy !== null ? ` · 复查正确率 ${formatRate(reviewAccuracy)}` : ''}
                     </p>
                   </div>
                   <div className={styles.cardActions}>
@@ -1027,6 +988,51 @@ export function Dashboard({
                   <ul className={styles.taskList}>{previewTasks.map(renderTaskRow)}</ul>
                 )}
               </section>
+
+              {/* 阶段要点（合并原“当前关注”与“值得肯定”，无内容时自动隐藏） */}
+              {hasStagePoints && (
+                <section className={styles.card} aria-label="阶段要点">
+                  <div className={styles.cardHeader}>
+                    <div className={styles.cardTitleGroup}>
+                      <div className={styles.cardTitleRow}>
+                        <span className={styles.accentDot} aria-hidden="true" />
+                        <h2 className={styles.cardTitle}>阶段要点</h2>
+                      </div>
+                      <p className={styles.cardSubtitle}>优先关注风险与已达标亮点</p>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.linkAction}
+                      onClick={() => setActiveView('subjects')}
+                    >
+                      查看全部
+                      <ArrowRight size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  {summary.focus.length > 0 && (
+                    <ol className={styles.focusList}>
+                      {summary.focus.slice(0, 2).map((item, idx) => (
+                        <li key={`focus-${idx}`} className={styles.focusItem}>
+                          <span className={styles.focusIndex}>{idx + 1}</span>
+                          <p className={styles.focusText}>{item}</p>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+
+                  {summary.praise.length > 0 && (
+                    <ul className={styles.praiseList}>
+                      {summary.praise.slice(0, 2).map((item, idx) => (
+                        <li key={`praise-${idx}`} className={styles.praiseItem}>
+                          <CheckCircle2 size={16} className={styles.praiseIcon} aria-hidden="true" />
+                          <p className={styles.praiseText}>{item}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              )}
             </div>
           </div>
         </div>
