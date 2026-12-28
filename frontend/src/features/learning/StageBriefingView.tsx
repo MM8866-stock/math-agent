@@ -58,7 +58,7 @@ export function StageBriefingView({
   verifiedCount,
   onBack,
 }: StageBriefingViewProps) {
-  const [range, setRange] = useState<SummaryRange>('30d')
+  const [range, setRange] = useState<SummaryRange>('90d')
   const [state, setState] = useState<{ data?: SprintInsights; error?: string }>({})
   const [comment, setComment] = useState('')
   const [planRows, setPlanRows] = useState<ReviewPlanRow[]>([])

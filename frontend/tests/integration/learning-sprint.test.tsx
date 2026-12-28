@@ -177,7 +177,7 @@ describe('高三冲刺一对一学情闭环', () => {
     expect(pushMock.mock.calls[0][0]).toContain('difficulty=estimated_easy')
 
     // 直接建跟进任务应预填标题与学科
-    fireEvent.click(within(panel).getByRole('button', { name: /直接建跟进任务/ }))
+    fireEvent.click(within(panel).getByRole('button', { name: /建跟进任务/ }))
     const dialog = within(screen.getByRole('dialog'))
     expect(dialog.getByRole('textbox', { name: /任务内容/ })).toHaveValue('专项突破：函数单调性（完成 6 道变式题并核对错因）')
   })
@@ -235,7 +235,8 @@ describe('高三冲刺一对一学情闭环', () => {
 
     render(<LearningPage />)
     const nav = await screen.findByRole('navigation', { name: '学情分析模块导航' })
-    fireEvent.click(within(nav).getByRole('button', { name: /^考前避坑清单/ }))
+    fireEvent.click(within(nav).getByRole('button', { name: /^讲义与避坑/ }))
+    fireEvent.click(await screen.findByRole('tab', { name: '考前避坑清单' }))
 
     expect(await screen.findByRole('heading', { name: /个人考前避坑清单/ })).toBeVisible()
     expect(screen.getByText('忽略定义域')).toBeVisible()
@@ -317,7 +318,7 @@ describe('高三冲刺一对一学情闭环', () => {
 
     render(<LearningPage />)
     const nav = await screen.findByRole('navigation', { name: '学情分析模块导航' })
-    fireEvent.click(within(nav).getByRole('button', { name: /^阶段复盘简报/ }))
+    fireEvent.click(within(nav).getByRole('button', { name: /^复盘报告/ }))
     expect(await screen.findByRole('heading', { name: /阶段学情复盘简报/ })).toBeVisible()
     expect(screen.getByText('4 题')).toBeVisible()
     expect(screen.getByText('上海高三 6 题段历次得分矩阵')).toBeVisible()
@@ -373,7 +374,7 @@ describe('高三冲刺一对一学情闭环', () => {
 
     render(<LearningPage />)
     const nav = await screen.findByRole('navigation', { name: '学情分析模块导航' })
-    fireEvent.click(within(nav).getByRole('button', { name: /^专项提分讲义/ }))
+    fireEvent.click(within(nav).getByRole('button', { name: /^讲义与避坑/ }))
     fireEvent.click(await screen.findByRole('button', { name: /从题库生成多日专项讲义/ }))
     expect(await screen.findByText(/已截选前两问/)).toBeVisible()
     expect(screen.getByText(/已自动避开 3 道近半年已做原题/)).toBeVisible()
@@ -462,21 +463,24 @@ describe('高三冲刺一对一学情闭环', () => {
     )
 
     render(<LearningPage />)
+    const nav = await screen.findByRole('navigation', { name: '学情分析模块导航' })
+    // 单科无排名的一对一学生，顶栏收口为 5 个主入口，不出现多科/排名噪声入口
+    expect(within(nav).getAllByRole('button')).toHaveLength(5)
+    expect(within(nav).queryByRole('button', { name: /^学科分析/ })).toBeNull()
+    expect(within(nav).queryByRole('button', { name: /^排名分析/ })).toBeNull()
+
     const panel = await screen.findByRole('region', { name: '高三冲刺全口径分析' })
-    expect(await within(panel).findByText(/当前最急抢分区/)).toBeVisible()
-    // 无排名档案不展示空白排名卡，改为考试记录与最高分
-    expect(screen.queryByText('班级总排名')).toBeNull()
-    expect(screen.queryByText('年级总排名')).toBeNull()
-    expect(screen.getByText('考试记录与最高分')).toBeVisible()
-    // 单科档案不展示单柱对比图与独立的任务速览卡
-    expect(screen.queryByRole('region', { name: '任务与复查速览' })).toBeNull()
+    expect(await within(panel).findByText('总分走势与目标')).toBeVisible()
+    expect(within(panel).getByText('题位诊断与失分结构')).toBeVisible()
+    expect(within(panel).getByText('断崖 · 优先抢分')).toBeVisible()
+    expect(within(panel).getByText('上次教学闭环')).toBeVisible()
     // 历次 6 题段明细默认折叠，可原地展开
     expect(within(panel).queryByText('上海高三 6 题段历次得分矩阵')).toBeNull()
     fireEvent.click(within(panel).getByRole('button', { name: /展开历次 6 题段明细/ }))
     expect(within(panel).getByText('上海高三 6 题段历次得分矩阵')).toBeVisible()
 
-    // 结论条快捷按钮可直接跳转专项提分讲义
-    fireEvent.click(within(panel).getByRole('button', { name: /去出专项讲义/ }))
+    // 课前快捷备料按钮可直接跳转专项提分讲义
+    fireEvent.click(within(panel).getByRole('button', { name: /生成专项提分讲义/ }))
     expect(await screen.findByRole('heading', { name: '上海高三题位多日专项提分讲义' })).toBeVisible()
   })
 })

@@ -70,16 +70,16 @@ type DashboardView = 'overview' | 'subjects' | 'rankings' | 'tasks' | 'exams' | 
 type TaskFilter = 'all' | 'pending' | 'overdue' | 'awaiting' | 'verified'
 
 const VIEW_META: Record<DashboardView, { eyebrow: string; label: string }> = {
-  overview: { eyebrow: 'OVERVIEW · 学情总览', label: '学情总览' },
+  overview: { eyebrow: 'PRE-CLASS BRIEF · 课前 10 分钟决策单', label: '课前总览' },
   subjects: { eyebrow: 'SUBJECTS · 学科分析', label: '学科分析' },
   rankings: { eyebrow: 'RANKINGS · 排名分析', label: '排名分析' },
-  tasks: { eyebrow: 'TASKS · 任务与复查', label: '任务与复查' },
-  exams: { eyebrow: 'EXAMS · 考试记录', label: '考试记录' },
-  mistakes: { eyebrow: 'MISTAKES · 错题本与重做卷', label: '错题本与重做卷' },
-  cheatSheet: { eyebrow: 'CHEAT SHEET · 考前避坑清单', label: '考前避坑清单' },
-  briefing: { eyebrow: 'BRIEFING · 阶段复盘简报', label: '阶段复盘简报' },
-  handout: { eyebrow: 'HANDOUT · 专项提分讲义', label: '专项提分讲义' },
-  report: { eyebrow: 'REPORT · 考试报告', label: '考试报告' },
+  tasks: { eyebrow: 'TASKS · 错题与任务', label: '任务与复查' },
+  exams: { eyebrow: 'EXAMS · 考试与原卷', label: '考试与原卷' },
+  mistakes: { eyebrow: 'MISTAKES · 错题与任务', label: '错题本与重做卷' },
+  cheatSheet: { eyebrow: 'CHEAT SHEET · 讲义与避坑', label: '考前避坑清单' },
+  briefing: { eyebrow: 'BRIEFING · 复盘报告', label: '阶段复盘简报' },
+  handout: { eyebrow: 'HANDOUT · 讲义与避坑', label: '专项提分讲义' },
+  report: { eyebrow: 'REPORT · 复盘报告', label: '考试报告' },
 }
 
 /** 渲染单个学生档案的完整学情仪表盘与子视图。 */
@@ -198,6 +198,8 @@ export function Dashboard({
 
   const hasClassRank = summary.exams.some((exam) => exam.class_rank !== null)
   const hasGradeRank = summary.exams.some((exam) => exam.grade_rank !== null)
+  const showMultiSubjectNav = summary.subjects.length >= 2
+  const showRankingNav = hasClassRank || hasGradeRank
   const validExams = summary.exams.filter((exam) => examTotal(exam).score !== null)
   const bestExamEntry = validExams.reduce<{ name: string; score: number; full: number; rate: number | null } | null>(
     (best, exam) => {
@@ -512,52 +514,272 @@ export function Dashboard({
         </div>
       </header>
 
-      {/* 页面内轻量横向导航 */}
+      {/* 页面内横向主导航（按老师高频工作流收口为 5 个主入口；多科或有排名档案按需追加） */}
       <nav aria-label="学情分析模块导航" className={`${styles.viewNav} ${styles.noPrint}`}>
         {(
           [
-            { id: 'overview', label: '学情总览', icon: BarChart3, count: null },
-            { id: 'subjects', label: '学科分析', icon: TrendingUp, count: summary.subjects.length || null },
-            { id: 'rankings', label: '排名分析', icon: Trophy, count: null },
             {
-              id: 'tasks',
-              label: '任务与复查',
-              icon: ListTodo,
-              count: summary.pending.length + summary.awaiting.length || null,
+              id: 'overview',
+              label: '课前总览',
+              icon: BarChart3,
+              count: null,
+              active: activeView === 'overview',
+              target: 'overview' as DashboardView,
             },
-            { id: 'exams', label: '考试记录', icon: Calendar, count: summary.exams.length || null },
-            { id: 'mistakes', label: '错题本与重做卷', icon: BookOpen, count: null },
-            { id: 'cheatSheet', label: '考前避坑清单', icon: ClipboardCheck, count: null },
-            { id: 'briefing', label: '阶段复盘简报', icon: Sparkles, count: null },
-            { id: 'handout', label: '专项提分讲义', icon: FilePlus2, count: null },
-            { id: 'report', label: '考试报告', icon: FileText, count: null },
-          ] as const
-        ).map(({ id, label, icon: Icon, count }) => {
-          const isCurrent = activeView === id
-          return (
-            <button
-              key={id}
-              type="button"
-              className={`${styles.viewNavItem} ${isCurrent ? styles.viewNavItemActive : ''}`}
-              aria-current={isCurrent ? 'page' : undefined}
-              onClick={() => setActiveView(id)}
-            >
-              <Icon size={15} aria-hidden="true" />
-              <span>{label}</span>
-              {count !== null && count > 0 && (
-                <span
-                  className={`${styles.navCount} ${isCurrent ? styles.navCountActive : ''}`}
-                >
-                  {count}
-                </span>
-              )}
-            </button>
-          )
-        })}
+            {
+              id: 'work',
+              label: '错题与任务',
+              icon: BookOpen,
+              count: summary.pending.length + summary.awaiting.length || null,
+              active: activeView === 'mistakes' || activeView === 'tasks',
+              target: (demo ? 'tasks' : 'mistakes') as DashboardView,
+            },
+            {
+              id: 'prep',
+              label: '讲义与避坑',
+              icon: FilePlus2,
+              count: null,
+              active: activeView === 'handout' || activeView === 'cheatSheet',
+              target: 'handout' as DashboardView,
+            },
+            {
+              id: 'reportGroup',
+              label: '复盘报告',
+              icon: FileText,
+              count: null,
+              active: activeView === 'briefing' || activeView === 'report',
+              target: (demo ? 'report' : 'briefing') as DashboardView,
+            },
+            {
+              id: 'exams',
+              label: '考试与原卷',
+              icon: Calendar,
+              count: summary.exams.length || null,
+              active: activeView === 'exams',
+              target: 'exams' as DashboardView,
+            },
+            ...(showMultiSubjectNav
+              ? [{
+                  id: 'subjects',
+                  label: '学科分析',
+                  icon: TrendingUp,
+                  count: summary.subjects.length || null,
+                  active: activeView === 'subjects',
+                  target: 'subjects' as DashboardView,
+                }]
+              : []),
+            ...(showRankingNav
+              ? [{
+                  id: 'rankings',
+                  label: '排名分析',
+                  icon: Trophy,
+                  count: null,
+                  active: activeView === 'rankings',
+                  target: 'rankings' as DashboardView,
+                }]
+              : []),
+          ]
+        ).map(({ id, label, icon: Icon, count, active, target }) => (
+          <button
+            key={id}
+            type="button"
+            className={`${styles.viewNavItem} ${active ? styles.viewNavItemActive : ''}`}
+            aria-current={active ? 'page' : undefined}
+            onClick={() => setActiveView(target)}
+          >
+            <Icon size={15} aria-hidden="true" />
+            <span>{label}</span>
+            {count !== null && count > 0 && (
+              <span className={`${styles.navCount} ${active ? styles.navCountActive : ''}`}>
+                {count}
+              </span>
+            )}
+          </button>
+        ))}
       </nav>
 
-      {/* ==================== 视图 1：学情总览 ==================== */}
-      {activeView === 'overview' && (
+      {/* 分组二级切换栏 */}
+      {(activeView === 'mistakes' || activeView === 'tasks') && (
+        <div className={`${styles.subTabBar} ${styles.noPrint}`} role="tablist" aria-label="错题与任务切换">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'mistakes'}
+            className={`${styles.subTabBtn} ${activeView === 'mistakes' ? styles.subTabBtnActive : ''}`}
+            onClick={() => setActiveView('mistakes')}
+          >
+            <BookOpen size={14} aria-hidden="true" />
+            错题本与重做卷
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'tasks'}
+            className={`${styles.subTabBtn} ${activeView === 'tasks' ? styles.subTabBtnActive : ''}`}
+            onClick={() => setActiveView('tasks')}
+          >
+            <ListTodo size={14} aria-hidden="true" />
+            任务与复查
+          </button>
+        </div>
+      )}
+
+      {(activeView === 'handout' || activeView === 'cheatSheet') && (
+        <div className={`${styles.subTabBar} ${styles.noPrint}`} role="tablist" aria-label="讲义与避坑切换">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'handout'}
+            className={`${styles.subTabBtn} ${activeView === 'handout' ? styles.subTabBtnActive : ''}`}
+            onClick={() => setActiveView('handout')}
+          >
+            <FilePlus2 size={14} aria-hidden="true" />
+            专项提分讲义
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'cheatSheet'}
+            className={`${styles.subTabBtn} ${activeView === 'cheatSheet' ? styles.subTabBtnActive : ''}`}
+            onClick={() => setActiveView('cheatSheet')}
+          >
+            <ClipboardCheck size={14} aria-hidden="true" />
+            考前避坑清单
+          </button>
+        </div>
+      )}
+
+      {(activeView === 'briefing' || activeView === 'report') && (
+        <div className={`${styles.subTabBar} ${styles.noPrint}`} role="tablist" aria-label="复盘报告切换">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'briefing'}
+            className={`${styles.subTabBtn} ${activeView === 'briefing' ? styles.subTabBtnActive : ''}`}
+            onClick={() => setActiveView('briefing')}
+          >
+            <Sparkles size={14} aria-hidden="true" />
+            阶段复盘简报
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'report'}
+            className={`${styles.subTabBtn} ${activeView === 'report' ? styles.subTabBtnActive : ''}`}
+            onClick={() => setActiveView('report')}
+          >
+            <FileText size={14} aria-hidden="true" />
+            单场考试报告
+          </button>
+        </div>
+      )}
+
+      {/* ==================== 视图 1：课前总览（一页三区决策单） ==================== */}
+      {activeView === 'overview' && !demo && (
+        <div className={styles.viewStack}>
+          {(!hasExams || allExamsAbsent) && (
+            <section className={styles.emptyGuideBanner} role="region" aria-label="成绩录入引导">
+              <div className={styles.emptyGuideContent}>
+                <span className={styles.emptyGuideIcon} aria-hidden="true">
+                  <AlertTriangle size={20} />
+                </span>
+                <div className={styles.emptyGuideText}>
+                  <h2 className={styles.emptyGuideTitle}>
+                    {!hasExams
+                      ? '还没有为该学生录入考试成绩'
+                      : `已记录 ${summary.exams.length} 场考试，但当前全部为缺考或未出分`}
+                  </h2>
+                  <p className={styles.emptyGuideDesc}>
+                    {!hasExams
+                      ? '录入第一场考试或导入批改答卷后，课前总览会自动生成总分走势、六题段诊断与优先突破建议。'
+                      : '系统严格区分缺考与 0 分，不会用 0 分填充曲线。待出分后可点击编辑补录。'}
+                  </p>
+                </div>
+              </div>
+              <div className={styles.emptyGuideActions}>
+                {onOpenGrading && (
+                  <button
+                    type="button"
+                    className={styles.primaryButton}
+                    onClick={onOpenGrading}
+                    disabled={busy}
+                  >
+                    <UploadCloud size={15} aria-hidden="true" />
+                    导入答卷
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={onOpenGrading ? styles.secondaryButton : styles.primaryButton}
+                  onClick={onAddExam}
+                  disabled={mutationsDisabled}
+                  title={disabledReason}
+                >
+                  <FilePlus2 size={15} aria-hidden="true" />
+                  {hasExams ? '录入新考试' : '录入第一场考试'}
+                </button>
+              </div>
+            </section>
+          )}
+
+          <SprintInsightsPanel
+            key={student.id}
+            studentId={student.id}
+            studentName={student.name}
+            busy={busy}
+            latestSummary={{
+              score: latestTotal?.score ?? null,
+              full: latestTotal?.full ?? 150,
+              rate: latestTotal?.rate ?? null,
+              targetRate: student.target_rate,
+              validExamCount: validExams.length,
+              bestScore: bestExamEntry?.score ?? null,
+              bestFull: bestExamEntry?.full ?? null,
+              bestName: bestExamEntry?.name ?? null,
+              latestName: summary.latest?.name ?? null,
+            }}
+            trendChart={
+              hasExams ? (
+                <TrendChart
+                  points={activeTrendPoints}
+                  subjectLabel={effectiveSubject || '总分'}
+                  category={effectiveCategory}
+                  targetRate={student.target_rate}
+                  studentName={student.name}
+                  compact
+                  showExport={false}
+                  filters={categories.length > 1 || groupSubjects.length > 1 ? renderTrendFilters() : undefined}
+                />
+              ) : undefined
+            }
+            taskLoop={{
+              pendingCount: summary.pending.length,
+              overdueCount: summary.overdue.length,
+              awaitingCount: summary.awaiting.length,
+              verifiedCount: summary.verifiedCount,
+              content: previewTasks.length === 0 ? (
+                <p className={styles.calmNote}>当前没有待跟进任务，可从上方勾选薄弱点一键建任务。</p>
+              ) : (
+                <ul className={styles.taskList}>{previewTasks.slice(0, 3).map(renderTaskRow)}</ul>
+              ),
+            }}
+            onOpenMistakes={openMistakesWithFilter}
+            onOpenBriefing={() => setActiveView('briefing')}
+            onOpenHandout={() => setActiveView('handout')}
+            onOpenTasks={() => setActiveView('tasks')}
+            onOpenExams={() => setActiveView('exams')}
+            onOpenGrading={onOpenGrading}
+            onAddTask={onAddTask}
+            onAddTaskWithPreset={(preset) => {
+              if (onAddTaskWithPreset) onAddTaskWithPreset(preset)
+              else onAddTask()
+            }}
+          />
+        </div>
+      )}
+
+      {/* ==================== 演示模式总览 ==================== */}
+      {activeView === 'overview' && demo && (
         <div className={styles.viewStack}>
           {/* 核心 KPI 卡片（无排名档案自动隐藏空排名卡，换成考试走势速览） */}
           <section className={styles.kpiGrid} aria-label="核心学情指标">
@@ -804,21 +1026,7 @@ export function Dashboard({
             </div>
           </section>
 
-          {!demo && (
-            <SprintInsightsPanel
-              key={student.id}
-              studentId={student.id}
-              studentName={student.name}
-              busy={busy}
-              onOpenMistakes={openMistakesWithFilter}
-              onOpenBriefing={() => setActiveView('briefing')}
-              onOpenHandout={() => setActiveView('handout')}
-              onAddTaskWithPreset={(preset) => {
-                if (onAddTaskWithPreset) onAddTaskWithPreset(preset)
-                else onAddTask()
-              }}
-            />
-          )}
+          {/* 演示模式不渲染真实 SprintInsightsPanel */}
 
           {/* 无考试或全缺考时的清晰录入引导 */}
           {(!hasExams || allExamsAbsent) && (

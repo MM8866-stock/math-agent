@@ -1,60 +1,138 @@
-/* 样式职责：高三冲刺全口径洞察、失分双拆、易错点排行、动态抢分优先级榜与上海高考题位作战图样式。 */
+/* 样式职责：课前 10 分钟决策单三区布局（态势双栏、重点与备料双栏、闭环底栏）样式。 */
 
-.panel {
+.brief {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.zone1Grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1.06fr) minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.zone2Grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  align-items: stretch;
+}
+
+@media (max-width: 960px) {
+  .zone1Grid,
+  .zone2Grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.card {
   background: #ffffff;
   border: 1px solid #ebe5dc;
   border-radius: 18px;
-  padding: 20px;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  box-shadow: 0 1px 2px rgba(23, 37, 59, 0.04), 0 8px 24px -10px rgba(23, 37, 59, 0.07);
+  gap: 14px;
+  box-shadow: 0 1px 2px rgba(23, 37, 59, 0.04), 0 8px 24px -10px rgba(23, 37, 59, 0.06);
+  min-width: 0;
 }
 
-.header {
+.cardHead {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
 }
 
-.titleGroup {
+.titleStack {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
-.title {
+.cardTitle {
   margin: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
   font-size: 15px;
   font-weight: 800;
   color: #17253b;
 }
 
 .sourcePill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   color: #2f5d8a;
   background: #eef5fc;
   border: 1px solid #cfe1f4;
   border-radius: 999px;
-  padding: 3px 10px;
+  padding: 2px 9px;
+}
+
+.scoreLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  margin-top: 4px;
+}
+
+.bigScore {
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1.1;
+  color: #17253b;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+
+.scoreUnit {
+  font-size: 13px;
+  font-weight: 600;
+  color: #7b889b;
+}
+
+.scoreMeta {
+  font-size: 12px;
+  color: #4e5f77;
+}
+
+.deltaPill {
+  font-size: 12px;
+  font-weight: 600;
+  color: #14532d;
+  background: #edf9f3;
+  border: 1px solid #c8ebd8;
+  border-radius: 999px;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+
+.deltaPill strong {
+  color: #1e8e63;
+  font-weight: 800;
+}
+
+.embeddedChart {
+  min-width: 0;
+  margin: -6px -4px -4px;
+}
+
+.embeddedChart :global(section) {
+  border: none;
+  box-shadow: none;
+  padding: 6px 4px 0;
+  background: transparent;
 }
 
 .rangeGroup {
   display: inline-flex;
-  gap: 4px;
+  gap: 3px;
   background: #f5f1ea;
   padding: 3px;
-  border-radius: 10px;
+  border-radius: 9px;
 }
 
 .rangeBtn {
@@ -63,8 +141,8 @@
   color: #4e5f77;
   font-size: 12px;
   font-weight: 600;
-  padding: 5px 12px;
-  border-radius: 8px;
+  padding: 4px 10px;
+  border-radius: 7px;
   cursor: pointer;
 }
 
@@ -73,262 +151,258 @@
   color: #ffffff;
 }
 
-.notice,
-.error {
-  margin: 0;
-  font-size: 13px;
-  color: #4e5f77;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: #faf8f4;
-}
+/* ==================== 唯一题位诊断状态条 ==================== */
 
-.error {
-  color: #c94736;
-  background: #fdf0ee;
-  border: 1px solid #f6cdc6;
-}
-
-.headlineBanner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 16px;
-  padding: 13px 16px;
-  border-radius: 14px;
-  background: linear-gradient(90deg, #fff5ef 0%, #faf8f4 100%);
-  border: 1px solid #fad6c4;
-}
-
-.headlineText {
+.bandList {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  flex: 1 1 320px;
+  gap: 9px;
 }
 
-.headlineLine {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.5;
-  color: #17253b;
-}
-
-.headlineLine strong {
-  font-weight: 800;
-  color: #17253b;
-}
-
-.headlineActions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.topGrid {
+.bandRow {
   display: grid;
-  gap: 16px;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-}
-
-@media (max-width: 860px) {
-  .topGrid {
-    grid-template-columns: 1fr;
-  }
-}
-
-.subCard {
-  background: #faf8f4;
-  border: 1px solid #ebe5dc;
-  border-radius: 14px;
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
+  grid-template-columns: 76px minmax(60px, 1fr) auto 104px;
+  align-items: center;
   gap: 10px;
 }
 
-.subCardTitle {
-  margin: 0;
+.bandRowMuted {
+  opacity: 0.65;
+}
+
+.bandLabel,
+.bandLabelWide {
   font-size: 12.5px;
   font-weight: 700;
-  color: #4e5f77;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.bigMetric {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.bigValue {
-  font-size: 28px;
-  font-weight: 800;
   color: #17253b;
-  letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
-.metricMeta {
-  font-size: 12px;
-  color: #4e5f77;
+.bandLabelWide {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.splitRow {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.splitHead {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: #17253b;
-}
-
-.barTrack {
-  height: 8px;
+.bandTrack {
+  height: 9px;
   border-radius: 999px;
-  background: #e6dfd5;
+  background: #efeae2;
   overflow: hidden;
 }
 
-.barRecoverable {
+.bandFill {
   height: 100%;
   border-radius: 999px;
+}
+
+.barGood {
+  background: #1e8e63;
+}
+
+.barDanger {
+  background: #c94736;
+}
+
+.barWarn {
   background: #e46b3c;
 }
 
-.barCapability {
-  height: 100%;
+.barNeutral {
+  background: #5b7899;
+}
+
+.barMuted {
+  background: #9aa6b5;
+}
+
+.bandRate {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #17253b;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.inlineDelta {
+  display: inline-block;
+  margin-left: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #1e8e63;
+}
+
+.bandTag,
+.loopPill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
   border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.tagGood {
+  color: #1e8e63;
+  background: #edf9f3;
+}
+
+.tagDanger {
+  color: #c94736;
+  background: #fdf0ee;
+}
+
+.tagWarn {
+  color: #b26a12;
+  background: #fef7e7;
+}
+
+.tagNeutral {
+  color: #4e5f77;
+  background: #f3f5f8;
+}
+
+.tagMuted {
+  color: #6b7685;
+  background: #f3f4f6;
+}
+
+/* ==================== 失分性质双拆 ==================== */
+
+.splitBox {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px dashed #e6dfd5;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.splitLegend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: #4e5f77;
+}
+
+.splitLegend strong {
+  color: #17253b;
+}
+
+.legendDot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  margin-right: 5px;
+  vertical-align: 0;
+}
+
+.dotRecoverable {
+  background: #e46b3c;
+}
+
+.dotCapability {
   background: #2f5d8a;
 }
 
-.causeList {
+.stackedTrack {
+  display: flex;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #efeae2;
+}
+
+.stackedRec {
+  background: #e46b3c;
+}
+
+.stackedCap {
+  background: #2f5d8a;
+}
+
+.zone1Foot {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 2px;
-}
-
-.causeChip {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: #4e5f77;
-  background: #ffffff;
-  border: 1px solid #e2dbd0;
-  border-radius: 999px;
-  padding: 2px 9px;
-}
-
-.pitfallList {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.pitfallBtn {
-  width: 100%;
-  border: 1px solid #ebe5dc;
-  background: #ffffff;
-  border-radius: 10px;
-  padding: 8px 10px;
-  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  cursor: pointer;
-  text-align: left;
-  transition: border-color 0.15s ease, background 0.15s ease;
 }
 
-.pitfallBtn:hover {
-  border-color: #e46b3c;
-  background: #fff8f4;
-}
-
-.pitfallName {
-  font-size: 13px;
-  font-weight: 600;
-  color: #17253b;
-}
-
-.pitfallMeta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: #4e5f77;
-  flex-shrink: 0;
-}
-
-.recentBadge {
-  font-size: 11px;
-  font-weight: 700;
-  color: #c94736;
-  background: #fdf0ee;
-  border: 1px solid #f6cdc6;
-  border-radius: 999px;
-  padding: 1px 7px;
-}
-
-/* ==================== 动态抢分优先级榜 ==================== */
-
-.sectionBlock {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.sectionHeader {
+.footActions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
-.sectionTitle {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 800;
+.subtleBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid #ded6c9;
+  background: #faf8f4;
+  color: #4e5f77;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  align-self: flex-start;
+}
+
+.subtleBtn:hover:not(:disabled) {
+  background: #f3eee6;
   color: #17253b;
 }
+
+.subtleBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.textLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: none;
+  background: transparent;
+  padding: 3px 4px;
+  color: #e46b3c;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.textLink:hover {
+  color: #cf592b;
+  text-decoration: underline;
+}
+
+/* ==================== 第二区：突破点与备料 ==================== */
 
 .actionBar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-}
-
-.actionHint {
-  font-size: 12px;
-  color: #4e5f77;
+  gap: 7px;
 }
 
 .primaryAction,
 .secondaryAction {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
+  gap: 5px;
+  font-size: 12px;
   font-weight: 700;
-  padding: 6px 12px;
-  border-radius: 9px;
+  padding: 5px 11px;
+  border-radius: 8px;
   cursor: pointer;
 }
 
@@ -369,10 +443,10 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 9px 12px;
+  gap: 8px;
+  padding: 9px 11px;
   border: 1px solid #ebe5dc;
-  border-radius: 11px;
+  border-radius: 10px;
   background: #ffffff;
 }
 
@@ -384,14 +458,14 @@
 .topicLeft {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-width: 0;
-  flex: 1 1 240px;
+  flex: 1 1 200px;
 }
 
 .topicCheckbox {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   accent-color: #e46b3c;
   flex-shrink: 0;
 }
@@ -447,7 +521,7 @@
   border: none;
   background: none;
   padding: 0;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 700;
   color: #17253b;
   cursor: pointer;
@@ -467,10 +541,10 @@
 .topicRight {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   font-size: 12px;
   color: #4e5f77;
-  flex-wrap: wrap;
+  white-space: nowrap;
 }
 
 .lostBadge {
@@ -478,157 +552,157 @@
   color: #c94736;
 }
 
-.toggleMoreBtn {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: 1px solid #ded6c9;
-  background: #faf8f4;
-  color: #4e5f77;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 5px 12px;
-  border-radius: 8px;
-  cursor: pointer;
-}
-
-.toggleMoreBtn:hover {
-  background: #f5f1ea;
-  color: #17253b;
-}
-
-.matrixCollapse {
-  padding-top: 6px;
-}
-
-/* ==================== 上海高考题位作战图 ==================== */
-
-.slotSummaryBar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px 20px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: #faf8f4;
-  border: 1px solid #ebe5dc;
-  font-size: 12.5px;
-  color: #4e5f77;
-}
-
-.slotSummaryBar strong {
-  color: #17253b;
-  font-size: 14px;
-}
-
-.slotGrid {
-  display: grid;
-  gap: 10px;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-}
-
-.slotCard {
-  border: 1px solid #ebe5dc;
-  border-radius: 12px;
-  padding: 12px 14px;
-  background: #ffffff;
+.pitfallList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
 }
 
-.slotCardMuted {
-  background: #f8f7f5;
-  border-color: #e9e4dc;
-  opacity: 0.72;
-}
-
-.slotHead {
+.pitfallBtn {
+  width: 100%;
+  border: 1px solid #ebe5dc;
+  background: #faf8f4;
+  border-radius: 10px;
+  padding: 8px 11px;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.pitfallBtn:hover {
+  border-color: #e46b3c;
+  background: #fff8f4;
+}
+
+.pitfallName {
+  font-size: 13px;
+  font-weight: 600;
+  color: #17253b;
+}
+
+.pitfallMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #4e5f77;
+  flex-shrink: 0;
+}
+
+.recentBadge {
+  font-size: 11px;
+  font-weight: 700;
+  color: #c94736;
+  background: #fdf0ee;
+  border: 1px solid #f6cdc6;
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+
+.prepSection {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px dashed #e6dfd5;
+  display: flex;
+  flex-direction: column;
   gap: 8px;
 }
 
-.slotLabel {
-  font-size: 13px;
+.prepTitle {
+  margin: 0;
+  font-size: 12.5px;
   font-weight: 700;
-  color: #17253b;
+  color: #4e5f77;
 }
 
-.slotAdvice {
-  font-size: 11px;
+.prepGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+}
+
+.prepBtn,
+.prepBtnPrimary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 12.5px;
   font-weight: 700;
-  padding: 2px 7px;
-  border-radius: 999px;
+  cursor: pointer;
   white-space: nowrap;
 }
 
-.adviceBase {
-  color: #c94736;
-  background: #fdf0ee;
+.prepBtnPrimary {
+  border: 1px solid #d96032;
+  background: #e46b3c;
+  color: #ffffff;
 }
 
-.adviceSprint {
-  color: #b26a12;
-  background: #fef7e7;
+.prepBtnPrimary:hover {
+  background: #cf592b;
 }
 
-.adviceStretch {
-  color: #5b6b82;
-  background: #f3f5f8;
-}
-
-.slotScoreLine {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12.5px;
-  color: #4e5f77;
-}
-
-.slotRate {
-  font-size: 18px;
-  font-weight: 800;
+.prepBtn {
+  border: 1px solid #ded6c9;
+  background: #ffffff;
   color: #17253b;
 }
 
-.slotMetaLine {
+.prepBtn:hover {
+  border-color: #e46b3c;
+  background: #fff8f4;
+  color: #cf592b;
+}
+
+/* ==================== 第三区：上次教学闭环 ==================== */
+
+.loopHead {
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.pillRow {
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
-  font-size: 11.5px;
-  color: #7b889b;
 }
 
-.mutedEmpty {
+.mutedText {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 12px;
   color: #7b889b;
 }
 
-.deltaUp,
-.deltaDown,
-.deltaFlat {
-  font-size: 11.5px;
-  font-weight: 700;
-  padding: 2px 7px;
-  border-radius: 999px;
+.notice,
+.error {
+  margin: 0;
+  font-size: 13px;
+  color: #4e5f77;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #faf8f4;
 }
 
-.deltaUp {
-  color: #1e8e63;
-  background: #edf9f3;
-}
-
-.deltaDown {
+.error {
   color: #c94736;
   background: #fdf0ee;
+  border: 1px solid #f6cdc6;
 }
 
-.deltaFlat {
-  color: #5b6b82;
-  background: #f3f5f8;
+.footnote {
+  margin: 0;
+  font-size: 12px;
+  color: #7b889b;
+  padding: 0 4px;
 }
