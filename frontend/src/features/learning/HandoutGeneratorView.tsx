@@ -23,6 +23,9 @@ import styles from './HandoutGeneratorView.module.css'
 export interface HandoutGeneratorViewProps {
   studentId: string
   studentName: string
+  initialBands?: HandoutBand[]
+  initialDays?: number
+  presetReason?: string
   onBack: () => void
 }
 
@@ -55,11 +58,16 @@ function renderFigures(item: HandoutQuestionItem) {
 export function HandoutGeneratorView({
   studentId,
   studentName,
+  initialBands,
+  initialDays,
+  presetReason,
   onBack,
 }: HandoutGeneratorViewProps) {
   const [title, setTitle] = useState(`${studentName} · 高三数学专项提分讲义`)
-  const [days, setDays] = useState<number>(7)
-  const [selectedBands, setSelectedBands] = useState<HandoutBand[]>(['fill_9_12', 'subj_20_early'])
+  const [days, setDays] = useState<number>(initialDays ?? 7)
+  const [selectedBands, setSelectedBands] = useState<HandoutBand[]>(
+    initialBands && initialBands.length > 0 ? initialBands : ['fill_9_12', 'subj_20_early'],
+  )
   const [truncateThird, setTruncateThird] = useState(true)
   const [excludeDone, setExcludeDone] = useState(true)
   const [shanghaiOnly, setShanghaiOnly] = useState(true)
@@ -146,6 +154,12 @@ export function HandoutGeneratorView({
             <ArrowLeft size={14} aria-hidden />返回学情总览
           </button>
         </div>
+
+        {presetReason && (
+          <p className={styles.subtitle} style={{ margin: '0 0 10px', color: '#1e8e63', fontWeight: 600 }}>
+            {presetReason}
+          </p>
+        )}
 
         <div className={styles.bandGrid} role="group" aria-label="选择目标题段">
           {BAND_OPTIONS.map(([band, label]) => {

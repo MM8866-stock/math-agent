@@ -176,13 +176,13 @@ export function MistakeBookView({
   }
 
   function smartPickTopSix() {
-    const candidates = items
+    const candidates = filtered
       .filter((item) => item.mastery_status !== 'mastered')
       .sort((a, b) => Number(b.stubborn) - Number(a.stubborn) || b.days_open - a.days_open)
       .slice(0, 6)
     setSelectedKeys(candidates.map(mistakeKey))
-    if (candidates.length === 0) toast.info('当前没有未攻克的错题')
-    else toast.success(`已自动勾选 ${candidates.length} 道优先重做错题`)
+    if (candidates.length === 0) toast.info('当前筛选下没有未攻克的错题')
+    else toast.success(`已从当前筛选中勾选 ${candidates.length} 道优先重做错题`)
   }
 
   async function updateMastery(item: MistakeItem, nextStatus: MasteryStatus) {

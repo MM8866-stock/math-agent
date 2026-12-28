@@ -424,6 +424,8 @@ export interface ArchiveIndexRow {
   page_count: number
   has_photos: boolean
   page_roles?: string[] | null
+  status?: string
+  published?: boolean
 }
 
 export interface ReviewPlanRow {

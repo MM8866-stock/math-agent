@@ -6,6 +6,63 @@
   gap: 16px;
 }
 
+.pendingBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 11px 16px;
+  border-radius: 13px;
+  background: #fef7e7;
+  border: 1px solid #f5dfae;
+  color: #6b4106;
+  font-size: 13px;
+}
+
+.pendingInfo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.pendingIcon {
+  color: #b26a12;
+  flex-shrink: 0;
+}
+
+.pendingChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #f0d394;
+  color: #7c4a08;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pendingBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid #d9821f;
+  background: #b26a12;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pendingBtn:hover {
+  background: #96570c;
+}
+
 .zone1Grid {
   display: grid;
   gap: 16px;
@@ -698,6 +755,76 @@
   color: #c94736;
   background: #fdf0ee;
   border: 1px solid #f6cdc6;
+}
+
+.planBox {
+  border: 1px solid #cfe1f4;
+  background: #f5f9fe;
+  border-radius: 12px;
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.planHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.planTitle {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #1e4268;
+}
+
+.planList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.planRow {
+  display: grid;
+  grid-template-columns: 76px minmax(140px, 1.2fr) minmax(140px, 1fr);
+  gap: 6px 12px;
+  align-items: baseline;
+  font-size: 12.5px;
+  color: #17253b;
+  padding-top: 5px;
+  border-top: 1px dashed #d5e4f3;
+}
+
+.planRow:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+@media (max-width: 720px) {
+  .planRow {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}
+
+.planPeriod {
+  font-weight: 800;
+  color: #2f5d8a;
+  white-space: nowrap;
+}
+
+.planTasks {
+  color: #17253b;
+}
+
+.planTarget {
+  color: #1e8e63;
+  font-weight: 600;
 }
 
 .footnote {

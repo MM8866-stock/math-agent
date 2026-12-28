@@ -456,10 +456,56 @@ describe('高三冲刺一对一学情闭环', () => {
       archive_index: [],
       review_plan: [],
     }
+    // 课前总览默认展示 5 个主入口、待处理原卷提醒条、两周复测过关表，以及短板题段直达讲义
+    const enrichedInsights: SprintInsights = {
+      ...matrixInsights,
+      exam_matrix: {
+        ...matrixInsights.exam_matrix!,
+        band_matrix: [
+          ...matrixInsights.exam_matrix!.band_matrix,
+          {
+            band: 'subj_20', label: '解答 20', standard_full: 18,
+            per_exam: [
+              { run_id: 'r1', exam_name: '综合练习一', score: 2, full: 18, rate: 11.1 },
+              { run_id: 'r2', exam_name: '杨浦区调研', score: 6, full: 18, rate: 33.3 },
+            ],
+            total_score: 8, total_full: 36, aggregate_rate: 22.2, highlight: 'cliff',
+          },
+          {
+            band: 'subj_21', label: '解答 21', standard_full: 18,
+            per_exam: [
+              { run_id: 'r1', exam_name: '综合练习一', score: 1, full: 18, rate: 5.6 },
+              { run_id: 'r2', exam_name: '杨浦区调研', score: 3.5, full: 18, rate: 19.4 },
+            ],
+            total_score: 4.5, total_full: 36, aggregate_rate: 12.5, highlight: 'cliff',
+          },
+        ],
+      },
+      archive_index: [
+        {
+          run_id: 'p1', date: '2026-11-10', title: '期中质量检测', kind_label: '阶段测试',
+          completeness: 'partial_reference', date_estimated: false, page_count: 2, has_photos: true,
+          status: 'submitted', published: false,
+        },
+        {
+          run_id: 'p2', date: '2026-12-24', title: '未命名作业', kind_label: '作业/练习',
+          completeness: 'complete', date_estimated: false, page_count: 4, has_photos: true,
+          status: 'ready', published: false,
+        },
+        {
+          run_id: 'p3', date: '2026-10-10', title: '第一次质量检测', kind_label: '阶段测试',
+          completeness: 'partial_reference', date_estimated: true, page_count: 3, has_photos: true,
+          status: 'ready', published: true,
+        },
+      ],
+      review_plan: [
+        { period: '第 1–4 天', tasks: '重做填空 9、10', target: '换数字 4 题对 3 题' },
+      ],
+    }
     server.use(
       http.get(studentsUrl, () => HttpResponse.json([student])),
       http.get(`${studentsUrl}/s1`, () => HttpResponse.json(singleSubjectProfile)),
-      http.get(`${studentsUrl}/s1/sprint-insights`, () => HttpResponse.json(matrixInsights)),
+      http.get(`${studentsUrl}/s1/sprint-insights`, () => HttpResponse.json(enrichedInsights)),
     )
 
     render(<LearningPage />)
@@ -471,16 +517,57 @@ describe('高三冲刺一对一学情闭环', () => {
 
     const panel = await screen.findByRole('region', { name: '高三冲刺全口径分析' })
     expect(await within(panel).findByText('总分走势与目标')).toBeVisible()
+    // 待处理原卷提醒条：包含 submitted 与未发布 ready，不误报已发布的参考卷
+    const pendingBar = within(panel).getByRole('region', { name: '待处理原卷提醒' })
+    expect(pendingBar).toHaveTextContent('期中质量检测（待批改）')
+    expect(pendingBar).toHaveTextContent('未命名作业（待核对）')
+    expect(pendingBar).not.toHaveTextContent('第一次质量检测')
+    // 两周复测过关表直接在第三区呈现
+    expect(within(panel).getByLabelText('两周复测过关标准')).toHaveTextContent('换数字 4 题对 3 题')
     expect(within(panel).getByText('题位诊断与失分结构')).toBeVisible()
     expect(within(panel).getByText('断崖 · 优先抢分')).toBeVisible()
-    expect(within(panel).getByText('上次教学闭环')).toBeVisible()
+    expect(within(panel).getByText('上次教学闭环与复测验收')).toBeVisible()
     // 历次 6 题段明细默认折叠，可原地展开
     expect(within(panel).queryByText('上海高三 6 题段历次得分矩阵')).toBeNull()
     fireEvent.click(within(panel).getByRole('button', { name: /展开历次 6 题段明细/ }))
     expect(within(panel).getByText('上海高三 6 题段历次得分矩阵')).toBeVisible()
 
-    // 课前快捷备料按钮可直接跳转专项提分讲义
-    fireEvent.click(within(panel).getByRole('button', { name: /生成专项提分讲义/ }))
+    // 课前快捷备料按钮携带 3 个断崖题段直达专项讲义并自动预选
+    fireEvent.click(within(panel).getByRole('button', { name: /按当前短板生成专项讲义/ }))
     expect(await screen.findByRole('heading', { name: '上海高三题位多日专项提分讲义' })).toBeVisible()
+    expect(screen.getByRole('button', { name: '填空 9–12' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: '解答 20（前两问）' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: '解答 21（前两问）' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('错题本智能选前 6 道严格限定在当前筛选范围内', async () => {
+    const secondMistake: MistakeItem = {
+      ...mistakesFixture[0],
+      work_id: 'w2',
+      index: 2,
+      number: '12',
+      stem: '数列求通项',
+      pitfalls: ['数列首项未验证'],
+      topics: [{ id: 'hs.seq.term', name: '数列通项' }],
+      stubborn: true,
+      days_open: 20,
+    }
+    server.use(
+      http.get(studentsUrl, () => HttpResponse.json([student])),
+      http.get(`${studentsUrl}/s1`, () => HttpResponse.json(emptyProfile)),
+      http.get(`${studentsUrl}/s1/sprint-insights`, () => HttpResponse.json(insightsFixture)),
+      http.get(`${studentsUrl}/s1/mistakes`, () => HttpResponse.json([mistakesFixture[0], secondMistake])),
+    )
+
+    render(<LearningPage />)
+    const panel = await screen.findByRole('region', { name: '高三冲刺全口径分析' })
+    fireEvent.click(await within(panel).findByRole('button', { name: /忽略定义域/ }))
+    expect(await screen.findByRole('heading', { name: '错题本与 A4 重做巩固卷' })).toBeVisible()
+
+    fireEvent.click(screen.getByRole('button', { name: /智能选中前 6 道/ }))
+    expect(screen.getByLabelText('勾选第 6 题加入重做卷')).toBeChecked()
+    // 筛选外的第 12 题不能被误选
+    expect(screen.queryByLabelText('勾选第 12 题加入重做卷')).toBeNull()
+    expect(screen.getByText(/已选 1 题/)).toBeVisible()
   })
 })

@@ -211,7 +211,9 @@ it('批改报告等逐题明细加载后才可打印，切换考试不保留上�
     }),
   )
   render(<LearningPage />)
-  fireEvent.click(await screen.findByRole('button', { name: '生成考试报告' }))
+  const navigation = await screen.findByRole('navigation', { name: '学情分析模块导航' })
+  fireEvent.click(within(navigation).getByRole('button', { name: /^复盘报告/ }))
+  fireEvent.click(await screen.findByRole('tab', { name: '单场考试报告' }))
   expect(await screen.findByText('本次诊断')).toBeVisible()
   expect(button('打印 / 保存 PDF')).toBeEnabled()
   fireEvent.change(screen.getByLabelText('选择要生成报告的考试'), { target: { value: second.id } })

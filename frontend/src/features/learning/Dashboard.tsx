@@ -29,8 +29,9 @@ import Link from 'next/link'
 import { useMemo, useState } from 'react'
 
 import type { Exam, Profile, Task, TaskInput } from '@/lib/api/learning'
+import type { SummaryRange } from '@/lib/api/learningGrading'
 
-import { examTotal, scoreRate, summarize, trend } from './analysis'
+import { examTotal, localDate, scoreRate, summarize, trend } from './analysis'
 import styles from './Dashboard.module.css'
 import { ExamReportView } from './ExamReportView'
 import {
@@ -46,7 +47,7 @@ import { MistakeBookView, type MistakeBookFilterPreset } from './MistakeBookView
 import { HandoutGeneratorView } from './HandoutGeneratorView'
 import { PreExamCheatSheetView } from './PreExamCheatSheetView'
 import { RankTrendChart, type RankScope } from './RankTrendChart'
-import { SprintInsightsPanel } from './SprintInsightsPanel'
+import { SprintInsightsPanel, type HandoutPreset } from './SprintInsightsPanel'
 import { StageBriefingView } from './StageBriefingView'
 import { SubjectBarChart } from './SubjectBarChart'
 import { TrendChart } from './TrendChart'
@@ -54,6 +55,7 @@ import { TrendChart } from './TrendChart'
 export interface DashboardProps {
   profile: Profile
   demo: boolean
+  pendingWorksCount?: number
   onOpenGrading?: () => void
   initialView?: DashboardView
   initialReportExamId?: string
@@ -86,6 +88,7 @@ const VIEW_META: Record<DashboardView, { eyebrow: string; label: string }> = {
 export function Dashboard({
   profile,
   demo,
+  pendingWorksCount = 0,
   onOpenGrading,
   initialView,
   initialReportExamId,
@@ -117,6 +120,11 @@ export function Dashboard({
   const [mistakeFilterPreset, setMistakeFilterPreset] = useState<{
     nonce: number
     filter?: MistakeBookFilterPreset
+  }>({ nonce: 0 })
+  const [overviewRange, setOverviewRange] = useState<SummaryRange>('90d')
+  const [handoutPreset, setHandoutPreset] = useState<{
+    nonce: number
+    preset?: HandoutPreset
   }>({ nonce: 0 })
 
   const mutationsDisabled = demo || busy
@@ -164,6 +172,15 @@ export function Dashboard({
     if (!effectiveCategory) return []
     return trend(summary.exams, effectiveSubject, effectiveCategory)
   }, [summary.exams, effectiveSubject, effectiveCategory])
+
+  // 课前总览的走势图与右侧题位诊断共享同一时间范围
+  const overviewTrendPoints = useMemo(() => {
+    if (overviewRange === 'all') return activeTrendPoints
+    const cutoff = new Date()
+    cutoff.setDate(cutoff.getDate() - (overviewRange === '30d' ? 30 : 90))
+    const cutoffStr = localDate(cutoff)
+    return activeTrendPoints.filter((pt) => pt.exam.exam_date > cutoffStr)
+  }, [activeTrendPoints, overviewRange])
 
   // 排名维度默认优先展示有数据的维度
   const effectiveRankScope: RankScope = useMemo(() => {
@@ -290,6 +307,11 @@ export function Dashboard({
   const openMistakesWithFilter = (filter: MistakeBookFilterPreset) => {
     setMistakeFilterPreset((prev) => ({ nonce: prev.nonce + 1, filter }))
     setActiveView('mistakes')
+  }
+
+  const openHandoutWithPreset = (preset?: HandoutPreset) => {
+    setHandoutPreset((prev) => ({ nonce: prev.nonce + 1, preset }))
+    setActiveView('handout')
   }
 
   // 学生档案摘要元信息
@@ -441,29 +463,11 @@ export function Dashboard({
             这里是 <span className={styles.heroStudentName}>{student.name}</span> 的成长档案
           </h1>
           <p className={styles.heroSubtitle}>
-            {summary.latest ? (
-              <>
-                最近一次有效考试：<strong>{summary.latest.name}</strong>（
-                {formatDateCN(summary.latest.exam_date)} · {summary.latest.category}）
-                {summary.latest.paper_id && (
-                  <>
-                    {' · '}
-                    <Link
-                      href={`/papers/${encodeURIComponent(summary.latest.paper_id)}`}
-                      className={styles.inlinePaperLink}
-                    >
-                      {summary.latest.paper_title || '查看关联试卷'}
-                      <ExternalLink size={12} aria-hidden="true" />
-                    </Link>
-                  </>
-                )}
-              </>
-            ) : allExamsAbsent ? (
-              <>已录入 {summary.exams.length} 场考试，目前均暂无有效出分成绩</>
-            ) : (
-              <>尚未录入考试成绩，录入后自动生成趋势图、分科对比与成长报告</>
-            )}
-            {studentMetaParts.length > 0 && ` · ${studentMetaParts.join(' · ')}`}
+            {studentMetaParts.length > 0
+              ? studentMetaParts.join(' · ')
+              : !hasExams
+                ? '录入首场考试或导入答卷后，系统自动生成课前总览与专项讲义'
+                : '查看学情态势、布置练习与阶段复盘'}
           </p>
         </div>
 
@@ -486,30 +490,25 @@ export function Dashboard({
               title={
                 demo
                   ? '演示档案不可写，点击查看说明并新建真实学生档案'
-                  : '上传私有答卷或关联标准卷进行自动批改与逐题诊断'
+                  : '上传私有答卷、批改学生上传或关联标准卷核分'
               }
             >
               <UploadCloud size={15} aria-hidden="true" />
               导入答卷
+              {!demo && pendingWorksCount > 0 && (
+                <span className={styles.heroBadge}>{pendingWorksCount} 待批</span>
+              )}
             </button>
           )}
           <button
             type="button"
-            className={styles.secondaryButton}
+            className={onOpenGrading && !demo ? styles.secondaryButton : styles.primaryButton}
             onClick={onAddExam}
             disabled={mutationsDisabled}
             title={disabledReason ?? '录入新的考试与各科成绩'}
           >
             <Pencil size={15} aria-hidden="true" />
             录入成绩
-          </button>
-          <button
-            type="button"
-            className={onOpenGrading && !demo ? styles.secondaryButton : styles.primaryButton}
-            onClick={() => openReportForExam()}
-          >
-            <FileText size={15} aria-hidden="true" />
-            生成考试报告
           </button>
         </div>
       </header>
@@ -727,6 +726,8 @@ export function Dashboard({
             studentId={student.id}
             studentName={student.name}
             busy={busy}
+            range={overviewRange}
+            onRangeChange={setOverviewRange}
             latestSummary={{
               score: latestTotal?.score ?? null,
               full: latestTotal?.full ?? 150,
@@ -741,7 +742,7 @@ export function Dashboard({
             trendChart={
               hasExams ? (
                 <TrendChart
-                  points={activeTrendPoints}
+                  points={overviewTrendPoints}
                   subjectLabel={effectiveSubject || '总分'}
                   category={effectiveCategory}
                   targetRate={student.target_rate}
@@ -765,7 +766,7 @@ export function Dashboard({
             }}
             onOpenMistakes={openMistakesWithFilter}
             onOpenBriefing={() => setActiveView('briefing')}
-            onOpenHandout={() => setActiveView('handout')}
+            onOpenHandout={openHandoutWithPreset}
             onOpenTasks={() => setActiveView('tasks')}
             onOpenExams={() => setActiveView('exams')}
             onOpenGrading={onOpenGrading}
@@ -2128,9 +2129,12 @@ export function Dashboard({
           </section>
         ) : (
           <HandoutGeneratorView
-            key={student.id}
+            key={`${student.id}:${handoutPreset.nonce}`}
             studentId={student.id}
             studentName={student.name}
+            initialBands={handoutPreset.preset?.bands}
+            initialDays={handoutPreset.preset?.days}
+            presetReason={handoutPreset.preset?.reason}
             onBack={() => setActiveView('overview')}
           />
         )

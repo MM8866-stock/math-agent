@@ -3,6 +3,7 @@
 'use client'
 
 import {
+  AlertCircle,
   ArrowRight,
   BookOpen,
   CheckSquare,
@@ -12,7 +13,6 @@ import {
   FileText,
   Plus,
   Sparkles,
-  UploadCloud,
 } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { useEffect, useState, type ReactNode } from 'react'
@@ -20,7 +20,9 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { TaskInput } from '@/lib/api/learning'
 import {
   getSprintInsights,
+  type BandKey,
   type BandMatrixRow,
+  type HandoutBand,
   type SlotTier,
   type SprintInsights,
   type SummaryRange,
@@ -54,10 +56,18 @@ export interface TaskLoopBrief {
   content: ReactNode
 }
 
+export interface HandoutPreset {
+  bands: HandoutBand[]
+  days?: number
+  reason?: string
+}
+
 export interface SprintInsightsPanelProps {
   studentId: string
   studentName: string
   busy: boolean
+  range?: SummaryRange
+  onRangeChange?: (next: SummaryRange) => void
   latestSummary?: LatestExamBrief
   trendChart?: ReactNode
   taskLoop?: TaskLoopBrief
@@ -66,7 +76,7 @@ export interface SprintInsightsPanelProps {
   onAddTask?: () => void
   onOpenTasks?: () => void
   onOpenBriefing?: () => void
-  onOpenHandout?: () => void
+  onOpenHandout?: (preset?: HandoutPreset) => void
   onOpenGrading?: () => void
   onOpenExams?: () => void
 }
@@ -118,10 +128,36 @@ function signedNum(value: number): string {
   return value > 0 ? `+${formatNum(value)}` : formatNum(value)
 }
 
+const BAND_TO_HANDOUT: Record<BandKey, HandoutBand> = {
+  fill_1_8: 'fill_1_8',
+  fill_9_12: 'fill_9_12',
+  choice_13_16: 'choice_13_16',
+  subj_17_19: 'subj_17_19',
+  subj_20: 'subj_20_early',
+  subj_21: 'subj_21_early',
+}
+
+const HANDOUT_BAND_LABEL: Record<HandoutBand, string> = {
+  fill_1_8: '填空 1–8',
+  fill_9_12: '填空 9–12',
+  choice_13_16: '选择 13–16',
+  subj_17_19: '解答 17–19',
+  subj_20_early: '解答 20（前两问）',
+  subj_21_early: '解答 21（前两问）',
+}
+
+const RANGE_LABEL: Record<SummaryRange, string> = {
+  '30d': '近 30 天',
+  '90d': '近 90 天',
+  all: '全部周期',
+}
+
 export function SprintInsightsPanel({
   studentId,
   studentName,
   busy,
+  range: controlledRange,
+  onRangeChange,
   latestSummary,
   trendChart,
   taskLoop,
@@ -135,7 +171,12 @@ export function SprintInsightsPanel({
   onOpenExams,
 }: SprintInsightsPanelProps) {
   const router = useRouter()
-  const [range, setRange] = useState<SummaryRange>('90d')
+  const [internalRange, setInternalRange] = useState<SummaryRange>('90d')
+  const range = controlledRange ?? internalRange
+  const changeRange = (next: SummaryRange) => {
+    if (onRangeChange) onRangeChange(next)
+    else setInternalRange(next)
+  }
   const [state, setState] = useState<{ range?: SummaryRange; data?: SprintInsights; error?: string }>({})
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [showAllTopics, setShowAllTopics] = useState(false)
@@ -226,9 +267,49 @@ export function SprintInsightsPanel({
     : []
 
   const mistakeTotals = data?.mistake_totals ?? { todo: 0, corrected: 0, mastered: 0 }
+  const pendingArchives = (data?.archive_index ?? []).filter(
+    (row) => row.status === 'submitted' || (row.status === 'ready' && !row.published),
+  )
+  const reviewPlan = data?.review_plan ?? []
+
+  const cliffBands = bandRows.filter((row) => row.highlight === 'cliff')
+  const recommendedBands: HandoutBand[] = cliffBands.length > 0
+    ? cliffBands.map((row) => BAND_TO_HANDOUT[row.band])
+    : bandRows.length > 0
+      ? [...bandRows]
+          .sort((a, b) => a.aggregate_rate - b.aggregate_rate)
+          .slice(0, 2)
+          .map((row) => BAND_TO_HANDOUT[row.band])
+      : ['fill_9_12', 'subj_20_early']
+  const recommendedBandLabels = recommendedBands.map((band) => HANDOUT_BAND_LABEL[band])
+  const recommendedDays = reviewPlan.length >= 4 ? 14 : 7
 
   return (
     <section className={styles.brief} aria-label="高三冲刺全口径分析">
+      {/* ==================== 待处理原卷提醒条 ==================== */}
+      {pendingArchives.length > 0 && (
+        <div className={styles.pendingBanner} role="region" aria-label="待处理原卷提醒">
+          <div className={styles.pendingInfo}>
+            <AlertCircle size={16} aria-hidden className={styles.pendingIcon} />
+            <span>
+              有 <strong>{pendingArchives.length}</strong> 份原卷待处理：
+              {pendingArchives.slice(0, 3).map((row) => (
+                <span key={row.run_id} className={styles.pendingChip}>
+                  {row.title}（{row.status === 'submitted' ? '待批改' : '待核对'}）
+                </span>
+              ))}
+              {pendingArchives.length > 3 && ` 等 ${pendingArchives.length} 份`}
+            </span>
+          </div>
+          {onOpenGrading && (
+            <button type="button" className={styles.pendingBtn} onClick={onOpenGrading}>
+              立即处理
+              <ArrowRight size={13} aria-hidden />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* ==================== 第一区：态势一眼看清 ==================== */}
       <div className={styles.zone1Grid}>
         {/* 左卡：总分走势与目标 */}
@@ -241,8 +322,7 @@ export function SprintInsightsPanel({
                   <span className={styles.bigScore}>{formatNum(latestSummary.score)}</span>
                   <span className={styles.scoreUnit}>/ {formatNum(latestSummary.full)} 分</span>
                   <span className={styles.scoreMeta}>
-                    目标 {formatNum(latestSummary.targetRate)}%
-                    {latestSummary.bestScore !== null ? ` · 最高 ${formatNum(latestSummary.bestScore)} 分` : ''}
+                    目标 {formatNum(latestSummary.targetRate)}% · {RANGE_LABEL[range]}
                   </span>
                 </div>
               ) : (
@@ -255,7 +335,8 @@ export function SprintInsightsPanel({
             </div>
             {deltaSummary ? (
               <span className={styles.deltaPill}>
-                较首次 <strong>{signedNum(deltaSummary.total_delta)}</strong> 分
+                本周期完整卷 · 较首场 {deltaSummary.first_name}{' '}
+                <strong>{signedNum(deltaSummary.total_delta)}</strong> 分
                 （客观 {signedNum(deltaSummary.objective_delta)} / 解答 {signedNum(deltaSummary.subjective_delta)}）
               </span>
             ) : onOpenExams ? (
@@ -290,7 +371,7 @@ export function SprintInsightsPanel({
                   key={value}
                   type="button"
                   aria-pressed={range === value}
-                  onClick={() => setRange(value)}
+                  onClick={() => changeRange(value)}
                   className={`${styles.rangeBtn} ${range === value ? styles.rangeBtnActive : ''}`}
                 >
                   {label}
@@ -547,44 +628,49 @@ export function SprintInsightsPanel({
 
             <div className={styles.prepSection}>
               <h3 className={styles.prepTitle}>课前快捷备料</h3>
+              <p className={styles.mutedText}>
+                讲义将自动预选：{recommendedBandLabels.join('、')}（{recommendedDays} 天）
+              </p>
               <div className={styles.prepGrid}>
                 {onOpenHandout && (
-                  <button type="button" className={styles.prepBtnPrimary} onClick={onOpenHandout}>
+                  <button
+                    type="button"
+                    className={styles.prepBtnPrimary}
+                    onClick={() => onOpenHandout({
+                      bands: recommendedBands,
+                      days: recommendedDays,
+                      reason: `已按课前诊断自动预选：${recommendedBandLabels.join('、')}`,
+                    })}
+                  >
                     <FilePlus2 size={14} aria-hidden />
-                    生成专项提分讲义
+                    按当前短板生成专项讲义
                   </button>
                 )}
                 <button type="button" className={styles.prepBtn} onClick={() => onOpenMistakes({})}>
                   <BookOpen size={14} aria-hidden />
                   去错题本出重做卷
                 </button>
-                {onOpenGrading && (
-                  <button type="button" className={styles.prepBtn} onClick={onOpenGrading}>
-                    <UploadCloud size={14} aria-hidden />
-                    导入 / 归档新试卷
-                  </button>
-                )}
               </div>
             </div>
           </article>
         </div>
       )}
 
-      {/* ==================== 第三区：上次教学闭环检查 ==================== */}
+      {/* ==================== 第三区：上次教学闭环与复测验收 ==================== */}
       {taskLoop && (
         <article className={styles.card}>
           <div className={styles.cardHead}>
             <div className={styles.loopHead}>
-              <h2 className={styles.cardTitle}>上次教学闭环</h2>
+              <h2 className={styles.cardTitle}>上次教学闭环与复测验收</h2>
               <div className={styles.pillRow}>
                 <span className={`${styles.loopPill} ${mistakeTotals.todo > 0 ? styles.tagDanger : styles.tagNeutral}`}>
-                  待重做错题 {mistakeTotals.todo}
+                  累计待重做 {mistakeTotals.todo}
                 </span>
                 <span className={`${styles.loopPill} ${mistakeTotals.corrected > 0 ? styles.tagWarn : styles.tagNeutral}`}>
-                  待复验 {mistakeTotals.corrected}
+                  累计待复验 {mistakeTotals.corrected}
                 </span>
                 <span className={`${styles.loopPill} ${styles.tagGood}`}>
-                  已攻克 {mistakeTotals.mastered}
+                  累计已攻克 {mistakeTotals.mastered}
                 </span>
                 <span className={`${styles.loopPill} ${taskLoop.overdueCount > 0 ? styles.tagDanger : styles.tagNeutral}`}>
                   逾期任务 {taskLoop.overdueCount}
@@ -613,6 +699,29 @@ export function SprintInsightsPanel({
               )}
             </div>
           </div>
+
+          {reviewPlan.length > 0 && (
+            <div className={styles.planBox} aria-label="两周复测过关标准">
+              <div className={styles.planHead}>
+                <span className={styles.planTitle}>两周复测过关标准</span>
+                {onOpenBriefing && (
+                  <button type="button" className={styles.textLink} onClick={onOpenBriefing}>
+                    去编辑复测表
+                    <ArrowRight size={12} aria-hidden />
+                  </button>
+                )}
+              </div>
+              <ul className={styles.planList}>
+                {reviewPlan.map((row, idx) => (
+                  <li key={`${row.period}-${idx}`} className={styles.planRow}>
+                    <span className={styles.planPeriod}>{row.period}</span>
+                    <span className={styles.planTasks}>{row.tasks}</span>
+                    <span className={styles.planTarget}>过关：{row.target}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {taskLoop.content}
         </article>

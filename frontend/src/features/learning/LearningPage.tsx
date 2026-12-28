@@ -1,7 +1,7 @@
 'use client'
 
 import { isAxiosError } from 'axios'
-import { ChevronDown, GraduationCap, Inbox, Pencil, Plus, RefreshCw } from 'lucide-react'
+import { ChevronDown, GraduationCap, Pencil, Plus, RefreshCw } from 'lucide-react'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
@@ -229,16 +229,15 @@ function LearningPageInner() {
     setDashboardTarget((prev) => ({ nonce: prev.nonce + 1, view: 'report', examId }))
   }
 
-  function handleConfirmedGrading(confirmedRun: GradingRun, originStudentId: string) {
+  function handleConfirmedGrading(_confirmedRun: GradingRun, originStudentId: string) {
     if (originStudentId !== activeStudentIdRef.current) return
-    toast.success('已确认批改并写入正式学情成绩')
+    toast.success('已确认批改并写入正式学情成绩，课前总览已更新')
     setGradingDirty(false)
     setGradingBusy(false)
     setMode('dashboard')
     setDashboardTarget((prev) => ({
       nonce: prev.nonce + 1,
-      view: 'report',
-      examId: confirmedRun.exam_id ?? undefined,
+      view: 'overview',
     }))
     refresh(originStudentId)
   }
@@ -272,11 +271,6 @@ function LearningPageInner() {
               <Pencil size={14} aria-hidden />编辑档案
             </button>
             <StudentAccessButton student={student} disabled={busy} onChanged={() => refresh(student.id)} />
-            {waiting > 0 && mode === 'dashboard' && (
-              <button type="button" className={styles.primary} disabled={busy} onClick={() => setMode('grading')}>
-                <Inbox size={14} aria-hidden />批改学生上传（{waiting}）
-              </button>
-            )}
           </>}
           <button type="button" className={demo ? styles.primary : undefined}
             disabled={busy} onClick={() => open({ kind: 'student' })}>
@@ -311,6 +305,7 @@ function LearningPageInner() {
                 profile={profile}
                 demo={demo}
                 busy={busy}
+                pendingWorksCount={waiting}
                 initialView={dashboardTarget.view}
                 initialReportExamId={dashboardTarget.examId}
                 onOpenGrading={() => setMode('grading')}
