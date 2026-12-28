@@ -1349,8 +1349,19 @@ def _inflections():
 
 
 @cache
+def audited_spelling_errors() -> dict[str, dict[str, str]]:
+    """审计确认的原卷错拼：错拼原形 → 订正写法与判断依据。题面原文保持不变。"""
+    path = Path(__file__).resolve().parents[2] / "data/english/spelling_errors.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {
+        lemma: {**entry, "source": data["source"]}
+        for lemma, entry in data["entries"].items()
+    }
+
+
+@cache
 def _attested_lemmas() -> frozenset[str]:
-    """spaCy 内置 WordNet 词表与复判表里确实存在的原形。"""
+    """spaCy 内置 WordNet 词表与复判表里确实存在的原形，不含审计确认的错拼。"""
     index = _get_nlp().get_pipe("lemmatizer").lookups.get_table("lemma_index")
     data_dir = Path(__file__).resolve().parents[2] / "data/english"
     with gzip.open(data_dir / "reviewed_families.json.gz", "rt", encoding="utf-8") as stream:
@@ -1358,6 +1369,8 @@ def _attested_lemmas() -> frozenset[str]:
     words.update(_inflections()[3].values())
     for pos in _UPOS_TO_WN_KEY.values():
         words.update(index.get(pos, ()))
+    # 复判表为错拼保留了词族归属，但错拼不能反过来证明自己是一个原形。
+    words.difference_update(audited_spelling_errors())
     return frozenset(words)
 
 

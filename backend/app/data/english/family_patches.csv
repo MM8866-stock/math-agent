@@ -1,0 +1,19 @@
+lemma,head,reason
+participant,participate,人工确认归并
+maintenance,maintain,人工确认归并
+comparison,compare,人工确认归并
+anxiety,anxious,人工确认归并
+length,long,人工确认归并
+with,with,原复判表以错拼 wiih 作词头
+wiih,with,D01 错拼归入订正词的词族
+awash,awash,原复判表以错拼 awashed 作词头
+awashed,awash,D01 错拼归入订正词的词族
+scoville,scoville,原复判表以错拼 scovile 作词头
+scovile,scoville,D01 错拼归入订正词的词族
+around-the-world,around-the-world,原复判表以错拼 aroundtheworld 作词头
+aroundtheworld,around-the-world,D01 错拼归入订正词的词族
+tend-or-befriend,tend-or-befriend,原复判表以错拼 tendorbefriend 作词头
+tendorbefriend,tend-or-befriend,D01 错拼归入订正词的词族
+tend-and-befriend,tend-and-befriend,原复判表以错拼 tendandbefriend 作词头
+tendandbefriend,tend-and-befriend,D01 错拼归入订正词的词族
+stationarie,stationery,D01 订正为 stationery，不属于 stationary

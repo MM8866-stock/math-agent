@@ -1,0 +1,233 @@
+{
+  "entries": {
+    "acccptable": {
+      "correct_form": "acceptable",
+      "reason": "OCR错误→acceptable"
+    },
+    "aknowledgeable": {
+      "correct_form": "knowledgeable",
+      "reason": "a与knowledgeable粘连"
+    },
+    "andfatigue": {
+      "correct_form": "and fatigue",
+      "reason": "and与fatigue粘连"
+    },
+    "aroundtheworld": {
+      "correct_form": "around the world",
+      "reason": "三词粘连"
+    },
+    "awashed": {
+      "correct_form": "awash",
+      "reason": "疑为awash误用"
+    },
+    "beavy": {
+      "correct_form": "heavy",
+      "reason": "OCR错误，疑为heavy"
+    },
+    "boomcraske": {
+      "correct_form": "boomerasking",
+      "reason": "OCR错误→boomerasking"
+    },
+    "candidare": {
+      "correct_form": "candidate",
+      "reason": "OCR错误→candidate"
+    },
+    "cmphas": {
+      "correct_form": "emphasis",
+      "reason": "OCR残缺，疑为emphasis"
+    },
+    "cmploycd": {
+      "correct_form": "employed",
+      "reason": "OCR错误→employed"
+    },
+    "congnitive": {
+      "correct_form": "cognitive",
+      "reason": "拼写错误→cognitive"
+    },
+    "connectede": {
+      "correct_form": "connected",
+      "reason": "多余ed→connected"
+    },
+    "dovlopment": {
+      "correct_form": "development",
+      "reason": "OCR错误→development"
+    },
+    "emailphone": {
+      "correct_form": "email phone",
+      "reason": "两词粘连"
+    },
+    "fightorflight": {
+      "correct_form": "fight-or-flight",
+      "reason": "连字符丢失→fight-or-flight"
+    },
+    "firstcashless": {
+      "correct_form": "first cashless",
+      "reason": "first与cashless粘连"
+    },
+    "florish": {
+      "correct_form": "flourish",
+      "reason": "拼写错误→flourish"
+    },
+    "ftting": {
+      "correct_form": "fitting",
+      "reason": "OCR错误→fitting"
+    },
+    "gencrator": {
+      "correct_form": "generator",
+      "reason": "OCR错误→generator"
+    },
+    "generouspension": {
+      "correct_form": "generous pension",
+      "reason": "两词粘连"
+    },
+    "ilness": {
+      "correct_form": "illness",
+      "reason": "拼写错误→illness"
+    },
+    "inevitabl": {
+      "correct_form": "inevitable",
+      "reason": "残缺→inevitable"
+    },
+    "intotal": {
+      "correct_form": "in total",
+      "reason": "in与total粘连"
+    },
+    "itsexistence": {
+      "correct_form": "existence",
+      "reason": "its与existence粘连"
+    },
+    "licenste": {
+      "correct_form": "license",
+      "reason": "疑为license拼误"
+    },
+    "lithiumion": {
+      "correct_form": "lithium-ion",
+      "reason": "连字符丢失→lithium-ion"
+    },
+    "loncliness": {
+      "correct_form": "loneliness",
+      "reason": "OCR错误→loneliness"
+    },
+    "medicafion": {
+      "correct_form": "medication",
+      "reason": "OCR错误→medication"
+    },
+    "merapeutic": {
+      "correct_form": "therapeutic",
+      "reason": "OCR错误→therapeutic"
+    },
+    "onsumer": {
+      "correct_form": "consumer",
+      "reason": "缺首字母→consumer"
+    },
+    "oyalmel": {
+      "correct_form": "oyamel",
+      "reason": "拼写错误→oyamel，墨西哥冷杉"
+    },
+    "packup": {
+      "correct_form": "pack up",
+      "reason": "两词粘连"
+    },
+    "paredolia": {
+      "correct_form": "pareidolia",
+      "reason": "拼写错误→pareidolia"
+    },
+    "pground": {
+      "correct_form": "playground",
+      "reason": "疑为playground残缺"
+    },
+    "qlestion": {
+      "correct_form": "question",
+      "reason": "OCR错误→question"
+    },
+    "questoin": {
+      "correct_form": "question",
+      "reason": "拼写错误→question"
+    },
+    "sccond": {
+      "correct_form": "second",
+      "reason": "OCR错误→second"
+    },
+    "scovile": {
+      "correct_form": "scoville",
+      "reason": "拼写错误→Scoville"
+    },
+    "semicle": {
+      "correct_form": "semicircle",
+      "reason": "疑为semicircle残缺"
+    },
+    "simularion": {
+      "correct_form": "simulation",
+      "reason": "OCR错误→simulation"
+    },
+    "situtaion": {
+      "correct_form": "situation",
+      "reason": "拼写错误→situation"
+    },
+    "socictal": {
+      "correct_form": "societal",
+      "reason": "OCR错误→societal"
+    },
+    "solitud": {
+      "correct_form": "solitude",
+      "reason": "残缺→solitude"
+    },
+    "soure": {
+      "correct_form": "source",
+      "reason": "疑为source拼误"
+    },
+    "stationarie": {
+      "correct_form": "stationery",
+      "reason": "疑为stationeries误拼"
+    },
+    "staw": {
+      "correct_form": "straw",
+      "reason": "拼写错误，疑为straw"
+    },
+    "stressrelate": {
+      "correct_form": "stress-related",
+      "reason": "连字符丢失→stress-related"
+    },
+    "subscriptionmissing": {
+      "correct_form": "subscription missing",
+      "reason": "两词粘连"
+    },
+    "tellinlg": {
+      "correct_form": "telling",
+      "reason": "OCR错误→telling"
+    },
+    "tendandbefriend": {
+      "correct_form": "tend-and-befriend",
+      "reason": "连字符丢失"
+    },
+    "tendorbefriend": {
+      "correct_form": "tend-or-befriend",
+      "reason": "连字符丢失"
+    },
+    "terorism": {
+      "correct_form": "terrorism",
+      "reason": "拼写错误→terrorism"
+    },
+    "thatplant": {
+      "correct_form": "that plant",
+      "reason": "that与plant粘连"
+    },
+    "timelinc": {
+      "correct_form": "timeline",
+      "reason": "OCR错误→timeline"
+    },
+    "trailmix": {
+      "correct_form": "trail mix",
+      "reason": "两词粘连"
+    },
+    "wiih": {
+      "correct_form": "with",
+      "reason": "OCR错误→with"
+    },
+    "withorder": {
+      "correct_form": "with order",
+      "reason": "with与order粘连"
+    }
+  },
+  "source": "词族审计清单 D01（AI 判断，未对照原卷扫描件）"
+}
