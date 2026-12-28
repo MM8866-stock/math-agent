@@ -129,6 +129,7 @@ async def test_family_scope_and_exports(client, sync_session_factory):
         derived_count=1,
         curriculum_level="junior",
         curriculum_source="default",
+        representative=None,
         paper_count=3,
         question_count=2,
         total_count=5,
@@ -198,7 +199,11 @@ async def test_family_auth(unauthenticated_client):
 
 def test_compiled_forest_invariants_and_grade_fallback():
     from app.services.questions.english_curriculum import curriculum_level
-    from app.services.questions.english_families import family_level, excluded_heads
+    from app.services.questions.english_families import (
+        excluded_lemmas,
+        family_level,
+        resolve_families,
+    )
 
     links, groups, _ = family_index()
     for lemma, link in links.items():
@@ -207,9 +212,10 @@ def test_compiled_forest_invariants_and_grade_fallback():
         assert links.heads.get(link["root"], link["root"]) == link["head"]
     assert curriculum_level("compute") == "unlisted"
     assert family_level("compute") == "unlisted"
-    assert "compute" not in excluded_heads("primary")
+    resolved = resolve_families()
+    assert "compute" not in excluded_lemmas("primary", resolved)
     assert family_level("differ") == "senior_elective"
-    assert "differ" not in excluded_heads("junior")
+    assert "differ" not in excluded_lemmas("junior", resolved)
     assert not {"feed", "letter", "offer", "tender"} & links.keys()
 
 

@@ -33,8 +33,6 @@ from app.models.question import Question
 from app.services.questions.english_curriculum import (
     ExcludeLevel,
     curriculum_entry,
-    excluded_lemmas,
-    load_curriculum_overrides,
 )
 from app.services.questions.english_vocabulary import (
     ANALYZER_VERSION,
@@ -549,11 +547,9 @@ def _scope(filters: RankingFilters):
     return stmt.subquery("scope")
 
 
-def _basic_words(level: ExcludeLevel, overrides=None):
-    # 一个绑定数组供 PostgreSQL 作半连接，不为数千个别名分别生成占位符。
-    return select(
-        func.unnest(literal(list(excluded_lemmas(level, overrides)), type_=ARRAY(Text)))
-    )
+def in_values(values):
+    # 一个绑定数组供 PostgreSQL 作半连接，不为数千个原形分别生成占位符。
+    return select(func.unnest(literal(list(values), type_=ARRAY(Text))))
 
 
 def vocabulary_summary(
@@ -606,13 +602,15 @@ def vocabulary_summary(
     )
     excluded_count = 0
     if exclude_level != "none":
-        overrides = load_curriculum_overrides(db)
+        from app.services.questions import english_families as families
+
+        excluded = families.excluded_lemmas(exclude_level, families.resolve_families(db))
         word = EnglishWordOccurrence
         removed = (
             select(word.lemma, word.pos)
             .distinct()
             .join(scope, scope.c.qid == word.question_id)
-            .where(word.lemma.in_(_basic_words(exclude_level, overrides)))
+            .where(word.lemma.in_(in_values(excluded)))
         )
         if pos:
             removed = removed.where(word.pos == pos)
@@ -762,7 +760,10 @@ def _ranking(
     family: tuple[str, ...] | None = None,
 ):
     scope = _scope(filters)
-    curriculum_overrides = load_curriculum_overrides(db) if words else {}
+    if words:
+        from app.services.questions import english_families as families
+
+        resolved = families.resolve_families(db)
     occ = EnglishWordOccurrence if words else EnglishCollocationOccurrence
     clauses = []
     if family:
@@ -774,7 +775,9 @@ def _ranking(
             )
         )
     if words and exclude_level != "none":
-        clauses.append(occ.lemma.not_in(_basic_words(exclude_level, curriculum_overrides)))
+        clauses.append(
+            occ.lemma.not_in(in_values(families.excluded_lemmas(exclude_level, resolved)))
+        )
     if group:
         clauses.append((occ.pos if words else occ.category) == group)
     if filters.tested_only:
@@ -878,9 +881,10 @@ def _ranking(
         item = dict(row)
         item.pop("matches")
         if words:
-            item["curriculum_level"], item["derived_from"] = curriculum_entry(
-                item["lemma"], curriculum_overrides
-            )
+            lemma = item["lemma"]
+            item["curriculum_level"] = families.member_level(lemma, resolved)
+            item["curriculum_source"] = families.member_level_source(lemma, resolved)
+            item["derived_from"] = curriculum_entry(lemma, resolved.curriculum_overrides)[1]
             counts = Counter(item.pop("forms"))
             item["surface_forms"] = sorted(counts, key=lambda x: (-counts[x], x))
         items.append(item)

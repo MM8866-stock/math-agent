@@ -22,6 +22,8 @@ CurriculumLevel = Literal[
     "primary", "junior", "senior_required", "senior_elective", "unlisted"
 ]
 ExcludeLevel = Literal["none", "primary", "junior"]
+# 有效等级来源：人工覆写、自身课标、随词族继承。
+CurriculumSource = Literal["default", "manual", "inherited"]
 LEVEL_LABELS = {
     "primary": "小学",
     "junior": "初中",
@@ -75,29 +77,9 @@ def curriculum_level(
     return curriculum_entry(lemma, overrides)[0]
 
 
-@cache
-def _base_excluded_lemmas(level: ExcludeLevel) -> tuple[str, ...]:
-    stages = EXCLUDED_STAGES[level]
-    if not stages:
-        return ()
+def lemmas_at(stages: frozenset[str]) -> tuple[str, ...]:
+    """离线课标表中自身等级落在指定学段的原形。"""
     return tuple(word for word, (stage, _) in _index().items() if stage in stages)
-
-
-def excluded_lemmas(
-    level: ExcludeLevel,
-    overrides: Mapping[str, CurriculumLevel] | None = None,
-) -> tuple[str, ...]:
-    base = _base_excluded_lemmas(level)
-    if level == "none" or not overrides:
-        return base
-    stages = EXCLUDED_STAGES[level]
-    excluded = set(base)
-    for word, stage in overrides.items():
-        if stage in stages:
-            excluded.add(word)
-        else:
-            excluded.discard(word)
-    return tuple(sorted(excluded))
 
 
 def _known_curriculum_word(db: Session, lemma: str) -> bool:
@@ -119,8 +101,12 @@ def set_curriculum_override(
     lemma: str,
     curriculum_level_value: CurriculumLevel,
     actor_user_id: uuid.UUID | None,
+    note: str | None = None,
 ) -> dict[str, str]:
-    """写入或更新单词/词头的人工课标等级覆写并记录审计日志。"""
+    """写入或更新单词/词头的人工课标等级覆写并记录审计日志。
+
+    提交后排行快照随签名自动过期，调用方应调度刷新。note 记录批量校准等非页面操作的依据。
+    """
     key = lemma.strip().lower()
     if not _known_curriculum_word(db, key):
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "未找到该单词")
@@ -157,6 +143,7 @@ def set_curriculum_override(
                 "old_level": old_level,
                 "old_source": old_source,
                 "new_level": curriculum_level_value,
+                **({"note": note} if note else {}),
             },
         )
     )
@@ -173,8 +160,8 @@ def reset_curriculum_override(
     *,
     lemma: str,
     actor_user_id: uuid.UUID | None,
-) -> dict[str, str]:
-    """清除人工课标等级覆写，恢复离线课标默认等级。"""
+) -> dict[str, object]:
+    """清除人工课标等级覆写，恢复离线课标默认等级。reset 表示是否确有覆写被清除。"""
     key = lemma.strip().lower()
     existing = db.get(CurriculumOverride, key)
     if existing is not None:
@@ -199,4 +186,5 @@ def reset_curriculum_override(
         "lemma": key,
         "curriculum_level": curriculum_level(key),
         "curriculum_source": "default",
+        "reset": existing is not None,
     }

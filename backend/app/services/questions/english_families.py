@@ -9,8 +9,8 @@ import json
 from pathlib import Path
 import uuid
 
-from sqlalchemy import ARRAY, Text, and_, delete, func, literal, or_, select, true
-from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy import and_, delete, func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, aliased
 
 from app.models import AuditEvent
@@ -23,12 +23,14 @@ from app.services.questions.english_curriculum import (
     EXCLUDED_STAGES,
     LEVEL_LABELS,
     CurriculumLevel,
+    CurriculumSource,
     ExcludeLevel,
     curriculum_entry,
     curriculum_level,
-    excluded_lemmas,
+    lemmas_at,
     load_curriculum_overrides,
 )
+from app.services.questions.english_vocabulary import audited_spelling_errors
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -202,32 +204,53 @@ def family_level(head: str, resolved: ResolvedFamilies | None = None) -> Curricu
     return resolved.levels.get(head, curriculum_level(head, resolved.curriculum_overrides))
 
 
+def member_level(lemma: str, resolved: ResolvedFamilies) -> CurriculumLevel:
+    """成员有效课标等级，所有排除与展示口径的单一事实源。
+
+    人工覆写（含显式 unlisted）优先，其次是成员自身的课标等级，
+    自身未收录时继承所属词族（词头）的等级。
+    """
+    override = resolved.curriculum_overrides.get(lemma)
+    if override is not None:
+        return override
+    level = curriculum_level(lemma)
+    if level != "unlisted":
+        return level
+    return family_level(resolved.heads.get(lemma, lemma), resolved=resolved)
+
+
+def member_level_source(lemma: str, resolved: ResolvedFamilies) -> CurriculumSource:
+    """有效等级的来源：人工覆写、自身课标（含未收录）、随词族。"""
+    if lemma in resolved.curriculum_overrides:
+        return "manual"
+    if curriculum_level(lemma) == "unlisted" and member_level(lemma, resolved) != "unlisted":
+        return "inherited"
+    return "default"
+
+
+def _collect_excluded(level: ExcludeLevel, resolved: ResolvedFamilies) -> frozenset[str]:
+    stages = EXCLUDED_STAGES[level]
+    # 只有自身在档位内、被人工覆写、或身处档位内词族的原形可能被排除。
+    candidates = set(lemmas_at(stages)) | set(resolved.curriculum_overrides)
+    for head, stage in resolved.levels.items():
+        if stage in stages:
+            candidates.add(head)
+            candidates.update(resolved.groups.get(head, ()))
+    return frozenset(w for w in candidates if member_level(w, resolved) in stages)
+
+
 @cache
-def _base_excluded_heads(stage: ExcludeLevel) -> tuple[str, ...]:
-    excluded = set(excluded_lemmas(stage))
-    if stage != "none":
-        for head, level in family_index()[2].items():
-            if level == "primary" or (stage == "junior" and level == "junior"):
-                excluded.add(head)
-    return tuple(sorted(excluded))
+def _base_excluded(level: ExcludeLevel) -> frozenset[str]:
+    return _collect_excluded(level, resolve_families())
 
 
-def excluded_heads(
-    stage: ExcludeLevel,
-    resolved: ResolvedFamilies | None = None,
-) -> list[str]:
-    if resolved is None or (not resolved.family_overrides and not resolved.curriculum_overrides):
-        return list(_base_excluded_heads(stage))
-    if stage == "none":
-        return []
-    stages = EXCLUDED_STAGES[stage]
-    excluded = set(excluded_lemmas(stage, resolved.curriculum_overrides))
-    for head, level in resolved.levels.items():
-        if level in stages:
-            excluded.add(head)
-        else:
-            excluded.discard(head)
-    return sorted(excluded)
+def excluded_lemmas(level: ExcludeLevel, resolved: ResolvedFamilies) -> frozenset[str]:
+    """当前档位下应剔除的全部原形。词族只在没有任何存活成员时整族隐藏。"""
+    if level == "none":
+        return frozenset()
+    if not resolved.family_overrides and not resolved.curriculum_overrides:
+        return _base_excluded(level)
+    return _collect_excluded(level, resolved)
 
 
 def counts(scope, word=Word):
@@ -242,103 +265,23 @@ def counts(scope, word=Word):
     )
 
 
-def ranking(db: Session, *, filters, sort_by, limit, offset, pos, exclude_level):
-    resolved = resolve_families(db)
-    mapping = func.jsonb_each_text(literal(dict(resolved.heads), type_=JSONB)).table_valued(
-        "key", "value"
-    )
-    head = func.coalesce(mapping.c.value, Word.lemma).collate("C").label("headword")
-    scope = store._scope(filters)
-    stmt = (
-        select(
-            head,
-            *counts(scope),
-            func.array_agg(func.distinct(Word.lemma.collate("C"))).label("members"),
-        )
-        .select_from(Word)
-        .join(scope, scope.c.qid == Word.question_id)
-        .outerjoin(mapping, mapping.c.key == Word.lemma)
-        .group_by(head)
-    )
-    if filters.tested_only:
-        stmt = stmt.where(Word.segment_role.in_(store.TESTED_ROLES))
-    if pos:
-        stmt = stmt.having(func.bool_or(Word.pos == pos))
-    if filters.prefix:
-        stmt = stmt.having(
-            or_(
-                head.startswith(filters.prefix, autoescape=True),
-                func.bool_or(Word.lemma.startswith(filters.prefix, autoescape=True)),
-            )
-        )
-    stats = stmt.cte("families")
-    allowed = true()
-    if exclude_level != "none":
-        allowed = stats.c.headword.not_in(
-            select(
-                func.unnest(
-                    literal(excluded_heads(exclude_level, resolved=resolved), type_=ARRAY(Text))
-                )
-            )
-        )
-    totals = (
-        select(
-            func.count().filter(allowed).label("total"),
-            func.count().filter(~allowed).label("excluded_count"),
-        )
-        .select_from(stats)
-        .subquery()
-    )
-
-    def order(c):
-        return [x.desc() for x in store.frequency_order(c, sort_by)] + [c.headword]
-
-    page = (
-        select(stats)
-        .where(allowed)
-        .order_by(*order(stats.c))
-        .offset(offset)
-        .limit(limit)
-        .subquery()
-    )
-    rows = (
-        db.execute(
-            select(totals, page)
-            .select_from(totals.outerjoin(page, true()))
-            .order_by(*order(page.c))
-        )
-        .mappings()
-        .all()
-    )
-    items = []
-    for row in rows:
-        if row.headword is None:
-            continue
-        item = dict(row)
-        item.pop("total")
-        item.pop("excluded_count")
-        members = sorted(row.members, key=lambda w: (w != row.headword, w))
-        items.append(
-            {
-                **item,
-                "members": members,
-                "derived_count": len(set(members) - {row.headword}),
-                "curriculum_level": family_level(row.headword, resolved=resolved),
-                "curriculum_source": "manual"
-                if row.headword in resolved.curriculum_overrides
-                else "default",
-            }
-        )
-    return dict(items=items, total=rows[0].total, excluded_count=rows[0].excluded_count)
-
-
-def detail(db: Session, head: str, filters: store.RankingFilters, category: str | None):
+def detail(
+    db: Session,
+    head: str,
+    filters: store.RankingFilters,
+    category: str | None,
+    exclude_level: ExcludeLevel = "none",
+):
+    """词族详情。汇总与年份只计当前档位下的存活成员，成员表列出全族并标记排除项。"""
     resolved = resolve_families(db)
     if head in resolved.heads:
         return None
     family = (head, *resolved.groups.get(head, ()))
+    excluded = excluded_lemmas(exclude_level, resolved)
     scope = store._scope(filters)
-    matched = select(Word.question_id, Word.segment_role).where(Word.lemma.in_(family))
+    matched = select(Word.question_id, Word.segment_role).where(
+        Word.lemma.in_([w for w in family if w not in excluded])
+    )
     if filters.tested_only:
         matched = matched.where(Word.segment_role.in_(store.TESTED_ROLES))
     word = aliased(Word, matched.cte("matched").prefix_with("MATERIALIZED"))
@@ -370,13 +313,13 @@ def detail(db: Session, head: str, filters: store.RankingFilters, category: str 
         family=family,
     )
     members = store._ranking(db, words=True, group=None, **options)
+    misspellings = audited_spelling_errors()
     for member in members:
         lemma = member["lemma"]
         is_manual_family = lemma in resolved.family_overrides
         member["family_source"] = "manual" if is_manual_family else "default"
-        member["curriculum_source"] = (
-            "manual" if lemma in resolved.curriculum_overrides else "default"
-        )
+        member["excluded"] = lemma in excluded
+        member["misspelling"] = misspellings.get(lemma)
         edge = resolved.base_links.get(lemma, {}) if lemma in resolved.base_links else {}
         if lemma == head:
             member["derived_from"] = None

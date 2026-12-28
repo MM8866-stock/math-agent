@@ -10,7 +10,7 @@ import pytest
 from app.services.questions.english_curriculum import (
     curriculum_entry,
     curriculum_level,
-    excluded_lemmas,
+    lemmas_at,
 )
 from scripts.build_english_curriculum import (
     Entry,
@@ -115,14 +115,15 @@ def test_compiled_2022_2020_dictionary():
     assert "africa" in data["geographical"]
     assert curriculum_level("CHILDREN") == curriculum_level("child") == "primary"
     assert curriculum_level("went") == curriculum_level("go") == "primary"
+    primary = set(lemmas_at(frozenset({"primary"})))
     for form in ("january", "monday", "twelfth", "television", "mom"):
-        assert form in excluded_lemmas("primary")
+        assert form in primary
     for form in ("laboratory", "kilometer", "kung fu", "agreement"):
         assert curriculum_level(form) == "junior"
-        assert form not in excluded_lemmas("primary")
+        assert form not in primary
     for form in ("happily", "unhappy", "happiness"):
         assert curriculum_entry(form) == ("primary", "happy")
-        assert form in excluded_lemmas("primary")
+        assert form in primary
     assert curriculum_entry("researcher") == ("junior", "research")
     assert curriculum_entry("unhappily") == ("unlisted", None)
     assert curriculum_entry("business") == ("junior", None)

@@ -1,11 +1,11 @@
 """可重建的逐题排行投影。试卷关联和正式题资格始终实时读取。"""
 
+from dataclasses import replace
+
 from sqlalchemy import (
-    ARRAY,
-    union_all,
     Integer,
-    Text,
     and_,
+    case,
     delete,
     func,
     insert,
@@ -14,10 +14,13 @@ from sqlalchemy import (
     select,
     text,
     true,
+    union_all,
 )
 from sqlalchemy.dialects.postgresql import BIT, JSONB, aggregate_order_by
 
 from app.models.english_vocabulary import (
+    EnglishCurriculumOverride as CurriculumOverride,
+    EnglishFamilyOverride as FamilyOverride,
     EnglishCollocationCount as Phrase,
     EnglishCollocationOccurrence as Collocation,
     EnglishCollocationGrade as Grade,
@@ -33,8 +36,11 @@ from app.services.questions import (
 
 # 原形不含控制字符。按成员边界匹配前缀，不允许词中子串命中。
 _SEPARATOR = "\x1f"
-# 快照表无独立版本列，用 scope 行的 category 标记结构版本，避免旧快照误命中 tested_only。
-_SNAPSHOT_SCHEMA = "v2"
+# 快照表无独立版本列，用 scope 行的 category 标记结构版本，避免误读旧结构。
+_SNAPSHOT_SCHEMA = "v3"
+# 词族快照按排除档位各存一份。整族被排除的行保留全族数值，用 category 标记。
+_EXCLUDE_LEVELS = ("none", "primary", "junior")
+_EXCLUDED_FAMILY = "excluded"
 
 
 def member_prefix(members, prefix):
@@ -64,24 +70,23 @@ def _insert_family_counts(db, *, question_ids=None, resolved=None) -> int:
     w = words.subquery()
     head = func.coalesce(mapping.c.value, w.c.lemma).collate("C")
     tested = w.c.segment_role.in_(store.TESTED_ROLES)
-    members = func.array_agg(func.distinct(w.c.lemma))
     positions = func.array_agg(func.distinct(w.c.pos))
     stmt = (
         select(
             w.c.question_id,
             head,
+            w.c.lemma,
             func.count(),
             func.count().filter(tested),
-            members,
-            members.filter(tested),
             positions,
             positions.filter(tested),
         )
         .select_from(w.outerjoin(mapping, mapping.c.key == w.c.lemma))
-        .group_by(w.c.question_id, head)
+        .group_by(w.c.question_id, head, w.c.lemma)
     )
+    columns = ("question_id", "headword", "lemma", "total", "tested", "positions", "tested_positions")
     return db.execute(
-        insert(Family.__table__).from_select(list(Family.__table__.columns), stmt)
+        insert(Family.__table__).from_select(list(columns), stmt)
     ).rowcount
 
 
@@ -163,38 +168,102 @@ def paper_scope(filters):
     )
 
 
-def family_stats(scope, filters, pos):
+def family_stats(scope, filters, pos, excluded=frozenset()):
+    """按词族聚合。指标、词性、前缀都只取存活成员行。
+
+    没有任何存活成员的族改取全部行并记 alive=false，由调用方计入整族排除数。
+    members 按题数、次数降序拼接，首个即主代表词。
+    """
     f = Family
-    members = f.tested_members if filters.tested_only else f.members
     positions = f.tested_positions if filters.tested_only else f.positions
     total = f.tested if filters.tested_only else f.total
-    stmt = (
-        select(
+    counted = [f.tested > 0] if filters.tested_only else []
+    alive = literal(True)
+    if excluded:
+        kept = f.lemma.not_in(store.in_values(excluded))
+        alive_heads = (
+            select(f.headword)
+            .join_from(f, scope, scope.c.qid == f.question_id)
+            .where(*counted, kept)
+            .distinct()
+            .cte()
+        )
+        counted.append(or_(kept, f.headword.not_in(select(alive_heads.c.headword))))
+        alive = func.bool_or(kept)
+
+    def rows(*columns):
+        return select(*columns).join_from(f, scope, scope.c.qid == f.question_id).where(*counted)
+
+    lemmas = (
+        rows(
             f.headword,
-            func.bit_count(func.bit_or(scope.c.mask)).label("paper_count"),
-            func.count().label("question_count"),
-            func.sum(total).label("total_count"),
-            func.sum(f.tested).label("tested_count"),
+            f.lemma,
+            func.count().label("questions"),
+            func.sum(total).label("total"),
+        )
+        .group_by(f.headword, f.lemma)
+        .subquery()
+    )
+    members = (
+        select(
+            lemmas.c.headword,
             func.string_agg(
-                func.array_to_string(members, _SEPARATOR), _SEPARATOR
+                lemmas.c.lemma,
+                aggregate_order_by(
+                    literal(_SEPARATOR),
+                    lemmas.c.questions.desc(),
+                    lemmas.c.total.desc(),
+                    lemmas.c.lemma,
+                ),
             ).label("members"),
         )
-        .join_from(f, scope, scope.c.qid == f.question_id)
-        .group_by(f.headword)
+        .group_by(lemmas.c.headword)
+        .subquery()
     )
-    if filters.tested_only:
-        stmt = stmt.where(f.tested > 0)
+    # 题数 = 行数减去同题同族的多余原形行。多原形的题不到 5%，这样避免带着整卷位串
+    # 做 count(distinct) 排序。
+    pairs = (
+        rows(f.headword, (func.count() - 1).label("extra"))
+        .group_by(f.question_id, f.headword)
+        .having(func.count() > 1)
+        .subquery()
+    )
+    extras = (
+        select(pairs.c.headword, func.sum(pairs.c.extra).label("extra"))
+        .group_by(pairs.c.headword)
+        .subquery()
+    )
+    metrics = rows(
+        f.headword,
+        func.bit_count(func.bit_or(scope.c.mask)).label("paper_count"),
+        func.count().label("row_count"),
+        func.sum(total).label("total_count"),
+        func.sum(f.tested).label("tested_count"),
+        alive.label("alive"),
+    ).group_by(f.headword)
     if pos:
-        stmt = stmt.having(func.bool_or(positions.any(pos)))
+        metrics = metrics.having(func.bool_or(positions.any(pos)))
+    metrics = metrics.subquery()
+    stmt = (
+        select(
+            metrics.c.headword,
+            metrics.c.paper_count,
+            (metrics.c.row_count - func.coalesce(extras.c.extra, 0))
+            .cast(Integer)
+            .label("question_count"),
+            metrics.c.total_count,
+            metrics.c.tested_count,
+            metrics.c.alive,
+            members.c.members,
+        )
+        .join_from(metrics, members, members.c.headword == metrics.c.headword)
+        .outerjoin(extras, extras.c.headword == metrics.c.headword)
+    )
     if filters.prefix:
-        stmt = stmt.having(
+        stmt = stmt.where(
             or_(
-                f.headword.startswith(filters.prefix, autoescape=True),
-                func.bool_or(
-                    member_prefix(
-                        func.array_to_string(members, _SEPARATOR), filters.prefix
-                    )
-                ),
+                metrics.c.headword.startswith(filters.prefix, autoescape=True),
+                member_prefix(members.c.members, filters.prefix),
             )
         )
     return stmt
@@ -258,31 +327,56 @@ METRICS = {
 }
 
 
-def signature(scope):
-    # 全范围不按年份分组，题与卷的精确对应关系即可检测改卷、合并及删题。
-    pair = func.concat(scope.c.qid, ":", scope.c.paper_id)
+def _fingerprint(expression, *order_by):
     return select(
         func.coalesce(
-            func.string_agg(
-                pair, aggregate_order_by(literal(","), scope.c.qid, scope.c.paper_id)
-            ),
-            "",
+            func.string_agg(expression, aggregate_order_by(literal(","), *order_by)), ""
         )
     ).scalar_subquery()
 
 
-def _unique_members(cols):
-    members = (
-        func.unnest(func.string_to_array(cols.members, _SEPARATOR))
-        .table_valued("lemma")
-        .render_derived()
+def signature(scope):
+    # 题与卷的精确对应关系检测改卷、合并及删题；两张覆写表决定各排除档位的成员，
+    # 覆写提交后旧快照随即判为过期，覆写接口无需抢投影表锁。
+    return func.concat(
+        _fingerprint(
+            func.concat(scope.c.qid, ":", scope.c.paper_id), scope.c.qid, scope.c.paper_id
+        ),
+        "|",
+        _fingerprint(
+            func.concat(CurriculumOverride.lemma, "=", CurriculumOverride.curriculum_level),
+            CurriculumOverride.lemma,
+        ),
+        "|",
+        _fingerprint(
+            func.concat(FamilyOverride.lemma, "=", FamilyOverride.headword),
+            FamilyOverride.lemma,
+        ),
     )
+
+
+def snapshot_current():
+    """快照结构版本与题卷、覆写状态都与当前一致。"""
     return (
-        select(func.string_agg(func.distinct(members.c.lemma), _SEPARATOR))
-        .select_from(members)
-        .correlate(cols.headword.table)
+        select(Snapshot.detail == signature(store._scope(store.RankingFilters())))
+        .where(Snapshot.kind == "scope", Snapshot.category == _SNAPSHOT_SCHEMA)
         .scalar_subquery()
     )
+
+
+def _family_kind(exclude_level, tested_only):
+    kind = "family_tested" if tested_only else "family"
+    return kind if exclude_level == "none" else f"{kind}:{exclude_level}"
+
+
+_SNAPSHOT_COLUMNS = (
+    "kind", "term", "category", "detail",
+    "paper_count", "question_count", "total_count", "tested_count",
+)
+
+
+def _insert_snapshot(db, stmt):
+    db.execute(insert(Snapshot.__table__).from_select(list(_SNAPSHOT_COLUMNS), stmt))
 
 
 def refresh_snapshot(db, *, force: bool = False, non_blocking: bool = False) -> bool:
@@ -294,90 +388,77 @@ def refresh_snapshot(db, *, force: bool = False, non_blocking: bool = False) -> 
             "LOCK TABLE english_family_counts, english_collocation_counts IN SHARE ROW EXCLUSIVE MODE"
         )
     )
-    if not force and db.scalar(
-        select(
-            Snapshot.detail == signature(store._scope(store.RankingFilters()))
-        ).where(Snapshot.kind == "scope", Snapshot.category == _SNAPSHOT_SCHEMA)
-    ):
+    if not force and db.scalar(select(snapshot_current())):
         return True
     db.execute(delete(Snapshot))
     filters = store.RankingFilters()
-    tested_filters = store.RankingFilters(tested_only=True)
-    scope = paper_scope(filters)
-    f = family_stats(scope, filters, None).subquery().c
-    ft = family_stats(scope, tested_filters, None).subquery().c
-    p = phrase_stats(scope, filters, None, "all").subquery().c
-    pt = phrase_stats(scope, tested_filters, None, "all").subquery().c
-    # 同一条 SQL 读取同一 MVCC 快照，避免把另一个时点的题卷签名写入。
-    stmt = union_all(
+    # 题卷签名必须最先写入：之后发生的改卷只会让快照判为过期。
+    _insert_snapshot(
+        db,
         select(
             literal("scope"),
             literal(""),
             literal(_SNAPSHOT_SCHEMA),
             signature(store._scope(filters)),
-            literal(0),
-            literal(0),
-            literal(0),
-            literal(0),
-        ),
-        select(
-            literal("family"),
-            f.headword,
-            literal(""),
-            _unique_members(f),
-            f.paper_count,
-            f.question_count,
-            f.total_count,
-            f.tested_count,
-        ),
-        select(
-            literal("family_tested"),
-            ft.headword,
-            literal(""),
-            _unique_members(ft),
-            ft.paper_count,
-            ft.question_count,
-            ft.total_count,
-            ft.tested_count,
-        ),
-        select(
-            literal("phrase"),
-            p.collocation_key,
-            p.category,
-            p.display,
-            p.paper_count,
-            p.question_count,
-            p.total_count,
-            p.tested_count,
-        ),
-        select(
-            literal("phrase_tested"),
-            pt.collocation_key,
-            pt.category,
-            pt.display,
-            pt.paper_count,
-            pt.question_count,
-            pt.total_count,
-            pt.tested_count,
+            *(literal(0) for _ in range(4)),
         ),
     )
-    db.execute(
-        insert(Snapshot.__table__).from_select(list(Snapshot.__table__.columns), stmt)
-    )
+    scope = paper_scope(filters)
+    resolved = families.resolve_families(db)
+    variants = [(filters, False), (replace(filters, tested_only=True), True)]
+    for level in _EXCLUDE_LEVELS:
+        excluded = families.excluded_lemmas(level, resolved)
+        for variant, tested_only in variants:
+            f = family_stats(scope, variant, None, excluded).subquery().c
+            _insert_snapshot(
+                db,
+                select(
+                    literal(_family_kind(level, tested_only)),
+                    f.headword,
+                    case((f.alive, ""), else_=_EXCLUDED_FAMILY),
+                    f.members,
+                    f.paper_count,
+                    f.question_count,
+                    f.total_count,
+                    f.tested_count,
+                ),
+            )
+    phrase_rows = []
+    for variant, tested_only in variants:
+        p = phrase_stats(scope, variant, None, "all").subquery().c
+        phrase_rows.append(
+            select(
+                literal("phrase_tested" if tested_only else "phrase"),
+                p.collocation_key,
+                p.category,
+                p.display,
+                p.paper_count,
+                p.question_count,
+                p.total_count,
+                p.tested_count,
+            )
+        )
+    _insert_snapshot(db, union_all(*phrase_rows))
     return True
 
 
-def snapshot_stats(phrases, category, include, prefix, *, tested_only: bool = False):
+def snapshot_stats(
+    phrases, category, include, prefix, *, tested_only: bool = False, exclude_level="none"
+):
     t = Snapshot
     kind = (
         ("phrase_tested" if tested_only else "phrase")
         if phrases
-        else ("family_tested" if tested_only else "family")
+        else _family_kind(exclude_level, tested_only)
     )
     keys = (
         (t.term.label("collocation_key"), t.category, t.detail.label("display"))
         if phrases
-        else (t.term.collate("C").label("headword"), t.detail.label("members"))
+        else (
+            t.term.collate("C").label("headword"),
+            t.detail.label("members"),
+            (t.category != _EXCLUDED_FAMILY).label("alive"),
+        )
     )
     stmt = select(
         *keys,
@@ -429,56 +510,43 @@ def ranking(
     include="all",
 ):
     resolved = None if phrases else families.resolve_families(db)
+    excluded = frozenset() if phrases else families.excluded_lemmas(exclude_level, resolved)
+    page_options = dict(
+        phrases=phrases,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+        limit=limit,
+        offset=offset,
+        bounds=bounds,
+        excluded=excluded,
+        resolved=resolved,
+    )
     use_snapshot = not pos and filters == store.RankingFilters(
         tested_only=filters.tested_only, prefix=filters.prefix
     )
     if use_snapshot:
         stmt = snapshot_stats(
-            phrases, category, include, filters.prefix, tested_only=filters.tested_only
-        )
-        valid = (
-            select(Snapshot.detail == signature(store._scope(filters)))
-            .where(Snapshot.kind == "scope", Snapshot.category == _SNAPSHOT_SCHEMA)
-            .scalar_subquery()
-        )
-        result = _page(
-            db,
-            stmt,
             phrases,
-            sort_by,
-            sort_dir,
-            limit,
-            offset,
-            bounds,
-            exclude_level,
-            valid,
-            resolved=resolved,
+            category,
+            include,
+            filters.prefix,
+            tested_only=filters.tested_only,
+            exclude_level=exclude_level,
         )
+        result = _page(db, stmt, valid=snapshot_current(), **page_options)
         if result is not None:
             return result
     scope = paper_scope(filters)
     stmt = (
         phrase_stats(scope, filters, category, include)
         if phrases
-        else family_stats(scope, filters, pos)
+        else family_stats(scope, filters, pos, excluded)
     )
-    return _page(
-        db,
-        stmt,
-        phrases,
-        sort_by,
-        sort_dir,
-        limit,
-        offset,
-        bounds,
-        exclude_level,
-        true(),
-        resolved=resolved,
-    )
+    return _page(db, stmt, valid=true(), **page_options)
 
 
 def _page(
-    db, stmt, phrases, sort_by, sort_dir, limit, offset, bounds, exclude_level, valid, *, resolved=None
+    db, stmt, *, phrases, sort_by, sort_dir, limit, offset, bounds, valid, excluded, resolved
 ):
     stats = stmt.subquery()
     clauses = []
@@ -486,19 +554,22 @@ def _page(
         op, metric = name.split("_", 1)
         col = stats.c[METRICS[metric]]
         clauses.append(col >= value if op == "min" else col <= value)
-    data = select(stats).where(*clauses).cte("ranked")
+    columns = [stats]
     allowed = true()
-    if exclude_level != "none":
-        allowed = data.c.headword.not_in(
-            select(
-                func.unnest(
-                    literal(
-                        families.excluded_heads(exclude_level, resolved=resolved),
-                        type_=ARRAY(Text),
-                    )
+    if not phrases:
+        representative = literal(None)
+        if excluded:
+            # 词头本身被排除时，用题数最多的存活成员代表该族。
+            representative = case(
+                (
+                    stats.c.headword.in_(store.in_values(excluded)),
+                    func.split_part(stats.c.members, _SEPARATOR, 1),
                 )
             )
-        )
+        columns.append(representative.label("representative"))
+    data = select(*columns).where(*clauses).cte("ranked")
+    if not phrases:
+        allowed = data.c.alive
     totals = (
         select(
             func.count().filter(allowed).label("total"),
@@ -514,7 +585,13 @@ def _page(
             if phrases
             else [c.headword]
         )
-        primary = ties[0] if sort_by == "alphabetical" else c[METRICS[sort_by]]
+        if sort_by != "alphabetical":
+            primary = c[METRICS[sort_by]]
+        elif phrases:
+            primary = ties[0]
+        else:
+            # 字母序按列表实际展示的词排列。
+            primary = func.coalesce(c.representative, c.headword).collate("C")
         ascending = sort_dir == "asc" or (not sort_dir and sort_by == "alphabetical")
         return [primary.asc() if ascending else primary.desc(), *ties]
 
@@ -544,13 +621,16 @@ def _page(
         item = dict(row)
         del item["valid"], item["total"], item["excluded_count"]
         if not phrases:
-            unique = set(row.members.split(_SEPARATOR))
-            curr_overrides = resolved.curriculum_overrides if resolved is not None else {}
+            lead = row.representative or row.headword
+            unique = row.members.split(_SEPARATOR)
+            del item["alive"]
             item.update(
-                members=sorted(unique, key=lambda w: (w != row.headword, w)),
-                derived_count=len(unique - {row.headword}),
-                curriculum_level=families.family_level(row.headword, resolved=resolved),
-                curriculum_source="manual" if row.headword in curr_overrides else "default",
+                members=sorted(unique, key=lambda w: (w != lead, w)),
+                derived_count=len(set(unique) - {row.headword}),
+                curriculum_level=families.member_level(lead, resolved),
+                curriculum_source="manual"
+                if lead in resolved.curriculum_overrides
+                else "default",
             )
         items.append(item)
     return dict(items=items, total=rows[0].total, excluded_count=rows[0].excluded_count)

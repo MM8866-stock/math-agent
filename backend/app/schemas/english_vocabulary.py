@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
-from app.services.questions.english_curriculum import CurriculumLevel
+from app.services.questions.english_curriculum import CurriculumLevel, CurriculumSource
 
 WordPos = Literal["NOUN", "VERB", "ADJ", "ADV"]
 Position = Literal["tested", "context"]
@@ -101,6 +101,7 @@ class Frequency(BaseModel):
 
 class WordFrequency(Frequency):
     curriculum_level: CurriculumLevel
+    curriculum_source: CurriculumSource = "default"
     derived_from: str | None
     lemma: str
     pos: WordPos
@@ -143,6 +144,8 @@ class FamilyFrequency(Frequency):
     derived_count: int
     curriculum_level: CurriculumLevel
     curriculum_source: OverrideSource = "default"
+    # 仅当词头在当前排除档位下被剔除时给出存活主代表词。
+    representative: str | None = None
 
 
 class CurriculumOverrideView(BaseModel):
@@ -165,10 +168,17 @@ class FamilyRanking(BaseModel):
     excluded_count: int
 
 
+class SpellingError(BaseModel):
+    correct_form: str
+    reason: str
+    source: str
+
+
 class FamilyMember(WordFrequency):
     evidence: list[str]
-    curriculum_source: OverrideSource = "default"
     family_source: OverrideSource = "default"
+    excluded: bool = False
+    misspelling: SpellingError | None = None
 
 
 class FamilyDetail(Frequency):

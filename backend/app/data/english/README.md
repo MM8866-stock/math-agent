@@ -50,6 +50,8 @@
 
 `levels` 是小写词头和明示别名到最低等级的索引，`aliases` 保留变体关系，`geographical` 单独标记义教地名附表写法。多词词条整条保留。数字、月份、星期为二三级共用附表，按最低适用等级计入小学。动词变化随原形，地名附表补入初中，义教主表更低等级优先。派生映射与原表分开保存。级别仅用于单词统计展示和基础词排除，不影响搭配、识别、分级或例句记录。
 
+排除基础词汇按成员的有效等级判断（`english_families.member_level`，唯一实现）：人工覆写优先（含显式“未收录”），其次是成员自身的课标等级，自身未收录时随所属词头。词族只统计留下的成员，一个不剩才整族隐藏。
+
 ### 4.1 单层派生关系
 
 采用 [Open English WordNet 2026 标准版 LMF](https://github.com/globalwordnet/english-wordnet/releases/tag/2026-edition)，由 Open English Wordnet 社区基于 Princeton WordNet 发展，依据 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用。参考 McCrae、Rademaker、Bond、Rudnicka 与 Fellbaum（2019）[English WordNet 2019 – An Open-Source WordNet for English](https://aclanthology.org/2019.gwc-1.31/)。此许可仅对应 WordNet 来源，合并词表仍限内部教学科研使用。
@@ -78,4 +80,10 @@ Wiktionary 使用 [kaikki.org 英语分词性导出](https://kaikki.org/dictiona
 
 ## 6. 逐词复判覆盖与词形修正
 
-`reviewed_families.json.gz`（原形 → 词头）和 `english_audit_lemma_fixes.json.gz`（错误原形 → 正确写法）由 `scripts/compile_english_family_audit.py` 从本机 `.runtime/english-family-audit/` 的 `reviewed_families.csv`、`lemma_fixes.csv` 编译。判断均由 AI 完成，未经教师复核。`out/D01.csv` 中标为“拼写错误”的原卷错字不作原形订正。修改审计表后重新编译、重建排行投影并重启应用；改动原形订正还需递增分析版本并回填。回填后用 `scripts/validate_english_family_audit.py` 只读验收。
+`reviewed_families.json.gz`（原形 → 词头）和 `english_audit_lemma_fixes.json.gz`（错误原形 → 正确写法）由 `scripts/compile_english_family_audit.py` 从本机 `.runtime/english-family-audit/` 的 `reviewed_families.csv`、`lemma_fixes.csv` 编译。判断均由 AI 完成，未经教师复核。`out/D01.csv` 中标为“拼写错误”的原卷错字不作原形订正。
+
+`family_patches.csv`（`lemma,head,reason`）受版本控制，编译时覆盖复判表的词头值。语言事实类归并改这里；老师的逐条判断仍用页面覆写。补丁只能引用复判表已有的原形，因此不改变原形键集合。
+
+`spelling_errors.json` 是同一次编译从 D01 固化的错拼清单。题面保持原文，详情页把这些成员折叠为“原卷错拼”，频次照计；分析器判断“已证实原形”时剔除它们。
+
+修改审计表或补丁后重新编译、重建排行投影并重启应用；改动原形键或原形订正还需递增分析版本并回填。回填后用 `scripts/validate_english_family_audit.py` 只读验收。

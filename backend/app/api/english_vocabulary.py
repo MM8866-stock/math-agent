@@ -390,7 +390,10 @@ async def update_curriculum_override(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    """人工调整单词或词头的课标等级，永久优先于离线课标词表。"""
+    """人工调整单词或词头的课标等级，永久优先于离线课标词表。
+
+    词头的等级同时决定族内未收录课标成员的继承等级。
+    """
     result = await db.run_sync(
         lambda sync_db: english_curriculum.set_curriculum_override(
             sync_db,
@@ -400,6 +403,9 @@ async def update_curriculum_override(
         )
     )
     await db.commit()
+    from app.tasks.english_vocabulary_tasks import schedule_english_rank_snapshot_refresh
+
+    schedule_english_rank_snapshot_refresh()
     return CurriculumOverrideView(**result)
 
 
@@ -418,6 +424,10 @@ async def delete_curriculum_override(
         )
     )
     await db.commit()
+    if result.pop("reset", False):
+        from app.tasks.english_vocabulary_tasks import schedule_english_rank_snapshot_refresh
+
+        schedule_english_rank_snapshot_refresh()
     return CurriculumOverrideView(**result)
 
 
@@ -470,7 +480,10 @@ async def families(
     params: Annotated[FamilyTableParams, Query()],
     db: AsyncSession = Depends(get_async_session),
 ):
-    """按词族去重。词性与前缀筛选词族，不缩减匹配词族内的其他成员。"""
+    """按词族去重。排除基础词汇按成员有效等级剔除，只在没有存活成员时隐藏整族。
+
+    词性、前缀与区间筛选作用于存活成员。
+    """
     result = await db.run_sync(
         english_rank_counts.ranking,
         pos=params.pos,
@@ -484,6 +497,7 @@ async def families(
 
 
 class FamilyParams(ScopeParams):
+    exclude_level: ExcludeLevel = "none"
     tested_only: bool = False
     category: str | None = None
     export: Literal["members", "collocations"] | None = None
@@ -497,12 +511,21 @@ async def family_detail(
     params: Annotated[FamilyParams, Query()],
     db: AsyncSession = Depends(get_async_session),
 ):
-    """返回完整成员、年份和按搭配键词元匹配的搭配。类别只筛选搭配表。"""
+    """返回完整成员、年份和按搭配键词元匹配的搭配。类别只筛选搭配表。
+
+    exclude_level 只影响汇总与年份，成员表保留全族并标记被排除项。
+    """
     if params.category is not None and params.category not in dictionary.CATEGORIES:
         raise HTTPException(422, "无效搭配类别")
-    filters = store.RankingFilters(**params.model_dump(exclude={"category", "export"}))
+    filters = store.RankingFilters(
+        **params.model_dump(exclude={"category", "export", "exclude_level"})
+    )
     result = await db.run_sync(
-        english_families.detail, headword.lower(), filters, params.category
+        english_families.detail,
+        headword.lower(),
+        filters,
+        params.category,
+        params.exclude_level,
     )
     if result is None:
         raise HTTPException(404, "未找到该词族")

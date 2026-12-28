@@ -70,6 +70,11 @@ def coverage(count, total):
     return [f"{percent}%"]
 
 
+def _level_label(row) -> str:
+    label = LEVEL_LABELS[row.curriculum_level]
+    return label + "（随词族）" if row.curriculum_source == "inherited" else label
+
+
 def ranking_csv(
     items: list[WordFrequency] | list[CollocationFrequency],
     words: bool,
@@ -97,7 +102,7 @@ def ranking_csv(
             cells = [
                 row.lemma,
                 _POS[row.pos],
-                LEVEL_LABELS[row.curriculum_level]
+                _level_label(row)
                 + (f"（派生自 {row.derived_from}）" if row.derived_from else ""),
                 ", ".join(row.surface_forms[:5]),
             ]
@@ -120,7 +125,7 @@ def family_csv(items, *, members: bool, paper_total: int) -> bytes:
     stream = io.StringIO(newline="")
     writer = csv.writer(stream)
     labels = (
-        ["原形", "词性", "派生自", "依据", "课标等级", "原文写法"]
+        ["原形", "词性", "派生自", "依据", "课标等级", "原文写法", "计入统计", "原卷错拼订正"]
         if members
         else ["词头", "派生词数", "课标等级", "词族成员"]
     )
@@ -135,18 +140,26 @@ def family_csv(items, *, members: bool, paper_total: int) -> bytes:
         ]
     )
     for row in items:
-        level = LEVEL_LABELS[row.curriculum_level]
         cells = (
             [
                 row.lemma,
                 _POS[row.pos],
                 row.derived_from or "",
                 ", ".join(row.evidence),
-                level,
+                _level_label(row),
                 ", ".join(row.surface_forms),
+                "否" if row.excluded else "是",
+                row.misspelling.correct_form if row.misspelling else "",
             ]
             if members
-            else [row.headword, str(row.derived_count), level, ", ".join(row.members)]
+            else [
+                f"{row.representative}（{row.headword} 族）"
+                if row.representative
+                else row.headword,
+                str(row.derived_count),
+                LEVEL_LABELS[row.curriculum_level],
+                ", ".join(row.members),
+            ]
         )
         writer.writerow(
             [

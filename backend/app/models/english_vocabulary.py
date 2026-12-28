@@ -306,17 +306,16 @@ class EnglishCollocationGrade(Base):
 
 
 class EnglishFamilyCount(Base):
-    """每题每词族一行，词性只用于整族筛选。"""
+    """每题每词族每原形一行，排除基础词汇时按行剔除后再聚合。"""
 
     __tablename__ = "english_family_counts"
     question_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("questions.id", ondelete="CASCADE"), primary_key=True
     )
     headword: Mapped[str] = mapped_column(Text(collation="C"), primary_key=True)
+    lemma: Mapped[str] = mapped_column(Text(collation="C"), primary_key=True)
     total: Mapped[int]
     tested: Mapped[int]
-    members: Mapped[list[str]] = mapped_column(ARRAY(Text))
-    tested_members: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     positions: Mapped[list[str]] = mapped_column(ARRAY(Text))
     tested_positions: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
 

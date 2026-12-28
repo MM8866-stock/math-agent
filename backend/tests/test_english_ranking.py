@@ -26,6 +26,21 @@ BASE = "/api/v1/english-vocabulary"
 pytestmark = pytest.mark.asyncio
 
 
+METRIC_FIELDS = ("paper_count", "question_count", "total_count", "tested_count")
+
+
+def assert_rows_match_detail(db, rows, filters, level):
+    """detail() 直接从出现记录聚合，作为快照与逐题投影的独立对照。"""
+    from app.services.questions import english_families as families
+
+    assert rows or filters.prefix or level != "none"
+    for row in rows:
+        detail = families.detail(db, row["headword"], filters, None, level)
+        assert {k: row[k] for k in METRIC_FIELDS} == {k: detail[k] for k in METRIC_FIELDS}
+        counted = {m["lemma"] for m in detail["members"] if not m["excluded"]}
+        assert set(row["members"]) == counted
+
+
 @pytest.fixture
 def ranked(clean_business_tables, sync_session_factory, monkeypatch):
     monkeypatch.setattr(cli, "SyncSessionLocal", sync_session_factory)
@@ -365,7 +380,6 @@ async def test_projection_matches_occurrences_and_rebuild(
     from app.models import Question
     from app.services.questions import (
         english_rank_counts as counts,
-        english_families as families,
         english_vocabulary_store as store,
     )
 
@@ -378,16 +392,9 @@ async def test_projection_matches_occurrences_and_rebuild(
             store.RankingFilters(prefix="years"),
         ):
             opts = dict(filters=filters, limit=None, offset=0, sort_by="papers")
-            for pos, level in [(None, "none"), ("VERB", "junior")]:
-                old = families.ranking(db, **opts, pos=pos, exclude_level=level)
-                new = counts.ranking(db, **opts, pos=pos, exclude_level=level)
-                assert (
-                    old["total"] == new["total"]
-                    and old["excluded_count"] == new["excluded_count"]
-                )
-                assert {x["headword"]: x for x in old["items"]} == {
-                    x["headword"]: x for x in new["items"]
-                }
+            for pos, level in [(None, "none"), (None, "primary"), ("VERB", "junior")]:
+                result = counts.ranking(db, **opts, pos=pos, exclude_level=level)
+                assert_rows_match_detail(db, result["items"], filters, level)
             for verdict in ("all", "gaokao", "rare", "ungraded"):
                 old = store.query_top_english_collocations(db, include=verdict, **opts)
                 new = counts.ranking(db, phrases=True, include=verdict, **opts)
@@ -523,42 +530,44 @@ async def test_snapshot_weights_variants_after_filtering(
     ][0]["display"] == "years ago"
 
 
-async def test_snapshot_v2_caches_tested_only_and_upgrades_legacy_scope(
+async def test_snapshot_variants_and_upgrade_from_legacy_scope(
     client, ranked, sync_session_factory
 ):
     from sqlalchemy import select, update
 
     from app.models.english_vocabulary import EnglishRankSnapshot
     from app.services.questions import (
-        english_families as families,
         english_rank_counts as counts,
         english_vocabulary_store as store,
     )
 
     with sync_session_factory() as db:
         kinds = set(db.scalars(select(EnglishRankSnapshot.kind).distinct()).all())
-        assert kinds == {"scope", "family", "family_tested", "phrase", "phrase_tested"}
+        assert kinds == {
+            "scope",
+            "family",
+            "family_tested",
+            "family:primary",
+            "family_tested:primary",
+            "family:junior",
+            "family_tested:junior",
+            "phrase",
+            "phrase_tested",
+        }
         scope_row = db.scalar(
             select(EnglishRankSnapshot).where(EnglishRankSnapshot.kind == "scope")
         )
-        assert scope_row is not None and scope_row.category == "v2"
+        assert scope_row is not None and scope_row.category == "v3"
 
-        # 核对 tested_only 快照行与实时聚合完全一致（含 prefix 过滤）
         for filters in (
             store.RankingFilters(tested_only=True),
             store.RankingFilters(tested_only=True, prefix="de"),
             store.RankingFilters(tested_only=True, prefix="years"),
         ):
             opts = dict(filters=filters, limit=None, offset=0, sort_by="papers")
-            old_f = families.ranking(db, **opts, pos=None, exclude_level="none")
-            new_f = counts.ranking(db, **opts, pos=None, exclude_level="none")
-            assert (
-                old_f["total"] == new_f["total"]
-                and old_f["excluded_count"] == new_f["excluded_count"]
-            )
-            assert {x["headword"]: x for x in old_f["items"]} == {
-                x["headword"]: x for x in new_f["items"]
-            }
+            for level in ("none", "junior"):
+                cached = counts.ranking(db, **opts, exclude_level=level)
+                assert_rows_match_detail(db, cached["items"], filters, level)
             old_p = store.query_top_english_collocations(db, include="all", **opts)
             new_p = counts.ranking(db, phrases=True, include="all", **opts)
             assert new_p["total"] == old_p["distinct_collocations"]
@@ -566,11 +575,11 @@ async def test_snapshot_v2_caches_tested_only_and_upgrades_legacy_scope(
                 (x["collocation_key"], x["category"]): x for x in new_p["items"]
             }
 
-        # 模拟升级前旧快照（category=""）：查询必须安全回退不返空，且无 force 刷新自动升到 v2
+        # 模拟旧结构快照（category="v2"）：查询回退到逐题投影，无 force 刷新自动升级
         db.execute(
             update(EnglishRankSnapshot)
             .where(EnglishRankSnapshot.kind == "scope")
-            .values(category="")
+            .values(category="v2")
         )
         db.flush()
         fallback = counts.ranking(
@@ -585,5 +594,5 @@ async def test_snapshot_v2_caches_tested_only_and_upgrades_legacy_scope(
         upgraded = db.scalar(
             select(EnglishRankSnapshot).where(EnglishRankSnapshot.kind == "scope")
         )
-        assert upgraded is not None and upgraded.category == "v2"
+        assert upgraded is not None and upgraded.category == "v3"
         db.rollback()
