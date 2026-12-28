@@ -5,7 +5,9 @@ import Link from 'next/link'
 import { useEffect, useState } from 'react'
 
 import {
-  exportFamily, getFamily, getScope, type Candidate, type FamilyDetail, type FamilyFilters,
+  exportFamily, getFamily, getScope,
+  resetCurriculumOverride, resetFamilyOverride, setCurriculumOverride, setFamilyOverride,
+  type Candidate, type CurriculumLevel, type FamilyDetail, type FamilyFilters,
   type Frequency, type RankingSummary, type SortState,
 } from '@/lib/api/englishVocabulary'
 import { coverage, metrics, SortHeader } from './RankingControls'
@@ -26,9 +28,15 @@ function sortRows(rows: DetailRow[], sort: SortState) {
   })
 }
 
+function errorMessage(err: unknown, fallback: string) {
+  const response = (err as { response?: { data?: { error?: { message?: string }; detail?: string } } })?.response?.data
+  return response?.error?.message || response?.detail || fallback
+}
+
 const panel = 'rounded-xl border border-slate-200 bg-white'
 const action = 'text-sm font-medium text-blue-700 hover:underline disabled:opacity-50'
 const reset = { year_from: '', year_to: '', english_question_kind: '', tested_only: false, category: '' }
+const validWordKey = (raw: string) => /^[a-zA-Z]+(?:-[a-zA-Z]+)*$/.test(raw.trim())
 
 function Counts({ row, total }: { row: Frequency; total: number }) {
   return metrics.map(([, , key]) => <td className="whitespace-nowrap text-right tabular-nums" key={key}>{key === 'paper_count' ? coverage(row[key], total) : row[key]}</td>)
@@ -44,6 +52,13 @@ export function WordFamily({ headword, initial }: { headword: string; initial: F
   const [retry, setRetry] = useState(0)
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState(false)
+  const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [actionError, setActionError] = useState('')
+  const [mergedTarget, setMergedTarget] = useState<string | null>(null)
+  const [mergeOpen, setMergeOpen] = useState(false)
+  const [mergeInput, setMergeInput] = useState('')
+  const [editingMember, setEditingMember] = useState<string | null>(null)
+  const [memberTarget, setMemberTarget] = useState('')
 
   useEffect(() => {
     const controller = new AbortController()
@@ -85,6 +100,89 @@ export function WordFamily({ headword, initial }: { headword: string; initial: F
     }
   }
 
+  async function handleLevelChange(next: CurriculumLevel) {
+    setBusyKey('curriculum:' + headword)
+    setActionError('')
+    try {
+      await setCurriculumOverride(headword, next)
+      setRetry(n => n + 1)
+    } catch (err) {
+      setActionError(errorMessage(err, '课标等级调整失败，请重试。'))
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  async function handleLevelReset() {
+    setBusyKey('curriculum:' + headword)
+    setActionError('')
+    try {
+      await resetCurriculumOverride(headword)
+      setRetry(n => n + 1)
+    } catch (err) {
+      setActionError(errorMessage(err, '恢复默认课标等级失败，请重试。'))
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  async function handleMergeHeadword() {
+    const target = mergeInput.trim().toLowerCase()
+    if (!validWordKey(target)) {
+      setActionError('请输入有效的英文目标词头。')
+      return
+    }
+    setBusyKey('family:' + headword)
+    setActionError('')
+    try {
+      await setFamilyOverride(headword, target)
+      setMergeOpen(false)
+      setMergeInput('')
+      if (target !== headword) {
+        setMergedTarget(target)
+      } else {
+        setRetry(n => n + 1)
+      }
+    } catch (err) {
+      setActionError(errorMessage(err, '并入词族失败，请重试。'))
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  async function handleMemberOverride(lemma: string, targetHead: string) {
+    const target = targetHead.trim().toLowerCase()
+    if (!validWordKey(target)) {
+      setActionError('请输入有效的英文目标词头。')
+      return
+    }
+    setBusyKey('family:' + lemma)
+    setActionError('')
+    try {
+      await setFamilyOverride(lemma, target)
+      setEditingMember(null)
+      setMemberTarget('')
+      setRetry(n => n + 1)
+    } catch (err) {
+      setActionError(errorMessage(err, '词族归属调整失败，请重试。'))
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  async function handleMemberReset(lemma: string) {
+    setBusyKey('family:' + lemma)
+    setActionError('')
+    try {
+      await resetFamilyOverride(lemma)
+      setRetry(n => n + 1)
+    } catch (err) {
+      setActionError(errorMessage(err, '恢复默认词族归属失败，请重试。'))
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
   if (term) return <div className="mx-auto max-w-6xl space-y-5">
     <button type="button" className={action} onClick={() => setTerm(undefined)}>← 返回 {headword} 词族</button>
     <VocabularyLookup initialTerm={term} />
@@ -94,8 +192,57 @@ export function WordFamily({ headword, initial }: { headword: string; initial: F
     <Link className={action + ' inline-flex items-center gap-1'} href="/english-vocabulary"><ArrowLeft size={16} />词频词典</Link>
     <header className="flex flex-wrap items-center gap-3">
       <h1 className="break-all text-3xl font-semibold tracking-tight">{headword}</h1>
-      {detail && <span className="rounded-full bg-blue-50 px-3 py-1 text-sm text-blue-800">{levelLabels[detail.curriculum_level]}</span>}
+      {detail && <>
+        <span className="rounded-full bg-blue-50 px-3 py-1 text-sm text-blue-800">{levelLabels[detail.curriculum_level]}</span>
+        {detail.curriculum_source === 'manual' && <span className="rounded bg-blue-100 px-2 py-0.5 text-xs text-blue-800">人工</span>}
+        <select
+          aria-label="调整词头课标等级"
+          className={field}
+          disabled={busyKey === 'curriculum:' + headword}
+          value={detail.curriculum_level}
+          onChange={e => handleLevelChange(e.target.value as CurriculumLevel)}
+        >
+          {Object.entries(levelLabels).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+        </select>
+        {detail.curriculum_source === 'manual' && <button
+          type="button"
+          className="text-xs text-slate-600 hover:text-slate-900 hover:underline disabled:opacity-50"
+          disabled={busyKey === 'curriculum:' + headword}
+          onClick={handleLevelReset}
+        >恢复默认等级</button>}
+        {!mergeOpen ? <button
+          type="button"
+          className={action}
+          disabled={busyKey === 'family:' + headword}
+          onClick={() => { setMergeOpen(true); setActionError('') }}
+        >并入其他词族</button> : <span className="inline-flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            aria-label="目标词头"
+            placeholder="输入目标词头"
+            className={field + ' w-36'}
+            value={mergeInput}
+            onChange={e => setMergeInput(e.target.value)}
+          />
+          <button
+            type="button"
+            className={action}
+            disabled={busyKey === 'family:' + headword}
+            onClick={handleMergeHeadword}
+          >确认并入</button>
+          <button
+            type="button"
+            className="text-xs text-slate-500 hover:text-slate-800 hover:underline"
+            onClick={() => { setMergeOpen(false); setMergeInput('') }}
+          >取消</button>
+        </span>}
+      </>}
     </header>
+    {actionError && <p role="alert" className="text-sm text-rose-700">{actionError}</p>}
+    {mergedTarget && <div role="status" className={panel + ' flex flex-wrap items-center gap-3 p-4 text-sm text-emerald-800'}>
+      <span>已将 <strong>{headword}</strong> 并入 <strong>{mergedTarget}</strong> 词族。</span>
+      <Link className={action} href={'/english-vocabulary/words/' + encodeURIComponent(mergedTarget)}>前往 {mergedTarget} 词族</Link>
+    </div>}
     <div className={panel + ' flex flex-wrap items-center gap-2 p-4'}>
       <ScopeFields filters={filters} years={scope?.years ?? []} ready={!!scope} update={update} />
       <button type="button" className={action} onClick={() => update(reset)}>重置筛选</button>
@@ -118,7 +265,7 @@ export function WordFamily({ headword, initial }: { headword: string; initial: F
           const change = (next: SortState) => setSorts(current => ({ ...current, [table]: next }))
           const members = table === 'members'
           const label = members ? '词族成员' : '固定搭配'
-          const columns = members ? ['原形', '词性', '派生自', '依据', '课标等级', '原文写法'] : ['展示写法', '类别', '中文释义']
+          const columns = members ? ['原形', '词性', '派生自', '依据', '课标等级', '原文写法', '操作'] : ['展示写法', '类别', '中文释义']
           return <section key={table} className="space-y-3">
             <div className="flex flex-wrap items-center gap-3">
               <h2 className="mr-auto text-lg font-semibold">{label} · {detail[table].length}</h2>
@@ -143,14 +290,67 @@ export function WordFamily({ headword, initial }: { headword: string; initial: F
                         ? { kind: 'word' as const, display: row.lemma, key: row.lemma, pos: row.pos }
                         : { kind: 'collocation' as const, display: row.display, key: row.collocation_key, pos: null }) }
                       const group = word ? posLabels[row.pos] : scope.categories[row.category]
+                      const busy = word && busyKey === 'family:' + row.lemma
                       return <tr key={candidate.key + ':' + group} className="cursor-pointer hover:bg-blue-50" onClick={() => { setTerm(candidate); window.scrollTo(0, 0) }}>
                         <td><button type="button" className={action} aria-label={'查看 ' + candidate.display + ' ' + group + ' 的例句'}>{candidate.display}</button></td>
                         <td className="whitespace-nowrap">{group}</td>
                         {word ? <>
                           <td>{row.derived_from ?? '—'}</td>
                           <td className="min-w-48 text-xs text-slate-500">{row.evidence.join(' · ') || '词头'}</td>
-                          <td className="whitespace-nowrap">{levelLabels[row.curriculum_level]}</td>
+                          <td className="whitespace-nowrap">
+                            {levelLabels[row.curriculum_level]}
+                            {row.curriculum_source === 'manual' && <span className="ml-1 rounded bg-blue-50 px-1.5 py-0.5 text-xs text-blue-700">人工</span>}
+                          </td>
                           <td className="min-w-36">{row.surface_forms.join(', ')}</td>
+                          <td className="whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              {row.family_source === 'manual' && <span className="rounded bg-blue-50 px-1.5 py-0.5 text-blue-700">人工</span>}
+                              {row.lemma !== detail.headword && <>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  aria-label={`将 ${row.lemma} 拆为独立词族`}
+                                  className="text-blue-700 hover:underline disabled:opacity-50"
+                                  onClick={() => handleMemberOverride(row.lemma, row.lemma)}
+                                >拆为独立词族</button>
+                                {editingMember === row.lemma ? <>
+                                  <input
+                                    type="text"
+                                    aria-label={`将 ${row.lemma} 改归目标词头`}
+                                    placeholder="目标词头"
+                                    className="h-7 w-28 rounded border border-slate-200 bg-white px-2 text-xs"
+                                    value={memberTarget}
+                                    onChange={e => setMemberTarget(e.target.value)}
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    className="text-blue-700 hover:underline disabled:opacity-50"
+                                    onClick={() => handleMemberOverride(row.lemma, memberTarget)}
+                                  >确认</button>
+                                  <button
+                                    type="button"
+                                    className="text-slate-500 hover:underline"
+                                    onClick={() => { setEditingMember(null); setMemberTarget('') }}
+                                  >取消</button>
+                                </> : <button
+                                  type="button"
+                                  disabled={busy}
+                                  aria-label={`改归 ${row.lemma} 词族`}
+                                  className="text-blue-700 hover:underline disabled:opacity-50"
+                                  onClick={() => { setEditingMember(row.lemma); setMemberTarget(''); setActionError('') }}
+                                >改归词族</button>}
+                              </>}
+                              {row.family_source === 'manual' && <button
+                                type="button"
+                                disabled={busy}
+                                aria-label={`恢复 ${row.lemma} 默认归属`}
+                                className="text-slate-500 hover:text-slate-800 hover:underline disabled:opacity-50"
+                                onClick={() => handleMemberReset(row.lemma)}
+                              >恢复默认</button>}
+                              {row.lemma === detail.headword && row.family_source !== 'manual' && <span className="text-slate-400">—</span>}
+                            </div>
+                          </td>
                         </> : <td>{row.gloss || '—'}</td>}
                         <Counts row={row} total={detail.paper_total} />
                       </tr>

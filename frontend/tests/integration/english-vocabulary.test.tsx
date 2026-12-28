@@ -201,6 +201,50 @@ it('固定搭配支持一键人工改判与恢复自动分级且不误触例句�
   expect(await within(row).findByText('未分级')).toBeVisible()
 })
 
+it('单词榜支持行内调整课标等级与恢复默认', async () => {
+  let currentLevel: 'unlisted' | 'senior_required' = 'unlisted'
+  let currentSource: 'default' | 'manual' = 'default'
+  const calls: string[] = []
+  server.use(
+    http.get(base + '/summary', () => HttpResponse.json({
+      paper_count: 168, question_count: 1456, analyzer_version: 14, versions: [14],
+      years: [2025], categories: { prep_phrase: '介词短语' },
+    })),
+    http.get(base + '/families', () => HttpResponse.json({
+      items: [{
+        ...counts, headword: 'physical', derived_count: 0, members: ['physical'],
+        curriculum_level: currentLevel, curriculum_source: currentSource,
+      }],
+      total: 1, page: 1, page_size: 20, excluded_count: 0,
+    })),
+    http.put(base + '/curriculum-override', async ({ request }) => {
+      const body = await request.json() as { lemma: string; curriculum_level: 'senior_required' }
+      calls.push(`PUT:${body.lemma}:${body.curriculum_level}`)
+      currentLevel = body.curriculum_level
+      currentSource = 'manual'
+      return HttpResponse.json({ ...body, curriculum_source: 'manual' })
+    }),
+    http.delete(base + '/curriculum-override', ({ request }) => {
+      const lemma = new URL(request.url).searchParams.get('lemma')
+      calls.push(`DELETE:${lemma}`)
+      currentLevel = 'unlisted'
+      currentSource = 'default'
+      return HttpResponse.json({ lemma, curriculum_level: 'unlisted', curriculum_source: 'default' })
+    }),
+  )
+  const user = userEvent.setup()
+  render(<EnglishVocabularyPage />)
+  expect(await screen.findByRole('cell', { name: '未收录' })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: '调整 physical 课标等级' }))
+  await user.selectOptions(screen.getByLabelText('选择 physical 课标等级'), 'senior_required')
+  await waitFor(() => expect(calls).toEqual(['PUT:physical:senior_required']))
+  expect(await screen.findByText(/高中必修/)).toBeVisible()
+  expect(screen.getByText('人工')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: '恢复 physical 默认等级' }))
+  await waitFor(() => expect(calls).toEqual(['PUT:physical:senior_required', 'DELETE:physical']))
+  expect(await screen.findByRole('cell', { name: '未收录' })).toBeVisible()
+})
+
 it('默认按卷数展示词族，详情链接只携带统计范围', async () => {
   const requests = rankingHandlers()
   const user = userEvent.setup()

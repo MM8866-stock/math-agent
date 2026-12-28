@@ -68,3 +68,68 @@ it('词族详情继承筛选，按成员词性和搭配键查例句，导出跟�
     create.mockRestore()
   }
 })
+
+it('词族详情支持调整课标等级、拆为独立词族、改归词族与恢复默认并展示错误', async () => {
+  const user = userEvent.setup()
+  const calls: string[] = []
+  const counts = { paper_count: 2, question_count: 3, total_count: 4, tested_count: 1 }
+  let headLevel = 'unlisted'
+  let headSource: 'default' | 'manual' = 'default'
+  let memberSource: 'default' | 'manual' = 'default'
+  server.use(
+    http.get(base + '/summary', () => HttpResponse.json({ years: [2025], categories: { verb_prep: '动词+介词' } })),
+    http.get(base + '/families/depend', () => HttpResponse.json({
+      ...counts, paper_total: 8, years: { 2025: 2 }, headword: 'depend',
+      curriculum_level: headLevel, curriculum_source: headSource,
+      members: [
+        { ...counts, lemma: 'depend', pos: 'VERB', derived_from: null, evidence: [], curriculum_level: headLevel, curriculum_source: headSource, family_source: 'default', surface_forms: ['depend'] },
+        { ...counts, lemma: 'dependent', pos: 'ADJ', derived_from: 'depend', evidence: ['人工归属'], curriculum_level: 'junior', curriculum_source: 'default', family_source: memberSource, surface_forms: ['dependent'] },
+      ],
+      collocations: [],
+    })),
+    http.put(base + '/curriculum-override', async ({ request }) => {
+      const body = await request.json() as { lemma: string; curriculum_level: string }
+      calls.push(`CURR_PUT:${body.lemma}:${body.curriculum_level}`)
+      headLevel = body.curriculum_level
+      headSource = 'manual'
+      return HttpResponse.json({ ...body, curriculum_source: 'manual' })
+    }),
+    http.delete(base + '/curriculum-override', ({ request }) => {
+      const lemma = new URL(request.url).searchParams.get('lemma')
+      calls.push(`CURR_DEL:${lemma}`)
+      headLevel = 'unlisted'
+      headSource = 'default'
+      return HttpResponse.json({ lemma, curriculum_level: 'unlisted', curriculum_source: 'default' })
+    }),
+    http.put(base + '/families/override', async ({ request }) => {
+      const body = await request.json() as { lemma: string; headword: string }
+      if (body.headword === 'nested') {
+        return HttpResponse.json({ error: { message: '目标词头 nested 当前归属于词族 root' } }, { status: 422 })
+      }
+      calls.push(`FAM_PUT:${body.lemma}:${body.headword}`)
+      memberSource = 'manual'
+      return HttpResponse.json({ ...body, family_source: 'manual' })
+    }),
+    http.delete(base + '/families/override', ({ request }) => {
+      const lemma = new URL(request.url).searchParams.get('lemma')
+      calls.push(`FAM_DEL:${lemma}`)
+      memberSource = 'default'
+      return HttpResponse.json({ lemma, headword: 'depend', family_source: 'default' })
+    }),
+  )
+  render(await WordFamilyPage({ params: Promise.resolve({ headword: 'depend' }), searchParams: Promise.resolve({}) }))
+  const select = await screen.findByLabelText('调整词头课标等级')
+  await user.selectOptions(select, 'senior_required')
+  await waitFor(() => expect(calls).toContain('CURR_PUT:depend:senior_required'))
+  await user.click(await screen.findByRole('button', { name: '恢复默认等级' }))
+  await waitFor(() => expect(calls).toContain('CURR_DEL:depend'))
+  await user.click(screen.getByRole('button', { name: '将 dependent 拆为独立词族' }))
+  await waitFor(() => expect(calls).toContain('FAM_PUT:dependent:dependent'))
+  await user.click(await screen.findByRole('button', { name: '恢复 dependent 默认归属' }))
+  await waitFor(() => expect(calls).toContain('FAM_DEL:dependent'))
+  await user.click(screen.getByRole('button', { name: '改归 dependent 词族' }))
+  await user.type(screen.getByLabelText('将 dependent 改归目标词头'), 'nested')
+  await user.click(screen.getByRole('button', { name: '确认' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('目标词头 nested 当前归属于词族 root')
+  expect(screen.queryByRole('combobox', { name: '单词或固定搭配' })).not.toBeInTheDocument()
+})

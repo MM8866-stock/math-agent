@@ -7,9 +7,10 @@ import { Suspense, useEffect, useState } from 'react'
 
 import { coverage, metrics, rangeError, Ranges, RankingPager, SortHeader } from './RankingControls'
 import {
-  exportRanking, getRanking, getScope, resetCollocationGrade, setCollocationGrade,
-  type Candidate, type CollocationVerdict, type DictionaryKind, type RankingFilters,
-  type RankingSummary, type RankingPage, type ExcludeLevel,
+  exportRanking, getRanking, getScope,
+  resetCollocationGrade, resetCurriculumOverride, setCollocationGrade, setCurriculumOverride,
+  type Candidate, type CollocationVerdict, type CurriculumLevel, type DictionaryKind,
+  type RankingFilters, type RankingSummary, type RankingPage, type ExcludeLevel,
 } from '@/lib/api/englishVocabulary'
 import { ScopeFields, levelLabels, field } from './ScopeFields'
 import { VocabularyLookup, posLabels } from './VocabularyLookup'
@@ -31,7 +32,11 @@ function familyHref(head: string, { year_from, year_to, english_question_kind, t
   return '/english-vocabulary/words/' + encodeURIComponent(head) + (query.size ? '?' + query : '')
 }
 
-function FrequencyTable({ words, rows, categories, onChoose, filters, update, paperTotal, busyKey, onSetGrade, onResetGrade }: {
+function FrequencyTable({
+  words, rows, categories, onChoose, filters, update, paperTotal,
+  busyKey, onSetGrade, onResetGrade,
+  levelEditingWord, setLevelEditingWord, levelBusyWord, onSetLevel, onResetLevel,
+}: {
   update: (change: Partial<RankingFilters>) => void
   paperTotal?: number
   words: boolean
@@ -42,6 +47,11 @@ function FrequencyTable({ words, rows, categories, onChoose, filters, update, pa
   busyKey: string | null
   onSetGrade: (key: string, verdict: CollocationVerdict) => void
   onResetGrade: (key: string) => void
+  levelEditingWord: string | null
+  setLevelEditingWord: (word: string | null) => void
+  levelBusyWord: string | null
+  onSetLevel: (lemma: string, level: CurriculumLevel) => void
+  onResetLevel: (lemma: string) => void
 }) {
   const verdictLabels: Record<string, string> = { gaokao: '高考常见', rare: '生僻' }
   return <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
@@ -53,7 +63,7 @@ function FrequencyTable({ words, rows, categories, onChoose, filters, update, pa
           <th className="px-3">{words ? '派生词数' : '类别'}</th>
           {words && <th className="px-3">课标等级</th>}
           <th className="px-3">{words ? '词族成员' : '中文释义'}</th>
-          {!words && <th className="px-3">分级</th>}
+          <th className="px-3">{words ? '操作' : '分级'}</th>
           {metrics.map(([key, title]) => <SortHeader key={key} column={key} label={title} sort={filters} change={update} />)}
         </tr>
       </thead>
@@ -65,6 +75,8 @@ function FrequencyTable({ words, rows, categories, onChoose, filters, update, pa
           const busy = !family && busyKey === row.collocation_key
           const isGaokao = !family && row.verdict === 'gaokao'
           const isManual = !family && row.grade_source === 'manual'
+          const levelManual = family && row.curriculum_source === 'manual'
+          const levelBusy = family && levelBusyWord === row.headword
           return <tr key={key} onClick={family ? undefined : () => onChoose({
             kind: 'collocation', key: row.collocation_key, display: row.display, exact: true, pos: null, question_count: row.question_count,
           })} className="relative cursor-pointer hover:bg-blue-50 focus-within:bg-blue-50">
@@ -76,11 +88,46 @@ function FrequencyTable({ words, rows, categories, onChoose, filters, update, pa
                   className="text-left text-base font-semibold text-blue-700 hover:underline">{row.display}</button>}
             </td>
             <td className="whitespace-nowrap px-3 text-slate-600">{group}</td>
-            {family && <td className="whitespace-nowrap px-3 text-slate-600">{levelLabels[row.curriculum_level]}</td>}
+            {family && <td className="whitespace-nowrap px-3 text-slate-600">
+              {levelLabels[row.curriculum_level]}
+              {levelManual && <span className="ml-1 rounded bg-blue-50 px-1.5 py-0.5 text-xs text-blue-700">人工</span>}
+            </td>}
             <td className="max-w-xs break-words px-3 py-2 leading-6 text-slate-600">
               {family ? row.members.join(' · ') : row.gloss || '—'}
             </td>
-            {!family && <td className="whitespace-nowrap px-3 py-2" onClick={e => e.stopPropagation()}>
+            {family ? <td className="relative z-10 whitespace-nowrap px-3 py-2" onClick={e => e.stopPropagation()}>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {levelEditingWord === row.headword ? <>
+                  <select
+                    aria-label={'选择 ' + row.headword + ' 课标等级'}
+                    className="h-7 rounded border border-slate-200 bg-white px-1.5 text-xs"
+                    disabled={levelBusy}
+                    value={row.curriculum_level}
+                    onChange={e => onSetLevel(row.headword, e.target.value as CurriculumLevel)}
+                  >
+                    {Object.entries(levelLabels).map(([k, title]) => <option key={k} value={k}>{title}</option>)}
+                  </select>
+                  <button
+                    type="button"
+                    className="text-slate-500 hover:underline"
+                    onClick={() => setLevelEditingWord(null)}
+                  >取消</button>
+                </> : <button
+                  type="button"
+                  disabled={levelBusy}
+                  aria-label={'调整 ' + row.headword + ' 课标等级'}
+                  className="text-blue-700 hover:underline disabled:opacity-50"
+                  onClick={() => setLevelEditingWord(row.headword)}
+                >改等级</button>}
+                {levelManual && <button
+                  type="button"
+                  disabled={levelBusy}
+                  aria-label={'恢复 ' + row.headword + ' 默认等级'}
+                  className="text-slate-500 hover:text-slate-800 hover:underline disabled:opacity-50"
+                  onClick={() => onResetLevel(row.headword)}
+                >恢复默认</button>}
+              </div>
+            </td> : <td className="whitespace-nowrap px-3 py-2" onClick={e => e.stopPropagation()}>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className={isGaokao ? 'rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-700' : row.verdict === 'rare' ? 'rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600' : 'rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-700'}>
                   {row.verdict ? verdictLabels[row.verdict] : '未分级'}
@@ -136,6 +183,8 @@ function Dictionary({ onChoose, onOpenUnclassified }: { onChoose: (term: Candida
   const [exportError, setExportError] = useState(false)
   const [gradeBusyKey, setGradeBusyKey] = useState<string | null>(null)
   const [gradeError, setGradeError] = useState('')
+  const [levelEditingWord, setLevelEditingWord] = useState<string | null>(null)
+  const [levelBusyWord, setLevelBusyWord] = useState<string | null>(null)
   const words = kind === 'words'
   const pending = summary?.pending_question_count ?? 0
   const ungraded = summary?.ungraded_collocation_count ?? 0
@@ -208,6 +257,33 @@ function Dictionary({ onChoose, onOpenUnclassified }: { onChoose: (term: Candida
       setGradeError('恢复自动分级失败，请重试。')
     } finally {
       setGradeBusyKey(null)
+    }
+  }
+
+  async function handleSetLevel(lemma: string, level: CurriculumLevel) {
+    setLevelBusyWord(lemma)
+    setGradeError('')
+    try {
+      await setCurriculumOverride(lemma, level)
+      setLevelEditingWord(null)
+      setRetry(n => n + 1)
+    } catch {
+      setGradeError('课标等级调整失败，请重试。')
+    } finally {
+      setLevelBusyWord(null)
+    }
+  }
+
+  async function handleResetLevel(lemma: string) {
+    setLevelBusyWord(lemma)
+    setGradeError('')
+    try {
+      await resetCurriculumOverride(lemma)
+      setRetry(n => n + 1)
+    } catch {
+      setGradeError('恢复默认课标等级失败，请重试。')
+    } finally {
+      setLevelBusyWord(null)
     }
   }
 
@@ -287,7 +363,7 @@ function Dictionary({ onChoose, onOpenUnclassified }: { onChoose: (term: Candida
       : invalidRange ? <p role="alert">{invalidRange}</p>
       : !rows ? !error && <p role="status" className="py-8 text-center text-slate-500">正在统计词频…</p>
         : !rows.total ? <p className="py-8 text-center">当前筛选条件下没有词条。</p> : <>
-          <FrequencyTable update={update} paperTotal={summary?.paper_count} filters={filters} words={words} rows={rows} categories={summary?.categories ?? {}} onChoose={onChoose} busyKey={gradeBusyKey} onSetGrade={handleSetGrade} onResetGrade={handleResetGrade} />
+          <FrequencyTable update={update} paperTotal={summary?.paper_count} filters={filters} words={words} rows={rows} categories={summary?.categories ?? {}} onChoose={onChoose} busyKey={gradeBusyKey} onSetGrade={handleSetGrade} onResetGrade={handleResetGrade} levelEditingWord={levelEditingWord} setLevelEditingWord={setLevelEditingWord} levelBusyWord={levelBusyWord} onSetLevel={handleSetLevel} onResetLevel={handleResetLevel} />
           <RankingPager rows={rows} update={update} />
         </>}
   </section>

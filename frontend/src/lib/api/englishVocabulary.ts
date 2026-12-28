@@ -115,9 +115,16 @@ export type Frequency = {
 
 export type CollocationVerdict = 'gaokao' | 'rare'
 export type CollocationGradeSource = 'model' | 'manual'
+export type OverrideSource = 'default' | 'manual'
 
 export type RankingRow = Frequency & (
-  { headword: string; curriculum_level: CurriculumLevel; derived_count: number; members: string[] }
+  {
+    headword: string
+    curriculum_level: CurriculumLevel
+    curriculum_source?: OverrideSource
+    derived_count: number
+    members: string[]
+  }
   | {
     collocation_key: string
     display: string
@@ -127,6 +134,18 @@ export type RankingRow = Frequency & (
     grade_source?: CollocationGradeSource | null
   }
 )
+
+export interface CurriculumOverrideView {
+  lemma: string
+  curriculum_level: CurriculumLevel
+  curriculum_source: OverrideSource
+}
+
+export interface FamilyOverrideView {
+  lemma: string
+  headword: string
+  family_source: OverrideSource
+}
 
 export interface CollocationGradeView {
   collocation_key: string
@@ -150,6 +169,22 @@ export async function setCollocationGrade(collocation_key: string, verdict: Coll
 
 export async function resetCollocationGrade(collocation_key: string) {
   return (await api.delete<CollocationGradeView>('/english-vocabulary/collocations/grade', { params: { collocation_key } })).data
+}
+
+export async function setCurriculumOverride(lemma: string, curriculum_level: CurriculumLevel) {
+  return (await api.put<CurriculumOverrideView>('/english-vocabulary/curriculum-override', { lemma, curriculum_level })).data
+}
+
+export async function resetCurriculumOverride(lemma: string) {
+  return (await api.delete<CurriculumOverrideView>('/english-vocabulary/curriculum-override', { params: { lemma } })).data
+}
+
+export async function setFamilyOverride(lemma: string, headword: string) {
+  return (await api.put<FamilyOverrideView>('/english-vocabulary/families/override', { lemma, headword })).data
+}
+
+export async function resetFamilyOverride(lemma: string) {
+  return (await api.delete<FamilyOverrideView>('/english-vocabulary/families/override', { params: { lemma } })).data
 }
 
 function rankingParams(kind: DictionaryKind, filters: RankingFilters) {
@@ -191,11 +226,12 @@ function downloadCsv(data: Blob, filename: string) {
 export type FamilyFilters = RankingScope & { tested_only: boolean; category: string }
 export type FamilyMember = Frequency & {
   lemma: string; pos: NonNullable<Candidate['pos']>; derived_from: string | null; evidence: string[]
-  curriculum_level: CurriculumLevel; surface_forms: string[]
+  curriculum_level: CurriculumLevel; curriculum_source?: OverrideSource; family_source?: OverrideSource
+  surface_forms: string[]
 }
 export type FamilyDetail = Frequency & {
   paper_total: number
-  headword: string; curriculum_level: CurriculumLevel; years: Record<string, number>
+  headword: string; curriculum_level: CurriculumLevel; curriculum_source?: OverrideSource; years: Record<string, number>
   members: FamilyMember[]; collocations: Extract<RankingRow, { collocation_key: string }>[]
 }
 
