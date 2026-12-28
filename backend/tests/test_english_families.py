@@ -128,6 +128,7 @@ async def test_family_scope_and_exports(client, sync_session_factory):
         members=["depend", "dependent"],
         derived_count=1,
         curriculum_level="junior",
+        curriculum_source="default",
         paper_count=3,
         question_count=2,
         total_count=5,
@@ -431,3 +432,131 @@ def test_independent_accuracy_and_pairs():
     assert [item["lemma"] for item in result["errors"]] == ["c"]
     with pytest.raises(ValueError):
         evaluate_heads(rows + rows, {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("ranked")
+async def test_lexicon_overrides_api_audit_rebuild_and_guards(client, sync_session_factory):
+    from app.models import AuditEvent
+    from app.services.questions import english_families as families, english_rank_counts as counts
+
+    # 1. 课标等级覆写：depend 默认初中，改为高中必修后“排除初中”应保留 depend
+    resp = await client.put(
+        f"{BASE}/curriculum-override",
+        json={"lemma": "depend", "curriculum_level": "senior_required"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {
+        "lemma": "depend",
+        "curriculum_level": "senior_required",
+        "curriculum_source": "manual",
+    }
+    after_excl = await get(client, "families", exclude_level="junior")
+    assert "depend" in {r["headword"] for r in after_excl["items"]}
+    dep_detail = await get(client, "families/depend")
+    assert dep_detail["curriculum_level"] == "senior_required"
+    assert dep_detail["curriculum_source"] == "manual"
+    # 恢复默认等级
+    reset_curr = await client.delete(f"{BASE}/curriculum-override", params={"lemma": "depend"})
+    assert reset_curr.status_code == 200, reset_curr.text
+    assert reset_curr.json()["curriculum_source"] == "default"
+    assert reset_curr.json()["curriculum_level"] == "junior"
+    assert "depend" not in {
+        r["headword"] for r in (await get(client, "families", exclude_level="junior"))["items"]
+    }
+
+    # 2. 词族归属覆写：将 depend 改归 rely（先查非根目标拒绝）
+    with sync_session_factory() as db:
+        rows = db.scalars(
+            select(EnglishWordOccurrence).where(EnglishWordOccurrence.lemma == "rely")
+        ).all()
+        for row in rows:
+            row.lemma = row.surface = "dependent"
+            row.pos = "ADJ"
+        counts.rebuild(db)
+        db.commit()
+
+    # dependent 是 depend 的子成员，禁止把 year 挂到非根词头 dependent 下
+    nested = await client.put(
+        f"{BASE}/families/override",
+        json={"lemma": "year", "headword": "dependent"},
+    )
+    assert nested.status_code == 400, nested.text
+
+    # 将 dependent 拆为独立词族
+    split = await client.put(
+        f"{BASE}/families/override",
+        json={"lemma": "dependent", "headword": "dependent"},
+    )
+    assert split.status_code == 200, split.text
+    assert split.json() == {"lemma": "dependent", "headword": "dependent", "family_source": "manual"}
+    dep_after_split = await get(client, "families/dependent")
+    assert dep_after_split["members"][0]["family_source"] == "manual"
+    assert dep_after_split["members"][0]["evidence"] == ["人工独立词族"]
+    assert "dependent" in {r["headword"] for r in (await get(client, "families"))["items"]}
+
+    # 拆分后将 year 并入新的根词头 dependent，再核对快照回退与详情一致
+    merged = await client.put(
+        f"{BASE}/families/override",
+        json={"lemma": "year", "headword": "dependent"},
+    )
+    assert merged.status_code == 200, merged.text
+    merged_detail = await get(client, "families/dependent")
+    assert {m["lemma"] for m in merged_detail["members"]} == {"dependent", "year"}
+
+    # 校验防环：数据库异常写入互指记录时 resolve_families 不死循环
+    with sync_session_factory() as db:
+        from app.models.english_vocabulary import EnglishFamilyOverride
+
+        db.add_all([
+            EnglishFamilyOverride(lemma="cyca", headword="cycb"),
+            EnglishFamilyOverride(lemma="cycb", headword="cyca"),
+        ])
+        db.flush()
+        resolved = families.resolve_families(db)
+        assert "cyca" not in resolved.heads and "cycb" not in resolved.heads
+        db.rollback()
+
+    # 恢复 year 与 dependent 默认归属
+    for word in ("year", "dependent"):
+        r = await client.delete(f"{BASE}/families/override", params={"lemma": word})
+        assert r.status_code == 200, r.text
+        assert r.json()["family_source"] == "default"
+    assert "dependent" not in {r["headword"] for r in (await get(client, "families"))["items"]}
+    with sync_session_factory() as db:
+        actions = set(db.scalars(select(AuditEvent.action)).all())
+        assert {
+            "english_curriculum_override.manual_set",
+            "english_curriculum_override.manual_reset",
+            "english_family_override.manual_set",
+            "english_family_override.manual_reset",
+        } <= actions
+
+
+@pytest.mark.asyncio
+async def test_lexicon_overrides_require_auth(unauthenticated_client):
+    headers = {"Authorization": "Bearer invalid"}
+    assert (
+        await unauthenticated_client.put(
+            f"{BASE}/curriculum-override",
+            json={"lemma": "depend", "curriculum_level": "senior_required"},
+            headers=headers,
+        )
+    ).status_code == 401
+    assert (
+        await unauthenticated_client.delete(
+            f"{BASE}/curriculum-override", params={"lemma": "depend"}, headers=headers
+        )
+    ).status_code == 401
+    assert (
+        await unauthenticated_client.put(
+            f"{BASE}/families/override",
+            json={"lemma": "dependent", "headword": "dependent"},
+            headers=headers,
+        )
+    ).status_code == 401
+    assert (
+        await unauthenticated_client.delete(
+            f"{BASE}/families/override", params={"lemma": "dependent"}, headers=headers
+        )
+    ).status_code == 401

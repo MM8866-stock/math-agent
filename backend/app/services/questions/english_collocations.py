@@ -40,6 +40,8 @@ COLLOCATION_STOPLIST: dict[str, str] = {
     "the same": "定冠词 the + same 的普通名词短语前缀（完整短语 the same as 正常保留）。",
     "be as": "系动词 be + 比较介词/副词 as（如 has been as ...）的自由句法共现。",
     "be there": "系动词 be + 地点/存在副词 there 的普通句法共现。",
+    "not suppose to": "否定词 not + 被动结构 supposed to 的词典碎片，完整句型由被动句型层 be supposed to do 承载。",
+    "use to be": "ECDICT 收录的 used to be 残片，会遮蔽句型层统一的 used to do。",
 }
 
 # 接不带 to 不定式（V sb do）的使役与感官动词封闭集合。
@@ -168,6 +170,68 @@ FROM_DOING_VERBS: frozenset[str] = frozenset(
     }
 )
 
+# 高频被动不定式控制句型封闭映射表（动词原形 -> 规范过去分词）。
+PASSIVE_TO_INF_VERBS: dict[str, str] = {
+    "allow": "allowed",
+    "permit": "permitted",
+    "forbid": "forbidden",
+    "ask": "asked",
+    "tell": "told",
+    "order": "ordered",
+    "instruct": "instructed",
+    "advise": "advised",
+    "urge": "urged",
+    "persuade": "persuaded",
+    "encourage": "encouraged",
+    "inspire": "inspired",
+    "motivate": "motivated",
+    "enable": "enabled",
+    "force": "forced",
+    "compel": "compelled",
+    "require": "required",
+    "expect": "expected",
+    "remind": "reminded",
+    "warn": "warned",
+    "invite": "invited",
+    "teach": "taught",
+    "suppose": "supposed",
+    "mean": "meant",
+}
+
+# 被动疑问词不定式句型封闭映射表（如 be told what to do / be taught how to do）。
+PASSIVE_WH_TO_INF_VERBS: dict[str, str] = {
+    "tell": "told",
+    "teach": "taught",
+    "show": "shown",
+    "ask": "asked",
+    "advise": "advised",
+    "remind": "reminded",
+    "instruct": "instructed",
+    "inform": "informed",
+}
+
+# 被动阻止与保护类动名词句型封闭映射表（覆盖 FROM_DOING_VERBS 全部 18 个动词）。
+PASSIVE_FROM_DOING_VERBS: dict[str, str] = {
+    "prevent": "prevented",
+    "stop": "stopped",
+    "keep": "kept",
+    "prohibit": "prohibited",
+    "forbid": "forbidden",
+    "discourage": "discouraged",
+    "distract": "distracted",
+    "ban": "banned",
+    "bar": "barred",
+    "block": "blocked",
+    "deter": "deterred",
+    "hinder": "hindered",
+    "restrain": "restrained",
+    "save": "saved",
+    "protect": "protected",
+    "rescue": "rescued",
+    "dissuade": "dissuaded",
+    "inhibit": "inhibited",
+}
+
 PARTICLES: frozenset[str] = frozenset(
     {
         "up",
@@ -220,6 +284,84 @@ _DEFAULT_DICT_PATH = (
     / "english"
     / "collocations_v1.json.gz"
 )
+_CURATED_NOUN_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "data"
+    / "english"
+    / "curated_noun_phrases.json"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _CuratedNounEntry:
+    key: str
+    display: str
+    surface_first: frozenset[str] | None
+    surface_second: frozenset[str] | None
+
+
+_CURATED_NOUN_LOCK = threading.Lock()
+_CURATED_NOUN_INDEX: dict[tuple[str, str], tuple[_CuratedNounEntry, ...]] | None = None
+
+
+def _get_curated_noun_index() -> dict[tuple[str, str], tuple[_CuratedNounEntry, ...]]:
+    """懒加载受控高频双词名词词组白名单。"""
+    global _CURATED_NOUN_INDEX
+    if _CURATED_NOUN_INDEX is None:
+        with _CURATED_NOUN_LOCK:
+            if _CURATED_NOUN_INDEX is None:
+                buckets: dict[tuple[str, str], list[_CuratedNounEntry]] = defaultdict(list)
+                if _CURATED_NOUN_PATH.is_file():
+                    for raw in json.loads(_CURATED_NOUN_PATH.read_text(encoding="utf-8")):
+                        key = sys.intern(str(raw["key"]))
+                        display = str(raw["display"])
+                        sf = frozenset(raw["surface_first"]) if raw.get("surface_first") else None
+                        ss = frozenset(raw["surface_second"]) if raw.get("surface_second") else None
+                        entry = _CuratedNounEntry(
+                            key=key,
+                            display=key if display == key else display,
+                            surface_first=sf,
+                            surface_second=ss,
+                        )
+                        for pair in raw["match"]:
+                            buckets[(str(pair[0]), str(pair[1]))].append(entry)
+                _CURATED_NOUN_INDEX = {k: tuple(v) for k, v in buckets.items()}
+    return _CURATED_NOUN_INDEX
+
+
+def _extract_curated_noun_phrases(toks: list[_SentToken]) -> list[_CandidateMatch]:
+    """仅识别白名单内且满足相邻空格与 amod/compound 依存挂接的双词名词概念。"""
+    index = _get_curated_noun_index()
+    if not index:
+        return []
+    matches: list[_CandidateMatch] = []
+    for i in range(len(toks) - 1):
+        t1, t2 = toks[i], toks[i + 1]
+        if t2.char_start != t1.char_end + 1:
+            continue
+        if t1.pos not in {"ADJ", "NOUN", "PROPN"} or t2.pos not in {"NOUN", "PROPN"}:
+            continue
+        if t1.head_doc_i != t2.doc_i or t1.dep not in {"amod", "compound"}:
+            continue
+        cands = index.get((t1.lemma, t2.lemma)) or index.get((t1.lower, t2.lower))
+        if not cands:
+            continue
+        for entry in cands:
+            if entry.surface_first and t1.lower not in entry.surface_first:
+                continue
+            if entry.surface_second and t2.lower not in entry.surface_second:
+                continue
+            matches.append(
+                _CandidateMatch(
+                    key=entry.key,
+                    display=entry.display,
+                    category="other",
+                    sources=("curated",),
+                    used=(i, i + 1),
+                )
+            )
+            break
+    return matches
 
 
 @dataclass(frozen=True)
@@ -537,6 +679,25 @@ def _extract_structural_matches(toks: list[_SentToken]) -> list[_CandidateMatch]
             ),
             None,
         )
+        be_auxpass_idx = next(
+            (t_idx for t_idx, t in kids if t.dep == "auxpass" and t.lemma == "be"),
+            None,
+        )
+        be_part = (be_auxpass_idx,) if be_auxpass_idx is not None else ()
+        # spaCy 偶将 Having 还原为 having 而非 have，按小写词形判断完成时助动词。
+        has_have_aux = any(
+            t.dep == "aux" and (t.lemma == "have" or t.lower in {"have", "has", "had", "having", "'ve", "'d"})
+            for _, t in kids
+        )
+        has_active_subj = any(t.dep in ("nsubj", "csubj") for _, t in kids)
+        is_reduced_passive = (
+            v.tag == "VBN"
+            and v.dep in {"advcl", "acl"}
+            and not has_have_aux
+            and not has_active_subj
+            and obj_pair is None
+        )
+        is_passive_vbn = v.tag == "VBN" and (has_passive or is_reduced_passive)
 
         # 1. V sth from doing（如 prevents the virus from fluorescing -> prevent sth from doing）
         if not has_passive and v.lemma in FROM_DOING_VERBS and obj_pair is not None:
@@ -572,9 +733,62 @@ def _extract_structural_matches(toks: list[_SentToken]) -> list[_CandidateMatch]
                         )
                         break
 
-        # 2. V to do / V sb to do / V doing / V oneself doing / V sb doing / V sth doing / V sb do
+        # 1b. 被动 be V-en from doing（含缩略被动，如 prevented from participating / forbidden from using）
+        if is_passive_vbn and v.lemma in PASSIVE_FROM_DOING_VERBS and obj_pair is None:
+            for prep_idx, prep_tok in enumerate(toks):
+                if (
+                    prep_idx > v_idx
+                    and prep_tok.lemma == "from"
+                    and prep_tok.dep == "prep"
+                    and prep_tok.head_doc_i == v.doc_i
+                ):
+                    vbg_idx = next(
+                        (
+                            x_idx
+                            for x_idx, x_tok in enumerate(toks)
+                            if x_tok.head_doc_i == prep_tok.doc_i
+                            and x_tok.dep in ("pcomp", "pobj")
+                            and x_tok.tag == "VBG"
+                        ),
+                        None,
+                    )
+                    if vbg_idx is not None:
+                        canon = f"be {PASSIVE_FROM_DOING_VERBS[v.lemma]} from doing"
+                        used = tuple(sorted({*be_part, v_idx, prep_idx, vbg_idx}))
+                        matches.append(
+                            _CandidateMatch(
+                                key=canon,
+                                display=canon,
+                                category="verb_nonfinite",
+                                sources=("structure",),
+                                used=used,
+                            )
+                        )
+                        break
+
+        # 2. V to do / V sb to do / V doing / V oneself doing / V sb do / V sth doing / 被动控制不定式
         for c_idx, c in kids:
-            if c.dep not in ("xcomp", "ccomp") or c.pos != "VERB":
+            if c.dep not in ("xcomp", "ccomp", "advcl"):
+                continue
+            if c.dep == "advcl" and not (
+                is_passive_vbn and v.lemma in PASSIVE_WH_TO_INF_VERBS
+            ):
+                continue
+            is_copula_inf = c.pos == "AUX" and c.lemma == "be" and c.tag == "VB"
+            if c.pos != "VERB" and not (
+                is_copula_inf
+                and c.dep == "xcomp"
+                and (
+                    (
+                        is_passive_vbn
+                        and (
+                            v.lemma in PASSIVE_TO_INF_VERBS
+                            or v.lemma in PASSIVE_WH_TO_INF_VERBS
+                        )
+                    )
+                    or v.lemma in {"use", "go"}
+                )
+            ):
                 continue
             to_idx = next(
                 (
@@ -618,9 +832,10 @@ def _extract_structural_matches(toks: list[_SentToken]) -> list[_CandidateMatch]
                 if not is_reflexive_ing and not is_bare_inf:
                     continue
 
+            if to_idx is None and c.dep == "advcl":
+                continue
+
             if to_idx is not None:
-                if has_passive or v.lemma == "be":
-                    continue
                 # 排除显式目的连词短语 in order to / so as to
                 if to_idx >= 2 and (
                     (
@@ -633,13 +848,82 @@ def _extract_structural_matches(toks: list[_SentToken]) -> list[_CandidateMatch]
                     )
                 ):
                     continue
-                if o_pair is not None:
+                # 识别独立成义的疑问词不定式结构（主动 know what/how to do 与被动 be told what to do）。
+                wh_pair = next(
+                    (
+                        (t_idx, t)
+                        for t_idx, t in enumerate(toks)
+                        if v_idx < t_idx < to_idx
+                        and t.head_doc_i == c.doc_i
+                        and t.lower in {"how", "what", "where", "when", "who", "whom", "which", "whether"}
+                    ),
+                    None,
+                )
+                if is_passive_vbn and v.lemma != "be":
+                    if obj_pair is not None:
+                        continue
+                    if wh_pair is not None and c.dep in ("xcomp", "advcl"):
+                        wh_idx, wh_tok = wh_pair
+                        if v.lemma not in PASSIVE_WH_TO_INF_VERBS:
+                            continue
+                        canon = f"be {PASSIVE_WH_TO_INF_VERBS[v.lemma]} {wh_tok.lower} to do"
+                        used = tuple(sorted({*be_part, v_idx, wh_idx, to_idx, c_idx}))
+                    elif c.dep == "xcomp" and v.lemma in PASSIVE_TO_INF_VERBS:
+                        canon = f"be {PASSIVE_TO_INF_VERBS[v.lemma]} to do"
+                        used = tuple(sorted({*be_part, v_idx, to_idx, c_idx}))
+                    else:
+                        continue
+                elif has_passive or v.lemma == "be":
+                    continue
+                # 排除非封闭集内的缩略被动分词（如 "techniques used by theme parks to make..."）。
+                elif v.tag == "VBN" and v.dep in {"acl", "amod", "advcl"}:
+                    continue
+                elif wh_pair is not None:
+                    wh_idx, wh_tok = wh_pair
+                    if o_pair is None:
+                        canon = f"{v.lemma} {wh_tok.lower} to do"
+                        used = tuple(sorted({v_idx, wh_idx, to_idx, c_idx}))
+                    elif (
+                        v.lemma in {"tell", "teach", "show", "ask", "advise", "remind", "instruct", "inform", "explain"}
+                        and o_pair[0] < wh_idx
+                    ):
+                        canon = f"{v.lemma} sb {wh_tok.lower} to do"
+                        used = tuple(sorted({v_idx, o_pair[0], wh_idx, to_idx, c_idx}))
+                    else:
+                        continue
+                elif o_pair is not None:
                     # 仅限宾语控制/例外格赋予动词封闭集合，杜绝 spend money to revive / use images to illustrate 等目的状语误判。
                     if v.lemma not in OBJECT_TO_INF_VERBS:
                         continue
                     canon = f"{v.lemma} sb to do"
                     used = tuple(sorted({v_idx, o_pair[0], to_idx, c_idx}))
+                elif v.lemma == "use":
+                    # 仅在过去式 used to do 或 did (not) use to do 且中间仅允许否定词时识别为固定句型；
+                    # 排除定语从句前置宾语（如 "fur that birds use to build..."）。
+                    gap_tokens = toks[v_idx + 1 : to_idx]
+                    only_negation = all(t.lower in {"not", "n't", "never"} for t in gap_tokens)
+                    has_did_aux = any(
+                        t.dep == "aux" and t.lemma == "do" and t.tag == "VBD"
+                        for _, t in kids
+                    )
+                    if only_negation and ((v.lower == "used" and v.tag == "VBD") or (v.lower == "use" and has_did_aux)):
+                        canon = "used to do"
+                        used = tuple(sorted({v_idx, to_idx, c_idx}))
+                    else:
+                        continue
+                elif v.lemma == "go" and v.lower == "going" and v.tag == "VBG":
+                    be_pair = next(
+                        ((t_idx, t) for t_idx, t in kids if t.dep == "aux" and t.lemma == "be"),
+                        None,
+                    )
+                    if be_pair is not None:
+                        canon = "be going to do"
+                        used = tuple(sorted({be_pair[0], v_idx, to_idx, c_idx}))
+                    else:
+                        continue
                 else:
+                    if is_copula_inf:
+                        continue
                     canon = f"{v.lemma} to do"
                     used = tuple(sorted({v_idx, to_idx, c_idx}))
             elif c.tag == "VBG" and not has_passive and v.lemma != "be":
@@ -934,6 +1218,7 @@ def extract_sentence_collocations(
             )
 
     candidates.extend(_extract_structural_matches(toks))
+    candidates.extend(_extract_curated_noun_phrases(toks))
     if not candidates:
         return []
 
@@ -962,8 +1247,9 @@ def extract_sentence_collocations(
         first_tok = toks[min(u_set)]
         is_participle_head = first_tok.tag == "VBN" or first_tok.pos == "ADJ"
 
-        def _rank(item: _CandidateMatch) -> tuple[int, int, int, int, str]:
+        def _rank(item: _CandidateMatch) -> tuple[int, int, int, int, int, str]:
             has_wk = 0 if "wiktionary" in item.sources else 1
+            is_curated = 0 if "curated" in item.sources else 1
             is_struct = 1 if item.sources == ("structure",) else 0
             adj_on_participle = (
                 0 if (is_participle_head and item.category == "adj_prep") else 1
@@ -971,6 +1257,7 @@ def extract_sentence_collocations(
             exact_non_opt_be = 1 if item.via_optional_be else 0
             return (
                 has_wk,
+                is_curated,
                 is_struct,
                 adj_on_participle,
                 exact_non_opt_be,

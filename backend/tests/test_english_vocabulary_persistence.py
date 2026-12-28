@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 import json
+from unittest.mock import Mock
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 
 from app import cli as cli_module
 from app.api.dependencies import Identity, UserRole
@@ -26,6 +27,8 @@ from app.models import (
     QuestionQuality,
     QuestionType,
 )
+from app.models.english_vocabulary import EnglishCollocationCount, EnglishFamilyCount
+from app.services.questions import english_grading, english_rank_counts
 from app.services.questions import english_vocabulary_store as store_module
 from app.services.questions.editing import update_question
 from app.services.questions.english_vocabulary import ANALYZER_VERSION
@@ -42,6 +45,35 @@ ADMIN_IDENTITY = Identity(
     user_id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
     role=UserRole.admin,
 )
+
+
+@pytest.fixture
+def scheduled(monkeypatch, sync_session_factory):
+    """仅模拟 Redis 标记与投递，所有工作会话和凭据查询均指向隔离测试库。"""
+    values = {}
+    client = Mock()
+
+    def put(key, value, *, ex, nx=False):
+        if nx and key in values:
+            return False
+        values[key] = value
+        return True
+
+    def remove(*keys):
+        for key in keys:
+            values.pop(key, None)
+
+    client.set.side_effect = put
+    client.get.side_effect = values.get
+    client.mget.side_effect = lambda keys: [values.get(k) for k in keys]
+    client.delete.side_effect = remove
+    monkeypatch.setattr(task_module, "_redis_client", lambda: client)
+    monkeypatch.setattr(task_module, "SyncSessionLocal", sync_session_factory)
+    monkeypatch.setattr(english_grading, "SyncSessionLocal", sync_session_factory)
+    grade, snapshot = Mock(), Mock()
+    monkeypatch.setattr(task_module.dispatch_english_grading, "apply_async", grade)
+    monkeypatch.setattr(task_module.refresh_english_rank_snapshot, "apply_async", snapshot)
+    return client, grade, snapshot
 
 
 def _create_english_question(
@@ -338,6 +370,7 @@ def test_switching_to_and_from_excluded_kinds_clears_sentences_and_words(
 @pytest.mark.asyncio
 async def test_publish_and_edit_dispatch_only_after_root_commit(
     clean_business_tables,
+    scheduled,
     db_session,
     sync_session_factory,
     monkeypatch,
@@ -426,8 +459,6 @@ async def test_publish_and_edit_dispatch_only_after_root_commit(
 
     assert dispatched == [str(published_qid)]
 
-    monkeypatch.setattr(task_module, "SyncSessionLocal", sync_session_factory)
-    monkeypatch.setattr(task_module.dispatch_english_grading, "apply_async", lambda **kw: None)
     worker_res = task_module.dispatch_question_english_vocabulary_refresh.run(
         str(published_qid)
     )
@@ -673,6 +704,7 @@ def test_cli_backfill_and_top_words_with_paper_count_and_sort_modes(
 
 def test_collocations_persisted_with_vocabulary_and_top_collocations_cli(
     clean_business_tables,
+    scheduled,
     sync_session_factory,
     monkeypatch,
     capsys,
@@ -735,7 +767,11 @@ def test_collocations_persisted_with_vocabulary_and_top_collocations_cli(
     assert "english_collocation_grading" in capsys.readouterr().err
 
     def fake_request(db, entries):
-        assert all(set(e) == {"key", "display", "zh", "categories"} for e in entries)
+        expected_keys = {"key", "display", "zh", "categories", "paper_count", "question_count", "top_forms", "examples"}
+        assert all(set(e) == expected_keys for e in entries)
+        in_adv = next(e for e in entries if e["key"] == "in advance")
+        assert in_adv["paper_count"] == 3 and in_adv["question_count"] == 2
+        assert in_adv["top_forms"] and in_adv["examples"]
         return "fixture", json.dumps({"items": [
             {"key": e["key"], "verdict": "rare" if e["key"] == "focus on" else "gaokao"} for e in entries
         ]})
@@ -827,15 +863,12 @@ def test_collocations_persisted_with_vocabulary_and_top_collocations_cli(
 
 
 def test_incremental_grading_context_counts_and_stale_cache(
-    clean_business_tables, sync_session_factory, monkeypatch
+    clean_business_tables, sync_session_factory, monkeypatch, scheduled
 ):
     from app.models import EnglishCollocationGrade
     from app.services.questions import english_grading
 
-    monkeypatch.setattr(task_module, "SyncSessionLocal", sync_session_factory)
-    queued = []
-    monkeypatch.setattr(task_module.dispatch_english_grading, "apply_async",
-                        lambda *, args, retry: queued.extend(args))
+    _, queued, snapshot = scheduled
     with sync_session_factory() as db:
         q = _create_english_question(
             db, stem_text="They depend on you. Depending on demand, prices vary. They depend on us.",
@@ -847,11 +880,13 @@ def test_incremental_grading_context_counts_and_stale_cache(
                                        model="old", prompt_version="old"))
         db.commit()
     task_module.dispatch_question_english_vocabulary_refresh.run(qid)
-    assert queued == [qid]
+    queued.assert_called_once_with(args=[], countdown=15, retry=False)
+    snapshot.assert_called_once_with(kwargs={"respect_debounce": True}, countdown=15, retry=False)
     with sync_session_factory() as db:
         assert not query_top_english_collocations(db, include="rare")["items"]
 
     def fake(db, entries):
+        assert not db.in_transaction()
         entry = next(e for e in entries if e["key"] == "depend on")
         assert entry["categories"] == ["prep_phrase", "verb_prep"]
         assert entry["zh"]
@@ -861,7 +896,7 @@ def test_incremental_grading_context_counts_and_stale_cache(
     assert task_module.dispatch_english_grading.run(qid)["calls"] == 1
     assert task_module.dispatch_english_grading.run(qid)["calls"] == 0
     task_module.dispatch_question_english_vocabulary_refresh.run(qid, force=True)
-    assert queued == [qid]
+    queued.assert_called_once()
     with sync_session_factory() as db:
         rows = [r for r in query_top_english_collocations(db)["items"] if r["collocation_key"] == "depend on"]
         assert {(r["category"], r["display"], r["paper_count"], r["total_count"]) for r in rows} == {
@@ -870,15 +905,12 @@ def test_incremental_grading_context_counts_and_stale_cache(
 
 
 def test_top_collocations_keep_canonical_display_for_patterns_and_verbs(
-    clean_business_tables, sync_session_factory, monkeypatch
+    clean_business_tables, sync_session_factory, scheduled
 ):
     """句型占位和动词类搭配显示规范写法，只有名词类原形拼接才改用原文写法。"""
     from app.models import EnglishCollocationGrade
     from app.services.questions.english_grading import ENGLISH_GRADING_VERSION
 
-    monkeypatch.setattr(task_module, "SyncSessionLocal", sync_session_factory)
-    monkeypatch.setattr(task_module.dispatch_english_grading, "apply_async",
-                        lambda *, args, retry: None)
     with sync_session_factory() as db:
         q = _create_english_question(
             db,
@@ -901,3 +933,257 @@ def test_top_collocations_keep_canonical_display_for_patterns_and_verbs(
     assert displays["depend on"] == "depend on"
     assert displays["thousand of"] == "thousands of"
     assert displays["be likely to"] == "be likely to"
+
+
+def test_reconcile_stale_projections_and_pending_questions(
+    clean_business_tables, sync_session_factory, scheduled, monkeypatch, caplog
+):
+    with sync_session_factory() as db:
+        failed, missing, old, current, merged, excluded, other = [
+            _create_english_question(db, stem_text="They depend on us.") for _ in range(7)
+        ]
+        for q in (old, current, merged, excluded, other):
+            refresh_question_english_vocabulary(db, q.id)
+        db.get(EnglishQuestionVocabularyState, old.id).analyzer_version = ANALYZER_VERSION - 1
+        current.answer_text = "Only the answer changed."
+        merged.merged_into_id = current.id
+        excluded.english_question_kind = "translation"
+        other.english_question_kind = None
+        other.subject = "math"
+        # 两道题各仅保留一类投影，覆盖无 state、无原始命中记录的清理。
+        for q, to_remove in ((excluded, EnglishFamilyCount), (other, EnglishCollocationCount)):
+            for table in (EnglishQuestionSentence, EnglishQuestionVocabularyState, to_remove):
+                db.execute(delete(table).where(table.question_id == q.id))
+        db.commit()
+        stale, pending = store_module.find_reconcile_english_vocabulary_ids(db, limit=4)
+        assert set(stale) == {merged.id, excluded.id, other.id}
+        assert pending == [failed.id]
+        assert store_module.find_reconcile_english_vocabulary_ids(db)[1] == [failed.id, missing.id, old.id]
+
+    def refresh(session, qid):
+        if qid == failed.id:
+            session.execute(select(func.sqrt(-1.0)))  # PostgreSQL 事务进入失败态
+        return refresh_question_english_vocabulary(session, qid)
+
+    monkeypatch.setattr(task_module, "refresh_question_english_vocabulary", refresh)
+    assert task_module.reconcile_english_vocabulary.run() == {"analyzed": 2, "cleared": 3, "failed": 1}
+    assert any(getattr(record, "question_id", None) == str(failed.id) for record in caplog.records)
+    _, grade, snapshot = scheduled
+    grade.assert_called_once()
+    snapshot.assert_called_once()
+    with sync_session_factory() as db:
+        assert store_module.find_reconcile_english_vocabulary_ids(db) == ([], [failed.id])
+        for table in (EnglishFamilyCount, EnglishCollocationCount, EnglishQuestionVocabularyState,
+                      EnglishQuestionSentence, EnglishWordOccurrence, EnglishCollocationOccurrence):
+            assert not db.scalar(select(table.question_id).where(
+                table.question_id.in_([merged.id, excluded.id, other.id])))
+
+
+def test_reconcile_grading_idle_unconfigured_cooldown_and_batch_limit(
+    clean_business_tables, sync_session_factory, scheduled, monkeypatch
+):
+    reconcile = task_module.reconcile_english_collocation_grading.run
+    assert reconcile() == {"status": "idle", "pending": 0}
+    with sync_session_factory() as db:
+        q = _create_english_question(db, stem_text="They depend on us and book tickets in advance.")
+        refresh_question_english_vocabulary(db, q.id)
+        db.commit()
+        total = len(list(db.scalars(english_grading.pending_statement())))
+        assert total >= 2
+    assert reconcile() == {"status": "model_not_configured"}
+    monkeypatch.setattr(english_grading, "is_grading_model_configured", lambda db: True)
+    monkeypatch.setattr(english_grading, "BATCH_SIZE", 1)
+
+    def fake_request(db, entries):
+        assert not db.in_transaction()
+        # 读事务已结束，另一条物理连接仍无法拿到正在使用的会话锁。
+        with sync_session_factory() as other:
+            assert english_grading.grade_collocations(other, blocking=False)["status"] == "locked"
+        return "fixture", json.dumps({"items": [{"key": entries[0]["key"], "verdict": "gaokao"}]})
+
+    monkeypatch.setattr(english_grading, "_request", fake_request)
+    assert reconcile(max_batches=1)["written"] == 1
+    broken = Mock(side_effect=RuntimeError("offline"))
+    monkeypatch.setattr(english_grading, "_request", broken)
+    assert task_module.dispatch_english_grading.run() == {"status": "failed"}
+    client, _, _ = scheduled
+    client.set.assert_called_with("mathagent:english_vocab:grading_cooldown", 1, ex=180)
+    assert reconcile() == {"status": "cooldown"}
+    broken.assert_called_once()
+    client.delete("mathagent:english_vocab:grading_cooldown")
+    monkeypatch.setattr(english_grading, "_request", fake_request)
+    assert reconcile(max_batches=total)["written"] == total - 1
+    assert reconcile() == {"status": "idle", "pending": 0}
+
+
+def test_english_scheduling_quiet_window_and_deadline(
+    clean_business_tables, scheduled, monkeypatch
+):
+    client, grade, snapshot = scheduled
+    assert task_module.schedule_english_collocation_grading()
+    assert not task_module.schedule_english_collocation_grading()
+    grade.assert_called_once_with(args=[], countdown=15, retry=False)
+    client.set.assert_called_with("mathagent:english_vocab:grading_scheduled", 1, nx=True, ex=30)
+    now = 100
+    monkeypatch.setattr(task_module, "time", lambda: now)
+    schedule = task_module.schedule_english_rank_snapshot_refresh
+    run = task_module.refresh_english_rank_snapshot.run
+    assert schedule()
+    now = 110
+    assert not schedule()
+    snapshot.assert_called_once_with(kwargs={"respect_debounce": True}, countdown=15, retry=False)
+    now = 115
+    assert run(respect_debounce=True) == {"status": "deferred"}
+    snapshot.assert_called_with(kwargs={"respect_debounce": True}, countdown=10, retry=False)
+    for now in (124, 138, 152, 159):
+        assert not schedule()
+        assert run(respect_debounce=True) == {"status": "deferred"}
+    snapshot.assert_called_with(kwargs={"respect_debounce": True}, countdown=1, retry=False)
+    now = 160
+    assert run(respect_debounce=True) == {"status": "ok"}
+    assert client.mget([task_module._DIRTY, task_module._FIRST_DIRTY, task_module._SNAPSHOT_SCHEDULED]) == [None] * 3
+    assert schedule()
+    now = 175
+    assert run(respect_debounce=True) == {"status": "ok"}
+
+
+def test_scheduling_redis_failure_is_best_effort(monkeypatch, caplog):
+    client = Mock()
+    client.set.side_effect = task_module.redis.ConnectionError("offline")
+    monkeypatch.setattr(task_module, "_redis_client", lambda: client)
+    assert not task_module.schedule_english_collocation_grading()
+    assert not task_module.schedule_english_rank_snapshot_refresh()
+    assert client.close.call_count == 2
+    assert "调度暂不可用" in caplog.text
+
+
+def test_vocabulary_health_preserves_analyzed_scope_and_counts_distinct_keys(
+    clean_business_tables, sync_session_factory
+):
+    from app.models import EnglishCollocationGrade
+
+    with sync_session_factory() as db:
+        missing, old, current = [
+            _create_english_question(db, stem_text="They depend on us. We depend on them.") for _ in range(3)
+        ]
+        for q, year in ((missing, 2026), (old, 2025), (old, 2024), (current, 2023)):
+            _create_paper_link(db, title=f"卷{year}", question=q).exam_year = year
+        for q in (old, current):
+            refresh_question_english_vocabulary(db, q.id)
+        db.get(EnglishQuestionVocabularyState, old.id).analyzer_version = ANALYZER_VERSION - 1
+        grade = EnglishCollocationGrade(collocation_key="depend on", verdict="rare", model="fixture",
+                                        prompt_version="old")
+        db.add(grade)
+        db.flush()
+        summary = store_module.vocabulary_summary(db)
+        assert summary == {
+            "paper_count": 3, "question_count": 2, "years": [2025, 2024, 2023],
+            "versions": [ANALYZER_VERSION - 1, ANALYZER_VERSION], "analyzer_version": ANALYZER_VERSION,
+            "excluded_count": 0, "pending_question_count": 2, "ungraded_collocation_count": 1,
+            "unclassified_question_count": 2,
+        }
+        missing_only = store_module.vocabulary_summary(db, store_module.RankingFilters(year_from=2026))
+        assert missing_only["paper_count"] == missing_only["question_count"] == 0
+        assert missing_only["years"] == missing_only["versions"] == []
+        assert missing_only["pending_question_count"] == 1
+        assert missing_only["ungraded_collocation_count"] == 0
+        grade.prompt_version = english_grading.ENGLISH_GRADING_VERSION
+        db.flush()
+        assert store_module.vocabulary_summary(db)["ungraded_collocation_count"] == 0
+
+
+def test_background_locks_skip_busy_reconcile_and_snapshot(
+    clean_business_tables, sync_session_factory, scheduled
+):
+    with sync_session_factory() as db, store_module.vocabulary_session_lock(db, 6_210_024_016) as acquired:
+        assert acquired
+        assert task_module.reconcile_english_vocabulary.run() == {"status": "locked"}
+        assert english_rank_counts.refresh_snapshot(db, non_blocking=True)
+        assert task_module.refresh_english_rank_snapshot.run() == {"status": "locked"}
+        db.commit()
+    assert task_module.refresh_english_rank_snapshot.run() == {"status": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_manual_collocation_grade_auth(unauthenticated_client):
+    assert (await unauthenticated_client.put(
+        "/api/v1/english-vocabulary/collocations/grade",
+        json={"collocation_key": "depend on", "verdict": "gaokao"},
+        headers={"Authorization": "Bearer invalid"},
+    )).status_code == 401
+    assert (await unauthenticated_client.delete(
+        "/api/v1/english-vocabulary/collocations/grade",
+        params={"collocation_key": "depend on"},
+        headers={"Authorization": "Bearer invalid"},
+    )).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_manual_collocation_grade_api_protects_override_and_updates_ranking_immediately(
+    clean_business_tables, sync_session_factory, client, monkeypatch
+):
+    from app.models import EnglishCollocationGrade
+    from app.services.questions import english_grading
+
+    with sync_session_factory() as db:
+        q = _create_english_question(
+            db,
+            stem_text="They depend on us. She focuses on reading.",
+            english_question_kind="summary_writing",
+        )
+        _create_paper_link(db, title="人工改判卷", question=q)
+        refresh_question_english_vocabulary(db, q.id)
+        db.add(EnglishCollocationGrade(
+            collocation_key="depend on", verdict="rare", model="fixture",
+            prompt_version=english_grading.ENGLISH_GRADING_VERSION, source="model",
+        ))
+        english_rank_counts.refresh_snapshot(db, force=True)
+        db.commit()
+
+    # 不存在的搭配 404
+    assert (await client.put(
+        "/api/v1/english-vocabulary/collocations/grade",
+        json={"collocation_key": "nonexistent phrase", "verdict": "gaokao"},
+    )).status_code == 404
+
+    # 人工改判立即在快照榜单生效（不重建快照）
+    put_res = await client.put(
+        "/api/v1/english-vocabulary/collocations/grade",
+        json={"collocation_key": "depend on", "verdict": "gaokao"},
+    )
+    assert put_res.status_code == 200
+    assert put_res.json() == {"collocation_key": "depend on", "verdict": "gaokao", "grade_source": "manual"}
+
+    gaokao_list = (await client.get("/api/v1/english-vocabulary/collocations", params={"include": "gaokao"})).json()
+    dep_row = next(item for item in gaokao_list["items"] if item["collocation_key"] == "depend on")
+    assert dep_row["verdict"] == "gaokao" and dep_row["grade_source"] == "manual"
+
+    # --regrade-rare 和自动分级均不得覆盖人工改判
+    seen_keys = []
+
+    def fake_request(db, entries):
+        seen_keys.extend(e["key"] for e in entries)
+        return "fixture", json.dumps({"items": [{"key": e["key"], "verdict": "rare"} for e in entries]})
+
+    monkeypatch.setattr(english_grading, "_request", fake_request)
+    with sync_session_factory() as db:
+        english_grading.grade_collocations(db, regrade_rare=True)
+        grade = db.get(EnglishCollocationGrade, "depend on")
+        assert grade is not None and grade.verdict == "gaokao" and grade.source == "manual"
+    assert "depend on" not in seen_keys
+
+    # 清除人工改判后重新触发自动分级队列
+    scheduled_calls = []
+    monkeypatch.setattr(
+        task_module, "schedule_english_collocation_grading",
+        lambda: scheduled_calls.append(True) or True,
+    )
+    del_res = await client.delete(
+        "/api/v1/english-vocabulary/collocations/grade",
+        params={"collocation_key": "depend on"},
+    )
+    assert del_res.status_code == 200
+    assert del_res.json() == {"collocation_key": "depend on", "verdict": None, "grade_source": None}
+    assert scheduled_calls == [True]
+    ungraded_list = (await client.get("/api/v1/english-vocabulary/collocations", params={"include": "ungraded"})).json()
+    assert any(item["collocation_key"] == "depend on" for item in ungraded_list["items"])

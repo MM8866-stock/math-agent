@@ -521,3 +521,69 @@ async def test_snapshot_weights_variants_after_filtering(
     assert (await get(client, "collocations", prefix="years", tested_only=True))[
         "items"
     ][0]["display"] == "years ago"
+
+
+async def test_snapshot_v2_caches_tested_only_and_upgrades_legacy_scope(
+    client, ranked, sync_session_factory
+):
+    from sqlalchemy import select, update
+
+    from app.models.english_vocabulary import EnglishRankSnapshot
+    from app.services.questions import (
+        english_families as families,
+        english_rank_counts as counts,
+        english_vocabulary_store as store,
+    )
+
+    with sync_session_factory() as db:
+        kinds = set(db.scalars(select(EnglishRankSnapshot.kind).distinct()).all())
+        assert kinds == {"scope", "family", "family_tested", "phrase", "phrase_tested"}
+        scope_row = db.scalar(
+            select(EnglishRankSnapshot).where(EnglishRankSnapshot.kind == "scope")
+        )
+        assert scope_row is not None and scope_row.category == "v2"
+
+        # 核对 tested_only 快照行与实时聚合完全一致（含 prefix 过滤）
+        for filters in (
+            store.RankingFilters(tested_only=True),
+            store.RankingFilters(tested_only=True, prefix="de"),
+            store.RankingFilters(tested_only=True, prefix="years"),
+        ):
+            opts = dict(filters=filters, limit=None, offset=0, sort_by="papers")
+            old_f = families.ranking(db, **opts, pos=None, exclude_level="none")
+            new_f = counts.ranking(db, **opts, pos=None, exclude_level="none")
+            assert (
+                old_f["total"] == new_f["total"]
+                and old_f["excluded_count"] == new_f["excluded_count"]
+            )
+            assert {x["headword"]: x for x in old_f["items"]} == {
+                x["headword"]: x for x in new_f["items"]
+            }
+            old_p = store.query_top_english_collocations(db, include="all", **opts)
+            new_p = counts.ranking(db, phrases=True, include="all", **opts)
+            assert new_p["total"] == old_p["distinct_collocations"]
+            assert {(x["collocation_key"], x["category"]): x for x in old_p["items"]} == {
+                (x["collocation_key"], x["category"]): x for x in new_p["items"]
+            }
+
+        # 模拟升级前旧快照（category=""）：查询必须安全回退不返空，且无 force 刷新自动升到 v2
+        db.execute(
+            update(EnglishRankSnapshot)
+            .where(EnglishRankSnapshot.kind == "scope")
+            .values(category="")
+        )
+        db.flush()
+        fallback = counts.ranking(
+            db,
+            filters=store.RankingFilters(tested_only=True),
+            limit=None,
+            offset=0,
+            sort_by="papers",
+        )
+        assert fallback["total"] > 0
+        assert counts.refresh_snapshot(db) is True
+        upgraded = db.scalar(
+            select(EnglishRankSnapshot).where(EnglishRankSnapshot.kind == "scope")
+        )
+        assert upgraded is not None and upgraded.category == "v2"
+        db.rollback()

@@ -14,20 +14,26 @@ from pydantic import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_current_identity
+from app.api.dependencies import Identity, get_current_identity
 from app.database import get_async_session
 from app.models.question import EnglishWrittenKind
 from app.schemas.english_vocabulary import Examples, Position, Sort, Suggestion, WordPos
 from app.schemas.english_vocabulary import (
+    CollocationGradeView,
     CollocationRanking,
+    CurriculumOverrideView,
     FamilyRanking,
     FamilyDetail,
+    FamilyOverrideView,
     RankingSummary,
+    UnclassifiedQuestions,
     WordFrequency,
     WordRanking,
 )
-from app.services.questions.english_curriculum import ExcludeLevel
+from app.services.questions.english_curriculum import CurriculumLevel, ExcludeLevel
 from app.services.questions import (
+    english_curriculum,
+    english_grading,
     english_lookup,
     english_rank_counts,
     english_families,
@@ -218,6 +224,22 @@ async def summary(
     return RankingSummary(**result, categories=dictionary.CATEGORIES)
 
 
+@router.get("/unclassified", response_model=UnclassifiedQuestions)
+async def unclassified_questions(
+    params: Annotated[ScopeParams, Query()],
+    page: int = Query(1, ge=1, le=1000000),
+    page_size: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_async_session),
+) -> UnclassifiedQuestions:
+    result = await db.run_sync(
+        store.list_unclassified_english_questions,
+        store.RankingFilters(**params.model_dump()),
+        page=page,
+        page_size=page_size,
+    )
+    return UnclassifiedQuestions(**result)
+
+
 async def _csv(items, words: bool, paper_total=None):
     filename = "words.csv" if words else "collocations.csv"
     return Response(
@@ -249,6 +271,53 @@ async def words(
         page=params.page,
         page_size=params.page_size,
     )
+
+
+class CollocationGradeUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    collocation_key: CollocationKey
+    verdict: Literal["gaokao", "rare"]
+
+
+@router.put("/collocations/grade", response_model=CollocationGradeView)
+async def update_collocation_grade(
+    body: CollocationGradeUpdate,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """人工改判固定搭配分级，永久优先于模型自动分级。"""
+    result = await db.run_sync(
+        lambda sync_db: english_grading.set_manual_collocation_grade(
+            sync_db,
+            collocation_key=body.collocation_key,
+            verdict=body.verdict,
+            actor_user_id=identity.user_id,
+        )
+    )
+    await db.commit()
+    return CollocationGradeView(**result)
+
+
+@router.delete("/collocations/grade", response_model=CollocationGradeView)
+async def delete_collocation_grade(
+    collocation_key: CollocationKey,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """清除人工改判，并让该搭配重新进入后台自动分级池。"""
+    result = await db.run_sync(
+        lambda sync_db: english_grading.reset_manual_collocation_grade(
+            sync_db,
+            collocation_key=collocation_key,
+            actor_user_id=identity.user_id,
+        )
+    )
+    await db.commit()
+    if result.pop("reset", False):
+        from app.tasks.english_vocabulary_tasks import schedule_english_collocation_grading
+
+        schedule_english_collocation_grading()
+    return CollocationGradeView(**result)
 
 
 @router.get("/collocations", response_model=CollocationRanking)
@@ -294,6 +363,106 @@ async def _family_csv(items, paper_total, *, members=False):
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{name}.csv"'},
     )
+
+
+WordKey = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=100, pattern=r"^[a-zA-Z]+(?:-[a-zA-Z]+)*$"),
+    AfterValidator(lambda value: value.strip().lower()),
+]
+
+
+class CurriculumOverrideUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lemma: WordKey
+    curriculum_level: CurriculumLevel
+
+
+class FamilyOverrideUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lemma: WordKey
+    headword: WordKey
+
+
+@router.put("/curriculum-override", response_model=CurriculumOverrideView)
+async def update_curriculum_override(
+    body: CurriculumOverrideUpdate,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """人工调整单词或词头的课标等级，永久优先于离线课标词表。"""
+    result = await db.run_sync(
+        lambda sync_db: english_curriculum.set_curriculum_override(
+            sync_db,
+            lemma=body.lemma,
+            curriculum_level_value=body.curriculum_level,
+            actor_user_id=identity.user_id,
+        )
+    )
+    await db.commit()
+    return CurriculumOverrideView(**result)
+
+
+@router.delete("/curriculum-override", response_model=CurriculumOverrideView)
+async def delete_curriculum_override(
+    lemma: WordKey,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """恢复单词或词头的离线课标默认等级。"""
+    result = await db.run_sync(
+        lambda sync_db: english_curriculum.reset_curriculum_override(
+            sync_db,
+            lemma=lemma,
+            actor_user_id=identity.user_id,
+        )
+    )
+    await db.commit()
+    return CurriculumOverrideView(**result)
+
+
+@router.put("/families/override", response_model=FamilyOverrideView)
+async def update_family_override(
+    body: FamilyOverrideUpdate,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """人工调整词族归属（headword == lemma 表示拆分为独立词族），并重建受影响词族投影。"""
+    result = await db.run_sync(
+        lambda sync_db: english_families.set_family_override(
+            sync_db,
+            lemma=body.lemma,
+            headword=body.headword,
+            actor_user_id=identity.user_id,
+        )
+    )
+    await db.commit()
+    from app.tasks.english_vocabulary_tasks import schedule_english_rank_snapshot_refresh
+
+    schedule_english_rank_snapshot_refresh()
+    return FamilyOverrideView(**result)
+
+
+@router.delete("/families/override", response_model=FamilyOverrideView)
+async def delete_family_override(
+    lemma: WordKey,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """恢复词族成员或词头的默认归属，并重建受影响词族投影。"""
+    result = await db.run_sync(
+        lambda sync_db: english_families.reset_family_override(
+            sync_db,
+            lemma=lemma,
+            actor_user_id=identity.user_id,
+        )
+    )
+    await db.commit()
+    if result.pop("reset", False):
+        from app.tasks.english_vocabulary_tasks import schedule_english_rank_snapshot_refresh
+
+        schedule_english_rank_snapshot_refresh()
+    return FamilyOverrideView(**result)
 
 
 @router.get("/families", response_model=FamilyRanking)

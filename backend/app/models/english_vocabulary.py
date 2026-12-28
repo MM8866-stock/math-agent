@@ -46,10 +46,18 @@ ENGLISH_COLLOCATION_CATEGORIES: tuple[str, ...] = (
     "comparison",
     "other",
 )
+ENGLISH_CURRICULUM_LEVELS: tuple[str, ...] = (
+    "primary",
+    "junior",
+    "senior_required",
+    "senior_elective",
+    "unlisted",
+)
 _SEGMENT_ROLES_SQL = (
     "('passage', 'item_stem', 'option', 'word_bank', 'given_word', 'unclassified')"
 )
 _CATEGORIES_SQL = str(ENGLISH_COLLOCATION_CATEGORIES)
+_CURRICULUM_LEVELS_SQL = str(ENGLISH_CURRICULUM_LEVELS)
 
 
 class EnglishQuestionSentence(Base):
@@ -281,16 +289,19 @@ class EnglishQuestionVocabularyState(Base):
 
 
 class EnglishCollocationGrade(Base):
-    """按词典键缓存当前提示词版本的分级。"""
+    """按词典键缓存当前提示词版本的分级；人工改判永久优先于模型。"""
 
     __tablename__ = "english_collocation_grades"
     __table_args__ = (
         CheckConstraint("verdict IN ('gaokao', 'rare')", name="ck_english_grade_verdict"),
+        CheckConstraint("source IN ('model', 'manual')", name="ck_english_grade_source"),
     )
     collocation_key: Mapped[str] = mapped_column(Text, primary_key=True)
     verdict: Mapped[str] = mapped_column(String(16), nullable=False)
     model: Mapped[str] = mapped_column(Text, nullable=False)
     prompt_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="model", server_default="model")
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     graded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -335,3 +346,47 @@ class EnglishRankSnapshot(Base):
     question_count: Mapped[int]
     total_count: Mapped[int]
     tested_count: Mapped[int]
+
+
+class EnglishCurriculumOverride(Base):
+    """单词或词头的人工课标等级覆写；永久优先于离线课标词表。"""
+
+    __tablename__ = "english_curriculum_overrides"
+    __table_args__ = (
+        CheckConstraint(
+            "length(lemma) > 0 AND lemma = lower(lemma)",
+            name="ck_english_curriculum_overrides_lemma_lower",
+        ),
+        CheckConstraint(
+            f"curriculum_level IN {_CURRICULUM_LEVELS_SQL}",
+            name="ck_english_curriculum_overrides_level",
+        ),
+    )
+    lemma: Mapped[str] = mapped_column(Text, primary_key=True)
+    curriculum_level: Mapped[str] = mapped_column(String(32), nullable=False)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class EnglishFamilyOverride(Base):
+    """词族归属人工覆写；headword == lemma 表示强制拆分为独立词族。"""
+
+    __tablename__ = "english_family_overrides"
+    __table_args__ = (
+        CheckConstraint(
+            "length(lemma) > 0 AND lemma = lower(lemma)",
+            name="ck_english_family_overrides_lemma_lower",
+        ),
+        CheckConstraint(
+            "length(headword) > 0 AND headword = lower(headword)",
+            name="ck_english_family_overrides_headword_lower",
+        ),
+    )
+    lemma: Mapped[str] = mapped_column(Text, primary_key=True)
+    headword: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

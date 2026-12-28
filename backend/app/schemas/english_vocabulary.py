@@ -10,6 +10,7 @@ from app.services.questions.english_curriculum import CurriculumLevel
 WordPos = Literal["NOUN", "VERB", "ADJ", "ADV"]
 Position = Literal["tested", "context"]
 Sort = Literal["year", "paper"]
+OverrideSource = Literal["default", "manual"]
 
 
 class Suggestion(BaseModel):
@@ -63,6 +64,9 @@ class Examples(BaseModel):
 
 
 class RankingSummary(BaseModel):
+    pending_question_count: int = 0
+    ungraded_collocation_count: int = 0
+    unclassified_question_count: int = 0
     excluded_count: int
     paper_count: int
     question_count: int
@@ -70,6 +74,22 @@ class RankingSummary(BaseModel):
     versions: list[int]
     years: list[int]
     categories: dict[str, str]
+
+
+class UnclassifiedQuestionItem(BaseModel):
+    question_id: UUID
+    question_number: int
+    english_question_kind: str | None
+    stem_preview: str
+    sources: list[Source]
+
+
+class UnclassifiedQuestions(BaseModel):
+    items: list[UnclassifiedQuestionItem]
+    total: int
+    page: int
+    page_size: int
+    by_kind: dict[str, int]
 
 
 class Frequency(BaseModel):
@@ -92,6 +112,14 @@ class CollocationFrequency(Frequency):
     category: str
     display: str
     gloss: str
+    verdict: Literal["gaokao", "rare"] | None = None
+    grade_source: Literal["model", "manual"] | None = None
+
+
+class CollocationGradeView(BaseModel):
+    collocation_key: str
+    verdict: Literal["gaokao", "rare"] | None = None
+    grade_source: Literal["model", "manual"] | None = None
 
 
 class WordRanking(BaseModel):
@@ -114,6 +142,19 @@ class FamilyFrequency(Frequency):
     members: list[str]
     derived_count: int
     curriculum_level: CurriculumLevel
+    curriculum_source: OverrideSource = "default"
+
+
+class CurriculumOverrideView(BaseModel):
+    lemma: str
+    curriculum_level: CurriculumLevel
+    curriculum_source: OverrideSource
+
+
+class FamilyOverrideView(BaseModel):
+    lemma: str
+    headword: str
+    family_source: OverrideSource
 
 
 class FamilyRanking(BaseModel):
@@ -126,12 +167,15 @@ class FamilyRanking(BaseModel):
 
 class FamilyMember(WordFrequency):
     evidence: list[str]
+    curriculum_source: OverrideSource = "default"
+    family_source: OverrideSource = "default"
 
 
 class FamilyDetail(Frequency):
     paper_total: int
     headword: str
     curriculum_level: CurriculumLevel
+    curriculum_source: OverrideSource = "default"
     years: dict[int, int]
     members: list[FamilyMember]
     collocations: list[CollocationFrequency]

@@ -1,7 +1,13 @@
 """识别模型 problems 闭合清单：提示词、入库校验与中文说明保持一致。"""
 
 from app.services.imports.ai_review_text import STRUCTURAL_FALLBACK, structural_problem
-from app.services.imports.english_recognition import ENGLISH_PROBLEM_FLAGS, build_english_pdf_visual_prompt
+from app.services.imports.english_recognition import (
+    ENGLISH_AI_REVIEW_SUPPLEMENT,
+    ENGLISH_PROBLEM_FLAGS,
+    ENGLISH_VERIFY_SUPPLEMENT,
+    build_english_pdf_visual_prompt,
+    build_english_zjw_vision_prompt,
+)
 from app.services.imports.physics_recognition import PHYSICS_PROBLEM_FLAGS, build_physics_pdf_visual_prompt
 from app.services.imports.recognition_problems import (
     GENERAL_PROBLEM_CODES,
@@ -45,3 +51,14 @@ def test_prompts_list_the_closed_codes():
     assert all(code in english for code in ENGLISH_PROBLEM_FLAGS)
     assert all(code in physics for code in PHYSICS_PROBLEM_FLAGS)
     assert "listening_audio_missing" not in math_prompt
+
+
+def test_english_prompts_require_transcribing_vocabulary_bank_boxes():
+    pdf_prompt = build_english_pdf_visual_prompt("{}", [])
+    zjw_prompt = build_english_zjw_vision_prompt("{}", [])
+    for prompt in (pdf_prompt, zjw_prompt):
+        assert "选词填空词框" in prompt or "词框原图为图片或表格" in prompt
+        assert "不得仅用图片引用替代词库文本" in prompt
+        assert "严禁相邻词项粘连" in prompt
+    assert "不得仅以未转写图片替代词框文字" in ENGLISH_AI_REVIEW_SUPPLEMENT
+    assert "不得仅留未转写图片" in ENGLISH_VERIFY_SUPPLEMENT

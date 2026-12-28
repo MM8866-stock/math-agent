@@ -3,22 +3,26 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import re
 from typing import Literal
 import uuid
 
-from sqlalchemy import ARRAY, Text, literal, and_, case, delete, event, func, or_, select
+from sqlalchemy import ARRAY, Text, and_, bindparam, case, delete, event, func, literal, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction, aliased
 
 from app.clients.split_constants import ENGLISH_GRADING_VERSION
 from app.models.english_vocabulary import (
+    EnglishCollocationCount,
     EnglishCollocationGrade,
     ENGLISH_COLLOCATION_CATEGORIES,
     EnglishCollocationOccurrence,
+    EnglishFamilyCount,
     EnglishQuestionSentence,
     EnglishQuestionVocabularyState,
     EnglishWordOccurrence,
@@ -26,7 +30,12 @@ from app.models.english_vocabulary import (
 from app.models.paper import Paper
 from app.models.paper_question import PaperQuestion
 from app.models.question import Question
-from app.services.questions.english_curriculum import ExcludeLevel, curriculum_entry, excluded_lemmas
+from app.services.questions.english_curriculum import (
+    ExcludeLevel,
+    curriculum_entry,
+    excluded_lemmas,
+    load_curriculum_overrides,
+)
 from app.services.questions.english_vocabulary import (
     ANALYZER_VERSION,
     EXCLUDED_ENGLISH_VOCABULARY_KINDS,
@@ -34,6 +43,7 @@ from app.services.questions.english_vocabulary import (
     compute_vocabulary_text_hash,
     is_english_vocabulary_eligible,
 )
+from app.schemas.english_vocabulary import Source
 
 _VERB_HEADED_CATEGORIES = ("verb_prep", "phrasal_verb", "verb_noun", "verb_nonfinite", "verb_adj")
 _PENDING_VOCAB_DISPATCH_KEY = "pending_english_vocabulary_dispatches"
@@ -57,11 +67,47 @@ class VocabularyRefreshResult:
     analyzer_version: int = ANALYZER_VERSION
 
 
+@contextmanager
+def vocabulary_session_lock(db: Session, key: int, *, blocking: bool = False):
+    """跨批提交时 Session 会归还连接，故在独立的固定连接上持锁并结束锁事务。"""
+    with db.get_bind().engine.connect() as conn:
+        try:
+            if blocking:
+                conn.execute(select(func.pg_advisory_lock(key)))
+                acquired = True
+            else:
+                acquired = bool(conn.scalar(select(func.pg_try_advisory_lock(key))))
+            conn.commit()
+        except BaseException:
+            conn.invalidate()
+            raise
+        try:
+            yield acquired
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            if acquired:
+                try:
+                    if not conn.scalar(select(func.pg_advisory_unlock(key))):
+                        raise RuntimeError("英语词汇任务的会话锁已丢失")
+                    conn.commit()
+                except BaseException:
+                    # 解锁失败的物理连接不能回到连接池。
+                    conn.invalidate()
+                    raise
+
+
 def _question_vocabulary_lock_key(question_id: uuid.UUID) -> int:
     digest = hashlib.sha256(
         f"mathagent:english_vocabulary:{question_id}".encode("utf-8")
     ).digest()
     return int.from_bytes(digest[:8], byteorder="big", signed=True)
+
+
+def effective_grade_clause(grade=EnglishCollocationGrade):
+    """人工改判永久有效；模型分级仅当前提示词版本有效。"""
+    return or_(grade.source == "manual", grade.prompt_version == ENGLISH_GRADING_VERSION)
 
 
 def _eligible_question_clause():
@@ -279,6 +325,108 @@ def refresh_question_english_vocabulary(
     )
 
 
+def _ineligible_question_clause():
+    return or_(
+        Question.subject != "english",
+        Question.merged_into_id.is_not(None),
+        Question.english_question_kind.in_(tuple(EXCLUDED_ENGLISH_VOCABULARY_KINDS)),
+    )
+
+
+# ruff: noqa: S608
+def _find_stale_ineligible_ids(
+    db: Session, *, limit: int | None = None,
+) -> list[uuid.UUID]:
+    """从状态表反向查失格题，再用三张投影表的递归索引跳跃扫描补孤立残留。"""
+    state = EnglishQuestionVocabularyState
+    first = (
+        select(state.question_id)
+        .join(Question, Question.id == state.question_id)
+        .where(_ineligible_question_clause())
+        .order_by(state.question_id)
+        .execution_options(include_merged_questions=True)
+    )
+    if limit is not None:
+        first = first.limit(limit)
+    ids = list(db.scalars(first))
+    if limit is not None and len(ids) >= limit:
+        return sorted(set(ids))[:limit]
+    remaining = None if limit is None else limit - len(ids)
+
+    sentence_table = EnglishQuestionSentence.__tablename__
+    family_table = EnglishFamilyCount.__tablename__
+    collocation_table = EnglishCollocationCount.__tablename__
+    table_ctes = []
+    for index, table_name in enumerate((sentence_table, family_table, collocation_table)):
+        alias = f"d{index}"
+        table_ctes.append(  # noqa: S608 - table names come from mapped model constants
+            f"""{alias}(question_id) AS (
+                (SELECT question_id FROM {table_name} ORDER BY question_id LIMIT 1)
+                UNION ALL
+                SELECT nxt.question_id
+                FROM {alias} AS d
+                CROSS JOIN LATERAL (
+                    SELECT t.question_id FROM {table_name} AS t
+                    WHERE t.question_id > d.question_id
+                    ORDER BY t.question_id LIMIT 1
+                ) AS nxt
+            )"""
+        )
+    limit_sql = "" if remaining is None else " LIMIT :remaining"
+    statement = text(  # noqa: S608 - table names come from mapped model constants
+        "WITH RECURSIVE "
+        + ", ".join(table_ctes)
+        + f""", residual(question_id) AS (
+            SELECT question_id FROM d0
+            UNION
+            SELECT question_id FROM d1
+            UNION
+            SELECT question_id FROM d2
+        )
+        SELECT residual.question_id
+        FROM residual
+        LEFT JOIN {EnglishQuestionVocabularyState.__tablename__} AS s
+          ON s.question_id = residual.question_id
+        JOIN {Question.__tablename__} AS q ON q.id = residual.question_id
+        WHERE s.question_id IS NULL
+          AND (
+            q.subject <> 'english'
+            OR q.merged_into_id IS NOT NULL
+            OR q.english_question_kind = ANY(:excluded_kinds)
+          )
+        ORDER BY residual.question_id{limit_sql}"""
+    ).bindparams(bindparam("excluded_kinds", type_=ARRAY(Text)))
+    params: dict[str, object] = {"excluded_kinds": list(EXCLUDED_ENGLISH_VOCABULARY_KINDS)}
+    if remaining is not None:
+        params["remaining"] = remaining
+    ids.extend(db.scalars(statement, params).all())
+    return sorted(set(ids))[:limit] if limit is not None else sorted(set(ids))
+
+
+def _pending_analysis():
+    # 外连接中，状态缺失和版本过时都需要补跑。答案编辑时间不参与判定。
+    return EnglishQuestionVocabularyState.analyzer_version.is_distinct_from(ANALYZER_VERSION)
+
+
+def find_reconcile_english_vocabulary_ids(
+    db: Session, *, limit: int = 30,
+) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
+    if limit <= 0:
+        return [], []
+    stale = _find_stale_ineligible_ids(db, limit=limit)
+    if len(stale) == limit:
+        return stale, []
+    state = EnglishQuestionVocabularyState
+    pending = (
+        select(Question.id)
+        .outerjoin(state, state.question_id == Question.id)
+        .where(*_eligible_question_clause(), _pending_analysis())
+        .order_by(Question.question_number, Question.id)
+        .limit(limit - len(stale))
+    )
+    return stale, list(db.scalars(pending))
+
+
 def backfill_english_vocabulary(
     db: Session,
     *,
@@ -286,31 +434,9 @@ def backfill_english_vocabulary(
     commit_batch_size: int | None = None,
 ) -> dict[str, int]:
     """回填全部符合统计范围的英语正式题，并清理失格题目的残留记录。"""
-    ineligible_clause = or_(
-        Question.subject != "english",
-        Question.merged_into_id.is_not(None),
-        Question.english_question_kind.in_(tuple(EXCLUDED_ENGLISH_VOCABULARY_KINDS)),
-    )
-    stale_ids: set[uuid.UUID] = set()
-    for table_qid_col in (
-        EnglishQuestionVocabularyState.question_id,
-        EnglishQuestionSentence.question_id,
-        EnglishWordOccurrence.question_id,
-        EnglishCollocationOccurrence.question_id,
-    ):
-        stale_ids.update(
-            db.scalars(
-                select(table_qid_col)
-                .distinct()
-                .join(Question, Question.id == table_qid_col)
-                .where(ineligible_clause)
-                .execution_options(include_merged_questions=True)
-            ).all()
-        )
-
     cleared = 0
     pending_in_batch = 0
-    for stale_id in sorted(stale_ids):
+    for stale_id in _find_stale_ineligible_ids(db):
         res = refresh_question_english_vocabulary(db, stale_id, force=force)
         if res.status == "cleared":
             cleared += 1
@@ -423,9 +549,11 @@ def _scope(filters: RankingFilters):
     return stmt.subquery("scope")
 
 
-def _basic_words(level: ExcludeLevel):
+def _basic_words(level: ExcludeLevel, overrides=None):
     # 一个绑定数组供 PostgreSQL 作半连接，不为数千个别名分别生成占位符。
-    return select(func.unnest(literal(list(excluded_lemmas(level)), type_=ARRAY(Text))))
+    return select(
+        func.unnest(literal(list(excluded_lemmas(level, overrides)), type_=ARRAY(Text)))
+    )
 
 
 def vocabulary_summary(
@@ -438,24 +566,53 @@ def vocabulary_summary(
 
     scope = _scope(filters)
     state = EnglishQuestionVocabularyState
-    papers, questions, years, versions = db.execute(
+    analyzed = state.question_id.is_not(None)
+    papers, questions, years, versions, pending = db.execute(
         select(
-            func.count(func.distinct(scope.c.paper_id)),
-            func.count(func.distinct(scope.c.qid)),
-            func.array_agg(func.distinct(scope.c.exam_year)),
-            func.array_agg(func.distinct(state.analyzer_version)),
+            func.count(func.distinct(scope.c.paper_id)).filter(analyzed),
+            func.count(func.distinct(scope.c.qid)).filter(analyzed),
+            func.array_agg(func.distinct(scope.c.exam_year)).filter(analyzed),
+            func.array_agg(func.distinct(state.analyzer_version)).filter(analyzed),
+            func.count(func.distinct(scope.c.qid)).filter(_pending_analysis()),
         )
         .select_from(scope)
-        .join(state, state.question_id == scope.c.qid)
+        .outerjoin(state, state.question_id == scope.c.qid)
     ).one()
+    occ = EnglishCollocationOccurrence
+    grade = EnglishCollocationGrade
+    ungraded = db.scalar(
+        select(func.count(func.distinct(occ.collocation_key)))
+        .join(scope, scope.c.qid == occ.question_id)
+        .where(
+            scope.c.rn == 1,
+            ~select(1).where(
+                grade.collocation_key == occ.collocation_key,
+                effective_grade_clause(grade),
+            ).exists(),
+        )
+    )
+    unclassified_question_count = db.scalar(
+        select(func.count(func.distinct(scope.c.qid)))
+        .select_from(scope)
+        .where(
+            scope.c.rn == 1,
+            select(1)
+            .where(
+                EnglishQuestionSentence.question_id == scope.c.qid,
+                EnglishQuestionSentence.segment_role == "unclassified",
+            )
+            .exists(),
+        )
+    )
     excluded_count = 0
     if exclude_level != "none":
+        overrides = load_curriculum_overrides(db)
         word = EnglishWordOccurrence
         removed = (
             select(word.lemma, word.pos)
             .distinct()
             .join(scope, scope.c.qid == word.question_id)
-            .where(word.lemma.in_(_basic_words(exclude_level)))
+            .where(word.lemma.in_(_basic_words(exclude_level, overrides)))
         )
         if pos:
             removed = removed.where(word.pos == pos)
@@ -468,11 +625,109 @@ def vocabulary_summary(
         excluded_count = db.scalar(select(func.count()).select_from(removed.subquery()))
     return {
         "excluded_count": excluded_count,
+        "pending_question_count": pending,
+        "ungraded_collocation_count": ungraded,
+        "unclassified_question_count": unclassified_question_count or 0,
         "paper_count": papers,
         "question_count": questions,
         "years": sorted((y for y in years or [] if y is not None), reverse=True),
         "versions": sorted(versions or []),
         "analyzer_version": ANALYZER_VERSION,
+    }
+
+
+def list_unclassified_english_questions(
+    db: Session,
+    filters: RankingFilters = RankingFilters(),
+    *,
+    page: int = 1,
+    page_size: int = 20,
+) -> dict[str, object]:
+    """列出题面含未分类片段的英语题，并批量组装其原卷出处。"""
+    if page < 1 or page_size < 1:
+        raise ValueError("page and page_size must be positive")
+
+    def unclassified_exists(scope_query):
+        return select(1).where(
+            EnglishQuestionSentence.question_id == scope_query.c.qid,
+            EnglishQuestionSentence.segment_role == "unclassified",
+        ).exists()
+
+    kind_scope = _scope(RankingFilters(filters.year_from, filters.year_to))
+    kind_rows = db.execute(
+        select(
+            Question.english_question_kind,
+            func.count(func.distinct(kind_scope.c.qid)),
+        )
+        .join(kind_scope, kind_scope.c.qid == Question.id)
+        .where(unclassified_exists(kind_scope))
+        .group_by(Question.english_question_kind)
+    ).all()
+    by_kind = {
+        (kind or "unknown"): int(count)
+        for kind, count in kind_rows
+    }
+
+    scope = _scope(filters)
+    ids = (
+        select(scope.c.qid)
+        .where(unclassified_exists(scope))
+        .distinct()
+        .subquery("unclassified_ids")
+    )
+    total = int(db.scalar(select(func.count()).select_from(ids)) or 0)
+    rows = db.execute(
+        select(Question)
+        .join(ids, ids.c.qid == Question.id)
+        .order_by(Question.question_number.desc(), Question.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).scalars().all()
+
+    question_ids = [question.id for question in rows]
+    source_by_question: dict[uuid.UUID, list[Source]] = {qid: [] for qid in question_ids}
+    if question_ids:
+        source_stmt = (
+            select(
+                PaperQuestion.question_id,
+                PaperQuestion.paper_id,
+                Paper.paper_title,
+                Paper.exam_year,
+                Paper.exam_type,
+                Paper.region,
+                PaperQuestion.question_no,
+                PaperQuestion.source_order,
+            )
+            .join(Paper, Paper.id == PaperQuestion.paper_id)
+            .where(PaperQuestion.question_id.in_(question_ids))
+            .order_by(Paper.paper_title, Paper.id, PaperQuestion.source_order)
+        )
+        if filters.year_from is not None:
+            source_stmt = source_stmt.where(Paper.exam_year >= filters.year_from)
+        if filters.year_to is not None:
+            source_stmt = source_stmt.where(Paper.exam_year <= filters.year_to)
+        for source in db.execute(source_stmt).mappings():
+            source_by_question[source["question_id"]].append(Source.model_validate(source))
+
+    def preview(value: str | None) -> str:
+        compact = re.sub(r"\s+", " ", value or "").strip()
+        return compact if len(compact) <= 240 else compact[:239].rstrip() + "…"
+
+    return {
+        "items": [
+            {
+                "question_id": question.id,
+                "question_number": question.question_number,
+                "english_question_kind": question.english_question_kind,
+                "stem_preview": preview(question.stem_text),
+                "sources": source_by_question[question.id],
+            }
+            for question in rows
+        ],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "by_kind": by_kind,
     }
 
 
@@ -507,6 +762,7 @@ def _ranking(
     family: tuple[str, ...] | None = None,
 ):
     scope = _scope(filters)
+    curriculum_overrides = load_curriculum_overrides(db) if words else {}
     occ = EnglishWordOccurrence if words else EnglishCollocationOccurrence
     clauses = []
     if family:
@@ -518,7 +774,7 @@ def _ranking(
             )
         )
     if words and exclude_level != "none":
-        clauses.append(occ.lemma.not_in(_basic_words(exclude_level)))
+        clauses.append(occ.lemma.not_in(_basic_words(exclude_level, curriculum_overrides)))
     if group:
         clauses.append((occ.pos if words else occ.category) == group)
     if filters.tested_only:
@@ -571,24 +827,34 @@ def _ranking(
     c = stats.c
     ungraded = 0
     query = select(stats, func.count().over().label("matches"))
-    if not words and not family:
+    if not words:
         grade = EnglishCollocationGrade
         graded = and_(
             grade.collocation_key == c.collocation_key,
-            grade.prompt_version == ENGLISH_GRADING_VERSION,
+            effective_grade_clause(grade),
         )
-        ungraded = db.scalar(
-            select(func.count(func.distinct(c.collocation_key)))
-            .select_from(stats)
-            .outerjoin(grade, graded)
-            .where(grade.verdict.is_(None))
-        )
-        if include != "all":
-            query = query.outerjoin(grade, graded).where(
-                grade.verdict.is_(None)
-                if include == "ungraded"
-                else grade.verdict == include
+        query = (
+            select(
+                stats,
+                func.count().over().label("matches"),
+                grade.verdict.label("verdict"),
+                grade.source.label("grade_source"),
             )
+            .outerjoin(grade, graded)
+        )
+        if not family:
+            ungraded = db.scalar(
+                select(func.count(func.distinct(c.collocation_key)))
+                .select_from(stats)
+                .outerjoin(grade, graded)
+                .where(grade.verdict.is_(None))
+            )
+            if include != "all":
+                query = query.where(
+                    grade.verdict.is_(None)
+                    if include == "ungraded"
+                    else grade.verdict == include
+                )
     ties = (
         (c.lemma.collate("default"), c.pos)
         if words
@@ -612,7 +878,9 @@ def _ranking(
         item = dict(row)
         item.pop("matches")
         if words:
-            item["curriculum_level"], item["derived_from"] = curriculum_entry(item["lemma"])
+            item["curriculum_level"], item["derived_from"] = curriculum_entry(
+                item["lemma"], curriculum_overrides
+            )
             counts = Counter(item.pop("forms"))
             item["surface_forms"] = sorted(counts, key=lambda x: (-counts[x], x))
         items.append(item)

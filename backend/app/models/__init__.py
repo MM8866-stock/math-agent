@@ -26,6 +26,8 @@ from app.models.embedding_refresh_failure import EmbeddingRefreshFailure
 from app.models.english_vocabulary import (
     EnglishCollocationGrade,
     EnglishCollocationOccurrence,
+    EnglishCurriculumOverride,
+    EnglishFamilyOverride,
     EnglishQuestionSentence,
     EnglishQuestionVocabularyState,
     EnglishWordOccurrence,
@@ -100,6 +102,8 @@ __all__ = [
     "EmbeddingRefreshFailure",
     "EnglishCollocationGrade",
     "EnglishCollocationOccurrence",
+    "EnglishCurriculumOverride",
+    "EnglishFamilyOverride",
     "EnglishQuestionSentence",
     "EnglishQuestionVocabularyState",
     "EnglishWordOccurrence",

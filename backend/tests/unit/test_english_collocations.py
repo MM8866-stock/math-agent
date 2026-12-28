@@ -297,3 +297,130 @@ def test_slot_governors_and_measurement_units():
     assert "accuse sb of" in categories
     assert "see sth of" not in categories
     assert "thing be" not in categories
+
+
+def test_used_to_be_going_to_and_wh_to_infinitive_patterns():
+    hits = _analyze(
+        "I used to sit by the river. "
+        "They didn't use to live here. "
+        "Clever techniques used by theme parks to make visits memorable. "
+        "Lost fur that birds use to build nests. "
+        "They are going to build a bridge. "
+        "We know what to do and she knows how to solve it. "
+        "She decided whether to leave early. "
+        "He told us what to bring."
+    ).collocation_occurrences
+    by_key = {(hit.collocation_key, hit.category) for hit in hits}
+    assert ("used to do", "verb_nonfinite") in by_key
+    assert ("use to do", "verb_nonfinite") not in by_key
+    assert ("be going to do", "verb_nonfinite") in by_key
+    assert ("know what to do", "verb_nonfinite") in by_key
+    assert ("know how to do", "verb_nonfinite") in by_key
+    assert ("decide whether to do", "verb_nonfinite") in by_key
+    assert ("tell sb what to do", "verb_nonfinite") in by_key
+    # 确认 "I used to sit" 与 "didn't use to live" 都命中 used to do，而缩略被动与定语从句未误抓
+    used_matches = {hit.matched_text.lower() for hit in hits if hit.collocation_key == "used to do"}
+    assert "used to sit" in used_matches
+    assert "use to live" in used_matches
+    assert not any("used by theme parks" in m or "use to build" in m for m in used_matches)
+
+
+def test_passive_control_prevent_and_copula_infinitive_patterns():
+    hits = _analyze(
+        "We are generally expected to apologize. "
+        "Businesses are legally required to close on holidays. "
+        "Children are encouraged to explore nature. "
+        "Visitors are not allowed to take photos. "
+        "He was forced to leave the city. "
+        "The traveler is supposed to be here. "
+        "Public trust is not supposed to be easily broken. "
+        "Art is meant to be a shared experience. "
+        "The plan is expected to be completed soon. "
+        "Being asked to evaluate the plan, he paused. "
+        "To be allowed to slow down is a gift. "
+        "When asked to draw a map, they hesitated. "
+        "If prevented from entering, call support. "
+        "Students forbidden from using phones complained. "
+        "She was taught how to hunt tigers. "
+        "No one likes being told what to do. "
+        "You are taught when to say please. "
+        "The winners are prohibited from selling the prize. "
+        "People are prevented from participating in decisions. "
+        "Garbage must be stopped from getting into the sea. "
+        "Children should be kept from playing near the river. "
+        "There used to be a river here. "
+        "It is going to be sunny tomorrow."
+    ).collocation_occurrences
+    by_key = {(hit.collocation_key, hit.category) for hit in hits}
+    for expected in (
+        "be expected to do",
+        "be required to do",
+        "be encouraged to do",
+        "be allowed to do",
+        "be forced to do",
+        "be supposed to do",
+        "be meant to do",
+        "be asked to do",
+        "be prevented from doing",
+        "be forbidden from doing",
+        "be taught how to do",
+        "be told what to do",
+        "be taught when to do",
+        "be prohibited from doing",
+        "be stopped from doing",
+        "be kept from doing",
+        "used to do",
+        "be going to do",
+    ):
+        assert (expected, "verb_nonfinite") in by_key, f"missing {expected!r} in {sorted(by_key)}"
+    keys = {hit.collocation_key for hit in hits}
+    assert "not suppose to" not in keys
+    assert "be go to" not in keys
+    assert "use to be" not in keys
+
+
+def test_passive_negative_guards_exclude_active_perfect_and_purpose_infinitives():
+    hits = _analyze(
+        "He had asked to leave early. "
+        "Having asked to leave, she walked out. "
+        "They are used to make predictions. "
+        "The money was spent to build a school. "
+        "Students were given books to read."
+    ).collocation_occurrences
+    keys = {hit.collocation_key for hit in hits}
+    assert "ask to do" in keys
+    assert "be asked to do" not in keys
+    assert "be used to do" not in keys
+    assert "be spent to do" not in keys
+    assert "be given to do" not in keys
+
+
+def test_curated_noun_phrases_respect_syntax_surface_guards_and_exclusions():
+    hits = _analyze(
+        "Social media affects mental health and climate change drives global warming. "
+        "Artificial intelligence and higher education reshape daily life. "
+        "In the long run, high education differs from a social medium. "
+        "They sent a text message from a developed country, where many people read a new study. "
+        "Climate, change your attitude."
+    ).collocation_occurrences
+    keys = {hit.collocation_key for hit in hits}
+    for expected in (
+        "social media",
+        "mental health",
+        "climate change",
+        "global warming",
+        "artificial intelligence",
+        "higher education",
+        "daily life",
+        "in the long run",
+    ):
+        assert expected in keys, f"missing {expected!r} in {sorted(keys)}"
+    # 标点分隔、表层守卫与既有反例均不得误判
+    for excluded in ("text message", "developed country", "many people", "new study"):
+        assert excluded not in keys
+    assert [h for h in hits if h.collocation_key == "climate change"] == [
+        next(h for h in hits if h.collocation_key == "climate change")
+    ]
+    assert len([h for h in hits if h.collocation_key == "social media"]) == 1
+    assert len([h for h in hits if h.collocation_key == "higher education"]) == 1
+    assert "long run" not in keys

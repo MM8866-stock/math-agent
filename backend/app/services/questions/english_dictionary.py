@@ -31,12 +31,18 @@ _POS = {"NOUN": "名词", "VERB": "动词", "ADJ": "形容词", "ADV": "副词"}
 
 @cache
 def _glosses() -> dict[str, str]:
-    path = (
-        Path(__file__).resolve().parents[2]
-        / "data/english/collocations_v1.json.glosses.gz"
-    )
-    with gzip.open(path, "rt", encoding="utf-8") as fh:
-        return json.load(fh)
+    data_dir = Path(__file__).resolve().parents[2] / "data/english"
+    with gzip.open(data_dir / "collocations_v1.json.glosses.gz", "rt", encoding="utf-8") as fh:
+        glosses = json.load(fh)
+    curated_path = data_dir / "curated_noun_phrases.json"
+    if curated_path.is_file():
+        for entry in json.loads(curated_path.read_text(encoding="utf-8")):
+            glosses[entry["key"]] = entry["gloss"]
+    return glosses
+
+
+def collocation_gloss(key: str) -> str:
+    return _glosses().get(key, "")
 
 
 def collocation_rows(items: list[dict]) -> list[CollocationFrequency]:

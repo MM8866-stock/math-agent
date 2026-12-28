@@ -663,3 +663,146 @@ def test_hyphen_tokenization_is_independent_of_previous_texts():
     assert [(x.surface, x.lemma, x.char_start, x.char_end) for x in first.word_occurrences] == [
         (x.surface, x.lemma, x.char_start, x.char_end) for x in second.word_occurrences
     ]
+
+
+def test_sentence_restoration_html_table_preserves_dotted_abbreviations_and_top_prefix():
+    top_html = (
+        "Directions: <i>Read the following passage. Fill in each blank with a proper sentence.</i>\n\n"
+        "<table><tr><td>A．A study revealed frequent A.I. tool usage hurts critical thinking.</td></tr>"
+        "<tr><td>B．Modern classrooms experiment with new schedules.</td></tr>"
+        "<tr><td>C．Teachers balance feedback and autonomy.</td></tr>"
+        "<tr><td>D．Students need clear reading habits.</td></tr></table>\n\n"
+        "Technology reshapes learning quickly. ___41___ Thoughtful design remains essential."
+    )
+    res_top = analyze_english_question_content(top_html, english_question_kind="sentence_restoration")
+    _assert_offsets_exact(res_top)
+    roles_top = defaultdict(set)
+    for occ in res_top.word_occurrences:
+        roles_top[occ.segment_role].add(occ.lemma)
+    assert {"usage", "critical", "classroom", "autonomy", "habit"} <= roles_top["option"]
+    assert {"technology", "reshape", "essential"} <= roles_top["passage"]
+    assert "unclassified" not in roles_top
+
+    bottom_html = (
+        "Urban parks cool dense neighborhoods. ___67___ Visitors gather every evening.\n\n"
+        "<table><tr><td>A. Shaded trees reduce summer heat.</td></tr>"
+        "<tr><td>B. Quiet benches support reading.</td></tr>"
+        "<tr><td>C. Safe paths encourage walking.</td></tr>"
+        "<tr><td>D. Local gardens attract birds.</td></tr></table>"
+    )
+    res_bottom = analyze_english_question_content(bottom_html, english_question_kind="sentence_restoration")
+    _assert_offsets_exact(res_bottom)
+    assert {"option", "passage"} == {s.segment_role for s in res_bottom.sentences}
+
+
+def test_vocabulary_bank_supports_html_cards_small_boxes_punctuation_and_rejects_unlabeled():
+    html_vb = (
+        "<i>Directions:</i><i>Complete the following sentences by using the words in the box.</i>\n\n"
+        "<table><tr><td>A. make a difference F. campaign</td><td>B. circumstance C. guarantee G. blame</td>"
+        "<td>D. fragile E. launch H. resolve</td></tr></table>\n\n"
+        "Volunteers ___1___ remote communities carefully."
+    )
+    res_html = analyze_english_question_content(html_vb, english_question_kind="vocabulary_bank")
+    _assert_offsets_exact(res_html)
+    html_roles = defaultdict(set)
+    for occ in res_html.word_occurrences:
+        html_roles[occ.segment_role].add(occ.lemma)
+    assert {"difference", "campaign", "circumstance", "guarantee", "blame", "fragile", "launch", "resolve"} <= html_roles["word_bank"]
+    assert "unclassified" not in html_roles
+
+    shanghai_vb = (
+        "Direction: Complete the following passages by using the words in the boxes.\n"
+        "Note that there is one word more than you need.\n\n"
+        "A.ease B.self-conscious C.navigate D.composition AB.irrationality "
+        "AC.barely AD.regular BC.master BD.initially CD.passion ABC.identity\n\n"
+        "Travelers ___21___ unfamiliar cities with patience."
+    )
+    res_card = analyze_english_question_content(shanghai_vb, english_question_kind="vocabulary_bank")
+    _assert_offsets_exact(res_card)
+    card_roles = defaultdict(set)
+    for occ in res_card.word_occurrences:
+        card_roles[occ.segment_role].add(occ.lemma)
+    assert {"ease", "navigate", "composition", "irrationality", "passion", "identity"} <= card_roles["word_bank"]
+    assert "unclassified" not in card_roles
+
+    small_and_wrapped_vb = (
+        "选词填空\n\n"
+        "A. awareness；B. details；C. familiar；D.\ncontributors；E. sight；F. viewpoint\n\n"
+        "Writers record ___31___ across journeys."
+    )
+    res_small = analyze_english_question_content(small_and_wrapped_vb, english_question_kind="vocabulary_bank")
+    _assert_offsets_exact(res_small)
+    small_roles = defaultdict(set)
+    for occ in res_small.word_occurrences:
+        small_roles[occ.segment_role].add(occ.lemma)
+    assert {"awareness", "detail", "familiar", "contributor", "sight", "viewpoint"} <= small_roles["word_bank"]
+    assert "unclassified" not in small_roles
+
+    # 反例：无编号自由词表仍然显式回退为 unclassified
+    unlabeled_vb = (
+        "Directions: Fill in the blanks with the words below.\n\n"
+        "advance effort eventually positive energy\n\n"
+        "She practiced daily and achieved ___1___ growth."
+    )
+    res_unlabeled = analyze_english_question_content(unlabeled_vb, english_question_kind="vocabulary_bank")
+    _assert_offsets_exact(res_unlabeled)
+    assert {o.segment_role for o in res_unlabeled.word_occurrences} == {"unclassified"}
+
+
+def test_directions_stripping_keeps_following_body_without_blank_line():
+    stem = (
+        "Directions: Fill in the blanks to make the passage coherent.\n"
+        "There are many reasons why cats feel curious inside quiet apartments."
+    )
+    res = analyze_english_question_content(stem, english_question_kind="summary_writing")
+    _assert_offsets_exact(res)
+    lemmas = {o.lemma for o in res.word_occurrences}
+    assert {"reason", "cat", "curious", "apartment"} <= lemmas
+    assert "coherent" not in lemmas
+
+
+def test_shanghai_five_choice_card_and_two_row_markdown_word_bank():
+    card5_vb = (
+        "*Directions: Complete the following passages by using the words in the box.*\n"
+        "Do note that there is one word more than you need.\n\n"
+        "A. moral  B. fortunes  C. drastically  D. extinct  E. emerged  "
+        "AB. approach  AC. claims  AD. cautiously  AE. ingredients  BC. managed  BD. object\n\n"
+        "Researchers studied ___21___ habitats closely."
+    )
+    res_card5 = analyze_english_question_content(card5_vb, english_question_kind="vocabulary_bank")
+    _assert_offsets_exact(res_card5)
+    roles5 = defaultdict(set)
+    for occ in res_card5.word_occurrences:
+        roles5[occ.segment_role].add(occ.lemma)
+    assert {"moral", "fortune", "extinct", "emerge", "ingredient", "manage"} <= roles5["word_bank"]
+    assert "unclassified" not in roles5
+
+    two_row_md = (
+        "Directions: Complete the following passage by using the words in the box.\n\n"
+        "| A | B | C | D | E |\n"
+        "|---|---|---|---|---|\n"
+        "| objected | choices | inequality | combination | paid |\n"
+        "| F | G | H | I | J |\n"
+        "| respond | personality | fade | reduce | inherited |\n"
+        "| K | | | | |\n"
+        "| environmental | | | | |\n\n"
+        "What makes us happy in modern society?"
+    )
+    res_md = analyze_english_question_content(two_row_md, english_question_kind="vocabulary_bank")
+    _assert_offsets_exact(res_md)
+    md_roles = defaultdict(set)
+    for occ in res_md.word_occurrences:
+        md_roles[occ.segment_role].add(occ.lemma)
+    assert {"object", "choice", "inequality", "combination", "respond", "personality", "fade", "reduce", "inherit", "environmental"} <= md_roles["word_bank"]
+    assert "unclassified" not in md_roles
+
+    # 反例：OCR 把 I 错识为 L，仍然显式保留 unclassified
+    bad_ocr = (
+        "Directions: Complete the passage.\n\n"
+        "A. restore  B. recall  C. process  D. previous  E. necessary\n"
+        "F. locate  G. instead  H. fascinate  L. elsewhere  J. compose\n\n"
+        "Infants recognize faces early."
+    )
+    res_bad = analyze_english_question_content(bad_ocr, english_question_kind="vocabulary_bank")
+    assert {o.segment_role for o in res_bad.word_occurrences} == {"unclassified"}
+

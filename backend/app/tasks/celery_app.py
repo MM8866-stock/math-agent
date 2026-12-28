@@ -179,6 +179,17 @@ def build_beat_schedule(
         "refresh-english-rank-snapshot": {
             "task": "app.tasks.refresh_english_rank_snapshot",
             "schedule": 300.0,
+            "options": {"expires": 290},
+        },
+        "reconcile-english-vocabulary": {
+            "task": "app.tasks.reconcile_english_vocabulary",
+            "schedule": 60.0,
+            "options": {"expires": 55},
+        },
+        "reconcile-english-collocation-grading": {
+            "task": "app.tasks.reconcile_english_collocation_grading",
+            "schedule": 60.0,
+            "options": {"expires": 55},
         },
         "reconcile-import-batch-executions": {
             "task": "app.tasks.reconcile_import_batch_executions",
@@ -244,7 +255,7 @@ def build_beat_schedule(
 celery_app.conf.update(
     task_routes={
         "app.tasks.refresh_english_rank_snapshot": {"queue": "english_nlp"},
-        "app.tasks.grade_english_collocations": {"queue": "english_nlp"},
+        "app.tasks.reconcile_english_vocabulary": {"queue": "english_nlp"},
         "app.tasks.refresh_question_english_vocabulary": {"queue": "english_nlp"},
     },
     task_serializer="json",

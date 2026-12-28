@@ -362,6 +362,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     grade = subparsers.add_parser("grade-english-collocations", help="批量调用独立模型分级，可能产生费用。")
     grade.add_argument("--dry-run", action="store_true", help="仅统计待分级条目和预计调用次数")
+    grade.add_argument("--regrade-rare", action="store_true", help="带真题语境复评模型判为生僻的搭配（跳过人工改判）")
     colloc_top = subparsers.add_parser(
         "top-english-collocations",
         help="只读打印英语正式题高频固定搭配前 N（支持按类别过滤及按卷数、题数或总次数排序）。",
@@ -478,7 +479,11 @@ def main(argv: list[str] | None = None) -> int:
             from app.services.questions.english_grading import grade_collocations
 
             with SyncSessionLocal() as session:
-                result = grade_collocations(session, dry_run=args.dry_run)
+                result = grade_collocations(
+                    session,
+                    dry_run=args.dry_run,
+                    regrade_rare=args.regrade_rare,
+                )
             print(json.dumps(result, ensure_ascii=False))
             return 2 if result.get("invalid") else 0
         if args.command == "top-english-collocations":

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from functools import cache
 import gzip
 import hashlib
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -27,7 +28,7 @@ if TYPE_CHECKING:
     from spacy.tokens import Doc, Token
 
 # 清洗规则、题面角色划分、词性过滤、显式修正表或固定搭配规则变化时必须递增，驱动幂等重算。
-ANALYZER_VERSION = 11
+ANALYZER_VERSION = 15
 
 SegmentRole = Literal[
     "passage",
@@ -142,10 +143,15 @@ class _PreparedSegment:
 
 
 _DIRECTIONS_FIRST_LINE_RE = re.compile(
-    r"^\s*(?:[*_]{1,3}\s*)?directions\s*[:：][^\n]*",
+    r"^\s*(?:(?:[*_]{1,3}|<(?P<tag>i|b|em|strong|u)>)[ \t]*)?"
+    r"directions?\s*[:：][^\n]*"
+    r"(?:</(?P=tag)>)?",
     re.IGNORECASE,
 )
-_SENTENCE_END_RE = re.compile(r"[.!?。！？][*_\"'”’)\]]*\s*$")
+_SENTENCE_END_RE = re.compile(
+    r"[.!?。！？](?:[*_\"'”’)\]]|</(?:i|b|em|strong|u|span)>)*\s*$",
+    re.IGNORECASE,
+)
 _PASSAGE_HEADING_RE = re.compile(
     r"^\s*(?:\([A-Z]\)|（[A-Z]）|passage\s+[A-Z])\s*(?=\n|$)",
     re.IGNORECASE,
@@ -207,13 +213,18 @@ _SINGLE_SPACE_OPT_SPLIT_RE = re.compile(
 )
 
 _WORD_BANK_CELL_RE = re.compile(
-    r"^\s*(?:[*_]{1,3}\s*)?(?:(?P<label>[A-K])[.．、)）]|\((?P<p_label>[A-K])\)|（(?P<fw_label>[A-K])）)\s*(?P<entry>.+?)\s*$"
+    r"^\s*(?:[*_]{1,3}\s*)?(?:(?P<label>(?:ABC|ABD|ACD|BCD|AB|AC|AD|AE|BC|BD|BE|CD|CE|DE|[A-K]))\s*[.．、)）]|\((?P<p_label>[A-K])\)|（(?P<fw_label>[A-K])）)\s*(?P<entry>.+?)\s*$"
 )
 _INLINE_BOX_ITEM_RE = re.compile(
-    r"(?:^|(?<=\s))(?:[*_]{1,3}\s*)?(?P<label>[A-K])[.．、)）]\s*(?P<entry>\S.*?)(?=(?:\s+[A-K][.．、)）]\s)|$)"
+    r"(?:^|(?<=[\s\u3000;；]))(?:[*_]{1,3}\s*)?"
+    r"(?P<label>(?:ABC|ABD|ACD|BCD|AB|AC|AD|AE|BC|BD|BE|CD|CE|DE|[A-K]))\s*[.．、)）]\s*(?P<entry>.*?)(?="
+    r"(?:[\s\u3000;；]+[*_]{0,3}\s*(?:ABC|ABD|ACD|BCD|AB|AC|AD|AE|BC|BD|BE|CD|CE|DE|[A-K])\s*[.．、)）]|$))",
+)
+_PURE_BANK_LABEL_RE = re.compile(
+    r"^(?:ABC|ABD|ACD|BCD|AB|AC|AD|AE|BC|BD|BE|CD|CE|DE|[A-K])$"
 )
 _SENT_RESTORE_OPTION_LINE_RE = re.compile(
-    r"^\s*(?:[*_]{1,3}\s*)?(?P<label>[A-G])[.．、)）]\s+(?P<entry>\S.+?)\s*$"
+    r"^\s*(?:[*_]{1,3}\s*)?(?P<label>[A-G])[.．、)）]\s*(?P<entry>\S.+?)\s*$"
 )
 
 # 仅保留至少 2 个小写英文字母（允许内部连字符）的词形，排除数字混合项、符号、缩写碎屑及单字母标签。
@@ -411,20 +422,55 @@ def _normalize_newlines_and_quotes(text: str) -> str:
 
 
 def _strip_leading_directions(stem_text: str) -> str:
-    """移除题干开头以 Directions: 起始的首段作答说明文字。"""
-    match = _DIRECTIONS_FIRST_LINE_RE.match(stem_text)
-    if match is None:
+    """移除题干开头的 Directions 作答说明，并保留紧随其后的正文首句。"""
+    lines = stem_text.splitlines()
+    if not lines:
         return stem_text
-    first_line = match.group(0)
-    rest = stem_text[match.end() :]
-    if not rest:
+    first_nonempty = next((i for i, line in enumerate(lines) if line.strip()), None)
+    if first_nonempty is None:
+        return stem_text
+
+    # 某些版式把 Section/短文填空标题和 Directions 分成两行，标题本身也属于说明头。
+    direction_idx = first_nonempty
+    if not _DIRECTIONS_FIRST_LINE_RE.match(lines[direction_idx].strip()):
+        candidate_idx = direction_idx + 1
+        while candidate_idx < len(lines) and not lines[candidate_idx].strip():
+            candidate_idx += 1
+        if candidate_idx < len(lines) and re.match(
+            r"^\s*(?:section\s+[A-Z]|part\b|短文填空|选词填空|阅读理解。?|选用适当的单词或短语补全短文。?)\s*$",
+            lines[direction_idx].strip(),
+            re.IGNORECASE,
+        ) and _DIRECTIONS_FIRST_LINE_RE.match(lines[candidate_idx].strip()):
+            direction_idx = candidate_idx
+        else:
+            return stem_text
+
+    first_line = lines[direction_idx].strip()
+    rest_lines = lines[direction_idx + 1 :]
+    if not rest_lines:
         return ""
-    if not _SENTENCE_END_RE.search(first_line):
-        blank_sep = re.search(r"\n\s*\n", rest)
-        if blank_sep is not None:
-            between = rest[: blank_sep.start()]
-            if not re.search(r"(?m)^\s*(?:[|#]|\d{1,3}[.．]|[A-K][.．])", between):
-                return rest[blank_sep.end() :].lstrip()
+
+    # 有句末标点的 Directions 后无空行时，下一行通常就是正文。仅剥离明确的作答备注续行。
+    if _SENTENCE_END_RE.search(first_line):
+        while rest_lines and not rest_lines[0].strip():
+            rest_lines.pop(0)
+        if rest_lines and re.match(
+            r"^\s*(?:(?:Do\s+)?note that there (?:is|are)\b|Each word(?: \(in the box\))? can (?:only be used|be used only) once\b)",
+            rest_lines[0],
+            re.IGNORECASE,
+        ):
+            rest_lines.pop(0)
+            while rest_lines and not rest_lines[0].strip():
+                rest_lines.pop(0)
+        return "\n".join(rest_lines).lstrip()
+
+    # 无句末标点的说明可能是多行段落，只有遇到空行且中间没有题号/选项时才整体剥离。
+    rest = "\n".join(rest_lines)
+    blank_sep = re.search(r"\n\s*\n", rest)
+    if blank_sep is not None:
+        between = rest[: blank_sep.start()]
+        if not re.search(r"(?im)^\s*(?:[|#]|<table\b|\d{1,3}[.．]|[A-K][.．])", between):
+            return rest[blank_sep.end() :].lstrip()
     return rest.lstrip("\n \t")
 
 
@@ -465,29 +511,153 @@ def _is_contiguous_labels(labels: list[str], *, min_len: int, max_len: int) -> b
     return labels == [chr(ord("A") + idx) for idx in range(len(labels))]
 
 
+def _is_word_bank_labels(labels: list[str]) -> bool:
+    """校验普通连续编号或上海 4 选/5 选机读卡组合编号（支持多栏按列排布），拒绝 OCR 猜测。"""
+    n = len(labels)
+    if not 4 <= n <= 11 or len(set(labels)) != n:
+        return False
+    seq = [chr(ord("A") + idx) for idx in range(n)]
+    if set(labels) == set(seq):
+        return True
+    card4 = ("A", "B", "C", "D", "AB", "AC", "AD", "BC", "BD", "CD", "ABC", "ABD", "ACD", "BCD")
+    if n >= 5 and set(labels) == set(card4[:n]):
+        return True
+    card5 = ("A", "B", "C", "D", "E", "AB", "AC", "AD", "AE", "BC", "BD", "BE", "CD", "CE", "DE")
+    return n >= 6 and set(labels) == set(card5[:n])
+
+
+def _pure_bank_label_cell(cell: str) -> str | None:
+    cleaned = _MD_EMPHASIS_RE.sub("", cell).strip()
+    cleaned = re.sub(r"[.．、)）]$", "", cleaned).strip()
+    return cleaned if _PURE_BANK_LABEL_RE.fullmatch(cleaned) else None
+
+
+class _TableCellParser(HTMLParser):
+    """只提取 table 的 td/th 文本，避免解析语篇正文中的普通标签。"""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.cells: list[str] = []
+        self._depth = 0
+        self._current: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs) -> None:  # noqa: ANN001
+        tag = tag.lower()
+        if tag in {"td", "th"} and self._current is None:
+            self._current = []
+            self._depth = 1
+        elif self._current is not None:
+            if tag == "br":
+                self._current.append("\n")
+            else:
+                self._depth += 1
+
+    def handle_startendtag(self, tag: str, attrs) -> None:  # noqa: ANN001
+        if tag.lower() == "br" and self._current is not None:
+            self._current.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if self._current is None:
+            return
+        if tag in {"td", "th"}:
+            self._depth = max(0, self._depth - 1)
+            if self._depth == 0:
+                text = re.sub(r"\s+", " ", "".join(self._current)).strip()
+                if text:
+                    self.cells.append(text)
+                self._current = None
+        else:
+            self._depth = max(0, self._depth - 1)
+
+    def handle_data(self, data: str) -> None:
+        if self._current is not None:
+            self._current.append(data)
+
+
+def _table_cells_at(text: str, *, from_end: bool = False) -> tuple[list[str], int, int] | None:
+    matches = list(re.finditer(r"<table\b[^>]*>.*?</table\s*>", text, re.IGNORECASE | re.DOTALL))
+    if not matches:
+        return None
+    match = matches[-1] if from_end else matches[0]
+    parser = _TableCellParser()
+    parser.feed(match.group(0))
+    parser.close()
+    return parser.cells, match.start(), match.end()
+
+
+def _parse_box_line(line: str) -> list[tuple[str, str]]:
+    normalized = line.replace("\u3000", " ").strip()
+    normalized = _MD_EMPHASIS_RE.sub("", normalized)
+    matches = list(_INLINE_BOX_ITEM_RE.finditer(normalized))
+    if not matches or matches[0].start() != 0:
+        return []
+    cells = []
+    for match in matches:
+        entry = re.sub(r"[;；]+$", "", match.group("entry")).strip()
+        cells.append((match.group("label"), entry))
+    return cells
+
+
+def _allowed_bank_prefix(line: str) -> bool:
+    stripped = _MD_EMPHASIS_RE.sub("", line).strip()
+    if not stripped or stripped.startswith("#") or _MD_IMAGE_RE.fullmatch(stripped):
+        return True
+    if re.fullmatch(r"(?:\([A-D]\)|（[A-D]）|Passage\s+[A-D]|Section\s+[A-D]|[A-D])", stripped, re.IGNORECASE):
+        return True
+    if re.search(r"短文填空|选词填空|选用适当的单词或短语补全短文|辨析下列单词或短语", stripped):
+        return True
+    return bool(re.search(
+        r"(?:Complete|Fill in|Choose|Select|Use)\b.*(?:in the box|from the box|from A to|chosen from|to fill in blanks)"
+        r"|^Read the following (?:text|passage).*choose the most suitable heading"
+        r"|^(?:Do\s+)?note that there (?:is|are)\b",
+        stripped,
+        re.IGNORECASE,
+    ))
+
+
 def _try_partition_vocabulary_bank(body: str) -> list[_RawRoleBlock] | None:
-    """按选词填空连续 A..J/K（8~11 项）顶部词框不变量切分 word_bank 与 passage。"""
+    """按顶部严格编号词框切分 word_bank 与 passage。"""
     lines = body.splitlines()
     idx = 0
-    while idx < len(lines):
-        stripped = lines[idx].strip()
-        if not stripped:
+    prefix_count = 0
+    while idx < len(lines) and prefix_count <= 8:
+        if not lines[idx].strip() or _allowed_bank_prefix(lines[idx]):
             idx += 1
-            continue
-        if _PASSAGE_HEADING_RE.match(stripped) or stripped.startswith("#"):
-            idx += 1
+            if lines[idx - 1].strip():
+                prefix_count += 1
             continue
         break
     if idx >= len(lines):
         return None
 
     cells: list[tuple[str, str]] = []
+    table = _table_cells_at(body)
+    if table is not None and (
+        not body[: table[1]].strip()
+        or (
+            len([line for line in body[: table[1]].splitlines() if line.strip()]) <= 8
+            and all(_allowed_bank_prefix(line) for line in body[: table[1]].splitlines())
+        )
+    ):
+        table_cells, _start, table_end = table
+        for cell in table_cells:
+            cells.extend(_parse_box_line(cell))
+        rest_passage = body[table_end:].strip()
+        if _is_word_bank_labels([label for label, _ in cells]) and rest_passage and _ASCII_LETTER_RE.search(rest_passage):
+            return [
+                *(_RawRoleBlock(role="word_bank", text=entry, strip_item_or_option_prefixes=False) for _label, entry in cells),
+                _RawRoleBlock(role="passage", text=rest_passage),
+            ]
+        return None
+
     first = lines[idx].strip()
     if "|" in first:
+        table_rows: list[list[str]] = []
         while idx < len(lines):
             raw_line = lines[idx].strip()
             if not raw_line:
-                if cells:
+                if table_rows:
                     idx += 1
                     break
                 idx += 1
@@ -497,20 +667,50 @@ def _try_partition_vocabulary_bank(body: str) -> list[_RawRoleBlock] | None:
             if _MD_TABLE_SEP_OR_HR_RE.match(raw_line):
                 idx += 1
                 continue
-            for raw_cell in raw_line.strip("|").split("|"):
-                cell = raw_cell.strip()
-                if not cell:
-                    continue
-                m = _WORD_BANK_CELL_RE.match(cell)
-                if m is None:
-                    return None
-                label = m.group("label") or m.group("p_label") or m.group("fw_label")
-                entry = _MD_EMPHASIS_RE.sub("", m.group("entry")).strip()
-                if not label or not entry:
-                    return None
-                cells.append((label, entry))
+            table_rows.append([c.strip() for c in raw_line.strip("|").split("|")])
             idx += 1
+
+        row_i = 0
+        while row_i < len(table_rows):
+            row = table_rows[row_i]
+            non_empty = [c for c in row if c]
+            if not non_empty:
+                row_i += 1
+                continue
+            pure_labels = [_pure_bank_label_cell(c) if c else None for c in row]
+            if all((not c) or (lbl is not None) for c, lbl in zip(row, pure_labels, strict=True)):
+                if row_i + 1 >= len(table_rows):
+                    return None
+                next_row = table_rows[row_i + 1]
+                if len(next_row) != len(row):
+                    return None
+                for lbl, val in zip(pure_labels, next_row, strict=True):
+                    if lbl is not None and val:
+                        cells.append((lbl, val))
+                    elif (lbl is not None) != bool(val):
+                        return None
+                row_i += 2
+                continue
+            for cell in non_empty:
+                parsed = _parse_box_line(cell)
+                if not parsed:
+                    return None
+                cells.extend(parsed)
+            row_i += 1
     else:
+        # 仅在顶部连续词框区域（首个空行前）拼接行尾孤立标签与下一行英文词，例如 "C. directly. D.\ncontributors."。
+        head_lines: list[str] = []
+        end_idx = idx
+        while end_idx < len(lines) and lines[end_idx].strip():
+            head_lines.append(lines[end_idx])
+            end_idx += 1
+        merged_head = re.sub(
+            r"(?m)(^|[\s\u3000;；])((?:ABC|ABD|ACD|BCD|AB|AC|AD|AE|BC|BD|BE|CD|CE|DE|[A-K])[.．、)）])\s*\n\s*(?=[A-Za-z])",
+            r"\1\2 ",
+            "\n".join(head_lines),
+        ).splitlines()
+        work_lines = [*lines[:idx], *merged_head, *lines[end_idx:]]
+        lines = work_lines
         while idx < len(lines):
             raw_line = lines[idx].strip()
             if not raw_line:
@@ -519,19 +719,29 @@ def _try_partition_vocabulary_bank(body: str) -> list[_RawRoleBlock] | None:
                     break
                 idx += 1
                 continue
-            normalized_line = raw_line.replace("\u3000", " ")
-            matches = list(_INLINE_BOX_ITEM_RE.finditer(normalized_line))
-            if not matches or matches[0].start() != 0:
+            parsed = _parse_box_line(raw_line)
+            if parsed and any(not entry for _label, entry in parsed):
+                parsed = []
+            if not parsed:
+                # 允许 OCR 把一个标签和词条拆成两行，例如 D.\ncontributors。
+                if re.fullmatch(r"[*_]{0,3}\s*[A-K][.．、)）]\s*", raw_line) and idx + 1 < len(lines):
+                    next_line = lines[idx + 1].strip()
+                    if next_line and not _parse_box_line(next_line):
+                        parsed = [(re.search(r"[A-K]", raw_line).group(0), next_line)]
+                        idx += 1
+                    else:
+                        break
+                else:
+                    break
+            if not parsed:
                 break
-            for m in matches:
-                entry = _MD_EMPHASIS_RE.sub("", m.group("entry")).strip()
-                if not entry:
-                    return None
-                cells.append((m.group("label"), entry))
+            if any(not entry for _label, entry in parsed):
+                return None
+            cells.extend(parsed)
             idx += 1
 
     labels = [label for label, _ in cells]
-    if not _is_contiguous_labels(labels, min_len=8, max_len=11):
+    if not _is_word_bank_labels(labels):
         return None
     rest_passage = "\n".join(lines[idx:]).strip()
     if not rest_passage or not _ASCII_LETTER_RE.search(rest_passage):
@@ -554,9 +764,40 @@ def _try_partition_sentence_restoration(body: str) -> list[_RawRoleBlock] | None
     nonempty: list[tuple[int, str]] = [
         (i, line) for i, line in enumerate(body.splitlines()) if line.strip()
     ]
+    all_lines = body.splitlines()
+
+    # HTML 选项表可以出现在题干顶部（可前置有界节头/说明）或正文底部；逐单元格整句匹配，避免误切句内 A.I. / B.C.。
+    for from_end in (False, True):
+        table = _table_cells_at(body, from_end=from_end)
+        if table is None:
+            continue
+        table_cells, start, end = table
+        if not from_end:
+            prefix_lines = [line for line in body[:start].splitlines() if line.strip()]
+            if len(prefix_lines) > 8 or not all(_allowed_bank_prefix(line) for line in prefix_lines):
+                continue
+        elif body[end:].strip():
+            continue
+        opts: list[tuple[str, str]] = []
+        valid_cells = True
+        for cell in table_cells:
+            match = _SENT_RESTORE_OPTION_LINE_RE.match(cell)
+            if match is None:
+                valid_cells = False
+                break
+            opts.append((match.group("label"), match.group("entry").strip()))
+        if not valid_cells:
+            continue
+        labels = [label for label, _ in opts]
+        if not _is_contiguous_labels(labels, min_len=4, max_len=7):
+            continue
+        passage = (body[end:] if not from_end else body[:start]).strip()
+        if passage and _ASCII_LETTER_RE.search(passage) and not any(_SENT_RESTORE_OPTION_LINE_RE.match(ln) for ln in passage.splitlines()):
+            option_blocks = [_RawRoleBlock(role="option", text=text, strip_item_or_option_prefixes=False) for _label, text in opts]
+            return [*option_blocks, _RawRoleBlock(role="passage", text=passage)] if not from_end else [_RawRoleBlock(role="passage", text=passage), *option_blocks]
+
     if len(nonempty) < 5:
         return None
-    all_lines = body.splitlines()
 
     # 1. 常规句还原：末尾连续选项行
     tail_opts: list[tuple[str, str]] = []
