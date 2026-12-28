@@ -307,17 +307,17 @@ it('仅单词按课标排除并同步导出，切换搭配不带单词筛选', a
   const user = userEvent.setup()
   render(<EnglishVocabularyPage />)
   expect(await screen.findByRole('cell', { name: '小学' })).toBeVisible()
-  expect(screen.getByText(/按词头等级排除整族/)).toBeVisible()
+  expect(screen.getByText(/排除基础词汇按成员判断/)).toBeVisible()
   const filter = screen.getByLabelText('排除基础词汇')
   expect(filter).toHaveValue('none')
   await user.click(screen.getByRole('button', { name: '下一页' }))
   await screen.findByText('21')
   await user.selectOptions(filter, 'primary')
-  expect(await screen.findByText(/已排除 788 条/)).toBeVisible()
+  expect(await screen.findByText(/已整族排除 788 个/)).toBeVisible()
   expect(requests.at(-1)!.searchParams.get('page')).toBe('1')
   expect(screen.getByRole('cell', { name: '初中' })).toBeVisible()
   await user.selectOptions(filter, 'junior')
-  expect(await screen.findByText(/已排除 2,496 条/)).toBeVisible()
+  expect(await screen.findByText(/已整族排除 2,496 个/)).toBeVisible()
   expect(screen.queryByText(/research · researcher/)).not.toBeInTheDocument()
   expect(screen.getByRole('cell', { name: '未收录' })).toBeVisible()
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
@@ -336,12 +336,44 @@ it('仅单词按课标排除并同步导出，切换搭配不带单词筛选', a
   expect(requests.at(-1)!.searchParams.has('exclude_level')).toBe(false)
   expect(screen.queryByLabelText('排除基础词汇')).not.toBeInTheDocument()
   expect(screen.queryByText('课标等级')).not.toBeInTheDocument()
-  expect(screen.queryByText(/已排除/)).not.toBeInTheDocument()
+  expect(screen.queryByText(/已整族排除/)).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: '单词' }))
-  await screen.findByText(/已排除 2,496 条/)
+  await screen.findByText(/已整族排除 2,496 个/)
   await user.click(screen.getByRole('button', { name: '重置筛选' }))
   expect(await screen.findByRole('cell', { name: '小学' })).toBeVisible()
   expect(screen.getByLabelText('排除基础词汇')).toHaveValue('none')
+})
+
+it('词头被排除时展示主代表词和原族，链接带排除档位，改等级针对所示单词', async () => {
+  const calls: string[] = []
+  server.use(
+    http.get(base + '/summary', () => HttpResponse.json({
+      paper_count: 168, question_count: 1456, analyzer_version: 15, versions: [15], years: [2025], categories: {},
+    })),
+    http.get(base + '/families', ({ request }) => {
+      const excluding = new URL(request.url).searchParams.get('exclude_level') === 'junior'
+      const family = { ...counts, headword: 'sure', derived_count: 1, members: excluding ? ['ensure'] : ['sure', 'ensure'] }
+      return HttpResponse.json({
+        items: [excluding ? { ...family, curriculum_level: 'senior_required', representative: 'ensure' } : { ...family, curriculum_level: 'primary', representative: null }],
+        total: 1, page: 1, page_size: 20, excluded_count: 0,
+      })
+    }),
+    http.put(base + '/curriculum-override', async ({ request }) => {
+      const body = await request.json() as { lemma: string; curriculum_level: string }
+      calls.push(`${body.lemma}:${body.curriculum_level}`)
+      return HttpResponse.json({ ...body, curriculum_source: 'manual' })
+    }),
+  )
+  const user = userEvent.setup()
+  render(<EnglishVocabularyPage />)
+  expect(await screen.findByRole('link', { name: 'sure' })).toHaveAttribute('href', '/english-vocabulary/words/sure')
+  await user.selectOptions(screen.getByLabelText('排除基础词汇'), 'junior')
+  expect(await screen.findByRole('link', { name: 'ensure（sure 族）' }))
+    .toHaveAttribute('href', '/english-vocabulary/words/sure?exclude_level=junior')
+  expect(screen.getByRole('cell', { name: '高中必修' })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: '调整 ensure 课标等级' }))
+  await user.selectOptions(screen.getByLabelText('选择 ensure 课标等级'), 'senior_elective')
+  await waitFor(() => expect(calls).toEqual(['ensure:senior_elective']))
 })
 
 it('词族和搭配表头切换方向，校验区间、页码及每页条数，刷新保留排序', async () => {

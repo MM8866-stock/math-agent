@@ -10,9 +10,9 @@ import {
   exportRanking, getRanking, getScope,
   resetCollocationGrade, resetCurriculumOverride, setCollocationGrade, setCurriculumOverride,
   type Candidate, type CollocationVerdict, type CurriculumLevel, type DictionaryKind,
-  type RankingFilters, type RankingSummary, type RankingPage, type ExcludeLevel,
+  type RankingFilters, type RankingSummary, type RankingPage,
 } from '@/lib/api/englishVocabulary'
-import { ScopeFields, levelLabels, field } from './ScopeFields'
+import { ExcludeLevelField, ScopeFields, levelLabels, field } from './ScopeFields'
 import { VocabularyLookup, posLabels } from './VocabularyLookup'
 import { UnclassifiedQuestions } from './UnclassifiedQuestions'
 
@@ -23,8 +23,9 @@ const defaults: RankingFilters = {
 const tab = 'inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium aria-pressed:bg-blue-700 aria-pressed:text-white hover:bg-blue-50'
 const numberCell = 'px-3 py-3 text-right tabular-nums'
 
-function familyHref(head: string, { year_from, year_to, english_question_kind, tested_only }: RankingFilters) {
+function familyHref(head: string, { year_from, year_to, english_question_kind, tested_only, exclude_level }: RankingFilters) {
   const query = new URLSearchParams()
+  if (exclude_level !== 'none') query.set('exclude_level', exclude_level)
   if (year_from) query.set('year_from', year_from)
   if (year_to) query.set('year_to', year_to)
   if (english_question_kind) query.set('english_question_kind', english_question_kind)
@@ -75,15 +76,19 @@ function FrequencyTable({
           const busy = !family && busyKey === row.collocation_key
           const isGaokao = !family && row.verdict === 'gaokao'
           const isManual = !family && row.grade_source === 'manual'
+          // 行内展示与改等级的对象：词头被排除时是存活主代表词。
+          const word = family ? row.representative ?? row.headword : ''
           const levelManual = family && row.curriculum_source === 'manual'
-          const levelBusy = family && levelBusyWord === row.headword
+          const levelBusy = family && levelBusyWord === word
           return <tr key={key} onClick={family ? undefined : () => onChoose({
             kind: 'collocation', key: row.collocation_key, display: row.display, exact: true, pos: null, question_count: row.question_count,
           })} className="relative cursor-pointer hover:bg-blue-50 focus-within:bg-blue-50">
             <td className="pl-4 tabular-nums text-slate-400">{(rows.page - 1) * rows.page_size + index + 1}</td>
             <td className="px-3 py-3">
               {family ? <Link href={familyHref(row.headword, filters)} prefetch={false} lang="en"
-                className="text-base font-semibold text-blue-700 after:absolute after:inset-0 hover:underline">{row.headword}</Link>
+                className="text-base font-semibold text-blue-700 after:absolute after:inset-0 hover:underline">
+                {row.representative ? `${row.representative}（${row.headword} 族）` : row.headword}
+              </Link>
                 : <button type="button" lang="en" aria-label={'查看 ' + row.display + ' ' + group + ' 的例句'}
                   className="text-left text-base font-semibold text-blue-700 hover:underline">{row.display}</button>}
             </td>
@@ -97,13 +102,13 @@ function FrequencyTable({
             </td>
             {family ? <td className="relative z-10 whitespace-nowrap px-3 py-2" onClick={e => e.stopPropagation()}>
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                {levelEditingWord === row.headword ? <>
+                {levelEditingWord === word ? <>
                   <select
-                    aria-label={'选择 ' + row.headword + ' 课标等级'}
+                    aria-label={'选择 ' + word + ' 课标等级'}
                     className="h-7 rounded border border-slate-200 bg-white px-1.5 text-xs"
                     disabled={levelBusy}
                     value={row.curriculum_level}
-                    onChange={e => onSetLevel(row.headword, e.target.value as CurriculumLevel)}
+                    onChange={e => onSetLevel(word, e.target.value as CurriculumLevel)}
                   >
                     {Object.entries(levelLabels).map(([k, title]) => <option key={k} value={k}>{title}</option>)}
                   </select>
@@ -115,16 +120,16 @@ function FrequencyTable({
                 </> : <button
                   type="button"
                   disabled={levelBusy}
-                  aria-label={'调整 ' + row.headword + ' 课标等级'}
+                  aria-label={'调整 ' + word + ' 课标等级'}
                   className="text-blue-700 hover:underline disabled:opacity-50"
-                  onClick={() => setLevelEditingWord(row.headword)}
+                  onClick={() => setLevelEditingWord(word)}
                 >改等级</button>}
                 {levelManual && <button
                   type="button"
                   disabled={levelBusy}
-                  aria-label={'恢复 ' + row.headword + ' 默认等级'}
+                  aria-label={'恢复 ' + word + ' 默认等级'}
                   className="text-slate-500 hover:text-slate-800 hover:underline disabled:opacity-50"
-                  onClick={() => onResetLevel(row.headword)}
+                  onClick={() => onResetLevel(word)}
                 >恢复默认</button>}
               </div>
             </td> : <td className="whitespace-nowrap px-3 py-2" onClick={e => e.stopPropagation()}>
@@ -308,7 +313,7 @@ function Dictionary({ onChoose, onOpenUnclassified }: { onChoose: (term: Candida
       {unclassified > 0 && <button type="button" className="text-blue-700 hover:underline" onClick={onOpenUnclassified}>未分类 {unclassified} 题 · 去排查</button>}
       <span>汉译英、作文不计入</span>
       {words && rows && filters.exclude_level !== 'none' && <span className="text-blue-700">
-        已排除 {rows.excluded_count?.toLocaleString('zh-CN')} 条基础词汇（按词族计）
+        已整族排除 {rows.excluded_count?.toLocaleString('zh-CN')} 个基础词族
       </span>}
     </div>
     <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
@@ -323,15 +328,7 @@ function Dictionary({ onChoose, onOpenUnclassified }: { onChoose: (term: Candida
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {words ? <>
-          <label className="inline-flex items-center gap-2 text-sm">
-            排除基础词汇
-            <select aria-label="排除基础词汇" className={field} value={filters.exclude_level}
-              onChange={e => update({ exclude_level: e.target.value as ExcludeLevel })}>
-              <option value="none">不排除</option>
-              <option value="primary">排除小学词汇</option>
-              <option value="junior">排除小学和初中词汇</option>
-            </select>
-          </label>
+          <ExcludeLevelField value={filters.exclude_level} onChange={exclude_level => update({ exclude_level })} />
           <select aria-label="词性" className={field} value={filters.pos} onChange={e => update({ pos: e.target.value })}>
           <option value="">全部词性</option>{Object.entries(posLabels).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
           </select>
@@ -348,7 +345,7 @@ function Dictionary({ onChoose, onOpenUnclassified }: { onChoose: (term: Candida
       </div>
       <Ranges filters={filters} update={update} />
       {words && <p className="text-xs leading-5 text-slate-500">
-        每行合并词头的各词性和意思可逐步推导的派生词。词性和前缀用于筛选词族，次数仍按整族统计。按词头等级排除整族，词头未收录时取成员最低等级。
+        每行合并词头的各词性和意思可逐步推导的派生词。排除基础词汇按成员判断，课标未收录的成员随词头等级；卷数、题数和次数只计留下的成员，一个不剩才隐藏整族。词头被排除时显示题数最多的成员。词性、前缀和数量区间只在留下的成员中筛选。改等级只改所示的这个词，改词头还会影响随它的未收录成员。
       </p>}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2">

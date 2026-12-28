@@ -1,10 +1,22 @@
-import type { CurriculumLevel, RankingScope } from '@/lib/api/englishVocabulary'
+import type { CurriculumLevel, ExcludeLevel, RankingScope } from '@/lib/api/englishVocabulary'
 import { ENGLISH_QUESTION_KIND_OPTIONS } from '@/lib/subjects'
 
 export const levelLabels: Record<CurriculumLevel, string> = {
   primary: '小学', junior: '初中', senior_required: '高中必修', senior_elective: '高中选修', unlisted: '未收录',
 }
 export const field = 'h-9 max-w-full rounded-lg border border-slate-200 bg-white px-2.5 text-sm'
+const excludeLevelLabels: Record<ExcludeLevel, string> = {
+  none: '不排除', primary: '排除小学词汇', junior: '排除小学和初中词汇',
+}
+
+export function ExcludeLevelField({ value, onChange }: { value: ExcludeLevel; onChange: (level: ExcludeLevel) => void }) {
+  return <label className="inline-flex items-center gap-2 text-sm">
+    排除基础词汇
+    <select aria-label="排除基础词汇" className={field} value={value} onChange={e => onChange(e.target.value as ExcludeLevel)}>
+      {Object.entries(excludeLevelLabels).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+    </select>
+  </label>
+}
 
 type Scope = RankingScope & { tested_only: boolean }
 

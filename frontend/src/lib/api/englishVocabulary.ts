@@ -61,6 +61,7 @@ export interface RankingScope {
 
 export type ExcludeLevel = 'none' | 'primary' | 'junior'
 export type CurriculumLevel = 'primary' | 'junior' | 'senior_required' | 'senior_elective' | 'unlisted'
+export type CurriculumSource = 'default' | 'manual' | 'inherited'
 
 export type Metric = 'papers' | 'questions' | 'occurrences' | 'tested'
 export type SortState = { sort_by: Metric | 'alphabetical'; sort_dir: 'asc' | 'desc' }
@@ -124,6 +125,8 @@ export type RankingRow = Frequency & (
     curriculum_source?: OverrideSource
     derived_count: number
     members: string[]
+    // 仅当词头在当前排除档位下被剔除时给出存活主代表词。
+    representative?: string | null
   }
   | {
     collocation_key: string
@@ -223,11 +226,11 @@ function downloadCsv(data: Blob, filename: string) {
   }
 }
 
-export type FamilyFilters = RankingScope & { tested_only: boolean; category: string }
+export type FamilyFilters = RankingScope & { tested_only: boolean; category: string; exclude_level: ExcludeLevel }
 export type FamilyMember = Frequency & {
   lemma: string; pos: NonNullable<Candidate['pos']>; derived_from: string | null; evidence: string[]
-  curriculum_level: CurriculumLevel; curriculum_source?: OverrideSource; family_source?: OverrideSource
-  surface_forms: string[]
+  curriculum_level: CurriculumLevel; curriculum_source?: CurriculumSource; family_source?: OverrideSource
+  surface_forms: string[]; excluded?: boolean
 }
 export type FamilyDetail = Frequency & {
   paper_total: number

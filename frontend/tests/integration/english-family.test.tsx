@@ -37,7 +37,7 @@ it('词族详情继承筛选，按成员词性和搭配键查例句，导出跟�
   const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:family')
   try {
     render(await WordFamilyPage({ params: Promise.resolve({ headword: 'depend' }),
-      searchParams: Promise.resolve({ year_from: '2024', tested_only: 'true', english_question_kind: 'cloze' }) }))
+      searchParams: Promise.resolve({ year_from: '2024', tested_only: 'true', english_question_kind: 'cloze', exclude_level: 'junior' }) }))
     expect(await screen.findByText('wordnet: derivation (-ent)')).toBeVisible()
     expect(screen.getAllByText('2 / 8（25.0%）')).toHaveLength(3)
     const [members, phrases] = screen.getAllByRole('table').map(el => within(el))
@@ -50,12 +50,12 @@ it('词族详情继承筛选，按成员词性和搭配键查例句，导出跟�
     await user.click(members.getByRole('button', { name: '总次数' }))
     expect(members.getAllByRole('row')[1]).toHaveTextContent('形容词')
     expect(requests).toHaveLength(1)
-    expect(Object.fromEntries(requests[0].searchParams)).toMatchObject({ year_from: '2024', tested_only: 'true', english_question_kind: 'cloze' })
+    expect(Object.fromEntries(requests[0].searchParams)).toMatchObject({ year_from: '2024', tested_only: 'true', english_question_kind: 'cloze', exclude_level: 'junior' })
     await user.selectOptions(screen.getByLabelText('起始年份'), '2025')
     await user.selectOptions(await screen.findByLabelText('搭配类别'), 'verb_prep')
     for (const [button, table] of [['导出词族成员 CSV', 'members'], ['导出固定搭配 CSV', 'collocations']]) {
       await user.click(await screen.findByRole('button', { name: button }))
-      await waitFor(() => expect(Object.fromEntries(requests.at(-1)!.searchParams)).toMatchObject({ export: table, year_from: '2025', category: 'verb_prep' }))
+      await waitFor(() => expect(Object.fromEntries(requests.at(-1)!.searchParams)).toMatchObject({ export: table, year_from: '2025', category: 'verb_prep', exclude_level: 'junior' }))
     }
     await user.click(screen.getByRole('button', { name: /查看 dependent 形容词/ }))
     await waitFor(() => expect(Object.fromEntries(requests.at(-1)!.searchParams)).toMatchObject({ lemma: 'dependent', pos: 'ADJ' }))
@@ -132,4 +132,36 @@ it('词族详情支持调整课标等级、拆为独立词族、改归词族与�
   await user.click(screen.getByRole('button', { name: '确认' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('目标词头 nested 当前归属于词族 root')
   expect(screen.queryByRole('combobox', { name: '单词或固定搭配' })).not.toBeInTheDocument()
+})
+
+it('排除档位下置灰被剔除成员，标注随词族等级，可切回整族', async () => {
+  const user = userEvent.setup()
+  const requests: URL[] = []
+  const counts = { paper_count: 2, question_count: 3, total_count: 4, tested_count: 1 }
+  server.use(
+    http.get(base + '/summary', () => HttpResponse.json({ years: [2025], categories: {} })),
+    http.get(base + '/families/sure', ({ request }) => {
+      const url = new URL(request.url)
+      requests.push(url)
+      const excluding = url.searchParams.get('exclude_level') === 'junior'
+      return HttpResponse.json({
+        ...counts, paper_total: 8, years: { 2025: 2 }, headword: 'sure', curriculum_level: 'primary', collocations: [],
+        members: [
+          { ...counts, lemma: 'sure', pos: 'ADJ', derived_from: null, evidence: [], curriculum_level: 'primary', excluded: excluding, surface_forms: ['sure'] },
+          { ...counts, lemma: 'ensure', pos: 'VERB', derived_from: 'sure', evidence: [], curriculum_level: 'senior_required', excluded: false, surface_forms: ['ensure'] },
+          { ...counts, lemma: 'surely', pos: 'ADV', derived_from: 'sure', evidence: [], curriculum_level: 'primary', curriculum_source: 'inherited', excluded: excluding, surface_forms: ['surely'] },
+        ],
+      })
+    }),
+  )
+  render(await WordFamilyPage({ params: Promise.resolve({ headword: 'sure' }), searchParams: Promise.resolve({ exclude_level: 'junior' }) }))
+  expect(await screen.findByText(/只计未排除的成员/)).toBeVisible()
+  const [members] = screen.getAllByRole('table').map(el => within(el))
+  const row = (name: string) => members.getByRole('button', { name: new RegExp('查看 ' + name + ' ') }).closest('tr')!
+  expect(row('sure')).toHaveTextContent('不计入')
+  expect(row('ensure')).not.toHaveTextContent('不计入')
+  expect(row('surely')).toHaveTextContent('随词族')
+  await user.selectOptions(screen.getByLabelText('排除基础词汇'), 'none')
+  await waitFor(() => expect(requests.at(-1)!.searchParams.get('exclude_level')).toBe('none'))
+  await waitFor(() => expect(screen.queryByText('不计入')).not.toBeInTheDocument())
 })

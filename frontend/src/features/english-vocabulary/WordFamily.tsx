@@ -11,7 +11,7 @@ import {
   type Frequency, type RankingSummary, type SortState,
 } from '@/lib/api/englishVocabulary'
 import { coverage, metrics, SortHeader } from './RankingControls'
-import { field, levelLabels, ScopeFields } from './ScopeFields'
+import { ExcludeLevelField, field, levelLabels, ScopeFields } from './ScopeFields'
 import { posLabels, VocabularyLookup } from './VocabularyLookup'
 
 type DetailRow = FamilyDetail['members'][number] | FamilyDetail['collocations'][number]
@@ -35,7 +35,7 @@ function errorMessage(err: unknown, fallback: string) {
 
 const panel = 'rounded-xl border border-slate-200 bg-white'
 const action = 'text-sm font-medium text-blue-700 hover:underline disabled:opacity-50'
-const reset = { year_from: '', year_to: '', english_question_kind: '', tested_only: false, category: '' }
+const reset: FamilyFilters = { year_from: '', year_to: '', english_question_kind: '', tested_only: false, category: '', exclude_level: 'none' }
 const validWordKey = (raw: string) => /^[a-zA-Z]+(?:-[a-zA-Z]+)*$/.test(raw.trim())
 
 function Counts({ row, total }: { row: Frequency; total: number }) {
@@ -79,7 +79,7 @@ export function WordFamily({ headword, initial }: { headword: string; initial: F
   function update(change: Partial<FamilyFilters>) {
     const next = { ...filters, ...change }
     const query = new URLSearchParams()
-    for (const [key, value] of Object.entries(next)) if (value) query.set(key, String(value))
+    for (const [key, value] of Object.entries(next)) if (value && value !== 'none') query.set(key, String(value))
     window.history.replaceState(null, '', window.location.pathname + (query.size ? '?' + query : ''))
     setFilters(next)
     setDetail(undefined)
@@ -196,6 +196,7 @@ export function WordFamily({ headword, initial }: { headword: string; initial: F
         <span className="rounded-full bg-blue-50 px-3 py-1 text-sm text-blue-800">{levelLabels[detail.curriculum_level]}</span>
         {detail.curriculum_source === 'manual' && <span className="rounded bg-blue-100 px-2 py-0.5 text-xs text-blue-800">人工</span>}
         <select
+          title="课标未收录的成员随词头等级"
           aria-label="调整词头课标等级"
           className={field}
           disabled={busyKey === 'curriculum:' + headword}
@@ -244,11 +245,15 @@ export function WordFamily({ headword, initial }: { headword: string; initial: F
       <Link className={action} href={'/english-vocabulary/words/' + encodeURIComponent(mergedTarget)}>前往 {mergedTarget} 词族</Link>
     </div>}
     <div className={panel + ' flex flex-wrap items-center gap-2 p-4'}>
+      <ExcludeLevelField value={filters.exclude_level} onChange={exclude_level => update({ exclude_level })} />
       <ScopeFields filters={filters} years={scope?.years ?? []} ready={!!scope} update={update} />
       <button type="button" className={action} onClick={() => update(reset)}>重置筛选</button>
     </div>
     {error ? <p role="alert">未找到词族或加载失败。<button type="button" className={action} onClick={() => { setError(false); setRetry(n => n + 1) }}>重新加载</button></p>
       : !detail || !scope ? <p role="status">正在统计词族…</p> : <>
+        {filters.exclude_level !== 'none' && <p className="text-sm text-slate-600">
+          汇总和各年卷数只计未排除的成员，灰色成员仅列出自身数据。固定搭配不按课标等级排除。
+        </p>}
         <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {metrics.map(([, label, key]) => <div key={key} className={panel + ' p-4'}>
             <dt className="text-sm text-slate-500">{label}</dt><dd className="mt-1 text-xl font-semibold tabular-nums">{key === 'paper_count' ? coverage(detail[key], detail.paper_total) : detail[key].toLocaleString('zh-CN')}</dd>
@@ -291,8 +296,12 @@ export function WordFamily({ headword, initial }: { headword: string; initial: F
                         : { kind: 'collocation' as const, display: row.display, key: row.collocation_key, pos: null }) }
                       const group = word ? posLabels[row.pos] : scope.categories[row.category]
                       const busy = word && busyKey === 'family:' + row.lemma
-                      return <tr key={candidate.key + ':' + group} className="cursor-pointer hover:bg-blue-50" onClick={() => { setTerm(candidate); window.scrollTo(0, 0) }}>
-                        <td><button type="button" className={action} aria-label={'查看 ' + candidate.display + ' ' + group + ' 的例句'}>{candidate.display}</button></td>
+                      const excluded = word && !!row.excluded
+                      return <tr key={candidate.key + ':' + group} className={'cursor-pointer hover:bg-blue-50' + (excluded ? ' bg-slate-50 text-slate-400' : '')} onClick={() => { setTerm(candidate); window.scrollTo(0, 0) }}>
+                        <td>
+                          <button type="button" className={excluded ? 'text-sm font-medium text-slate-500 hover:underline' : action} aria-label={'查看 ' + candidate.display + ' ' + group + ' 的例句'}>{candidate.display}</button>
+                          {excluded && <span className="ml-1 whitespace-nowrap rounded bg-slate-200 px-1.5 py-0.5 text-xs text-slate-600">不计入</span>}
+                        </td>
                         <td className="whitespace-nowrap">{group}</td>
                         {word ? <>
                           <td>{row.derived_from ?? '—'}</td>
@@ -300,6 +309,7 @@ export function WordFamily({ headword, initial }: { headword: string; initial: F
                           <td className="whitespace-nowrap">
                             {levelLabels[row.curriculum_level]}
                             {row.curriculum_source === 'manual' && <span className="ml-1 rounded bg-blue-50 px-1.5 py-0.5 text-xs text-blue-700">人工</span>}
+                            {row.curriculum_source === 'inherited' && <span className="ml-1 text-xs text-slate-400">随词族</span>}
                           </td>
                           <td className="min-w-36">{row.surface_forms.join(', ')}</td>
                           <td className="whitespace-nowrap" onClick={e => e.stopPropagation()}>
