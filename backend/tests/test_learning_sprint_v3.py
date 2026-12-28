@@ -155,6 +155,17 @@ async def test_shanghai_six_band_matrix_and_review_plan(client):
     assert band_map["fill_9_12"]["highlight"] == "cliff"
     assert band_map["fill_9_12"]["aggregate_rate"] == pytest.approx(12.5)
     assert data["review_plan"] == [{"period": "第 1–4 天", "tasks": "填空 9、10 换数重做", "target": "4 题对 3 题"}]
+    assert all("status" in row and "published" in row for row in data["archive_index"])
+
+    # 未传 range 时后端默认口径与前端一致（90d）
+    default_data = (await client.get(f"{path}/sprint-insights")).json()
+    assert default_data["range"] == "90d"
+    assert len(default_data["exam_matrix"]["complete_exams"]) == 2
+
+    # 切到 30d 时，30 天前的 e1 不再混入 exam_matrix 与 delta_summary
+    data_30d = (await client.get(f"{path}/sprint-insights", params={"range": "30d"})).json()
+    assert len(data_30d["exam_matrix"]["complete_exams"]) == 1
+    assert data_30d["exam_matrix"]["delta_summary"] is None
 
 
 def test_truncate_third_subquestion():

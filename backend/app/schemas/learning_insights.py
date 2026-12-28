@@ -285,6 +285,8 @@ class ArchiveIndexRow(BaseModel):
     page_count: int
     has_photos: bool
     page_roles: list[str] | None = None
+    status: str = "confirmed"
+    published: bool = False
 
 
 class ReviewPlanRow(BaseModel):

@@ -184,7 +184,7 @@ async def student_summary(
 
 @router.get("/students/{student_id}/sprint-insights")
 async def student_sprint_insights(
-    student_id: UUID, actor: Actor, db: Db, period: learning_insights.Range = Query("30d", alias="range"),
+    student_id: UUID, actor: Actor, db: Db, period: learning_insights.Range = Query("90d", alias="range"),
 ) -> SprintInsights:
     """高三冲刺全口径洞察：融合已发布学生作业与已确认正式考试。"""
     await learning._owned_student(db, actor.user_id, student_id, read=True)

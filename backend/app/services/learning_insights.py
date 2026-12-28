@@ -933,7 +933,7 @@ async def sprint_insights(
             )
         else:
             photos_map[entry.run.id] = False
-    exam_matrix = _compute_exam_matrix(all_entries, photos_map)
+    exam_matrix = _compute_exam_matrix(entries, photos_map)
     effective_strengths = _compute_effective_strengths(topics, entries, taxonomy, photos_map)
     archive_index = await _compute_archive_index(db, student_id, photos_map)
 
@@ -1178,6 +1178,8 @@ async def _compute_archive_index(
             page_count=run.page_count,
             has_photos=has_photos,
             page_roles=run.page_roles,
+            status=run.status,
+            published=run.published_at is not None,
         ))
     return index_rows
 
