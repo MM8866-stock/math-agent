@@ -597,6 +597,9 @@ def _stored_request(record: dict) -> dict:
     # 历史已批准回执仍按当时的动作语义核验；任何新修正或待恢复的二审都使用整栏契约。
     if record.get("status") == "passed" and "_whole_text_actions" not in record:
         request["_legacy_text_actions"] = True
+    # 组卷网审核曾允许清空非空公式索引；无标记的已批准回执按当时语义核验。
+    if record.get("status") == "passed" and "_formula_index_guard" not in record:
+        request["_legacy_formula_index"] = True
     return request
 
 
@@ -2214,6 +2217,7 @@ def _save(
         record["response_schema"] = request["response_schema"]
     if request and request.get("response_schema") == TRANSCRIPTION_V7_SCHEMA:
         record["_whole_text_actions"] = True
+        record["_formula_index_guard"] = True
     if decision.result is not None:
         record["result"] = deepcopy(decision.result)
     operations = _mapping(decision.response).get("figure_exclusions")
@@ -2284,12 +2288,16 @@ def _with_retry_feedback(request: dict, retry_feedback: str | None) -> dict:
 
 # 只有通过当前题身份与全图覆盖的完整响应可进入纠错；R1、T9 不能从残片证明这些前提。
 _CORRECTION_HINTS: dict[str, str] = {
-    ReviewReason.SCHEMA: "请按示例核实字段名、类型、枚举、证据和长度；不加额外字段。",
+    ReviewReason.SCHEMA: (
+        "请按示例核实字段名、类型、枚举、证据和长度；删除顶层 issues、figures、asset_decisions 等未声明键；"
+        "fields 的字符串只能是 match 或 absent，有差异在该字段内给修正对象或 problem 对象。"
+    ),
     ReviewReason.TEXT_ACTION: ZJW_TEXT_ACTIONS,
     ReviewReason.FIELD_STATE: (
         "核对 observation_limits；候选为空不代表原图没有，确实均无才用 absent，"
         "原图有且候选完整才用 match。若备注混入解析，分别提供完整备注和移除重复后的完整解析及证据。"
         "以图为准，不能看清用 problem。公式确认只限可核对集合，不得照抄。"
+        "非空 formulas 是核对索引，内嵌正文不算重复，一致填 match，不得填 absent 或清空。"
     ),
     ReviewReason.FORMULA: "逐图核对，仅确认可核对集合中确属纯公式且正文已转写的 ID；不是纯公式或看不清用 problem。",
     ReviewReason.LATEX: "请核对修正值中的公式定界符和转义，不改变原文。" + JSON_ESCAPE_DIAGNOSTIC,
@@ -3580,6 +3588,7 @@ def review_backfilled_candidate(
         record["response_schema"] = request["response_schema"]
     if request and request.get("response_schema") == TRANSCRIPTION_V7_SCHEMA:
         record["_whole_text_actions"] = True
+        record["_formula_index_guard"] = True
     if decision.result is not None:
         record["result"] = deepcopy(decision.result)
     if post_repair_verification is not None:

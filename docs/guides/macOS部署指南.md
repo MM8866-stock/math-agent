@@ -47,9 +47,9 @@ Redis 与 8000 / 3000 / 8100 端口全仓库共用一套，两个工作树同时
 
 英语分析由 `english-worker` 单并发消费 `english_nlp`，日志为 `.runtime/logs/english-worker.log`。通用 worker 只消费 `celery`。
 
-宿主六进程（api、worker、english-worker、beat、web、portal）由 `scripts/app-services.sh` 后台管理。portal 是学生手机端，
+宿主六进程（api、worker、english-worker、beat、web、portal）由 `scripts/app-services.sh` 通过 macOS 用户级 LaunchAgent（`com.local.mathagent-app.*`，开启 `KeepAlive` 与 `RunAtLoad`）托管。portal 是学生手机端，
 见 [学生手机端使用指南](学生手机端使用指南.md)。脚本按自身所在目录
-推导代码位置，所以必须在主工作树里执行；`status` 输出的「代码位置」就是它实际部署的那份代码。
+推导代码位置，所以必须在主工作树里执行；`status` 输出的「代码位置」就是它实际部署的那份代码。由 `launchd` 拉起后，服务使用干净的最小环境变量（置顶 Node 24），不继承 AI 代理会话的清理标记，并在单服务异常退出后自动拉起；`stop` 会执行 `launchctl bootout` 并移除对应 plist，不会误复活。
 
 重新部署（改完代码后最常用的动作）：
 
@@ -84,7 +84,8 @@ curl --fail http://127.0.0.1:8100/healthz                            # {"status"
 cd backend && .venv/bin/python -m celery -A app.tasks.celery_app inspect ping --timeout 8
 ```
 
-日志写入 `.runtime/logs/<服务>.log`，跟踪用
+日志写入 `~/.local/state/mathagent-app/logs/<服务>.log`（因 macOS TCC 不允许 `launchd`
+直接打开 `~/Documents` 下的 stdout/stderr 文件），跟踪用
 `./scripts/app-services.sh logs api worker english-worker beat web portal`。需要前台调试时，把脚本里的六条命令
 手工运行，并统一使用 `python -m uvicorn` / `python -m celery`，避免虚拟环境迁移后包装
 脚本的 shebang 指向旧路径。
@@ -189,8 +190,12 @@ bootstrap 的隐式副作用。若库中已有正式题却无 active 绑定，�
 
 ## 登录启动与集成路径
 
-Docker Engine 的登录启动由 Docker Desktop 自身设置。仓库不再提供 LaunchAgent；
-实际验证表明 `~/Documents` 下的仓库 LaunchAgent 会受 macOS TCC 限制。
+Docker Engine 的登录启动由 Docker Desktop 自身设置。应用六进程由 `scripts/app-services.sh`
+写入用户级 LaunchAgent（`~/Library/LaunchAgents/com.local.mathagent-app.<服务>.plist`），
+托管日志位于 `~/.local/state/mathagent-app/logs/`，执行 `stop` 时卸载并删除对应 plist。
+若某个运行时（例如 Homebrew `node@24`）访问 `~/Documents` 下的代码目录被 macOS TCC 拒绝
+（日志出现 `EPERM` / `uv_cwd`），在“系统设置 → 隐私与安全性 → 完全磁盘访问权限”中授权对应
+运行时二进制后重新执行 `restart` 即可。
 
 需要验证完整容器交付拓扑时使用：
 

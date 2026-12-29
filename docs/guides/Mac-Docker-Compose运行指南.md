@@ -146,8 +146,9 @@ PASS/FAIL，标签为 `Python >=3.12（推荐 3.14）`、`Node >=24`、
 Celery 或 Next.js，也不使用 `--remove-orphans`。切换期间出现 stopped integration
 orphan 提示属于预期，禁止用 volume 删除参数“清理”。
 
-Docker Desktop 的登录启动由 Docker Desktop 自身负责。仓库不安装 LaunchAgent；
-访问 `~/Documents` 的 LaunchAgent 已实测会被 TCC 拒绝。
+Docker Desktop 的登录启动由 Docker Desktop 自身负责。应用六进程由 `scripts/app-services.sh`
+通过用户级 LaunchAgent（`com.local.mathagent-app.*`，`KeepAlive`）托管，脱离代理会话清理；
+若遇 `~/Documents` TCC 限制，请检查系统“文件与文件夹”授权。
 
 ## 7. 原生应用命令
 

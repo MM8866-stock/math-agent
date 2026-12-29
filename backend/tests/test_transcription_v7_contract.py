@@ -11,7 +11,11 @@ from app.models import CandidateStatus
 from app.services.imports import ai_review
 from app.services.imports.ai_review import current_ai_review_passed
 from app.services.imports.ai_review_contract import ReviewFailure, evaluate_response, review_echo_token
-from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA, serialize_transcription_v7_result
+from app.services.imports.ai_review_adjudication import build_adjudication_replay_request
+from app.services.imports.ai_review_transcription_v7 import (
+    BASE_SYSTEM_PROMPT, SYSTEM_PROMPT, TRANSCRIPTION_V7_SCHEMA, ZJW_OBSERVATION_PROMPT,
+    serialize_transcription_v7_result,
+)
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 from tests.test_review_audit_and_baseline import _attach_valid_ai_record, _make_candidate, _make_job
 from tests.test_transcription_v4_contract import _evidence, _request
@@ -419,3 +423,107 @@ def test_v7_replace_severe_truncation_guards_medium_text_across_all_text_fields(
         "action": "replace",
     }
     assert evaluate_response(short_data, short_req, blockers=[]).corrections == {"answer_text": "1"}
+
+
+def _zjw_request(**candidate):
+    req = _request(**candidate)
+    req["source_context"] = {"pipeline_version": PIPELINE_ZJW_QUESTION, "source_edition": "student"}
+    return req
+
+
+def _rejected(data, req):
+    with pytest.raises(ReviewFailure) as exc:
+        evaluate_response(data, req, blockers=[])
+    assert exc.value.code == "ai_review_invalid_response"
+    assert len(exc.value.diagnostic) <= 360
+    return exc.value.diagnostic
+
+
+@pytest.mark.parametrize(("top", "fields", "expected"), [
+    ({"issues": []}, {}, ("删除顶层 issues",)),
+    ({"issues": []}, {"formulas": "absent"}, ("删除顶层 issues", "fields.formulas", "填 match", "不能填 absent")),
+    ({"issues": []}, {"stem_text": "mismatch"}, ("删除顶层 issues", "fields.stem_text", "只能是 match 或 absent")),
+    ({}, {"stem_text": "text_incorrect", "formulas": "incorrect"},
+     ("fields.stem_text、fields.formulas", "problem", "填 match")),
+    ({"figures": [], "asset_decisions": []}, {}, ("删除顶层 figures、asset_decisions",)),
+    ({}, {"confirmed_formula_figure_ids": []}, ("confirmed_formula_figure_ids 只能放顶层",)),
+    ({}, {"figures": {"confirmed_formula_figure_ids": []}}, ("confirmed_formula_figure_ids 只能放顶层",)),
+])
+def test_v7_structure_errors_give_one_shot_correction_and_stay_rejected(top, fields, expected):
+    req = _zjw_request(formulas={"items": ["x=1"]})
+    data = wire(req)
+    data.update(top)
+    data["fields"].update(fields)
+    diagnostic = _rejected(data, req)
+    assert all(text in diagnostic for text in expected), diagnostic
+    assert evaluate_response(wire(req), req, blockers=[]).status == "passed"
+
+
+def test_v7_structure_diagnostic_never_echoes_unknown_upstream_keys_or_values():
+    req = _zjw_request()
+    data = wire(req)
+    data["PRIVATE_KEY"] = 1
+    data["fields"]["stem_text"] = "PRIVATE_VALUE"
+    diagnostic = _rejected(data, req)
+    assert "未声明键" in diagnostic and "PRIVATE" not in diagnostic
+
+
+@pytest.mark.parametrize("formulas", [{"items": ["x=1"]}, ["x=1"]])
+@pytest.mark.parametrize(("observation", "expected"), [
+    ("absent", "不能填 absent"),
+    (repair(None), "不能因正文内嵌而清空"),
+    (repair([]), "不能因正文内嵌而清空"),
+    (repair({"items": []}), "不能因正文内嵌而清空"),
+])
+def test_zjw_v7_keeps_nonempty_formula_index(formulas, observation, expected):
+    req = _zjw_request(formulas=formulas)
+    data = wire(req)
+    data["fields"]["formulas"] = observation
+    assert expected in _rejected(data, req)
+
+
+@pytest.mark.parametrize(("formulas", "rewrapped"), [({"items": ["x=1"]}, ["x=1"]), (["x=1"], {"items": ["x=1"]})])
+def test_zjw_v7_rejects_formula_repackaging(formulas, rewrapped):
+    req = _zjw_request(formulas=formulas)
+    data = wire(req)
+    data["fields"]["formulas"] = repair(rewrapped)
+    assert "禁止仅改写" in _rejected(data, req)
+
+
+def test_zjw_v7_still_corrects_spurious_formula_items_or_reports_doubt():
+    req = _zjw_request(formulas={"items": ["x=1", "y=9"]})
+    data = wire(req)
+    data["fields"]["formulas"] = repair(["x=1"])
+    assert evaluate_response(data, req, blockers=[]).corrections["formulas"] == ["x=1"]
+    data["fields"]["formulas"] = {"problem": "ambiguous", "evidence": _evidence()}
+    assert evaluate_response(data, req, blockers=[]).status == "needs_review"
+
+
+def test_formula_index_guard_keeps_historical_approved_receipts_replayable():
+    req = _zjw_request(formulas={"items": ["x=1"]})
+    data = wire(req)
+    data["fields"]["formulas"] = repair(None)
+    stored = {
+        "status": "passed", "candidate_id": req["candidate_id"], "bundle_hash": req["bundle_hash"],
+        "input_content_hash": req["input_content_hash"], "_original_content": req["candidate"],
+        "_bundle": req["bundle"], "_image_manifest": req["images"], "_source_context": req["source_context"],
+        "_input_provenance": req["content_provenance"], "model": req["model"],
+        "response_schema": TRANSCRIPTION_V7_SCHEMA, "_whole_text_actions": True,
+    }
+    legacy = ai_review._stored_request(stored)
+    legacy["echo_token"] = data["echo_token"]
+    decision = evaluate_response(data, legacy, blockers=[])
+    assert decision.corrections["formulas"] is None
+    secondary = build_adjudication_replay_request(legacy, primary_decision=decision, secondary_model=req["model"])
+    assert secondary["_legacy_formula_index"] is True
+    assert "_legacy_formula_index" not in ai_review._stored_request({**stored, "_formula_index_guard": True})
+    assert "_legacy_formula_index" not in ai_review._stored_request({**stored, "status": "needs_review"})
+
+
+def test_v7_prompts_state_formula_index_and_output_shape_once():
+    for prompt in (BASE_SYSTEM_PROMPT, SYSTEM_PROMPT):
+        assert prompt.count("逐项核对索引") == 1
+        assert "严禁因公式已内嵌正文而填 absent 或清空" in prompt
+        assert "严禁输出 issues、figures、asset_decisions" in prompt
+        assert "字符串值只能是 match 或 absent" in prompt
+    assert "issues" not in ZJW_OBSERVATION_PROMPT and "formulas 为" not in ZJW_OBSERVATION_PROMPT

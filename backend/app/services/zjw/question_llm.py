@@ -55,6 +55,7 @@ from app.models import (
     QuestionType,
 )
 from app.services.imports.ai_review_config import ZJW_PERFORMANCE_POLICIES, ZJW_RESOLUTION_POLICY
+from app.services.imports.ai_review_safeguards import sanitize_jsonb_payload
 from app.services.imports.english_recognition import (
     ENGLISH_SUBJECT,
     build_english_zjw_vision_prompt,
@@ -86,6 +87,7 @@ from app.services.imports.recognition import (
 )
 from app.services.imports.stages.extract import (
     build_extract_schema,
+    reject_unsafe_model_chars,
     validate_visual_result,
 )
 from app.services.imports.stages.layout import _run_async
@@ -1382,6 +1384,8 @@ def _validate_parsed_response(
 ) -> dict:
     """主线程独占的单题结构校验与不确定配图兜底；串行与并发路径共用同一事实源。"""
     try:
+        # 须先于归一化与配图兜底：后续分支会把模型字段写进阶段缓存。
+        reject_unsafe_model_chars(raw)
         is_english = subject == ENGLISH_SUBJECT or is_english_bundle(bundle)
         is_physics = subject == PHYSICS_SUBJECT or is_physics_bundle(bundle)
         note_refs = notes_source_refs(bundle, raw) if include_notes else None
@@ -2607,7 +2611,9 @@ def _settle_question_call(db, job_id, token, key, fingerprint, frozen_inputs, ou
         if outcome and entry.get("status") == "running":
             entry.update(status="failed", substage=outcome, receipt_unconfirmed=(outcome == "interrupted"))
         if diagnostic is not None:
-            entry["response_diagnostics"] = [*entry.get("response_diagnostics", []), diagnostic][-4:]
+            entry["response_diagnostics"] = [
+                *entry.get("response_diagnostics", []), sanitize_jsonb_payload(diagnostic),
+            ][-4:]
         progress[key] = entry
         state["questions"] = progress
         states["extracting_questions"] = state

@@ -509,3 +509,25 @@ def test_previous_verification_fields_ignored_on_mismatch_or_non_failure(monkeyp
 
     assert "previous_verification_fields" not in descriptor
     assert "previous_verification_fields" not in prompt
+
+
+@pytest.mark.parametrize("field,value,expected", [
+    ("issues", [], "issues"),
+    ("stem_text", "mismatch", "match 或 absent"),
+    ("formulas", "absent", "不得填 absent"),
+    ("formulas", repair(None), "不得填 absent 或清空"),
+])
+def test_scoped_retry_hint_names_the_fix(field, value, expected):
+    req = _scoped(formulas=["x"])
+    response = wire(req)
+    if field == "issues":
+        response[field] = value
+    else:
+        response["fields"][field] = value
+    with pytest.raises(ReviewFailure) as caught:
+        evaluate_response(response, req, blockers=[])
+    run = ai_review._Run(uuid4(), "t", None, "fixture", "config", "source",
+                         {"request_parameters": {"max_attempts": 5}}, (uuid4(),))
+    claim = SimpleNamespace(candidate_id=run.candidate_ids[0])
+    retry, hint, _ = ai_review._retry_plan(run, claim, req, None, caught.value, {"number": 1}, None, None)
+    assert retry and expected in hint

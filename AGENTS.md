@@ -19,7 +19,7 @@ cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移
 ```
 
 - 验证：`curl --fail http://127.0.0.1:8000/api/v1/health` 返回 `{"status":"ok"}`，`curl --fail -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/imports` 返回 200，`curl --fail http://127.0.0.1:8100/healthz` 返回 `{"status":"ok"}`。
-- 日志在 `.runtime/logs/<服务>.log`；排查见 `docs/guides/macOS部署指南.md`。
+- 日志在 `~/.local/state/mathagent-app/logs/<服务>.log`（可用 `./scripts/app-services.sh logs` 查看；因 macOS TCC 限制 launchd 直接打开 `~/Documents` 日志路径）；排查见 `docs/guides/macOS部署指南.md`。
 
 ## 开发方式
 
@@ -82,7 +82,7 @@ cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移
 - **后端维护边界**：主后端为 Python（`backend/`），`backend-java/` 已停止演进并冻结为历史参考；后续功能开发、接口契约变更、缺陷修复与测试**不再新增或修改任何 Java 代码与 Java 测试，不修改 `backend-java/`，也无需运行 Java 构建或测试**，仅维护 `backend/` 与 `frontend/`。Python 侧对接 Java 网关的 gRPC 适配层、RPC 单测与字段同步守卫已归档至 Git 标签 `archive/python-rpc-v1` 并从主分支移除，日常开发无需维护 gRPC/proto 投影；如后续重启 Java+Python 混合模式，可从该标签恢复并重新适配。
 - 工程规范入口：[工程规范索引](docs/engineering/standards/README.md)；静态门禁见 `backend/ruff.toml`、`frontend/eslint.config.mjs`、`.github/workflows/ci.yml`。
 - **必读触发条件**：涉及认证、权限、文件上传、SQL 或敏感信息时，先读 [安全规范](docs/engineering/standards/backend/security-guidelines.md) 与 [出站网络边界](docs/engineering/safe-http-convergence.md)；涉及配置建模、编辑/切换、默认值、任务快照或生效路径时，先读 [配置解耦规范](docs/engineering/standards/configuration-decoupling.md)；联调或导入实测遵循 [前后端联调测试指南](docs/guides/前后端联调测试指南.md)。
-- **工作树隔离**：开发工作树默认只写代码并跑 lint/类型/单测，不起服务；确需手工试用时，先在主工作树 `./scripts/app-services.sh stop`，用完回主工作树重部署，避免共用同一套 PostgreSQL / Redis。全应用容器入口为 `scripts/integration-services.sh`（见 `docs/guides/Mac-Docker-Compose运行指南.md`）。仓库不安装 LaunchAgent，不管理 Homebrew、Docker Desktop 许可或 macOS 系统权限。
+- **工作树隔离**：开发工作树默认只写代码并跑 lint/类型/单测，不起服务；确需手工试用时，先在主工作树 `./scripts/app-services.sh stop`，用完回主工作树重部署，避免共用同一套 PostgreSQL / Redis。全应用容器入口为 `scripts/integration-services.sh`（见 `docs/guides/Mac-Docker-Compose运行指南.md`）。应用六进程通过用户级 LaunchAgent（`com.local.mathagent-app.*`，`KeepAlive`）托管，脱离 AI 代理会话清理并在单服务异常退出时自动拉起；`stop` 会卸载并移除对应 plist。仓库不管理 Homebrew、Docker Desktop 许可或 macOS 系统权限。
 
 ## 前端开发补充约定
 

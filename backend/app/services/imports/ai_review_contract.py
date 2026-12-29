@@ -202,7 +202,8 @@ def parse_response(
     from app.services.imports.ai_review_transcription_v5 import TRANSCRIPTION_V5_SCHEMA, TranscriptionV5Response
     from app.services.imports.ai_review_transcription_v6 import TRANSCRIPTION_V6_SCHEMA, TranscriptionV6Response
     from app.services.imports.ai_review_transcription_v7 import (
-        TRANSCRIPTION_V7_SCHEMA, TranscriptionV7Response, validate_zjw_observation_scope,
+        TRANSCRIPTION_V7_SCHEMA, TranscriptionV7Response, transcription_v7_schema_diagnostic,
+        validate_zjw_observation_scope,
     )
     from app.services.imports.ai_review_config import ZJW_REVIEW_POLICY
 
@@ -255,6 +256,10 @@ def parse_response(
                                    and loc[1] in request["_observation_limits"]["scalar_state"]}))
             raise ReviewFailure("ai_review_invalid_response", "AI 审核返回结构不符合约定，请人工核对",
                                 reason=ReviewReason.SCHEMA if correctable else ReviewReason.MATERIAL, fields=fields) from exc
+        if response_schema == TRANSCRIPTION_V7_SCHEMA and (
+                detail := transcription_v7_schema_diagnostic(raw, exc.errors(include_input=False), request or {})):
+            raise ReviewFailure("ai_review_invalid_response", "AI 审核返回格式不完整或无效，请人工核对",
+                                diagnostic=detail[:360]) from exc
         parts = []
         for item in exc.errors()[:3]:
             loc = ".".join(str(segment) for segment in item.get("loc") or ())

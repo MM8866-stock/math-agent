@@ -359,6 +359,8 @@ def build_adjudication_replay_request(
         "model": deepcopy(secondary_model),
         "modified_fields": sorted(base_corrections.keys()),
     }
+    if primary_request.get("_legacy_formula_index"):
+        sec_request["_legacy_formula_index"] = True
     sec_request["echo_token"] = review_echo_token(sec_request)
     if zjw_review_policy == ZJW_REVIEW_POLICY:
         descriptor: dict = {"candidate": dict(working)}

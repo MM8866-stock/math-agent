@@ -10,6 +10,7 @@ S0 历史分表、补解析和归并三个上游目录（含同批辅助文件�
 仓库根目录，大小为字节数，SHA-256 按文件原始字节计算。
 """
 
+import json
 from pathlib import Path
 import re
 from typing import Annotated, Literal, Self
@@ -25,7 +26,13 @@ DICTIONARY_V3 = DATA / "families_v3.jsonl"
 DICTIONARY_V3_1 = DATA / "families_v3_1.jsonl"
 DICTIONARY_V3_2 = DATA / "families_v3_2.jsonl"
 DICTIONARY_V3_3 = DATA / "families_v3_3.jsonl"
+JH_DICTIONARY_V1 = DATA / "jh_families_v1.jsonl"
+JH_TEXTBOOK_CATALOG = (
+    Path(__file__).resolve().parents[2] / "data" / "textbooks" / "sh_jh_math_v1.json"
+)
 Version = Literal["v1", "v2", "v3", "v3.1", "v3.2", "v3.3"]
+JhVersion = Literal["v1"]
+JhGrade = Literal["六上", "六下", "七上", "七下", "八上", "八下", "九上", "九下"]
 Syllabus = Literal["in", "out", "unverified"]
 Status = Literal["reusable", "case", "observation", "handout_only"]
 
@@ -217,6 +224,64 @@ class CoAssignment(Record):
 
 class FamilyV32(FamilyV3):
     co_assign: tuple[CoAssignment, ...]
+
+
+class JuniorFamilyV1(FamilyV32):
+    grade_levels: tuple[JhGrade, ...] = Field(min_length=1)
+    exam_positions: tuple[Name, ...] = ()
+    old_textbook_section: str = ""
+
+
+def load_jh_textbook_node_ids(path: Path | None = None) -> set[str]:
+    target = path or JH_TEXTBOOK_CATALOG
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    return {node["id"] for node in payload["nodes"]}
+
+
+def load_jh_families(
+    path: Path | None = None,
+    *,
+    version: JhVersion = "v1",
+    textbook_path: Path | None = None,
+) -> tuple[dict[str, dict], list[dict], set[str]]:
+    """加载上海初中数学题族字典，校验契约、兼标对称性与教材节点归属。"""
+    sources = {
+        "v1": (JH_DICTIONARY_V1, JuniorFamilyV1),
+    }
+    if version not in sources:
+        raise ValueError(f"未知初中题族字典版本 {version}")
+    default, schema = sources[version]
+    path = path or default
+    valid_nodes = load_jh_textbook_node_ids(textbook_path)
+    by_id = {}
+    reusable = set()
+    with path.open(encoding="utf-8") as source:
+        for line, raw in enumerate(source, 1):
+            if not raw.strip():
+                continue
+            try:
+                family = schema.model_validate_json(raw, strict=True)
+                compiled = family.executable_rule.compile()
+            except (ValidationError, re.error) as exc:
+                raise ValueError(f"{path.name} 第 {line} 行无效，{exc}") from exc
+            key = family.family_id
+            if key in by_id:
+                raise ValueError(f"{path.name} 第 {line} 行题族重复 {key}")
+            if family.knowledge_ids:
+                missing = [k for k in family.knowledge_ids if k not in valid_nodes]
+                if missing:
+                    raise ValueError(
+                        f"{path.name} 第 {line} 行 {key} 含未知教材节点 {missing}"
+                    )
+            by_id[key] = family.model_dump(mode="json", exclude_unset=True) | {
+                "_compiled": compiled
+            }
+            if family.status == "reusable":
+                reusable.add(key)
+    check_cross_links(by_id)
+    if not by_id:
+        raise ValueError(f"{path.name} 初中题族字典为空")
+    return by_id, list(by_id.values()), reusable
 
 
 def check_cross_links(by_id):

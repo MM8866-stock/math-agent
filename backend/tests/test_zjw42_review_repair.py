@@ -187,6 +187,7 @@ def test_legacy_passed_record_compatible_with_whole_text_contract(db, frozen, mo
 
     legacy_evidence = deepcopy(candidate.split_evidence)
     legacy_review = legacy_evidence["ai_review"]
+    assert legacy_review.pop("_formula_index_guard") is True
     legacy_review.pop("_whole_text_actions", None)
     # 模拟历史已批准回执：曾允许非空文本字段附带 add 动作并已通过二审进入 passed 状态。
     legacy_sol = {

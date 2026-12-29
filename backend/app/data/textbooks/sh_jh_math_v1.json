@@ -1,0 +1,1653 @@
+{
+  "catalog_version": "sh-jh-math-v1",
+  "description": "沪教版五四学制初中数学目录（2024/2025新版为主轴，兼容旧版章节映射及上海中考保留/新课标衔接模块）",
+  "volumes": [
+    {
+      "id": "g6-1",
+      "title": "六年级第一学期（2024新版沪教五四制）",
+      "grade": "六上",
+      "edition": "2024新版"
+    },
+    {
+      "id": "g6-2",
+      "title": "六年级第二学期（2024新版沪教五四制）",
+      "grade": "六下",
+      "edition": "2024新版"
+    },
+    {
+      "id": "g7-1",
+      "title": "七年级第一学期（2024新版沪教五四制）",
+      "grade": "七上",
+      "edition": "2024新版"
+    },
+    {
+      "id": "g7-2",
+      "title": "七年级第二学期（2024新版沪教五四制）",
+      "grade": "七下",
+      "edition": "2024新版"
+    },
+    {
+      "id": "g8-1",
+      "title": "八年级第一学期（2025新版沪教五四制）",
+      "grade": "八上",
+      "edition": "2025新版"
+    },
+    {
+      "id": "g8-2",
+      "title": "八年级第二学期（沪教五四制·衔接过渡）",
+      "grade": "八下",
+      "edition": "沪教五四制"
+    },
+    {
+      "id": "g9-1",
+      "title": "九年级第一学期（沪教五四制）",
+      "grade": "九上",
+      "edition": "沪教五四制"
+    },
+    {
+      "id": "g9-2",
+      "title": "九年级第二学期（沪教五四制）",
+      "grade": "九下",
+      "edition": "沪教五四制"
+    },
+    {
+      "id": "legacy-bridge",
+      "title": "旧版与衔接补充（中考实考保留）",
+      "grade": "衔接/旧版",
+      "edition": "旧版对照"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "g6-1",
+      "parent_id": null,
+      "type": "volume",
+      "title": "六年级第一学期（2024新版沪教五四制）",
+      "sort_order": 1,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:1",
+      "parent_id": "g6-1",
+      "type": "chapter",
+      "title": "有理数",
+      "legacy_ref": "旧六上/五下衔接→旧七上第9章数系",
+      "sort_order": 2,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:1.1",
+      "parent_id": "g6-1:1",
+      "type": "section",
+      "title": "正数与负数、有理数的引入",
+      "legacy_ref": "旧六上/旧九章",
+      "sort_order": 3,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:1.2",
+      "parent_id": "g6-1:1",
+      "type": "section",
+      "title": "数轴、相反数与绝对值",
+      "legacy_ref": "旧六上/旧九章",
+      "sort_order": 4,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:1.3",
+      "parent_id": "g6-1:1",
+      "type": "section",
+      "title": "有理数的大小比较与加减法",
+      "legacy_ref": "旧五章",
+      "sort_order": 5,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:1.4",
+      "parent_id": "g6-1:1",
+      "type": "section",
+      "title": "有理数的乘除法",
+      "legacy_ref": "旧五章",
+      "sort_order": 6,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:1.5",
+      "parent_id": "g6-1:1",
+      "type": "section",
+      "title": "有理数的乘方、混合运算与科学记数法",
+      "legacy_ref": "旧五章",
+      "sort_order": 7,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:2",
+      "parent_id": "g6-1",
+      "type": "chapter",
+      "title": "简单的代数式",
+      "legacy_ref": "旧七上第9章 9.1–9.3",
+      "sort_order": 8,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:2.1",
+      "parent_id": "g6-1:2",
+      "type": "section",
+      "title": "用字母表示数",
+      "legacy_ref": "旧七上 9.1",
+      "sort_order": 9,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:2.2",
+      "parent_id": "g6-1:2",
+      "type": "section",
+      "title": "代数式与代数式的值",
+      "legacy_ref": "旧七上 9.2–9.3",
+      "sort_order": 10,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:2.3",
+      "parent_id": "g6-1:2",
+      "type": "section",
+      "title": "一次式及其加减",
+      "legacy_ref": "2024新编（原并入整式）",
+      "sort_order": 11,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:3",
+      "parent_id": "g6-1",
+      "type": "chapter",
+      "title": "一元一次方程",
+      "legacy_ref": "旧六下第6章 6.1–6.4",
+      "sort_order": 12,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:3.1",
+      "parent_id": "g6-1:3",
+      "type": "section",
+      "title": "方程、列方程与等式的性质",
+      "legacy_ref": "旧六下 6.1–6.2",
+      "sort_order": 13,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:3.2",
+      "parent_id": "g6-1:3",
+      "type": "section",
+      "title": "一元一次方程及其解法",
+      "legacy_ref": "旧六下 6.3",
+      "sort_order": 14,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:3.3",
+      "parent_id": "g6-1:3",
+      "type": "section",
+      "title": "一元一次方程的应用",
+      "legacy_ref": "旧六下 6.4",
+      "sort_order": 15,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:4",
+      "parent_id": "g6-1",
+      "type": "chapter",
+      "title": "线段与角",
+      "legacy_ref": "旧六下第7章 7.1–7.6",
+      "sort_order": 16,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:4.1",
+      "parent_id": "g6-1:4",
+      "type": "section",
+      "title": "点、线与线段的大小比较",
+      "legacy_ref": "旧六下 7.1–7.2",
+      "sort_order": 17,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:4.2",
+      "parent_id": "g6-1:4",
+      "type": "section",
+      "title": "线段的和、差与线段的中点",
+      "legacy_ref": "旧六下 7.3",
+      "sort_order": 18,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:4.3",
+      "parent_id": "g6-1:4",
+      "type": "section",
+      "title": "角及其度量、比较与计算",
+      "legacy_ref": "旧六下 7.4–7.5",
+      "sort_order": 19,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-1:4.4",
+      "parent_id": "g6-1:4",
+      "type": "section",
+      "title": "角的和、差、角平分线与余角补角",
+      "legacy_ref": "旧六下 7.6",
+      "sort_order": 20,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2",
+      "parent_id": null,
+      "type": "volume",
+      "title": "六年级第二学期（2024新版沪教五四制）",
+      "sort_order": 21,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:5",
+      "parent_id": "g6-2",
+      "type": "chapter",
+      "title": "比和比例",
+      "legacy_ref": "旧六上第3章",
+      "sort_order": 22,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:5.1",
+      "parent_id": "g6-2:5",
+      "type": "section",
+      "title": "比的意义与基本性质",
+      "legacy_ref": "旧六上 3.1–3.2",
+      "sort_order": 23,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:5.2",
+      "parent_id": "g6-2:5",
+      "type": "section",
+      "title": "比例及其性质与实际应用",
+      "legacy_ref": "旧六上 3.3",
+      "sort_order": 24,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:5.3",
+      "parent_id": "g6-2:5",
+      "type": "section",
+      "title": "百分数的意义与应用",
+      "legacy_ref": "旧六上 3.4–3.6",
+      "sort_order": 25,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:6",
+      "parent_id": "g6-2",
+      "type": "chapter",
+      "title": "圆和扇形",
+      "legacy_ref": "旧六上第4章",
+      "sort_order": 26,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:6.1",
+      "parent_id": "g6-2:6",
+      "type": "section",
+      "title": "圆的周长",
+      "legacy_ref": "旧六上 4.1",
+      "sort_order": 27,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:6.2",
+      "parent_id": "g6-2:6",
+      "type": "section",
+      "title": "弧长",
+      "legacy_ref": "旧六上 4.2",
+      "sort_order": 28,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:6.3",
+      "parent_id": "g6-2:6",
+      "type": "section",
+      "title": "圆的面积",
+      "legacy_ref": "旧六上 4.3",
+      "sort_order": 29,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:6.4",
+      "parent_id": "g6-2:6",
+      "type": "section",
+      "title": "扇形的面积与组合图形",
+      "legacy_ref": "旧六上 4.4",
+      "sort_order": 30,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:7",
+      "parent_id": "g6-2",
+      "type": "chapter",
+      "title": "可能性与统计图表",
+      "legacy_ref": "旧六上第3章/旧八下第23章衔接",
+      "sort_order": 31,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:7.1",
+      "parent_id": "g6-2:7",
+      "type": "section",
+      "title": "随机现象及其结果的可能性",
+      "legacy_ref": "旧六上 3.4 衔接",
+      "sort_order": 32,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:7.2",
+      "parent_id": "g6-2:7",
+      "type": "section",
+      "title": "数据的收集、整理与统计图表",
+      "legacy_ref": "旧九下 28.1 前移",
+      "sort_order": 33,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:7.3",
+      "parent_id": "g6-2:7",
+      "type": "section",
+      "title": "百分数的统计意义与样本估计",
+      "legacy_ref": "2024新编",
+      "sort_order": 34,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:8",
+      "parent_id": "g6-2",
+      "type": "chapter",
+      "title": "圆柱和圆锥",
+      "legacy_ref": "旧六下第8章长方体再认识→新课标",
+      "sort_order": 35,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:8.1",
+      "parent_id": "g6-2:8",
+      "type": "section",
+      "title": "圆柱及其侧面展开图、表面积与体积",
+      "legacy_ref": "2024新编",
+      "sort_order": 36,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:8.2",
+      "parent_id": "g6-2:8",
+      "type": "section",
+      "title": "圆锥及其侧面展开图、表面积与体积",
+      "legacy_ref": "2024新编",
+      "sort_order": 37,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:9",
+      "parent_id": "g6-2",
+      "type": "chapter",
+      "title": "二元一次方程组",
+      "legacy_ref": "旧六下第6章 6.8–6.10",
+      "sort_order": 38,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:9.1",
+      "parent_id": "g6-2:9",
+      "type": "section",
+      "title": "二元一次方程（组）的概念",
+      "legacy_ref": "旧六下 6.8",
+      "sort_order": 39,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:9.2",
+      "parent_id": "g6-2:9",
+      "type": "section",
+      "title": "二元一次方程组的解法（代入/加减）",
+      "legacy_ref": "旧六下 6.9",
+      "sort_order": 40,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:9.3",
+      "parent_id": "g6-2:9",
+      "type": "section",
+      "title": "二元一次方程组的应用",
+      "legacy_ref": "旧六下 6.10",
+      "sort_order": 41,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g6-2:9.4",
+      "parent_id": "g6-2:9",
+      "type": "section",
+      "title": "简单的三元一次方程组",
+      "legacy_ref": "旧六下 6.11",
+      "sort_order": 42,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1",
+      "parent_id": null,
+      "type": "volume",
+      "title": "七年级第一学期（2024新版沪教五四制）",
+      "sort_order": 43,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:10",
+      "parent_id": "g7-1",
+      "type": "chapter",
+      "title": "整式的加减",
+      "legacy_ref": "旧七上第9章 9.4–9.6",
+      "sort_order": 44,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:10.1",
+      "parent_id": "g7-1:10",
+      "type": "section",
+      "title": "整式的概念（单项式与多项式）",
+      "legacy_ref": "旧七上 9.4",
+      "sort_order": 45,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:10.2",
+      "parent_id": "g7-1:10",
+      "type": "section",
+      "title": "合并同类项与升降幂排列",
+      "legacy_ref": "旧七上 9.5",
+      "sort_order": 46,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:10.3",
+      "parent_id": "g7-1:10",
+      "type": "section",
+      "title": "整式的加减运算",
+      "legacy_ref": "旧七上 9.6",
+      "sort_order": 47,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:11",
+      "parent_id": "g7-1",
+      "type": "chapter",
+      "title": "整式的乘除",
+      "legacy_ref": "旧七上第9章 9.7–9.12 & 9.17–9.19",
+      "sort_order": 48,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:11.1",
+      "parent_id": "g7-1:11",
+      "type": "section",
+      "title": "同底数幂乘法、幂的乘方与积的乘方",
+      "legacy_ref": "旧七上 9.7–9.9",
+      "sort_order": 49,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:11.2",
+      "parent_id": "g7-1:11",
+      "type": "section",
+      "title": "整式的乘法",
+      "legacy_ref": "旧七上 9.10",
+      "sort_order": 50,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:11.3",
+      "parent_id": "g7-1:11",
+      "type": "section",
+      "title": "平方差公式与完全平方公式",
+      "legacy_ref": "旧七上 9.11–9.12",
+      "sort_order": 51,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:11.4",
+      "parent_id": "g7-1:11",
+      "type": "section",
+      "title": "整式的除法",
+      "legacy_ref": "旧七上 9.17–9.19",
+      "sort_order": 52,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:12",
+      "parent_id": "g7-1",
+      "type": "chapter",
+      "title": "因式分解",
+      "legacy_ref": "旧七上第9章 9.13–9.16",
+      "sort_order": 53,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:12.1",
+      "parent_id": "g7-1:12",
+      "type": "section",
+      "title": "因式分解的意义与提取公因式法",
+      "legacy_ref": "旧七上 9.13",
+      "sort_order": 54,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:12.2",
+      "parent_id": "g7-1:12",
+      "type": "section",
+      "title": "公式法因式分解",
+      "legacy_ref": "旧七上 9.14",
+      "sort_order": 55,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:12.3",
+      "parent_id": "g7-1:12",
+      "type": "section",
+      "title": "十字相乘法与分组分解法",
+      "legacy_ref": "旧七上 9.15–9.16",
+      "sort_order": 56,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:13",
+      "parent_id": "g7-1",
+      "type": "chapter",
+      "title": "分式",
+      "legacy_ref": "旧七上第10章",
+      "sort_order": 57,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:13.1",
+      "parent_id": "g7-1:13",
+      "type": "section",
+      "title": "分式的意义与基本性质、约分",
+      "legacy_ref": "旧七上 10.1–10.2",
+      "sort_order": 58,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:13.2",
+      "parent_id": "g7-1:13",
+      "type": "section",
+      "title": "分式的乘除与加减混合运算",
+      "legacy_ref": "旧七上 10.3–10.4",
+      "sort_order": 59,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:13.3",
+      "parent_id": "g7-1:13",
+      "type": "section",
+      "title": "可化为一元一次方程的分式方程",
+      "legacy_ref": "旧七上 10.5",
+      "sort_order": 60,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:13.4",
+      "parent_id": "g7-1:13",
+      "type": "section",
+      "title": "整数指数幂与科学记数法（负指数）",
+      "legacy_ref": "旧七上 10.6",
+      "sort_order": 61,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:14",
+      "parent_id": "g7-1",
+      "type": "chapter",
+      "title": "图形的运动",
+      "legacy_ref": "旧七上第11章",
+      "sort_order": 62,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:14.1",
+      "parent_id": "g7-1:14",
+      "type": "section",
+      "title": "图形的平移",
+      "legacy_ref": "旧七上 11.1",
+      "sort_order": 63,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:14.2",
+      "parent_id": "g7-1:14",
+      "type": "section",
+      "title": "图形的旋转与中心对称",
+      "legacy_ref": "旧七上 11.2–11.4",
+      "sort_order": 64,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-1:14.3",
+      "parent_id": "g7-1:14",
+      "type": "section",
+      "title": "翻折与轴对称",
+      "legacy_ref": "旧七上 11.5–11.6",
+      "sort_order": 65,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2",
+      "parent_id": null,
+      "type": "volume",
+      "title": "七年级第二学期（2024新版沪教五四制）",
+      "sort_order": 66,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:15",
+      "parent_id": "g7-2",
+      "type": "chapter",
+      "title": "一元一次不等式",
+      "legacy_ref": "旧六下第6章 6.5–6.7",
+      "sort_order": 67,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:15.1",
+      "parent_id": "g7-2:15",
+      "type": "section",
+      "title": "不等式及其基本性质",
+      "legacy_ref": "旧六下 6.5",
+      "sort_order": 68,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:15.2",
+      "parent_id": "g7-2:15",
+      "type": "section",
+      "title": "一元一次不等式的解法",
+      "legacy_ref": "旧六下 6.6",
+      "sort_order": 69,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:15.3",
+      "parent_id": "g7-2:15",
+      "type": "section",
+      "title": "一元一次不等式组及应用",
+      "legacy_ref": "旧六下 6.7",
+      "sort_order": 70,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:16",
+      "parent_id": "g7-2",
+      "type": "chapter",
+      "title": "相交线与平行线",
+      "legacy_ref": "旧七下第13章",
+      "sort_order": 71,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:16.1",
+      "parent_id": "g7-2:16",
+      "type": "section",
+      "title": "邻补角、对顶角与垂线",
+      "legacy_ref": "旧七下 13.1–13.3",
+      "sort_order": 72,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:16.2",
+      "parent_id": "g7-2:16",
+      "type": "section",
+      "title": "三线八角（同位角/内错角/同旁内角）",
+      "legacy_ref": "旧七下 13.3",
+      "sort_order": 73,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:16.3",
+      "parent_id": "g7-2:16",
+      "type": "section",
+      "title": "平行线的判定与性质",
+      "legacy_ref": "旧七下 13.4–13.5",
+      "sort_order": 74,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:17",
+      "parent_id": "g7-2",
+      "type": "chapter",
+      "title": "三角形",
+      "legacy_ref": "旧七下第14章 14.1–14.4",
+      "sort_order": 75,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:17.1",
+      "parent_id": "g7-2:17",
+      "type": "section",
+      "title": "三角形的有关概念、三边关系与内角和外角",
+      "legacy_ref": "旧七下 14.1–14.2",
+      "sort_order": 76,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:17.2",
+      "parent_id": "g7-2:17",
+      "type": "section",
+      "title": "全等三角形的概念、性质与判定",
+      "legacy_ref": "旧七下 14.3–14.4",
+      "sort_order": 77,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:17.3",
+      "parent_id": "g7-2:17",
+      "type": "section",
+      "title": "尺规作图（基础作图与作三角形）",
+      "legacy_ref": "2024新编强化",
+      "sort_order": 78,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:18",
+      "parent_id": "g7-2",
+      "type": "chapter",
+      "title": "等腰三角形",
+      "legacy_ref": "旧七下第14章 14.5–14.7",
+      "sort_order": 79,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:18.1",
+      "parent_id": "g7-2:18",
+      "type": "section",
+      "title": "等腰三角形的性质与判定（三线合一）",
+      "legacy_ref": "旧七下 14.5–14.6",
+      "sort_order": 80,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:18.2",
+      "parent_id": "g7-2:18",
+      "type": "section",
+      "title": "等边三角形的性质与判定",
+      "legacy_ref": "旧七下 14.7",
+      "sort_order": 81,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g7-2:18.3",
+      "parent_id": "g7-2:18",
+      "type": "section",
+      "title": "命题、证明与线段的垂直平分线",
+      "legacy_ref": "旧八上 19.1–19.4 前移",
+      "sort_order": 82,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1",
+      "parent_id": null,
+      "type": "volume",
+      "title": "八年级第一学期（2025新版沪教五四制）",
+      "sort_order": 83,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:19",
+      "parent_id": "g8-1",
+      "type": "chapter",
+      "title": "实数",
+      "legacy_ref": "旧七下第12章",
+      "sort_order": 84,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:19.1",
+      "parent_id": "g8-1:19",
+      "type": "section",
+      "title": "平方根与立方根",
+      "legacy_ref": "旧七下 12.2–12.4",
+      "sort_order": 85,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:19.2",
+      "parent_id": "g8-1:19",
+      "type": "section",
+      "title": "实数的概念、数轴与大小估算",
+      "legacy_ref": "旧七下 12.1, 12.5",
+      "sort_order": 86,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:19.3",
+      "parent_id": "g8-1:19",
+      "type": "section",
+      "title": "实数的运算与分数指数幂",
+      "legacy_ref": "旧七下 12.6–12.7",
+      "sort_order": 87,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:20",
+      "parent_id": "g8-1",
+      "type": "chapter",
+      "title": "二次根式",
+      "legacy_ref": "旧八上第16章",
+      "sort_order": 88,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:20.1",
+      "parent_id": "g8-1:20",
+      "type": "section",
+      "title": "二次根式的概念与性质",
+      "legacy_ref": "旧八上 16.1",
+      "sort_order": 89,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:20.2",
+      "parent_id": "g8-1:20",
+      "type": "section",
+      "title": "最简二次根式与同类二次根式",
+      "legacy_ref": "旧八上 16.2",
+      "sort_order": 90,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:20.3",
+      "parent_id": "g8-1:20",
+      "type": "section",
+      "title": "二次根式的运算与分母有理化",
+      "legacy_ref": "旧八上 16.3",
+      "sort_order": 91,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:21",
+      "parent_id": "g8-1",
+      "type": "chapter",
+      "title": "一元二次方程",
+      "legacy_ref": "旧八上第17章",
+      "sort_order": 92,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:21.1",
+      "parent_id": "g8-1:21",
+      "type": "section",
+      "title": "一元二次方程的概念与基本解法",
+      "legacy_ref": "旧八上 17.1–17.2",
+      "sort_order": 93,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:21.2",
+      "parent_id": "g8-1:21",
+      "type": "section",
+      "title": "根的判别式与根与系数的关系（韦达定理）",
+      "legacy_ref": "旧八上 17.3（2024新增韦达）",
+      "sort_order": 94,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:21.3",
+      "parent_id": "g8-1:21",
+      "type": "section",
+      "title": "二次三项式的因式分解与应用",
+      "legacy_ref": "旧八上 17.4",
+      "sort_order": 95,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:22",
+      "parent_id": "g8-1",
+      "type": "chapter",
+      "title": "直角三角形",
+      "legacy_ref": "旧八上第19章 19.5–19.10",
+      "sort_order": 96,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:22.1",
+      "parent_id": "g8-1:22",
+      "type": "section",
+      "title": "角的平分线与基本轨迹",
+      "legacy_ref": "旧八上 19.5–19.6",
+      "sort_order": 97,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:22.2",
+      "parent_id": "g8-1:22",
+      "type": "section",
+      "title": "直角三角形全等的判定（HL）",
+      "legacy_ref": "旧八上 19.7",
+      "sort_order": 98,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:22.3",
+      "parent_id": "g8-1:22",
+      "type": "section",
+      "title": "直角三角形的性质（30°与斜边中线）",
+      "legacy_ref": "旧八上 19.8",
+      "sort_order": 99,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-1:22.4",
+      "parent_id": "g8-1:22",
+      "type": "section",
+      "title": "勾股定理、逆定理与两点间距离",
+      "legacy_ref": "旧八上 19.9–19.10",
+      "sort_order": 100,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2",
+      "parent_id": null,
+      "type": "volume",
+      "title": "八年级第二学期（沪教五四制·衔接过渡）",
+      "sort_order": 101,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:23",
+      "parent_id": "g8-2",
+      "type": "chapter",
+      "title": "平面直角坐标系与函数初步",
+      "legacy_ref": "旧七下第15章 & 旧八上第18章",
+      "sort_order": 102,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:23.1",
+      "parent_id": "g8-2:23",
+      "type": "section",
+      "title": "平面直角坐标系、距离与坐标变换",
+      "legacy_ref": "旧七下 15.1–15.2",
+      "sort_order": 103,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:23.2",
+      "parent_id": "g8-2:23",
+      "type": "section",
+      "title": "函数的概念、定义域与表示法",
+      "legacy_ref": "旧八上 18.1, 18.4",
+      "sort_order": 104,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:23.3",
+      "parent_id": "g8-2:23",
+      "type": "section",
+      "title": "正比例函数的图像与性质",
+      "legacy_ref": "旧八上 18.2",
+      "sort_order": 105,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:23.4",
+      "parent_id": "g8-2:23",
+      "type": "section",
+      "title": "反比例函数的图像、性质与k的几何意义",
+      "legacy_ref": "旧八上 18.3",
+      "sort_order": 106,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:24",
+      "parent_id": "g8-2",
+      "type": "chapter",
+      "title": "一次函数",
+      "legacy_ref": "旧八下第20章",
+      "sort_order": 107,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:24.1",
+      "parent_id": "g8-2:24",
+      "type": "section",
+      "title": "一次函数的概念与解析式",
+      "legacy_ref": "旧八下 20.1",
+      "sort_order": 108,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:24.2",
+      "parent_id": "g8-2:24",
+      "type": "section",
+      "title": "一次函数的图像与性质（含方程不等式关联）",
+      "legacy_ref": "旧八下 20.2–20.3",
+      "sort_order": 109,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:24.3",
+      "parent_id": "g8-2:24",
+      "type": "section",
+      "title": "一次函数的实际应用与几何综合",
+      "legacy_ref": "旧八下 20.4",
+      "sort_order": 110,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:25",
+      "parent_id": "g8-2",
+      "type": "chapter",
+      "title": "四边形",
+      "legacy_ref": "旧八下第22章 22.1–22.6",
+      "sort_order": 111,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:25.1",
+      "parent_id": "g8-2:25",
+      "type": "section",
+      "title": "多边形内角和与外角和",
+      "legacy_ref": "旧八下 22.1",
+      "sort_order": 112,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:25.2",
+      "parent_id": "g8-2:25",
+      "type": "section",
+      "title": "平行四边形的性质与判定",
+      "legacy_ref": "旧八下 22.2",
+      "sort_order": 113,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:25.3",
+      "parent_id": "g8-2:25",
+      "type": "section",
+      "title": "矩形、菱形与正方形",
+      "legacy_ref": "旧八下 22.3",
+      "sort_order": 114,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:25.4",
+      "parent_id": "g8-2:25",
+      "type": "section",
+      "title": "梯形与等腰梯形",
+      "legacy_ref": "旧八下 22.4–22.5",
+      "sort_order": 115,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:25.5",
+      "parent_id": "g8-2:25",
+      "type": "section",
+      "title": "三角形、梯形的中位线与重心",
+      "legacy_ref": "旧八下 22.6",
+      "sort_order": 116,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:26",
+      "parent_id": "g8-2",
+      "type": "chapter",
+      "title": "概率初步",
+      "legacy_ref": "旧八下第23章",
+      "sort_order": 117,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:26.1",
+      "parent_id": "g8-2:26",
+      "type": "section",
+      "title": "事件及其可能性",
+      "legacy_ref": "旧八下 23.1–23.2",
+      "sort_order": 118,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:26.2",
+      "parent_id": "g8-2:26",
+      "type": "section",
+      "title": "事件的概率（公式、列表与树状图）",
+      "legacy_ref": "旧八下 23.3",
+      "sort_order": 119,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g8-2:26.3",
+      "parent_id": "g8-2:26",
+      "type": "section",
+      "title": "频率估计概率与几何概型",
+      "legacy_ref": "旧八下 23.4",
+      "sort_order": 120,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1",
+      "parent_id": null,
+      "type": "volume",
+      "title": "九年级第一学期（沪教五四制）",
+      "sort_order": 121,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1:27",
+      "parent_id": "g9-1",
+      "type": "chapter",
+      "title": "相似三角形",
+      "legacy_ref": "旧九上第24章",
+      "sort_order": 122,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1:27.1",
+      "parent_id": "g9-1:27",
+      "type": "section",
+      "title": "放缩与相似形、比例线段与黄金分割",
+      "legacy_ref": "旧九上 24.1–24.2",
+      "sort_order": 123,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1:27.2",
+      "parent_id": "g9-1:27",
+      "type": "section",
+      "title": "三角形一边的平行线",
+      "legacy_ref": "旧九上 24.3",
+      "sort_order": 124,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1:27.3",
+      "parent_id": "g9-1:27",
+      "type": "section",
+      "title": "相似三角形的判定",
+      "legacy_ref": "旧九上 24.4",
+      "sort_order": 125,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1:27.4",
+      "parent_id": "g9-1:27",
+      "type": "section",
+      "title": "相似三角形的性质、应用与位似",
+      "legacy_ref": "旧九上 24.5（含2024新标位似）",
+      "sort_order": 126,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1:27.5",
+      "parent_id": "g9-1:27",
+      "type": "section",
+      "title": "实数与向量相乘及平面向量线性运算",
+      "legacy_ref": "旧八下22.7–22.9 & 旧九上24.6–24.7",
+      "sort_order": 127,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1:28",
+      "parent_id": "g9-1",
+      "type": "chapter",
+      "title": "锐角的三角比",
+      "legacy_ref": "旧九上第25章",
+      "sort_order": 128,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1:28.1",
+      "parent_id": "g9-1:28",
+      "type": "section",
+      "title": "锐角的三角比（正弦/余弦/正切/余切）",
+      "legacy_ref": "旧九上 25.1–25.2",
+      "sort_order": 129,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1:28.2",
+      "parent_id": "g9-1:28",
+      "type": "section",
+      "title": "解直角三角形及其构建",
+      "legacy_ref": "旧九上 25.3",
+      "sort_order": 130,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1:28.3",
+      "parent_id": "g9-1:28",
+      "type": "section",
+      "title": "解直角三角形的实际应用（仰俯角/方位角/坡度）",
+      "legacy_ref": "旧九上 25.4",
+      "sort_order": 131,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1:29",
+      "parent_id": "g9-1",
+      "type": "chapter",
+      "title": "二次函数",
+      "legacy_ref": "旧九上第26章",
+      "sort_order": 132,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1:29.1",
+      "parent_id": "g9-1:29",
+      "type": "section",
+      "title": "二次函数的概念",
+      "legacy_ref": "旧九上 26.1",
+      "sort_order": 133,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1:29.2",
+      "parent_id": "g9-1:29",
+      "type": "section",
+      "title": "特殊二次函数及一般式的图像与性质",
+      "legacy_ref": "旧九上 26.2–26.3",
+      "sort_order": 134,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1:29.3",
+      "parent_id": "g9-1:29",
+      "type": "section",
+      "title": "二次函数解析式、平移变换与实际应用",
+      "legacy_ref": "旧九上 26.3",
+      "sort_order": 135,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-1:29.4",
+      "parent_id": "g9-1:29",
+      "type": "section",
+      "title": "二次函数综合压轴",
+      "legacy_ref": "中考24题拓展",
+      "sort_order": 136,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-2",
+      "parent_id": null,
+      "type": "volume",
+      "title": "九年级第二学期（沪教五四制）",
+      "sort_order": 137,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-2:30",
+      "parent_id": "g9-2",
+      "type": "chapter",
+      "title": "圆与正多边形",
+      "legacy_ref": "旧九下第27章",
+      "sort_order": 138,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-2:30.1",
+      "parent_id": "g9-2:30",
+      "type": "section",
+      "title": "圆的确定与点与圆的位置关系",
+      "legacy_ref": "旧九下 27.1",
+      "sort_order": 139,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-2:30.2",
+      "parent_id": "g9-2:30",
+      "type": "section",
+      "title": "圆心角、弧、弦、弦心距的关系（含圆周角）",
+      "legacy_ref": "旧九下 27.2",
+      "sort_order": 140,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-2:30.3",
+      "parent_id": "g9-2:30",
+      "type": "section",
+      "title": "垂径定理及其推论",
+      "legacy_ref": "旧九下 27.3",
+      "sort_order": 141,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-2:30.4",
+      "parent_id": "g9-2:30",
+      "type": "section",
+      "title": "直线与圆的位置关系与切线",
+      "legacy_ref": "旧九下 27.4",
+      "sort_order": 142,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-2:30.5",
+      "parent_id": "g9-2:30",
+      "type": "section",
+      "title": "圆与圆的位置关系",
+      "legacy_ref": "旧九下 27.5",
+      "sort_order": 143,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-2:30.6",
+      "parent_id": "g9-2:30",
+      "type": "section",
+      "title": "正多边形与圆",
+      "legacy_ref": "旧九下 27.6",
+      "sort_order": 144,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-2:31",
+      "parent_id": "g9-2",
+      "type": "chapter",
+      "title": "统计初步",
+      "legacy_ref": "旧九下第28章",
+      "sort_order": 145,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-2:31.1",
+      "parent_id": "g9-2:31",
+      "type": "section",
+      "title": "数据整理、表示与统计的意义",
+      "legacy_ref": "旧九下 28.1–28.2",
+      "sort_order": 146,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-2:31.2",
+      "parent_id": "g9-2:31",
+      "type": "section",
+      "title": "平均数、中位数与众数",
+      "legacy_ref": "旧九下 28.3",
+      "sort_order": 147,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "g9-2:31.3",
+      "parent_id": "g9-2:31",
+      "type": "section",
+      "title": "方差、标准差与数据分布",
+      "legacy_ref": "旧九下 28.4–28.5",
+      "sort_order": 148,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "legacy-bridge",
+      "parent_id": null,
+      "type": "volume",
+      "title": "旧版与衔接补充（中考实考保留）",
+      "sort_order": 149,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "legacy-bridge:L1",
+      "parent_id": "legacy-bridge",
+      "type": "chapter",
+      "title": "小初衔接（整除与分数）",
+      "legacy_ref": "旧六上第1–2章（新教材前移至小学高年级/衔接）",
+      "sort_order": 150,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "legacy-bridge:L1.1",
+      "parent_id": "legacy-bridge:L1",
+      "type": "section",
+      "title": "整数、整除与分解素因数",
+      "legacy_ref": "旧六上第1章",
+      "sort_order": 151,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "legacy-bridge:L1.2",
+      "parent_id": "legacy-bridge:L1",
+      "type": "section",
+      "title": "分数的意义、运算、互化与应用",
+      "legacy_ref": "旧六上第2章",
+      "sort_order": 152,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "legacy-bridge:L2",
+      "parent_id": "legacy-bridge",
+      "type": "chapter",
+      "title": "代数方程（高次/无理/二元二次）",
+      "legacy_ref": "旧八下第21章（上海中考Q19/Q20高频保留）",
+      "sort_order": 153,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "legacy-bridge:L2.1",
+      "parent_id": "legacy-bridge:L2",
+      "type": "section",
+      "title": "无理方程的解法与验根",
+      "legacy_ref": "旧八下 21.4",
+      "sort_order": 154,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "legacy-bridge:L2.2",
+      "parent_id": "legacy-bridge:L2",
+      "type": "section",
+      "title": "二元二次方程组与高次整式方程",
+      "legacy_ref": "旧八下 21.2, 21.5–21.6",
+      "sort_order": 155,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "legacy-bridge:L3",
+      "parent_id": "legacy-bridge",
+      "type": "chapter",
+      "title": "综合与实践、视图与新定义",
+      "legacy_ref": "2024新课标强化与上海中考Q18/Q22/Q25",
+      "sort_order": 156,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "legacy-bridge:L3.1",
+      "parent_id": "legacy-bridge:L3",
+      "type": "section",
+      "title": "简单几何体的三视图与展开图",
+      "legacy_ref": "2024新课标新增热点",
+      "sort_order": 157,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "legacy-bridge:L3.2",
+      "parent_id": "legacy-bridge:L3",
+      "type": "section",
+      "title": "生活情境建模、跨学科与实践操作探究",
+      "legacy_ref": "上海中考Q22新趋势",
+      "sort_order": 158,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "legacy-bridge:L3.3",
+      "parent_id": "legacy-bridge:L3",
+      "type": "section",
+      "title": "新定义与无刻度尺规作图探究",
+      "legacy_ref": "上海中考Q18/Q22/Q24热点",
+      "sort_order": 159,
+      "printed_page": null,
+      "pdf_page": null
+    },
+    {
+      "id": "legacy-bridge:L3.4",
+      "parent_id": "legacy-bridge:L3",
+      "type": "section",
+      "title": "几何动点函数关系与存在性压轴",
+      "legacy_ref": "上海中考Q25压轴综合",
+      "sort_order": 160,
+      "printed_page": null,
+      "pdf_page": null
+    }
+  ]
+}

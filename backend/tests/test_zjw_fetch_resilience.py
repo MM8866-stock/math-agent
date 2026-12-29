@@ -991,3 +991,18 @@ def test_browser_ticket_path_expiry_and_server_revocation(monkeypatch):
         assert not session.PageCookies(share=True).header()
     finally:
         session.clear_shared_challenge_cookies()
+
+
+def test_render_process_cleanup_tolerates_macos_zombie_group_eperm(monkeypatch):
+    """macOS 对仅剩僵尸进程的进程组 killpg 返回 EPERM，清理须继续回收而不是击穿整卷。"""
+    from app.services.zjw import question_render
+
+    waits: list[float] = []
+
+    def denied(_pgid, _sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(question_render.os, "killpg", denied)
+    proc = SimpleNamespace(pid=4321, poll=lambda: None, wait=lambda timeout: waits.append(timeout))
+    question_render._kill_process_group(cast(Any, proc))
+    assert waits == [2.0]

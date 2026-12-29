@@ -262,3 +262,50 @@ def test_ai_review_manual_message_names_content_filter():
     other = SimpleNamespace(split_evidence={"recognition_failure": {"code": "ZJW_QUESTION_RESPONSE_INVALID"}})
     assert "内容安全过滤" in _manual_content_message(filtered)
     assert "内容安全过滤" not in _manual_content_message(other)
+
+
+@pytest.mark.parametrize("raw", [
+    {"stem_markdown": "如图，$\x00O$ 的半径为 1"},
+    {"stem_markdown": "如图，$\x00odot O$ 的半径为 1"},
+    {"stem_markdown": "原文", "options": [{"label": "A", "text": "\ud800"}]},
+    {"stem_markdown": "原文", "asset_decisions": [{"figure_id": "f", "kind": "formula", "transcription": "\udfff"}]},
+    {"stem_markdown": "原文", "bad\x00key": 1},
+])
+@pytest.mark.parametrize("validate", [
+    lambda raw: pipeline.validate_visual_result({}, raw, source_order=1),
+    lambda raw: pipeline._validate_parsed_response({"figure_assets": []}, raw, source_order=1, edition="student"),
+])
+def test_unsafe_model_chars_are_rejected_before_persistence(raw, validate):
+    with pytest.raises(ImportStageError) as caught:
+        validate(raw)
+    assert caught.value.code == "QUESTION_EXTRACT_INVALID" and caught.value.retryable
+    assert "NUL" in caught.value.safe_message and "\\odot" in caught.value.safe_message
+    assert "\x00" not in caught.value.safe_message
+
+
+def test_unsafe_model_chars_use_the_single_format_correction(monkeypatch):
+    calls = []
+
+    def invoke(correction):
+        calls.append(correction)
+        return {"stem_markdown": "$\x00odot O$" if correction is None else r"$\odot O$"}
+
+    monkeypatch.setattr(pipeline, "validate_visual_result", lambda bundle, raw, **kwargs: raw)
+    result = pipeline._recognize_prepared({"figure_assets": []}, invoke, source_order=1, edition="student")
+    assert result["stem_markdown"] == r"$\odot O$"
+    assert len(calls) == 2 and r"\odot" in calls[1] and "双写" in calls[1] and r"\u0000" in calls[1]
+
+
+def test_question_error_diagnostics_are_safe_for_jsonb(monkeypatch):
+    job = SimpleNamespace(stage_inputs={}, stage_states={"extracting_questions": {"questions": {
+        "q0001": {"input_fingerprint": "fp", "status": "running"},
+    }}})
+    db = SimpleNamespace(rollback=lambda: None, commit=lambda: None)
+    monkeypatch.setattr(pipeline, "_locked", lambda *_: job)
+    error = ImportStageError("QUESTION_EXTRACT_INVALID", "固定文案")
+    error.diagnostics = {"reason": "bad\x00value", "nested": ["\ud800"]}
+
+    pipeline._record_question_error(db, "job", "token", "q0001", "fp", {}, error, 1)
+
+    [diagnostic] = job.stage_states["extracting_questions"]["questions"]["q0001"]["response_diagnostics"]
+    assert diagnostic["reason"] == r"bad\u0000value" and diagnostic["nested"] == [r"\ud800"]

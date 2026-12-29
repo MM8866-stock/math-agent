@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# 后台启动本工作树的应用进程：后端 API、Celery worker、Celery beat、前端开发服务器、学生端。
+# 通过 macOS LaunchAgent（KeepAlive）托管本工作树的应用进程：后端 API、Celery worker、
+# Celery beat、前端开发服务器、学生端。由 launchd 直接拉起可彻底脱离 AI 代理会话清理，
+# 并在单服务异常退出时自动拉起；stop 会 bootout 并移除对应 plist，不会误复活。
 # 学生端（portal）是唯一允许经隧道对公网暴露的进程，只含学生路由与静态页面。
 # 代码位置由脚本自身所在目录推导，因此放在哪个工作树就启动哪个工作树的代码。
 # PostgreSQL 与 Redis 由 scripts/dev-services.sh 管理，这里只做可达性检查。
@@ -16,7 +18,12 @@ BACKEND_DIR="${ROOT_DIR}/backend"
 FRONTEND_DIR="${ROOT_DIR}/frontend"
 RUNTIME_DIR="${ROOT_DIR}/.runtime"
 PID_DIR="${RUNTIME_DIR}/pids"
-LOG_DIR="${RUNTIME_DIR}/logs"
+# launchd 无法直接打开 ~/Documents 下的日志路径（macOS TCC 拒绝并报 EX_CONFIG/78），
+# 因此托管日志统一放到 ~/.local/state/mathagent-app/logs（与本机 mathagent-wsl-sync 一致）。
+LOG_DIR="${MATH_AGENT_LOG_DIR:-${HOME}/.local/state/mathagent-app/logs}"
+LAUNCH_AGENT_DIR="${HOME}/Library/LaunchAgents"
+LAUNCH_AGENT_PREFIX="com.local.mathagent-app"
+LAUNCH_DOMAIN="gui/$(id -u)"
 # 用 python -m 而非 .venv/bin/uvicorn 等包装脚本：包装脚本的 shebang 写死了创建虚拟
 # 环境时的绝对路径，工作树改名或删除后就会失效，而 python 本身是符号链接，始终可用。
 VENV_PYTHON="${BACKEND_DIR}/.venv/bin/python"
@@ -31,6 +38,7 @@ REDIS_PORT="${MATH_AGENT_REDIS_PORT:-6379}"
 ALL_SERVICES="api worker english-worker beat web portal"
 STOP_TIMEOUT_SECONDS="${MATH_AGENT_STOP_TIMEOUT_SECONDS:-15}"
 READY_TIMEOUT_SECONDS="${MATH_AGENT_READY_TIMEOUT_SECONDS:-60}"
+THROTTLE_INTERVAL_SECONDS="${MATH_AGENT_THROTTLE_INTERVAL_SECONDS:-5}"
 LOG_MAX_BYTES="${MATH_AGENT_LOG_MAX_BYTES:-52428800}"
 LOG_BACKUPS="${MATH_AGENT_LOG_BACKUPS:-3}"
 
@@ -39,10 +47,10 @@ usage() {
 用法: scripts/app-services.sh <命令> [服务...]
 
 命令:
-  start     后台启动服务（默认全部）
-  stop      停止服务（默认全部）
+  start     安装并启动 LaunchAgent 托管的服务（默认全部）
+  stop      卸载 LaunchAgent 并停止服务（默认全部）
   restart   重启服务（默认全部）
-  status    显示进程、端口与当前代码版本
+  status    显示托管状态、进程、端口与当前代码版本
   logs      跟踪日志（默认全部）
 
 服务: api worker english-worker beat web portal
@@ -53,6 +61,23 @@ EOF
 
 port_listener() {
   lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | head -n 1
+}
+
+service_label() {
+  printf '%s.%s' "${LAUNCH_AGENT_PREFIX}" "$1"
+}
+
+service_plist() {
+  printf '%s/%s.plist' "${LAUNCH_AGENT_DIR}" "$(service_label "$1")"
+}
+
+launchd_loaded() {
+  launchctl print "${LAUNCH_DOMAIN}/$(service_label "$1")" >/dev/null 2>&1
+}
+
+launchd_pid() {
+  launchctl print "${LAUNCH_DOMAIN}/$(service_label "$1")" 2>/dev/null \
+    | awk '/^[[:space:]]*pid = [0-9]+$/ {print $3; exit}'
 }
 
 service_pattern() {
@@ -74,14 +99,24 @@ service_port() {
   esac
 }
 
-# pid 可能在进程退出后被系统复用，因此存活判断同时校验命令行特征。
-service_pid() {
-  local name="$1" pid_file="${PID_DIR}/$1.pid" pid
-  [[ -f "${pid_file}" ]] || return 1
-  pid="$(cat "${pid_file}" 2>/dev/null || true)"
+pid_matches_service() {
+  local name="$1" pid="$2"
   [[ "${pid}" =~ ^[0-9]+$ ]] || return 1
   kill -0 "${pid}" 2>/dev/null || return 1
   ps -o command= -p "${pid}" 2>/dev/null | grep -q -- "$(service_pattern "${name}")" || return 1
+}
+
+# 优先以 launchd 为单一事实源；过渡期仍兼容旧 pid 文件，便于停掉升级前的遗留进程。
+service_pid() {
+  local name="$1" pid_file="${PID_DIR}/$1.pid" pid
+  pid="$(launchd_pid "${name}" || true)"
+  if [[ -n "${pid}" ]] && pid_matches_service "${name}" "${pid}"; then
+    printf '%s' "${pid}"
+    return 0
+  fi
+  [[ -f "${pid_file}" ]] || return 1
+  pid="$(cat "${pid_file}" 2>/dev/null || true)"
+  pid_matches_service "${name}" "${pid}" || return 1
   printf '%s' "${pid}"
 }
 
@@ -104,26 +139,118 @@ rotate_log_if_needed() {
   fi
 }
 
-# 三个标准流都要接到日志或 /dev/null：只要后台进程还持有调用方的管道写端，
-# 管道另一头就读不到 EOF，脚本经 `| tail` 调用时会一直挂住。
-# 用独立会话（os.setsid）+ 忽略 SIGHUP 再 execvp 启动，避免调用终端退出时向
-# Celery 等覆写 SIGHUP 处理器的后台服务发送挂断信号，导致 worker 池异常重启。
+# 为 LaunchAgent 构造干净的最小 PATH：置顶 Node 24（满足前端 engines 与 zjw node 调用），
+# 不继承调用方（如 Orca / Codex / Kiro / Antigravity）的会话环境变量。
+resolve_node24_bin() {
+  local prefix=""
+  if command -v brew >/dev/null 2>&1; then
+    prefix="$(brew --prefix node@24 2>/dev/null || true)"
+  fi
+  if [[ -n "${prefix}" && -x "${prefix}/bin/npm" ]]; then
+    printf '%s/bin' "${prefix}"
+    return 0
+  fi
+  if [[ -x "/opt/homebrew/opt/node@24/bin/npm" ]]; then
+    printf '/opt/homebrew/opt/node@24/bin'
+    return 0
+  fi
+  echo "未找到 Node 24 的 npm（请确认已安装 Homebrew node@24）" >&2
+  return 1
+}
+
+build_clean_path() {
+  local node24_bin="$1"
+  printf '%s:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin' "${node24_bin}"
+}
+
+write_launch_agent_plist() {
+  local name="$1" cwd="$2" clean_path="$3" extra_env_port="${4:-}"
+  shift 4
+  local label plist log_file
+  label="$(service_label "${name}")"
+  plist="$(service_plist "${name}")"
+  log_file="${LOG_DIR}/${name}.log"
+  mkdir -p -- "${LAUNCH_AGENT_DIR}" "${LOG_DIR}"
+  rotate_log_if_needed "${log_file}"
+
+  "${VENV_PYTHON}" -S - "${plist}" "${label}" "${cwd}" "${clean_path}" "${HOME}" \
+    "${log_file}" "${STOP_TIMEOUT_SECONDS}" "${THROTTLE_INTERVAL_SECONDS}" \
+    "${extra_env_port}" "${name}" "$@" <<'PY'
+import os
+import plistlib
+import sys
+
+(
+    plist_path,
+    label,
+    cwd,
+    clean_path,
+    home,
+    log_file,
+    exit_timeout,
+    throttle_interval,
+    web_port,
+    service_name,
+    *argv,
+) = sys.argv[1:]
+
+env = {
+    "HOME": home,
+    "PATH": clean_path,
+    "LANG": "C.UTF-8",
+}
+if service_name != "web":
+    env["PYTHONUNBUFFERED"] = "1"
+if web_port:
+    env["PORT"] = web_port
+
+payload = {
+    "Label": label,
+    "ProgramArguments": argv,
+    "WorkingDirectory": cwd,
+    "EnvironmentVariables": env,
+    "StandardOutPath": log_file,
+    "StandardErrorPath": log_file,
+    "RunAtLoad": True,
+    "KeepAlive": True,
+    "ThrottleInterval": int(throttle_interval),
+    "ExitTimeOut": int(exit_timeout),
+}
+
+tmp_path = f"{plist_path}.tmp.{os.getpid()}"
+with open(tmp_path, "wb") as fp:
+    plistlib.dump(payload, fp, sort_keys=True)
+os.chmod(tmp_path, 0o600)
+os.replace(tmp_path, plist_path)
+PY
+}
+
 spawn_service() {
   local name="$1" cwd="$2"
   shift 2
-  rotate_log_if_needed "${LOG_DIR}/${name}.log"
-  (
-    cd "${cwd}" || exit 1
-    exec </dev/null >>"${LOG_DIR}/${name}.log" 2>&1
-    "${VENV_PYTHON}" -S -c 'import os, signal, sys
-signal.signal(signal.SIGHUP, signal.SIG_IGN)
-try:
-    os.setsid()
-except PermissionError:
-    pass
-os.execvp(sys.argv[1], sys.argv[1:])' "$@" &
-    printf '%s' "$!" >"${PID_DIR}/${name}.pid"
-  )
+  local node24_bin clean_path extra_port="" plist label pid
+  node24_bin="$(resolve_node24_bin)"
+  clean_path="$(build_clean_path "${node24_bin}")"
+  if [[ "${name}" == "web" ]]; then
+    extra_port="${WEB_PORT}"
+  fi
+  label="$(service_label "${name}")"
+  plist="$(service_plist "${name}")"
+
+  write_launch_agent_plist "${name}" "${cwd}" "${clean_path}" "${extra_port}" "$@"
+  if launchd_loaded "${name}"; then
+    launchctl bootout "${LAUNCH_DOMAIN}/${label}" 2>/dev/null || true
+    local waited=0
+    while launchd_loaded "${name}" && (( waited < 25 )); do
+      sleep 0.2
+      waited=$((waited + 1))
+    done
+  fi
+  launchctl bootstrap "${LAUNCH_DOMAIN}" "${plist}"
+  pid="$(launchd_pid "${name}" || true)"
+  if [[ -n "${pid}" ]]; then
+    printf '%s' "${pid}" >"${PID_DIR}/${name}.pid"
+  fi
 }
 
 # api/web 以端口进入监听为就绪信号；worker/beat 没有端口，只要求进程活过启动期。
@@ -158,10 +285,12 @@ require_prerequisites() {
   [[ -f "${BACKEND_DIR}/.env" ]] || missing="${missing}\n  backend/.env 缺失：先执行 scripts/native-env.sh init-env"
   [[ -x "${VENV_PYTHON}" ]] || missing="${missing}\n  后端虚拟环境缺失：先执行 scripts/native-env.sh bootstrap"
   [[ -d "${FRONTEND_DIR}/node_modules" ]] || missing="${missing}\n  前端依赖缺失：在 frontend 下执行 npm install"
+  command -v launchctl >/dev/null 2>&1 || missing="${missing}\n  未找到 launchctl（仅支持 macOS LaunchAgent 托管）"
   if [[ -n "${missing}" ]]; then
     printf '环境未就绪：%b\n' "${missing}" >&2
     return 1
   fi
+  resolve_node24_bin >/dev/null
 }
 
 require_dependency_services() {
@@ -176,9 +305,13 @@ require_dependency_services() {
 }
 
 start_service() {
-  local name="$1" pid port occupant log
+  local name="$1" pid port occupant log node24_bin log_offset=0
   if pid="$(service_pid "${name}")"; then
-    echo "${name}: 已在运行 (pid ${pid})"
+    if launchd_loaded "${name}"; then
+      echo "${name}: 已在运行 (pid ${pid}, launchd)"
+    else
+      echo "${name}: 已在运行 (pid ${pid}, 尚未切换至 launchd；请执行 restart)"
+    fi
     return 0
   fi
   port="$(service_port "${name}")"
@@ -191,6 +324,9 @@ start_service() {
   fi
 
   log="${LOG_DIR}/${name}.log"
+  if [[ -f "${log}" ]]; then
+    log_offset="$(wc -c < "${log}" | tr -d ' ')"
+  fi
   case "${name}" in
     api)
       spawn_service api "${BACKEND_DIR}" \
@@ -215,7 +351,9 @@ start_service() {
       # Next.js 16 Turbopack 的 .next/dev 持久缓存在终止重启后可能损坏路由映射导致 404，
       # 确认无前端进程运行后清理 dev 缓存再启动，不影响 .next 生产构建产物。
       rm -rf "${FRONTEND_DIR}/.next/dev"
-      spawn_service web "${FRONTEND_DIR}" env PORT="${WEB_PORT}" npm run dev -- --hostname 127.0.0.1
+      node24_bin="$(resolve_node24_bin)"
+      spawn_service web "${FRONTEND_DIR}" \
+        "${node24_bin}/npm" run dev -- --hostname 127.0.0.1
       ;;
     portal)
       spawn_service portal "${BACKEND_DIR}" \
@@ -225,9 +363,15 @@ start_service() {
   esac
 
   if wait_ready "${name}" "${port}" && pid="$(service_pid "${name}")"; then
-    echo "${name}: 已启动 (pid ${pid})  日志 ${log}"
+    printf '%s' "${pid}" >"${PID_DIR}/${name}.pid"
+    echo "${name}: 已启动 (pid ${pid}, launchd)  日志 ${log}"
   else
     echo "${name}: 启动失败，请查看 ${log}" >&2
+    if [[ -f "${log}" ]] && tail -c "+$(( log_offset + 1 ))" "${log}" 2>/dev/null | grep -q "EPERM\|Operation not permitted"; then
+      launchctl bootout "${LAUNCH_DOMAIN}/$(service_label "${name}")" 2>/dev/null || true
+      rm -f "$(service_plist "${name}")" "${PID_DIR}/${name}.pid"
+      echo "${name}: 检测到 macOS TCC 拒绝访问 ${ROOT_DIR}，已卸载避免反复重试；请在系统设置 → 隐私与安全性 → 完全磁盘访问权限 中放行对应运行时（如 node@24）后重试" >&2
+    fi
     return 1
   fi
 }
@@ -259,9 +403,15 @@ terminate_tree() {
 
 stop_service() {
   local name="$1" pid_file="${PID_DIR}/$1.pid" pid port waited worker_owner=""
+  local plist label managed_pid=""
   port="$(service_port "${name}")"
+  label="$(service_label "${name}")"
+  plist="$(service_plist "${name}")"
   if ! pid="$(service_pid "${name}")"; then
-    rm -f "${pid_file}"
+    if launchd_loaded "${name}"; then
+      launchctl bootout "${LAUNCH_DOMAIN}/${label}" 2>/dev/null || true
+    fi
+    rm -f "${pid_file}" "${plist}"
     # pid 文件可能已丢失而进程仍在：按端口兜底回收，否则下次 start 会被占用拦下。
     if [[ -n "${port}" && -n "$(port_listener "${port}")" ]]; then
       terminate_tree "$(port_listener "${port}")"
@@ -277,7 +427,13 @@ stop_service() {
   if [[ "${name}" == *worker ]]; then
     worker_owner="$(cd "${BACKEND_DIR}" && "${VENV_PYTHON}" -m app.services.imports.worker_leases --identify-pid "${pid}")" || return 1
   fi
-  terminate_tree "${pid}" TERM
+  managed_pid="$(launchd_pid "${name}" || true)"
+  if [[ -n "${managed_pid}" && "${managed_pid}" == "${pid}" ]]; then
+    launchctl bootout "${LAUNCH_DOMAIN}/${label}" 2>/dev/null || true
+    rm -f "${plist}"
+  else
+    terminate_tree "${pid}" TERM
+  fi
   waited=0
   while kill -0 "${pid}" 2>/dev/null; do
     if (( waited >= STOP_TIMEOUT_SECONDS * 5 )); then
@@ -320,7 +476,7 @@ stop_service() {
 }
 
 show_status() {
-  local name pid port occupant
+  local name pid port occupant mode
   printf '代码位置 %s\n' "${ROOT_DIR}"
   if git -C "${ROOT_DIR}" rev-parse --git-dir >/dev/null 2>&1; then
     printf '当前分支 %s @ %s\n' \
@@ -333,10 +489,17 @@ show_status() {
   printf '\n'
   for name in "$@"; do
     port="$(service_port "${name}")"
-    if pid="$(service_pid "${name}")"; then
-      printf '%-7s 运行中 pid %-7s' "${name}" "${pid}"
+    if launchd_loaded "${name}"; then
+      mode="launchd"
     else
-      printf '%-7s 未运行%14s' "${name}" ''
+      mode="manual"
+    fi
+    if pid="$(service_pid "${name}")"; then
+      printf '%-14s 运行中 pid %-7s [%-7s]' "${name}" "${pid}" "${mode}"
+    elif launchd_loaded "${name}"; then
+      printf '%-14s 启动中/异常重启 [%-7s]' "${name}" "${mode}"
+    else
+      printf '%-14s 未运行%17s' "${name}" ''
     fi
     if [[ -n "${port}" ]]; then
       # lsof exits nonzero when no listener matches; keep reporting the other services.

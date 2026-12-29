@@ -1070,3 +1070,44 @@ def test_vision_concurrency_reads_persisted_setting_over_environment(
         assert call_order == expected_calls
     rows = candidates(db, job)
     assert [row.source_order for row in rows] == [1, 2, 3]
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_concurrent_nul_reply_is_corrected_without_breaking_sibling_questions(db, monkeypatch, recovers):
+    """NUL 回复在写 JSONB 前被拦截：单题纠偏一次，仍失败则留空草稿，同卷其他题照常完成。"""
+    job, _ = make_job(db)
+    kwargs = source(monkeypatch, count=2)
+    monkeypatch.setenv("ZJW_EXTRACT_MAX_CONCURRENCY", "2")
+    monkeypatch.setattr(pipeline, "load_frozen_model", lambda *_args, **_kwargs: _fake_vision_model())
+    prompts: dict[str, list[str]] = {"q0001": [], "q0002": []}
+
+    async def chat(**chat_kwargs):
+        qkey = _question_key_from_chat_kwargs(chat_kwargs)
+        prompts[qkey].append(chat_kwargs["messages"][0]["content"][0]["text"])
+        bad = qkey == "q0001" and (len(prompts[qkey]) == 1 or not recovers)
+        return response(json.dumps({
+            "question_key": qkey,
+            "stem_markdown": "如图 $\x00odot O$" if bad else r"如图 $\odot O$",
+            "answer": "",
+            "solution": "",
+            "figure_refs": [{"figure_id": f"{qkey}-f0001", "source_part_id": "stem", "role": "stem"}],
+            "asset_decisions": [{"figure_id": f"{qkey}-f0001", "kind": "figure"}],
+            "source_refs": {"stem_markdown": ["stem"], "answer": [], "solution": []},
+        }, ensure_ascii=False))
+
+    monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: SimpleNamespace(chat=chat))
+    pipeline.run_zjw_question_extract(db, job.id, **kwargs)
+
+    db.refresh(job)
+    assert job.current_stage == ImportJobStage.embedding, job.error_detail
+    assert len(prompts["q0001"]) == 2 and len(prompts["q0002"]) == 1
+    assert "非法空字符" in prompts["q0001"][1]
+    entry = job.stage_states["extracting_questions"]["questions"]["q0001"]
+    assert not entry.get("receipt_unconfirmed")
+    assert [row["code"] for row in entry["response_diagnostics"]] == ["QUESTION_EXTRACT_INVALID"] * (1 if recovers else 2)
+    rows = candidates(db, job)
+    assert rows[1].stem_text == r"如图 $\odot O$"
+    if recovers:
+        assert rows[0].stem_text == r"如图 $\odot O$"
+    else:
+        assert manual_content_missing(rows[0])

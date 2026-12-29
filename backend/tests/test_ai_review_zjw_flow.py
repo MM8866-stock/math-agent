@@ -1010,8 +1010,8 @@ def test_zjw_review_hot_swapped_model_with_applied_correction_replays_and_auto_a
 
     job, _paper, [candidate] = _extract_zjw(db, monkeypatch, edition="student", question_count=1)
     old_snapshot = _seed_review_binding(db, job, response_schema=TRANSCRIPTION_V7_SCHEMA)
-    # 模拟主识别把正文内公式重复写入 formulas，审核需要自动清空 formulas。
-    candidate.formulas = {"items": ["x+1=2"]}
+    # 模拟主识别多抽出一条原图没有的公式，审核删去多余项、保留真实项（非空索引不得整份清空）。
+    candidate.formulas = {"items": ["x+1=2", "y=9"]}
     candidate.split_evidence = {**candidate.split_evidence, "content_hash": content_hash_of(candidate)}
     db.commit()
 
@@ -1051,12 +1051,12 @@ def test_zjw_review_hot_swapped_model_with_applied_correction_replays_and_auto_a
         return _zjw_v7_response(
             request,
             formulas={
-                "value": None,
+                "value": ["x+1=2"],
                 "issue_type": "formula_structure",
-                "action": "remove",
+                "action": "replace",
                 "evidence": {
                     "image_ids": [request["images"][0]["image_id"]],
-                    "observation": "原图仅正文内嵌公式，无独立公式栏",
+                    "observation": "原图没有 y=9",
                 },
             },
         )
@@ -1068,7 +1068,7 @@ def test_zjw_review_hot_swapped_model_with_applied_correction_replays_and_auto_a
     job = db.get(ImportJob, job.id)
     record = candidate.split_evidence["ai_review"]
     assert record["status"] == "passed", record.get("issues")
-    assert candidate.formulas is None
+    assert candidate.formulas == ["x+1=2"]
     assert record["model"]["binding_id"] == str(hot_binding.id)
     assert record["model"]["config_version"] == hot_binding.config_version
     assert record["model"]["model_name"] == "cn:deepseek-v4.1-flash"

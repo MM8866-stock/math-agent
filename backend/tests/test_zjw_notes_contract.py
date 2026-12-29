@@ -113,7 +113,8 @@ def test_invalid_notes_share_the_single_existing_correction(raw):
         return raw if correction is None else _raw()
 
     result = zjw._recognize_prepared(_bundle(), invoke, source_order=1, edition="annotated", include_notes=True)
-    assert len(calls) == 2 and result["notes_text"] == NOTE and "notes_" in calls[1]
+    expected = "非法空字符" if raw.get("notes_text") in ("\0", "\ud800") else "notes_"
+    assert len(calls) == 2 and result["notes_text"] == NOTE and expected in calls[1]
 
 
 @pytest.mark.parametrize("change", [

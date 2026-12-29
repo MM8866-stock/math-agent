@@ -88,10 +88,11 @@ def _render_error_category(message: str | bytes | None) -> str:
 def _kill_process_group(proc: subprocess.Popen, *, grace_seconds: float = 2.0) -> None:
     if proc.poll() is not None:
         return
+    # macOS 对仅剩僵尸进程的进程组返回 EPERM；继续 wait 回收子进程。
     try:
         os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
+    except (ProcessLookupError, PermissionError):
+        pass
     try:
         proc.wait(timeout=grace_seconds)
         return
@@ -99,8 +100,8 @@ def _kill_process_group(proc: subprocess.Popen, *, grace_seconds: float = 2.0) -
         pass
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        return
+    except (ProcessLookupError, PermissionError):
+        pass
     try:
         proc.wait(timeout=grace_seconds)
     except subprocess.TimeoutExpired:

@@ -27,6 +27,7 @@ from app.models import (
     QuestionCandidate,
     QuestionType,
 )
+from app.services.imports.ai_review_safeguards import _contains_unsafe_jsonb_char
 from app.services.imports.english_recognition import (
     ENGLISH_PDF_EXTRACT_PROMPT_VERSION,
     ENGLISH_QUESTION_KINDS,
@@ -840,6 +841,17 @@ def build_visual_request(bundle: dict, images: list[bytes], *, subject: str | No
     return [{"role": "user", "content": content}]
 
 
+def reject_unsafe_model_chars(raw: object) -> None:
+    """NUL/孤立代理码位无法写入 JSONB，且 NUL 常吞掉 \\odot 等数学命令：打回重答，不静默删除。"""
+    if _contains_unsafe_jsonb_char(raw):
+        raise ImportStageError(
+            "QUESTION_EXTRACT_INVALID",
+            "题目识别结果包含非法空字符（NUL）或无效 Unicode，请按原图重新输出合法 JSON 文本"
+            "（严禁包含 \\u0000，圆符号请用 \\odot 或 ⊙，LaTeX 反斜杠须双写）",
+            retryable=True,
+        )
+
+
 def validate_visual_result(
     bundle: dict,
     raw: object,
@@ -865,6 +877,8 @@ def validate_visual_result(
             raise ImportStageError("QUESTION_EXTRACT_INVALID", "程序组装来源版本无效", retryable=False)
     if not isinstance(raw, dict):
         raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果无效", retryable=True)
+    if model_output and not preserve_source_text:
+        reject_unsafe_model_chars(raw)
     if raw.get("question_key") not in (None, bundle.get("question_key")):
         raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果的题号身份无效", retryable=True)
     bundle_no = "" if bundle.get("question_no") in (None, "") else str(bundle.get("question_no"))
