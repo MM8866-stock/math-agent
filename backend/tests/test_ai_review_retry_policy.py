@@ -161,6 +161,35 @@ def test_review_snapshot_timeout_by_pipeline(pipeline, original, expected):
     ]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("pipeline", "original", "expected"), [
+    ("mineru-region-v1", 300, 600),
+    ("zjw-question-llm-v1", 120, 120),
+])
+async def test_explicit_recovery_timeout_is_scoped_to_pdf(monkeypatch, pipeline, original, expected):
+    from app.services.imports import recognition
+    from app.services.imports.ai_review_recovery import _freeze_recovery_binding
+
+    policy = SimpleNamespace(version=3, parameters={**parameter_defaults(REVIEW_PURPOSE), "timeout_seconds": original})
+
+    async def freeze(db, purpose, *, images, review_pipeline):
+        assert purpose == REVIEW_PURPOSE and images and review_pipeline == pipeline
+        snapshot, reason = recognition._build_binding_snapshot(
+            SimpleNamespace(id="b1df15a2-2186-43f8-b8d8-d058cc680fa7", config_version=1, model_name="model", parameters={}),
+            SimpleNamespace(id="b1df15a2-2186-43f8-b8d8-d058cc680fa8", version=1), {"supports_images": True, "max_output_tokens": 8192},
+            policy, purpose=purpose, role=purpose, review_pipeline=review_pipeline,
+        )
+        assert reason is None
+        return snapshot
+
+    monkeypatch.setattr(recognition, "_freeze_binding", freeze)
+    result = await _freeze_recovery_binding(None, pipeline)
+    params = result["request_parameters"]
+    assert params["timeout_seconds"] == expected
+    assert params["max_attempts"] == 5 and params["retry_delay_seconds"] == 10
+    assert policy.parameters["timeout_seconds"] == original
+
+
 def test_secondary_question_review_timeout_does_not_change_metadata_or_first_review():
     row = SimpleNamespace(purpose=SECONDARY_REVIEW_PURPOSE, parameters={"thinking_level": "max"})
     secondary = _effective_parameters(SECONDARY_REVIEW_PURPOSE, row)

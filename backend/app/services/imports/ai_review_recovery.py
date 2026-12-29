@@ -373,6 +373,20 @@ def stop_review_only(db, job_id, operation_id: str, *, reason: str, invalid_only
     db.commit()
 
 
+async def _freeze_recovery_binding(db, review_pipeline: str) -> dict:
+    """显式重审时只扩展 PDF 初审总时限，保留流式空闲保护和原任务快照。"""
+    from app.services.imports.ai_review_config import REVIEW_PURPOSE, _validate_binding
+    from app.services.imports.recognition import PIPELINE_MINERU_REGION, _freeze_binding
+
+    binding = await _freeze_binding(db, REVIEW_PURPOSE, images=True, review_pipeline=review_pipeline)
+    _validate_binding(binding)
+    if review_pipeline == PIPELINE_MINERU_REGION:
+        # 长图文响应在 300 秒仍可能持续输出。新操作在计算指纹前冻结完整响应预算。
+        params = binding["request_parameters"]
+        params["timeout_seconds"] = max(params["timeout_seconds"], 600)
+    return binding
+
+
 async def recover_with_current_model(db, *, job_id, operation_id: uuid.UUID, identity):
     """按需刷新当前生效的初审/二审模型，不改写原始冻结输入。"""
     from app.clients.split_constants import SECONDARY_REVIEW_PURPOSE
@@ -417,8 +431,7 @@ async def recover_with_current_model(db, *, job_id, operation_id: uuid.UUID, ide
         if _mapping(_mapping(row.split_evidence).get("ai_review")).get("status") == "needs_review"
     ]
     review_pipeline = pipeline_version(job.stage_inputs)
-    binding = await _freeze_binding(db, REVIEW_PURPOSE, images=True, review_pipeline=review_pipeline)
-    _validate_binding(binding)
+    binding = await _freeze_recovery_binding(db, review_pipeline)
     now = datetime.now(timezone.utc).isoformat()
     item = _current_manifest_item(job, items)
     marker = {
@@ -509,13 +522,9 @@ async def retry_ai_review(db, *, job_id, operation_id: uuid.UUID, identity):
         candidates = await db.run_sync(lambda sync: _eligible_candidates(sync, job, lock=True))
         if not candidates:
             raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "No untouched technical AI review failures are retryable")
-        from app.services.imports.ai_review_config import REVIEW_PURPOSE, _validate_binding
-        from app.services.imports.recognition import _freeze_binding, pipeline_version
+        from app.services.imports.recognition import pipeline_version
 
-        binding = await _freeze_binding(
-            db, REVIEW_PURPOSE, images=True, review_pipeline=pipeline_version(job.stage_inputs),
-        )
-        _validate_binding(binding)
+        binding = await _freeze_recovery_binding(db, pipeline_version(job.stage_inputs))
         now = datetime.now(timezone.utc).isoformat()
         item = _current_manifest_item(job, items)
         marker = {
@@ -638,8 +647,7 @@ async def retry_candidate_ai_review(db, *, candidate_id: uuid.UUID, operation_id
             raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Candidate has no untouched technical AI review failure")
 
         review_pipeline = pipeline_version(job.stage_inputs)
-        binding = await _freeze_binding(db, REVIEW_PURPOSE, images=True, review_pipeline=review_pipeline)
-        _validate_binding(binding)
+        binding = await _freeze_recovery_binding(db, review_pipeline)
         now = datetime.now(timezone.utc).isoformat()
         item = _current_manifest_item(job, items)
         marker: dict[str, object] = {
