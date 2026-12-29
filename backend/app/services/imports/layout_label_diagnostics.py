@@ -32,6 +32,9 @@ def owner_role_issues(payload: object, blocks: list[dict]) -> list[dict]:
             if not isinstance(groups, dict):
                 continue
             for role, ids in groups.items():
+                # 空的排除角色占位不声明归属，实际块仍须逐一核验。
+                if role in EXCLUDED_ONLY_ROLES and ids == []:
+                    continue
                 if role in EXCLUDED_ONLY_ROLES:
                     code = "EXCLUDED_ROLE_IN_OWNER"
                 elif collection == "shared_materials" and role in _SAFE_ROLES and role not in SHARED_MATERIAL_ROLES:

@@ -322,6 +322,29 @@ def test_source_complete_prompt_requires_text_for_nonempty_source():
         layout._label_instruction("question-block-labels-v5", CONTRACT)
 
 
+def test_json_object_layout_call_declares_json_protocol_to_gateway(monkeypatch):
+    calls = []
+
+    class Gateway:
+        async def chat(self, **kwargs):
+            calls.append(kwargs)
+            return {"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setattr(layout, "get_model_http_gateway", lambda: Gateway())
+    model = SimpleNamespace(
+        api_url="https://example.invalid/v1", api_key="k", model_name="m",
+        temperature=0.0, top_p=1.0, max_output_tokens=4096, response_format="json_object",
+        api_path="/chat/completions", timeout_seconds=30, api_style="responses",
+        custom_headers={}, provider_id=None, binding_id=None, revision_id=None,
+    )
+
+    asyncio.run(layout._chat(model, "请按定位协议输出结果。", "输入块"))
+
+    system_prompt = calls[0]["messages"][0]["content"]
+    assert "请按定位协议输出结果。" in system_prompt
+    assert "json" in system_prompt.lower()
+
+
 def test_note_mislabel_is_corrected_before_labels_are_published(monkeypatch):
     input_blocks = leaves()
     note = "【标注】【知识点】条件概率"

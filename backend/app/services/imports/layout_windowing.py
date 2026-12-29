@@ -601,59 +601,44 @@ def validate_window_payload_v6(
                 else:
                     text_ids.add(bid)
 
+        def binding_issue(code: str, ids: list, message: str) -> str:
+            trusted = [bid for bid in ids if isinstance(bid, str) and bid in expected_ids]
+            issues.append({"code": code, "path": owner_path, "count": len(ids), "block_ids": trusted[:8]})
+            return message
+
         seen_g: set[str] = set()
         for gb in graphic_bindings:
             if not isinstance(gb, dict) or set(gb) - {"block_id", "field", "option_label"}:
                 return "图片绑定包含非法字段"
             bid = gb.get("block_id")
-            if not isinstance(bid, str) or bid not in graphic_ids or bid in seen_g:
-                return "图片绑定未知、重复、越题或指向非图片块"
+            if not isinstance(bid, str) or bid not in graphic_ids:
+                return binding_issue("GRAPHIC_BINDING_WRONG_OWNER_OR_KIND", [bid], "图片绑定未知、越题或指向非图片块")
+            if bid in seen_g:
+                return binding_issue("GRAPHIC_BINDING_DUPLICATE", [bid], "同一图片被重复绑定")
             err = graphic_binding_error(gb, field_key="field")
             if err:
-                return err
+                return binding_issue("GRAPHIC_BINDING_FIELD_INVALID", [bid], err)
             if owner_type == "shared_material" and gb["field"] not in {"stem", "unknown"}:
                 return "共享材料图片只能属于题干或未知字段"
             seen_g.add(bid)
         if seen_g != graphic_ids:
-            return "图片绑定未精确覆盖所属图片块"
+            return binding_issue("GRAPHIC_BINDING_MISSING", sorted(graphic_ids - seen_g), "图片绑定未精确覆盖所属图片块")
 
         seen_t: set[str] = set()
         for tb in text_bindings:
             if not isinstance(tb, dict) or not isinstance(tb.get("block_id"), str):
                 return "文字绑定包含非法字段"
             bid = tb["block_id"]
-            if bid not in text_ids or bid in seen_t:
-                issues.append(
-                    {
-                        "code": "TEXT_BINDING_MISSING",
-                        "block_id": bid,
-                        "examples": [{"block_id": bid, "path": f"{owner_path}.text_bindings"}],
-                        "count": 1,
-                    }
-                )
-                return "文字绑定未知、重复、越题或指向图片块"
+            if bid not in text_ids:
+                return binding_issue("TEXT_BINDING_WRONG_OWNER_OR_KIND", [bid], "文字绑定未知、越题或指向图片块")
+            if bid in seen_t:
+                return binding_issue("TEXT_BINDING_DUPLICATE", [bid], "同一文字块被重复绑定")
             raw_text = binding_text(expected_blocks[bid])
             ok, segments, expand_err = expand_text_binding(raw_text, tb)
             if not ok:
-                issues.append(
-                    {
-                        "code": "TEXT_SOURCE_COVERAGE_INVALID",
-                        "block_id": bid,
-                        "examples": [{"block_id": bid, "path": f"{owner_path}.text_bindings"}],
-                        "count": 1,
-                    }
-                )
                 return expand_err
             if segments is None:
                 if raw_text.strip():
-                    issues.append(
-                        {
-                            "code": "NONEMPTY_SOURCE_NULL",
-                            "block_id": bid,
-                            "examples": [{"block_id": bid, "path": f"{owner_path}.text_bindings"}],
-                            "count": 1,
-                        }
-                    )
                     return "非空文字来源必须提供非空片段，语义不明请用 unknown 保留原文"
             else:
                 if not raw_text.strip():
@@ -663,28 +648,11 @@ def validate_window_payload_v6(
                         raw_text, segments, require_notes_headings=require_notes_headings and owner_type == "question",
                     )
                 except ValueError as exc:
-                    issues.append(
-                        {
-                            "code": "TEXT_SOURCE_COVERAGE_INVALID",
-                            "block_id": bid,
-                            "examples": [{"block_id": bid, "path": f"{owner_path}.text_bindings"}],
-                            "count": 1,
-                        }
-                    )
                     return str(exc)
                 if owner_type == "shared_material" and any(s["field"] not in {"stem", "unknown"} for s in segments):
                     return "共享材料文字只能属于题干或未知字段"
             seen_t.add(bid)
-        missing_t = sorted(text_ids - seen_t)
-        if missing_t:
-            issues.append(
-                {
-                    "code": "TEXT_BINDING_MISSING",
-                    "block_ids": missing_t,
-                    "examples": [{"block_id": bid, "path": f"{owner_path}.text_bindings"} for bid in missing_t[:4]],
-                    "count": len(missing_t),
-                }
-            )
+        if text_ids != seen_t:
             return "文字绑定未精确覆盖所属文字块"
         return None
 
@@ -727,8 +695,15 @@ def validate_window_payload_v6(
         start_count = 0
         for role, ids in groups.items():
             if not isinstance(role, str) or role not in LABEL_ROLES or not isinstance(ids, list):
-                return fail("题目块角色或编号数组无效", code="QUESTION_BLOCK_ROLE_INVALID")
-            if role in {"page_furniture", "material"}:
+                code = "QUESTION_BLOCK_ROLE_INVALID"
+                trusted = [bid for bid in ids if isinstance(bid, str) and bid in expected_ids] if isinstance(ids, list) else []
+                return fail(
+                    "题目块角色或编号数组无效", code=code,
+                    extra_issues=[{"code": code, "path": f"{q_path}.blocks", "block_ids": trusted[:8]}],
+                )
+            # 模型有时会按角色模板带回空的 structure/page_furniture 键。
+            # 空键没有归属语义，可以安全忽略。只有实际携带 block_id 时才属于违规归属。
+            if role == "material" or (role in {"page_furniture", "structure"} and ids):
                 return fail("题目块不能标成页眉或共享材料")
             for bid in ids:
                 ok_claim, claim_issues = claim_block(bid, f"{q_path}.blocks.{role}")
@@ -752,7 +727,16 @@ def validate_window_payload_v6(
                 )
         else:
             if start_count != 1:
-                return fail(f"本窗新建题目 {qkey} 必须且只能有一个 question_start", code="NEW_QUESTION_REQUIRES_ONE_START")
+                # 所有分组已通过 claim_block。缺起点时仅提供该题的受信块，续题归属仍由模型判断。
+                code = "NEW_QUESTION_REQUIRES_ONE_START"
+                examples = groups.get("question_start") or [bid for ids in groups.values() for bid in ids]
+                return fail(
+                    f"本窗新建题目[{q_idx}]必须且只能有一个 question_start", code=code,
+                    extra_issues=[{
+                        "code": code, "path": f"{q_path}.blocks.question_start",
+                        "count": start_count, "block_ids": examples[:8],
+                    }],
+                )
 
         binding_err = validate_owner_bindings(
             owner_type="question",
@@ -762,7 +746,7 @@ def validate_window_payload_v6(
             text_bindings=q.get("text_bindings"),
         )
         if binding_err:
-            return fail(binding_err, code="OWNER_BINDINGS_INCOMPLETE_OR_INVALID")
+            return fail(binding_err, code="OWNER_BINDINGS_INCOMPLETE_OR_INVALID", extra_issues=issues)
         _ekind, _eprobs, english_err = validate_english_layout_owner(
             q,
             require_kind=(subject == ENGLISH_SUBJECT),
@@ -815,7 +799,7 @@ def validate_window_payload_v6(
             text_bindings=mat.get("text_bindings"),
         )
         if binding_err:
-            return fail(binding_err, code="OWNER_BINDINGS_INCOMPLETE_OR_INVALID")
+            return fail(binding_err, code="OWNER_BINDINGS_INCOMPLETE_OR_INVALID", extra_issues=issues)
 
     for coll_name, require_reason in (("excluded", True), ("unresolved", False)):
         raw_list = payload.get(coll_name) or []

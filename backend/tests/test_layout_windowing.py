@@ -376,7 +376,121 @@ def test_validate_window_rejects_duplicate_prior_start_cross_window_block_and_mi
     assert len(parsed_req["prior_context"]["prior_questions"]) == 20
 
 
-# --- 4. _locate_mineru 窗口化端到端流程（按窗渲染、单窗重试、单窗局部修补） ----
+def test_window_accepts_empty_excluded_role_placeholders_but_rejects_nonempty_roles():
+    blocks = [_block(1, 0, "1. 求函数值")]
+    payload = {
+        "schema_version": LABEL_SCHEMA_VERSION_V6,
+        "questions": [{
+            "question_key": "q0001",
+            "question_no": "1",
+            "section_key": None,
+            "shared_material_keys": [],
+            "blocks": {
+                "question_start": ["p1b0000"],
+                "structure": [],
+                "page_furniture": [],
+            },
+            "graphic_bindings": [],
+            "text_bindings": [{"block_id": "p1b0000", "field": "stem"}],
+        }],
+        "shared_materials": [],
+        "excluded": [],
+        "unresolved": [],
+    }
+    ok, message, _ = validate_window_payload_v6(
+        payload, blocks, prior_question_keys=set(), prior_material_keys=set(), is_final_window=True,
+        label_contract_version=LABEL_CONTRACT_SOURCE_COMPLETE,
+    )
+    assert ok, message
+
+    payload["questions"][0]["blocks"]["structure"] = ["p1b0000"]
+    ok, message, diagnostic = validate_window_payload_v6(
+        payload, blocks, prior_question_keys=set(), prior_material_keys=set(), is_final_window=True,
+        label_contract_version=LABEL_CONTRACT_SOURCE_COMPLETE,
+    )
+    assert not ok and message.startswith("EXCLUDED_ROLE_IN_OWNER：")
+    assert diagnostic["code"] == "EXCLUDED_ROLE_IN_OWNER"
+
+
+def test_window_binding_feedback_keeps_only_trusted_ids_and_does_not_guess_ownership():
+    blocks = [_block(1, 0, "1. 求值"), _block(1, 1, "图", kind="figure")]
+    owner = {
+        "question_key": "q1", "question_no": "1", "section_key": None, "shared_material_keys": [],
+        "blocks": {"question_start": ["p1b0000"], "figure": ["p1b0001"]},
+        "text_bindings": [{"block_id": "p1b0000", "field": "stem"}], "graphic_bindings": [],
+    }
+    payload = {"schema_version": LABEL_SCHEMA_VERSION_V6, "questions": [owner],
+               "shared_materials": [], "excluded": [], "unresolved": []}
+
+    def rejected(code):
+        before = json.dumps(payload)
+        ok, _, diag = validate_window_payload_v6(
+            payload, blocks, prior_question_keys=set(), prior_material_keys=set(),
+            is_final_window=True, label_contract_version=LABEL_CONTRACT_SOURCE_COMPLETE,
+        )
+        assert not ok and json.dumps(payload) == before
+        assert "fabricated" not in json.dumps(diag)
+        return next(issue for issue in diag["issues"] if issue["code"] == code)
+
+    assert rejected("GRAPHIC_BINDING_MISSING")["block_ids"] == ["p1b0001"]
+    graphic = {"block_id": "p1b0001", "field": "stem"}
+    owner["graphic_bindings"] = [graphic, {**graphic, "field": "solution"}]
+    assert rejected("GRAPHIC_BINDING_DUPLICATE")["block_ids"] == ["p1b0001"]
+    owner["graphic_bindings"] = [{**graphic, "block_id": "fabricated"}]
+    assert rejected("GRAPHIC_BINDING_WRONG_OWNER_OR_KIND")["block_ids"] == []
+    owner["graphic_bindings"] = [graphic]
+    owner["text_bindings"].append({"block_id": "fabricated", "field": "stem"})
+    rejected("TEXT_BINDING_WRONG_OWNER_OR_KIND")
+    owner["text_bindings"].pop()
+    owner["blocks"]["structure"] = ["p1b0001", "fabricated"]
+    rejected("EXCLUDED_ROLE_IN_OWNER")
+    del owner["blocks"]["structure"]
+    owner["text_bindings"][0]["segments"] = []
+    rejected("TEXT_SOURCE_COVERAGE_INVALID")
+
+
+def test_window_start_and_role_feedback_uses_fixed_paths_and_only_verified_blocks():
+    blocks = [_block(1, i, str(i)) for i in range(10)]
+    ids = [b["id"] for b in blocks]
+    owner = {
+        "question_key": "invented_key", "blocks": {"question_body": ids}, "graphic_bindings": [],
+        "text_bindings": [{"block_id": bid, "field": "stem"} for bid in ids],
+    }
+    payload = {"schema_version": LABEL_SCHEMA_VERSION_V6, "questions": [owner],
+               "shared_materials": [], "excluded": [], "unresolved": []}
+
+    def rejected(code):
+        before = json.dumps(payload)
+        ok, message, diag = validate_window_payload_v6(
+            payload, blocks, prior_question_keys={"prior"}, prior_material_keys=set(),
+            is_final_window=True, label_contract_version=LABEL_CONTRACT_SOURCE_COMPLETE,
+        )
+        assert not ok and json.dumps(payload) == before
+        assert "invented" not in json.dumps([message, diag])
+        assert diag["code"] == code
+        assert layout._build_targeted_patch_plan(payload, blocks, diag) is None
+        return next(issue for issue in diag["issues"] if issue["code"] == code)
+
+    code = "NEW_QUESTION_REQUIRES_ONE_START"
+    assert rejected(code) == {"code": code, "path": "$.questions[0].blocks.question_start",
+                              "count": 0, "block_ids": ids[:8]}
+    owner["blocks"] = {"question_start": ids[:2], "question_body": ids[2:]}
+    assert rejected(code) == {"code": code, "path": "$.questions[0].blocks.question_start",
+                              "count": 2, "block_ids": ids[:2]}
+    owner["blocks"] = {"invented_role": [ids[0], "invented_block", {}]}
+    assert rejected("QUESTION_BLOCK_ROLE_INVALID")["block_ids"] == ids[:1]
+    owner["blocks"] = {"question_body": "invented_block"}
+    assert rejected("QUESTION_BLOCK_ROLE_INVALID")["path"] == "$.questions[0].blocks"
+    assert code in layout._window_instruction(LABEL_CONTRACT_SOURCE_COMPLETE)
+    assert code not in layout._window_instruction("source-complete-v1")
+
+
+def test_current_window_and_targeted_repair_explain_binding_shapes_only_for_v3():
+    assert "GRAPHIC_BINDING_MISSING" in layout._window_instruction(LABEL_CONTRACT_SOURCE_COMPLETE)
+    assert "GRAPHIC_BINDING_MISSING" not in layout._window_instruction("source-complete-v1")
+    prompt = layout._patch_instruction('{"text_targets":["p1b0000"]}')
+    assert "text_targets" in prompt and "source_text" in prompt and "segments" in prompt
+    assert "text_targets" not in layout._patch_instruction('{}')
 
 
 def test_locate_mineru_windowed_retries_and_patches_single_window_without_rerunning_prior(monkeypatch):
