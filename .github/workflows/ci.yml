@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # 第一阶段：零容器、零第三方依赖的秒级预检与多轨路由规划。
+  # 预检与路由规划使用标准库，离线探针另需后端虚拟环境。
   plan:
     runs-on: ubuntu-24.04
     outputs:
@@ -79,6 +79,11 @@ jobs:
             -v
       - name: Check documentation guidelines
         run: python -S scripts/check_docs.py
+      - name: Prepare backend interpreter for isolated Python probes
+        if: steps.tier.outputs.run_offline_e2e == 'true'
+        run: |
+          python -m venv backend/.venv
+          backend/.venv/bin/python -m pip install -r backend/requirements-dev.txt
       - name: Test HTTP contract harness and isolated Python probes
         if: steps.tier.outputs.run_offline_e2e == 'true'
         env:
