@@ -370,8 +370,19 @@ def test_load_frozen_model_follows_active_binding_for_hot_swap(monkeypatch):
     assert loaded.revision_id == revision_id
     assert loaded.thinking_level is None
 
+    # 旧任务的绑定已删除，定位应与实际调用使用同一份新版本能力。
+    layout_snapshot = {**old_snapshot, "requested_purpose": "question_layout"}
+    assert recognition.frozen_binding_images_ok(FakeDb(), layout_snapshot) == (True, None)
+    assert recognition.frozen_binding_images_ok(FakeDb(), old_snapshot)[0] is False
+    revision.model_configs[0]["supports_images"] = False
+    assert recognition.frozen_binding_images_ok(FakeDb(), layout_snapshot) == (False, "当前启用的模型未开启图片能力")
+    with pytest.raises(BusinessError, match="图片能力"):
+        recognition.load_frozen_model(FakeDb(), layout_snapshot, purpose="question_layout", images=True)
+    revision.model_configs[0]["supports_images"] = True
+
     # 停用用途时仍按 MODEL_NOT_CONFIGURED 拦截
     active_binding.is_enabled = False
+    assert recognition.frozen_binding_images_ok(FakeDb(), layout_snapshot)[0] is False
     with pytest.raises(BusinessError) as disabled_exc:
         recognition.load_frozen_model(FakeDb(), old_snapshot, purpose="question_extract_vision", images=True)
     assert disabled_exc.value.code == ErrorCode.MODEL_NOT_CONFIGURED
@@ -379,6 +390,7 @@ def test_load_frozen_model_follows_active_binding_for_hot_swap(monkeypatch):
     # 凭证吊销时仍按 MODEL_NOT_CONFIGURED 拦截
     active_binding.is_enabled = True
     revision.revoked_at = "2026-12-15T16:00:00+00:00"
+    assert recognition.frozen_binding_images_ok(FakeDb(), layout_snapshot)[0] is False
     with pytest.raises(BusinessError) as revoked_exc:
         recognition.load_frozen_model(FakeDb(), old_snapshot, purpose="question_extract_vision", images=True)
     assert revoked_exc.value.code == ErrorCode.MODEL_NOT_CONFIGURED

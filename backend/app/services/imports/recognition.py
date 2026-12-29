@@ -565,16 +565,8 @@ def _require_mineru_region(*, require_token: bool = True) -> None:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "整卷 MinerU 服务尚未配置")
 
 
-def load_frozen_model(
-    db,
-    snapshot: object,
-    *,
-    purpose: str,
-    images: bool,
-    review_pipeline: str | None = None,
-) -> SplitModelCall:
-    """按用途实时读取当前启用的模型绑定与凭证，支持排队与运行中任务热切换模型。"""
-
+def _active_model_source(db, snapshot: object, purpose: str) -> tuple[ModelBinding, ModelProvider, ModelProviderRevision]:
+    """图片路由和实际调用按同一用途解析当前绑定及服务商版本。"""
     if not isinstance(snapshot, dict):
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "区域识别模型快照无效")
     role = frozen_model_role(snapshot, purpose)
@@ -597,6 +589,21 @@ def load_frozen_model(
     )
     if revision is None or revision.revoked_at is not None or not revision.api_key_ciphertext or not revision.api_base_url:
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "当前启用的模型凭证不可用")
+    return active, provider, revision
+
+
+def load_frozen_model(
+    db,
+    snapshot: object,
+    *,
+    purpose: str,
+    images: bool,
+    review_pipeline: str | None = None,
+) -> SplitModelCall:
+    """按用途实时读取当前启用的模型绑定与凭证，支持排队与运行中任务热切换模型。"""
+
+    active, provider, revision = _active_model_source(db, snapshot, purpose)
+    role = active.purpose
     capabilities = revision_capabilities(revision, active.model_name)
     if images and capabilities.get("supports_images") is not True:
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "当前启用的模型未开启图片能力")
@@ -671,38 +678,15 @@ async def binding_images_ok(db: AsyncSession, binding) -> bool:
     return (await current_capabilities(db, binding)).get("supports_images") is True
 
 
-def binding_images_ok_sync(session, binding, provider_version=None) -> bool:
-    provider = session.get(ModelProvider, binding.provider_id)
-    if provider is None:
-        return False
-    revision = session.scalar(select(ModelProviderRevision).where(
-        ModelProviderRevision.provider_id == binding.provider_id,
-        ModelProviderRevision.provider_version == (provider_version or provider.version)))
-    return revision_capabilities(revision, binding.model_name).get("supports_images") is True
-
-
 def frozen_binding_images_ok(session, snapshot: object) -> tuple[bool, str | None]:
-    """冻结绑定能否接收图片；定位与识别共用同一套能力来源，避免两处判定不一致。
-
-    返回 (是否可用, 不可用原因)。原因会写进定位阶段的状态，界面据此说明为什么要
-    改用文本路径。
-    """
-
-    if not isinstance(snapshot, dict):
-        return False, "任务缺少模型快照"
+    """沿用快照用途，按实际调用的当前配置判断定位能否携带图片。"""
     try:
-        role = frozen_model_role(snapshot, LAYOUT_PURPOSE)
-        binding_id = uuid.UUID(str(snapshot["binding_id"]))
+        active, _, revision = _active_model_source(session, snapshot, LAYOUT_PURPOSE)
     except BusinessError as exc:
         return False, exc.message
-    except (KeyError, TypeError, ValueError):
-        return False, "任务缺少模型快照"
-    binding = session.get(ModelBinding, binding_id)
-    if binding is None or binding.purpose != role:
-        return False, "冻结的模型配置已被替换或停用"
-    if binding_images_ok_sync(session, binding, snapshot.get("provider_version")):
+    if revision_capabilities(revision, active.model_name).get("supports_images") is True:
         return True, None
-    return False, "绑定参数与模型发现记录都没有标记该模型支持图片"
+    return False, "当前启用的模型未开启图片能力"
 
 
 async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | None = None) -> dict[str, object]:

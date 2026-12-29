@@ -328,8 +328,8 @@ def test_frozen_binding_reason_requires_image_support_for_vision(sessions, tmp_p
         assert reason is not None and "图片能力" in reason
 
 
-def test_image_capability_gate_reads_the_discovery_record(sessions):
-    """绑定参数没写图片能力时按发现记录判定：定位和识别不能对同一个绑定给出相反答案。"""
+def test_image_capability_gate_uses_current_revision_after_binding_replacement(sessions):
+    """历史绑定已删除时，定位仍按启用版本判图，不受可变发现记录干扰。"""
 
     from app.services.imports.recognition import frozen_binding_images_ok
 
@@ -365,6 +365,13 @@ def test_image_capability_gate_reads_the_discovery_record(sessions):
             display_name="gate/vision-model",
             supports_images=True,
         )
+        current = session.scalar(select(ModelBinding).where(
+            ModelBinding.purpose == "question_extract_vision",
+            ModelBinding.status == ModelBindingStatus.active,
+        ))
+        if current is not None:
+            current.status = ModelBindingStatus.draft
+            session.flush()
         binding = ModelBinding(
             purpose="question_extract_vision",
             provider_revision_id=revision.id,
@@ -372,7 +379,7 @@ def test_image_capability_gate_reads_the_discovery_record(sessions):
             model_name="gate/vision-model",
             parameters={"timeout_seconds": 30},
             config_version=uuid.uuid4().int % 900_000 + 1000,
-            status=ModelBindingStatus.draft,
+            status=ModelBindingStatus.active,
             is_enabled=True,
             created_by=USER_ID,
             updated_by=USER_ID,
@@ -380,8 +387,8 @@ def test_image_capability_gate_reads_the_discovery_record(sessions):
         session.add_all([record, binding])
         session.flush()
         snapshot = {
-            "binding_id": str(binding.id),
-            "config_version": binding.config_version,
+            "binding_id": str(uuid.uuid4()),
+            "config_version": binding.config_version - 1,
             "purpose": "question_extract_vision",
             "requested_purpose": "question_layout",
             "provider_version": provider.version,
@@ -394,7 +401,17 @@ def test_image_capability_gate_reads_the_discovery_record(sessions):
         record.supports_images = False
         session.flush()
         allowed, reason = frozen_binding_images_ok(session, snapshot)
-        assert allowed is True and reason is None  # Mutable discovery cannot change the frozen revision.
+        assert allowed is True and reason is None
+
+        provider.version = 2
+        session.add(ModelProviderRevision(
+            provider_id=provider.id, provider_version=2, provider_type=provider.provider_type,
+            api_base_url=provider.api_base_url, api_key_ciphertext=provider.api_key_ciphertext,
+            api_key_mask=provider.api_key_mask, created_by=USER_ID,
+            model_configs=[{"id": binding.model_name, "supports_images": False}],
+        ))
+        session.flush()
+        assert frozen_binding_images_ok(session, snapshot) == (False, "当前启用的模型未开启图片能力")
 
 
 def test_candidate_readiness_follows_the_pipeline_version():
