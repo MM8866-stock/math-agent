@@ -592,6 +592,16 @@ def _active_model_source(db, snapshot: object, purpose: str) -> tuple[ModelBindi
     return active, provider, revision
 
 
+def _apply_review_parameters(parameters: dict, pipeline: str | None) -> None:
+    """PDF 图文初审给首包等待和完整输出共用 5 分钟，其他来源沿用原预算。"""
+    if pipeline == PIPELINE_MINERU_REGION:
+        parameters["timeout_seconds"] = max(parameters["timeout_seconds"], 300)
+    key = "zjw_thinking_level" if pipeline == PIPELINE_ZJW_QUESTION else "pdf_thinking_level"
+    parameters["thinking_level"] = parameters[key]
+    for field in REVIEW_THINKING_FIELDS:
+        parameters.pop(field, None)
+
+
 def load_frozen_model(
     db,
     snapshot: object,
@@ -618,10 +628,7 @@ def load_frozen_model(
         effective_pipeline = review_pipeline or (
             PIPELINE_MINERU_REGION if snapshot.get("pdf_dynamic_thinking") else PIPELINE_ZJW_QUESTION
         )
-        zjw = effective_pipeline == PIPELINE_ZJW_QUESTION
-        parameters["thinking_level"] = parameters["zjw_thinking_level" if zjw else "pdf_thinking_level"]
-        for field in REVIEW_THINKING_FIELDS:
-            parameters.pop(field, None)
+        _apply_review_parameters(parameters, effective_pipeline)
     runtime_caps = runtime_capabilities_sync(db, provider.id, active.model_name)
     supported_levels = runtime_caps.get("thinking_levels")
     level = parameters.get("thinking_level")
@@ -857,11 +864,9 @@ def _build_binding_snapshot(
     parameters.pop("import_secondary_review_enabled", None)
     if purpose == REVIEW_PURPOSE:
         zjw = review_pipeline == PIPELINE_ZJW_QUESTION
-        level = parameters["zjw_thinking_level" if zjw else "pdf_thinking_level"]
+        _apply_review_parameters(parameters, review_pipeline)
+        level = parameters["thinking_level"]
         unsupported_reason = f"审核模型不支持 {'组卷网' if zjw else 'PDF'} 审核思考强度 {level}，请调整对应流程设置"
-        parameters["thinking_level"] = level
-        for field in REVIEW_THINKING_FIELDS:
-            del parameters[field]
     else:
         level = parameters.get("thinking_level")
         unsupported_reason = f"{_PURPOSE_LABELS.get(purpose, '所选')}模型不支持思考强度 {level}，请调整对应流程设置"

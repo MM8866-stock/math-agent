@@ -137,6 +137,30 @@ def test_review_timeout_stays_editable_and_defaults_to_one_twenty():
     assert changed["max_attempts"] == 5 and changed["retry_delay_seconds"] == 10
 
 
+@pytest.mark.parametrize(("pipeline", "original", "expected"), [
+    ("mineru-region-v1", 120, 300),
+    ("mineru-region-v1", 480, 480),
+    ("zjw-question-llm-v1", 120, 120),
+])
+def test_review_snapshot_timeout_by_pipeline(pipeline, original, expected):
+    from app.services.imports.recognition import _build_binding_snapshot
+
+    policy = SimpleNamespace(version=3, parameters={**parameter_defaults(REVIEW_PURPOSE), "timeout_seconds": original})
+    snapshot, reason = _build_binding_snapshot(
+        SimpleNamespace(id="binding", config_version=1, model_name="model", parameters={}),
+        SimpleNamespace(id="provider", version=1), {"supports_images": True, "max_output_tokens": 8192},
+        policy, purpose=REVIEW_PURPOSE, role=REVIEW_PURPOSE, review_pipeline=pipeline,
+    )
+    assert reason is None
+    params = snapshot["request_parameters"]
+    assert params["timeout_seconds"] == expected
+    assert params["max_attempts"] == 5 and params["retry_delay_seconds"] == 10
+    assert policy.parameters["timeout_seconds"] == original
+    assert params["thinking_level"] == policy.parameters[
+        "pdf_thinking_level" if pipeline == "mineru-region-v1" else "zjw_thinking_level"
+    ]
+
+
 def test_secondary_question_review_timeout_does_not_change_metadata_or_first_review():
     row = SimpleNamespace(purpose=SECONDARY_REVIEW_PURPOSE, parameters={"thinking_level": "max"})
     secondary = _effective_parameters(SECONDARY_REVIEW_PURPOSE, row)
