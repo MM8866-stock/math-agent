@@ -356,6 +356,7 @@ def build_window_request_text(
     max_chars: int,
     prior_context: dict | None = None,
     feedback: dict | None = None,
+    label_contract_version: str | None = None,
 ) -> str:
     """编码单个窗口的完整待标注块输入 + 可选只读前序索引 + 可选纠错反馈；绝不截断本窗块。"""
     columns = ["id", "page_no", "kind", "reading_order", "column", "rect", "binding_text"]
@@ -376,6 +377,24 @@ def build_window_request_text(
         "total": window.total,
         "page_numbers": list(window.page_numbers),
     }
+    # MinerU 将图表本体、图题和脚注拆成独立子块。仅提示输入类型，不替模型决定归题或字段。
+    binding_kinds = None
+    if label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE:
+        captions = [
+            b["id"] for b in window.blocks if b.get("kind") == "text" and b.get("source_type") in (
+                "chart_caption", "chart_footnote", "table_caption", "table_footnote", "image_caption", "image_footnote",
+            )
+        ]
+        if captions:
+            binding_kinds = {
+                "caption_and_footnote_text": captions,
+                "graphics": [b["id"] for b in window.blocks if b.get("kind") in {"figure", "table"}],
+                "rule": (
+                    "图表标题和脚注是独立文字块。归题时按内容放入文字角色并只写 text_bindings，"
+                    "不得列入 blocks.figure/table 或 graphic_bindings。图表本体只写图形绑定。"
+                    "同一 ID 不可同时写两类绑定。各块的归属须逐一判断，排除或未解决的块不绑定。"
+                ),
+            }
 
     context_variants: list[dict | None] = [prior_context]
     if prior_context is not None:
@@ -461,6 +480,10 @@ def build_window_request_text(
                     envelope["prior_context"] = ctx
                 if fb is not None:
                     envelope["label_correction"] = {"action": "correct_and_reemit_window", **fb}
+                if binding_kinds:
+                    enriched = json.dumps({**envelope, "binding_kinds": binding_kinds}, ensure_ascii=False, separators=(",", ":"))
+                    if len(enriched) <= max_chars:
+                        return enriched
                 encoded = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
                 if len(encoded) <= max_chars:
                     return encoded
@@ -623,6 +646,13 @@ def validate_window_payload_v6(
             seen_g.add(bid)
         if seen_g != graphic_ids:
             return binding_issue("GRAPHIC_BINDING_MISSING", sorted(graphic_ids - seen_g), "图片绑定未精确覆盖所属图片块")
+
+        if label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE:
+            conflicts = seen_g.intersection(
+                tb["block_id"] for tb in text_bindings if isinstance(tb, dict) and isinstance(tb.get("block_id"), str)
+            )
+            if conflicts:
+                return binding_issue("TEXT_AND_GRAPHIC_BINDING_CONFLICT", sorted(conflicts), "同块同时存在文字和图片绑定")
 
         seen_t: set[str] = set()
         for tb in text_bindings:

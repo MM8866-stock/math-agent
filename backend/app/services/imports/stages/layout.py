@@ -1529,6 +1529,7 @@ async def _request_window_labels(
         max_chars=min(max_chars, model.max_input_chars),
         prior_context=prior_context,
         feedback=feedback,
+        label_contract_version=label_contract_version,
     )
     content = (
         [{"type": "text", "text": text}, *_layout_content(pages, page_numbers=list(window.page_numbers))]
@@ -1619,7 +1620,9 @@ def _locate_mineru_windowed(
 
         checkpoint = None
         if contract == LABEL_CONTRACT_SOURCE_COMPLETE and db is not None and attempt.get("source_sha256"):
-            request = build_window_request_text(window, max_chars=max_chars, prior_context=prior_context)
+            request = build_window_request_text(
+                window, max_chars=max_chars, prior_context=prior_context, label_contract_version=contract,
+            )
             checkpoint = layout_window_checkpoint.fingerprint(
                 attempt, request, window_instruction, window_pages, prior_payload=accumulated_payload,
             )
@@ -1691,6 +1694,7 @@ def _locate_mineru_windowed(
                         max_chars=min(max_chars, model.max_input_chars),
                         prior_context=prior_context,
                         feedback=feedback,
+                        label_contract_version=contract,
                     )
                     observation.update({
                         "input_sha256": hashlib.sha256(request_text.encode()).hexdigest(),

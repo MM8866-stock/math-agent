@@ -17,6 +17,7 @@ from app.services.imports.layout_text_semantics import (
     LABEL_SCHEMA_VERSION_V6,
 )
 from app.services.imports.layout_windowing import (
+    LayoutWindow,
     build_prior_context,
     build_window_request_text,
     merge_window_payloads_v6,
@@ -411,6 +412,43 @@ def test_window_accepts_empty_excluded_role_placeholders_but_rejects_nonempty_ro
     )
     assert not ok and message.startswith("EXCLUDED_ROLE_IN_OWNER：")
     assert diagnostic["code"] == "EXCLUDED_ROLE_IN_OWNER"
+
+
+def test_window_distinguishes_caption_and_footnote_text_from_graphics_without_guessing_owner():
+    blocks = [
+        {**_block(1, 0, "统计图"), "source_type": "chart_caption"},
+        {**_block(1, 1, "", kind="figure"), "source_type": "chart_body"},
+        {**_block(1, 2, "注：单位为人"), "source_type": "table_footnote"},
+        {**_block(1, 3, "<table/>", kind="table"), "source_type": "table_body"},
+        _block(1, 4, "统计图"),
+    ]
+    window = LayoutWindow(0, 1, (1,), tuple(blocks), 0)
+    old = build_window_request_text(window, max_chars=5000)
+    current = build_window_request_text(window, max_chars=5000, label_contract_version=LABEL_CONTRACT_SOURCE_COMPLETE)
+    hints = json.loads(current)["binding_kinds"]
+    assert hints["caption_and_footnote_text"] == ["p1b0000", "p1b0002"]
+    assert hints["graphics"] == ["p1b0001", "p1b0003"]
+    assert "binding_kinds" not in json.loads(old)
+    assert json.loads(current)["blocks"] == json.loads(old)["blocks"]
+    assert build_window_request_text(
+        window, max_chars=len(old), label_contract_version=LABEL_CONTRACT_SOURCE_COMPLETE,
+    ) == old
+    owner = {
+        "question_key": "q1", "blocks": {"question_start": ["p1b0004"], "figure": ["p1b0000", "p1b0001"],
+                                       "table": ["p1b0002", "p1b0003"]},
+        "text_bindings": [{"block_id": b["id"], "field": "stem"} for b in blocks if b["kind"] == "text"],
+        "graphic_bindings": [{"block_id": b["id"], "field": "stem"} for b in blocks[:4]],
+    }
+    payload = {"schema_version": LABEL_SCHEMA_VERSION_V6, "questions": [owner],
+               "shared_materials": [], "excluded": [], "unresolved": []}
+    ok, _, diag = validate_window_payload_v6(
+        payload, blocks, prior_question_keys=set(), prior_material_keys=set(),
+        is_final_window=True, label_contract_version=LABEL_CONTRACT_SOURCE_COMPLETE,
+    )
+    assert not ok and diag["issues"] == [{
+        "code": "TEXT_AND_GRAPHIC_BINDING_CONFLICT", "path": "$.questions[0]",
+        "count": 2, "block_ids": ["p1b0000", "p1b0002"],
+    }]
 
 
 def test_window_binding_feedback_keeps_only_trusted_ids_and_does_not_guess_ownership():
