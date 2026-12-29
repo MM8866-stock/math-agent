@@ -47,8 +47,7 @@ export function ImportActions({
   if (job.crop_recovery?.available && job.crop_recovery.expected_source_sha256) {
     buttons.push({ action: 'recover-crop', label: '人工接管裁剪（不调用模型）' })
   }
-  const aiReviewStageFailed = job.stage_states?.ai_review?.status === 'failed'
-  if (terminal && !aiReviewStageFailed && job.status !== 'cancelled' && job.status !== 'result_deleted' && (job.ai_review_retryable_count ?? 0) > 0) {
+  if (terminal && job.status !== 'cancelled' && job.status !== 'result_deleted' && (job.ai_review_retryable_count ?? 0) > 0) {
     buttons.push({ action: 'retry-ai-review', label: '重新审核失败题' })
   }
   if (admin && terminal) {

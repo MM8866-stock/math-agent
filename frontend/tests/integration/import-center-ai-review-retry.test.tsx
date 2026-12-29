@@ -96,6 +96,8 @@ const confirmIn = (dialog: HTMLElement) => within(dialog).getByRole('button', { 
 
 describe('重新审核失败题的确认与提交', () => {
   it('确认框说明只重审技术失败并保留既有结论、次数与费用，提交带 UUID 的 operation_id', async () => {
+    listJob = detailJob = job({ status: 'failed', stage: 'embedding', ai_review_retryable_count: 2,
+      stage_states: { ai_review: { status: 'failed', finished_count: 1, question_count: 3 } } })
     server.use(http.post(`${BASE}/imports/:jobId/ai-review/retry`, async ({ request }) => {
       posted.push((await request.json()) as Record<string, unknown>)
       return HttpResponse.json(runningJob)
@@ -109,10 +111,10 @@ describe('重新审核失败题的确认与提交', () => {
     expect(dialog).toHaveTextContent('不重审正常通过题或语义疑问题')
     expect(dialog).toHaveTextContent('保留已有裁剪、主识别结果和人工结论')
     expect(dialog).toHaveTextContent('不重新调用 MinerU')
-    expect(dialog).toHaveTextContent('沿用本任务原审核模型')
+    expect(dialog).toHaveTextContent('本次可重审 2 题')
     expect(dialog).toHaveTextContent('最多尝试 5 次（含首次）')
     expect(dialog).toHaveTextContent('等待 10 秒')
-    expect(dialog).toHaveTextContent('单次调用超时沿用任务原设置')
+    expect(dialog).toHaveTextContent('初审使用当前启用的审核模型和超时设置')
     expect(dialog).toHaveTextContent('可能产生模型调用费用')
 
     await user.click(confirmIn(dialog))
@@ -124,7 +126,7 @@ describe('重新审核失败题的确认与提交', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('网络失败后重提与关闭确认再开都复用同一 operation_id，成功后新操作才换 UUID', async () => {
+  it('网络失败后重新打开确认框仍复用同一 operation_id，成功后新操作才换 UUID', async () => {
     let mode: 'fail' | 'ok' = 'fail'
     server.use(http.post(`${BASE}/imports/:jobId/ai-review/retry`, async ({ request }) => {
       posted.push((await request.json()) as Record<string, unknown>)
@@ -140,15 +142,19 @@ describe('重新审核失败题的确认与提交', () => {
     render(<ImportCenter />)
     await expandJob(user)
 
-    // 第一次失败：确认框保持打开，界面说明结果尚未确认。
+    // 失败时关闭弹窗，避免遮挡尚未确认操作结果的提示。
     let dialog = await openRetryConfirm(user)
     await user.click(confirmIn(dialog))
     expect(await screen.findByRole('alert')).toHaveTextContent('处理服务暂时不可用，尚未确认操作结果。')
     expect(screen.queryByText('技术失败题已提交重新审核，将自动刷新任务状态。')).not.toBeInTheDocument()
 
-    // 直接重提：同一操作标识。
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    dialog = await openRetryConfirm(user)
+    // 失败后重新确认，仍使用同一操作标识。
     await user.click(confirmIn(dialog))
     await waitFor(() => expect(posted).toHaveLength(2))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    dialog = await openRetryConfirm(user)
 
     // 关闭确认再开：仍是同一操作标识。
     await user.click(within(dialog).getByRole('button', { name: '返回' }))
@@ -156,6 +162,8 @@ describe('重新审核失败题的确认与提交', () => {
     dialog = await openRetryConfirm(user)
     await user.click(confirmIn(dialog))
     await waitFor(() => expect(posted).toHaveLength(3))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    dialog = await openRetryConfirm(user)
 
     expect(posted[1].operation_id).toBe(posted[0].operation_id)
     expect(posted[2].operation_id).toBe(posted[0].operation_id)
