@@ -1247,20 +1247,25 @@ def _excluded_block_ids(payload: dict) -> set[str] | None:
     return None
 
 
-def _build_targeted_patch_plan(payload: dict, leaves: list[dict], diagnostic: dict) -> dict | None:
-    """仅当整卷定位仅剩少量局部块错误且不涉及 excluded/不可编辑路径时生成块级修补计划，否则回退整卷重发。"""
-    if payload.get("schema_version") != LABEL_SCHEMA_VERSION_V6 or len(leaves) <= 5:
+def _build_targeted_patch_plan(
+    payload: dict, leaves: list[dict], diagnostic: dict, *, allow_start_conflict: bool = False,
+) -> dict | None:
+    """只对少量、可精确寻址且不涉及排除块的问题生成局部修补计划。"""
+    if payload.get("schema_version") != LABEL_SCHEMA_VERSION_V6:
         return None
     if diagnostic.get("code") == "PRIOR_QUESTION_IDENTITY_CONFLICT":
         return None
     issues = diagnostic.get("issues") or []
-    if not issues or any(issue.get("code") not in _PATCHABLE_ISSUE_CODES for issue in issues):
-        return None
-    affected_owners: set[tuple[str, int]] = set()
-    affected_blocks: set[str] = set()
     excluded_ids = _excluded_block_ids(payload)
     if excluded_ids is None:
         return None
+    if (allow_start_conflict and diagnostic.get("code") == layout_block_patch.START_CONFLICT_CODE
+            and len(issues) == 1 and issues[0].get("code") == layout_block_patch.START_CONFLICT_CODE):
+        return layout_block_patch.plan_start_conflict(payload, leaves, issues[0], excluded_ids)
+    if len(leaves) <= 5 or not issues or any(issue.get("code") not in _PATCHABLE_ISSUE_CODES for issue in issues):
+        return None
+    affected_owners: set[tuple[str, int]] = set()
+    affected_blocks: set[str] = set()
 
     def add_path(path: object) -> bool:
         if not isinstance(path, str) or not path:
@@ -1308,8 +1313,33 @@ def _build_targeted_patch_plan(payload: dict, leaves: list[dict], diagnostic: di
     }
 
 
+def _patch_diagnostic_signature(diagnostic: dict) -> str:
+    def location(entry: dict) -> tuple:
+        return (
+            entry.get("code") or "",
+            entry.get("path") or "",
+            tuple(sorted(set(entry.get("paths") or []))),
+            entry.get("block_id") or "",
+            tuple(sorted(set(entry.get("block_ids") or []))),
+        )
+
+    issues = {
+        (location(issue), tuple(sorted({location(item) for item in issue.get("examples") or []})))
+        for issue in diagnostic.get("issues") or []
+    }
+    return json.dumps((diagnostic.get("code"), sorted(issues)), ensure_ascii=False, separators=(",", ":"))
+
+
 def _targeted_patch_prompt(payload: dict, leaves: list[dict], plan: dict, *, contract: str | None = None) -> str | None:
     by_id = {b["id"]: b for b in leaves if b.get("label_input", True)}
+    if (contract == LABEL_CONTRACT_SOURCE_COMPLETE and len(plan["issues"]) == 1
+            and plan["issues"][0]["code"] == layout_block_patch.START_CONFLICT_CODE):
+        (coll, idx), = plan["owners"]
+        ids = plan["block_ids"]
+        return json.dumps({
+            "start_conflict": {"collection": coll, "index": idx, "block_ids": ids, "blocks": {"question_start": ids}},
+            "block_binding_texts": {bid: binding_text(by_id[bid]) for bid in ids},
+        }, ensure_ascii=False, separators=(",", ":"))
     targets = []
     block_texts: dict[str, str] = {}
     for coll, idx in plan["owners"]:
@@ -1359,6 +1389,8 @@ def _targeted_patch_prompt(payload: dict, leaves: list[dict], plan: dict, *, con
 
 def _patch_instruction(patch_text: str, *, subject: str | None = None) -> str:
     request = json.loads(patch_text)
+    if "start_conflict" in request:
+        return layout_block_patch.START_CONFLICT_INSTRUCTION
     if "block_conflicts" in request:
         return layout_block_patch.INSTRUCTION
     if "text_targets" in request:
@@ -1390,18 +1422,18 @@ async def _request_label_patch(model, patch_text: str, *, subject: str | None = 
 
 
 def _apply_label_patch(base_payload: dict, patch_response: object, allowed_owners: list[tuple[str, int]], *, patch_text: str) -> dict:
-    if conflicts := json.loads(patch_text).get("block_conflicts"):
-        try:
+    request = json.loads(patch_text)
+    try:
+        if "start_conflict" in request:
+            return layout_block_patch.apply_start_fixes(base_payload, request["start_conflict"], patch_response)
+        if conflicts := request.get("block_conflicts"):
             return layout_block_patch.apply_block_fixes(base_payload, conflicts, patch_response)
-        except ValueError as exc:
-            raise ImportStageError("REGION_LABELS_INVALID", str(exc), retryable=True) from exc
-    if not isinstance(patch_response, dict) or not isinstance(patch_response.get("patches"), list):
-        raise ImportStageError("REGION_LABELS_INVALID", "局部定位修补响应格式无效", retryable=True)
-    if "text_targets" in (request := json.loads(patch_text)):
-        try:
+        if not isinstance(patch_response, dict) or not isinstance(patch_response.get("patches"), list):
+            raise ValueError("局部定位修补响应格式无效")
+        if "text_targets" in request:
             return layout_block_patch.apply_text_fixes(base_payload, request["text_targets"], allowed_owners, patch_response["patches"])
-        except ValueError as exc:
-            raise ImportStageError("REGION_LABELS_INVALID", str(exc), retryable=True) from exc
+    except ValueError as exc:
+        raise ImportStageError("REGION_LABELS_INVALID", str(exc), retryable=True) from exc
     allowed = set(allowed_owners)
     merged = deepcopy(base_payload)
     applied = 0
@@ -1581,6 +1613,7 @@ def _locate_mineru_windowed(
         last_payload: dict | None = None
         patch_plan: dict | None = None
         last_patch_issue_count: int | None = None
+        patch_diagnostics: set[str] = set()
         last_error: Exception | None = None
         accepted_window_payload: dict | None = None
 
@@ -1651,6 +1684,7 @@ def _locate_mineru_windowed(
                     payload = _apply_label_patch(last_payload, patch_response, current_plan["owners"], patch_text=patch_text)
                     observation.setdefault("response_sha256", _label_hash(payload))
                 else:
+                    patch_diagnostics.clear()
                     model = load_frozen_model(db, snapshot, purpose=LAYOUT_PURPOSE, images=use_images)
                     request_text = build_window_request_text(
                         window,
@@ -1747,10 +1781,19 @@ def _locate_mineru_windowed(
                     diagnostic = stats.get("label_diagnostic") or {"code": _label_failure_code(exc), "issues": []}
                     feedback = correction_feedback(diagnostic)
                     if isinstance(payload, dict):
-                        next_plan = _build_targeted_patch_plan(payload, window_blocks_list, diagnostic)
+                        source_complete = contract == LABEL_CONTRACT_SOURCE_COMPLETE
+                        next_plan = _build_targeted_patch_plan(
+                            payload, window_blocks_list, diagnostic, allow_start_conflict=source_complete,
+                        )
                         if next_plan and prior_context:
                             next_plan["prior"] = {q["question_key"]: q["stem_preview"] for q in prior_context["prior_questions"]}
-                        if not used_patch:
+                        if source_complete:
+                            signature = _patch_diagnostic_signature(diagnostic) if next_plan is not None else None
+                            if signature is not None and signature not in patch_diagnostics:
+                                patch_diagnostics.add(signature)
+                                last_payload = payload
+                                patch_plan = next_plan
+                        elif not used_patch:
                             last_payload = payload
                             patch_plan = next_plan
                             last_patch_issue_count = next_plan["issue_count"] if next_plan is not None else None

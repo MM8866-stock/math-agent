@@ -7,6 +7,7 @@ import uuid
 from types import SimpleNamespace
 
 import httpx
+import pytest
 
 
 from app.services.imports.layout_config import mineru_layout_config
@@ -459,7 +460,7 @@ def test_window_start_and_role_feedback_uses_fixed_paths_and_only_verified_block
     payload = {"schema_version": LABEL_SCHEMA_VERSION_V6, "questions": [owner],
                "shared_materials": [], "excluded": [], "unresolved": []}
 
-    def rejected(code):
+    def rejected(code, *, patchable=False):
         before = json.dumps(payload)
         ok, message, diag = validate_window_payload_v6(
             payload, blocks, prior_question_keys={"prior"}, prior_material_keys=set(),
@@ -469,14 +470,21 @@ def test_window_start_and_role_feedback_uses_fixed_paths_and_only_verified_block
         assert "invented" not in json.dumps([message, diag])
         assert diag["code"] == code
         assert layout._build_targeted_patch_plan(payload, blocks, diag) is None
+        plan = layout._build_targeted_patch_plan(payload, blocks, diag, allow_start_conflict=True)
+        assert (plan is not None) == patchable
+        if plan:
+            assert plan["block_ids"] == ids[:2]
+            assert plan["owners"] == [("questions", 0)]
         return next(issue for issue in diag["issues"] if issue["code"] == code)
 
     code = "NEW_QUESTION_REQUIRES_ONE_START"
     assert rejected(code) == {"code": code, "path": "$.questions[0].blocks.question_start",
                               "count": 0, "block_ids": ids[:8]}
     owner["blocks"] = {"question_start": ids[:2], "question_body": ids[2:]}
-    assert rejected(code) == {"code": code, "path": "$.questions[0].blocks.question_start",
+    assert rejected(code, patchable=True) == {"code": code, "path": "$.questions[0].blocks.question_start",
                               "count": 2, "block_ids": ids[:2]}
+    owner["blocks"] = {"question_start": ids[:9], "question_body": ids[9:]}
+    assert rejected(code)["count"] == 9
     owner["blocks"] = {"invented_role": [ids[0], "invented_block", {}]}
     assert rejected("QUESTION_BLOCK_ROLE_INVALID")["block_ids"] == ids[:1]
     owner["blocks"] = {"question_body": "invented_block"}
@@ -493,9 +501,43 @@ def test_current_window_and_targeted_repair_explain_binding_shapes_only_for_v3()
     assert "text_targets" not in layout._patch_instruction('{}')
 
 
-def test_locate_mineru_windowed_retries_and_patches_single_window_without_rerunning_prior(monkeypatch):
-    """12 页大卷走 2 窗：Window 1 一次成功；Window 2 遇流中断仅重试 Window 2，再遇单块原文缺失走局部修补成功。"""
+def test_start_conflict_keeps_bindings_and_rejects_ambiguous_or_cross_owner_edits():
+    blocks = [_block(4, 7, "1. 设平行四边形 ABCD"), _block(4, 8, "求角 A。")]
+    ids = [b["id"] for b in blocks]
+    owner = {"question_key": "q1", "blocks": {"question_start": ids}, "graphic_bindings": [],
+             "text_bindings": [{"block_id": bid, "field": "stem"} for bid in ids]}
+    payload = {"schema_version": LABEL_SCHEMA_VERSION_V6, "questions": [owner],
+               "shared_materials": [], "excluded": [], "unresolved": []}
+    code = "NEW_QUESTION_REQUIRES_ONE_START"
+    issue = {"code": code, "path": "$.questions[0].blocks.question_start", "count": 2, "block_ids": ids}
+    diag = {"code": code, "issues": [issue]}
+
+    def plan_for(data, diagnostic=diag):
+        return layout._build_targeted_patch_plan(data, blocks, diagnostic, allow_start_conflict=True)
+
+    plan = plan_for(payload)
+    prompt = layout._targeted_patch_prompt(payload, blocks, plan, contract=LABEL_CONTRACT_SOURCE_COMPLETE)
+    assert plan_for({**payload, "excluded": ids[:1]}) is None
+    assert plan_for({**payload, "questions": [owner, owner]}) is None
+    assert plan_for(payload, {**diag, "issues": [issue, {"code": "DUPLICATE_BLOCK_ID"}]}) is None
+    start = {"keep_role": "question_start"}
+    body = {"keep_role": "question_body"}
+    for invalid in ([start, start], [body, body], [start], [start, {"keep_role": "answer"}], [start, {**body, "index": 1}]):
+        with pytest.raises(layout.ImportStageError, match="修补"):
+            layout._apply_label_patch(payload, {"block_fixes": dict(zip(ids, invalid, strict=False))},
+                                      plan["owners"], patch_text=prompt)
+    fixed = layout._apply_label_patch(payload, {"block_fixes": {ids[0]: start, ids[1]: body}},
+                                      plan["owners"], patch_text=prompt)
+    assert fixed["questions"][0] == {**owner, "blocks": {"question_start": ids[:1], "question_body": ids[1:]}}
+    assert owner["blocks"] == {"question_start": ids}
+
+
+@pytest.mark.parametrize("scenario", ["rate_limit", "start_conflict", "bad_start_patch", "repeated_diagnostic"])
+def test_locate_mineru_windowed_retries_and_patches_single_window_without_rerunning_prior(monkeypatch, scenario):
+    """已通过的窗口不重跑，合法的不同诊断可接续修补，无效补丁和重复诊断回退整窗。"""
     leaves = [_block(p, 0, f"{p}. 第{p}题完整题干内容。") for p in range(1, 13)]
+    if scenario in {"start_conflict", "bad_start_patch"}:
+        leaves.append(_block(12, 1, "本题题干的第二段。"))
     adapted = {
         "ok": True,
         "schema_version": "mineru-page-blocks-v1",
@@ -558,7 +600,7 @@ def test_locate_mineru_windowed_retries_and_patches_single_window_without_rerunn
     )
     monkeypatch.setattr(layout, "_sleep", lambda sec: sleeps.append(sec))
 
-    def build_valid_window_payload(win, *, break_last_text: bool = False) -> dict:
+    def build_valid_window_payload(win, *, break_last_text: bool = False, conflicting_starts: bool = False) -> dict:
         qs = []
         for idx, b in enumerate(win.blocks):
             q_num = b["page_no"]
@@ -566,6 +608,11 @@ def test_locate_mineru_windowed_retries_and_patches_single_window_without_rerunn
                 tb = [{"block_id": b["id"], "segments": [{"field": "stem", "source_text": "故意缺字"}]}]
             else:
                 tb = [{"block_id": b["id"], "field": "stem"}]
+            if q_num == 12 and b["id"].endswith("0001"):
+                owner = qs[-1]
+                owner["blocks"].setdefault("question_start" if conflicting_starts else "question_body", []).append(b["id"])
+                owner["text_bindings"].extend(tb)
+                continue
             qs.append(
                 {
                     "question_key": f"q{q_num:04d}",
@@ -598,16 +645,34 @@ def test_locate_mineru_windowed_retries_and_patches_single_window_without_rerunn
         w2_state["calls"] += 1
         assert prior_context is not None
         assert len(prior_context["prior_questions"]) == 6
-        if w2_state["calls"] == 1:
-            # 首次明确被限流拒绝，应退避重试本窗而不重跑 Window 1；送达未知不能重试。
+        if scenario == "rate_limit" and w2_state["calls"] == 1:
             raise httpx.HTTPStatusError("limited", request=httpx.Request("POST", "https://example.invalid"), response=httpx.Response(429))
-        # 第二次返回 1 个块原文覆盖不完整，触发单窗 targeted_patch。
+        if scenario in {"start_conflict", "bad_start_patch"} and w2_state["calls"] == 1:
+            payload = build_valid_window_payload(window, conflicting_starts=True)
+            # Window 2 先在前一题暴露原文覆盖问题，修好才会继续验到最后一题的双起点。
+            if scenario == "start_conflict":
+                payload["questions"][0]["text_bindings"][0] = {
+                    "block_id": "p7b0000", "segments": [{"field": "stem", "source_text": "故意缺字"}],
+                }
+            return payload
+        if scenario != "rate_limit" and w2_state["calls"] > 1:
+            return build_valid_window_payload(window)
         return build_valid_window_payload(window, break_last_text=True)
 
     async def fake_request_patch(model, patch_text: str):
         del model
         patch_calls.append(patch_text)
         req = json.loads(patch_text)
+        if "start_conflict" in req:
+            assert req["start_conflict"] == {
+                "collection": "questions", "index": 5, "block_ids": ["p12b0000", "p12b0001"],
+                "blocks": {"question_start": ["p12b0000", "p12b0001"]},
+            }
+            assert req["block_binding_texts"]["p12b0001"] == "本题题干的第二段。"
+            fixes = {"p12b0000": {"keep_role": "question_start"}, "p12b0001": {"keep_role": "question_body"}}
+            if scenario == "bad_start_patch":
+                fixes["p11b0000"] = {"keep_role": "question_body"}
+            return {"block_fixes": fixes}
         target = req["targets"][0]
         bid = target["blocks"]["question_start"][0]
         return {
@@ -616,7 +681,7 @@ def test_locate_mineru_windowed_retries_and_patches_single_window_without_rerunn
                     "collection": target["collection"],
                     "index": target["index"],
                     "blocks": target["blocks"],
-                    "text_bindings": [{"block_id": bid, "field": "stem"}],
+                    "text_bindings": target["text_bindings"] if scenario == "repeated_diagnostic" else [{"block_id": bid, "field": "stem"}],
                 }
             ]
         }
@@ -641,10 +706,11 @@ def test_locate_mineru_windowed_retries_and_patches_single_window_without_rerunn
     assert len(manifest["questions"]) == 12
     # 确认按窗渲染参考图（每窗 6 页，非一次 12 页）。
     assert rendered_batches == [[1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12]]
-    # Window 1 只调了 1 次，Window 2 调了 2 次（流中断重试 + 缺字）+ 1 次局部修补 = 总共 4 次外部调用。
-    assert [c[0] for c in window_calls] == [0, 1, 1]
-    assert len(patch_calls) == 1
-    assert len(sleeps) == 1 and sleeps[0] > 0
+    assert [c[0] for c in window_calls] == ([0, 1] if scenario == "start_conflict" else [0, 1, 1])
+    assert len(patch_calls) == (2 if scenario == "start_conflict" else 1)
+    assert len(sleeps) == (1 if scenario == "rate_limit" else 0)
+    if scenario == "rate_limit":
+        assert sleeps[0] > 0
     assert attempt["external_calls"] == 4
     assert attempt["layout_stats"]["windowed"] is True
     assert attempt["layout_stats"]["window_count"] == 2

@@ -117,6 +117,24 @@ def test_empty_figure_formula_and_table_stay_in_the_label_input():
     assert leaves[0]["asset_ref"] == "images/a.jpg"
 
 
+def test_mineru_chart_body_is_a_graphical_leaf_with_its_asset():
+    pdf, size = _pdf(text="")
+    rect = [30, 60, 160, 170]
+    chart = {"type": "chart", "bbox": [30, 60, 160, 195], "blocks": [
+        _block("chart_body", rect, spans=[{"bbox": rect, "type": "chart", "image_path": "images/chart.jpg"}]),
+        _block("chart_caption", [30, 175, 160, 195], "图 1"),
+    ]}
+    result = adapt_mineru_layout(_layout([_page(0, size, [chart])]), pdf)
+    assert result["ok"]
+    parent, body, caption = result["blocks"]
+    assert parent["kind"] == "figure"
+    assert body["block_id"] == "p1b0000c00"
+    assert body["parent_id"] == parent["block_id"]
+    assert (body["kind"], body["text"], body["asset_ref"]) == ("figure", "", "images/chart.jpg")
+    assert caption["kind"] == "text"
+    assert label_leaves(result) == [body, caption]
+
+
 def test_real_vertical_spans_split_and_a_single_atom_does_not():
     """确认纵向多行 span 拆分为多题，单一文本块不拆分并给出 multi_question_atom 提示。"""
     pdf, size = _pdf(text="")

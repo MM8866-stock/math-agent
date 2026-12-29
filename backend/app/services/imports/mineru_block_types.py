@@ -28,7 +28,8 @@ _TYPES = {
     "table": MinerUBlockType("table", "content"),
     "table_body": MinerUBlockType("table", None),
     "image": MinerUBlockType("figure", "figure"),
-    "chart": MinerUBlockType(None, "figure"),
+    "chart": MinerUBlockType("figure", "figure"),
+    "chart_body": MinerUBlockType("figure", None),
     "image_body": MinerUBlockType("figure", None),
     "figure": MinerUBlockType("figure", None),
 }
